@@ -389,7 +389,7 @@ class InkDownloadJobService : JobService() {
                     if (!unmetered) job.active.values.filter { it.value.getString("network") == "unmetered" }.forEach { requeue(store, it) }
                     val starting = System.nanoTime() - started < 480_000_000_000L
                     if (starting) store.ready(now, unmetered, 2 - job.active.size).forEach { start(job, store, it) }
-                    if (job.active.isEmpty()) break
+                    if (job.active.isEmpty() && DownloadStore.runs.isEmpty()) break
                     val wait = if (starting && job.active.size < 2) store.nextReady(unmetered)?.minus(now) ?: 5_000 else 5_000
                     DownloadStore.lock.wait(wait.coerceIn(10, 5_000))
                 }
