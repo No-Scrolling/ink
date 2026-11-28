@@ -5,7 +5,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./connectivity": "./src/connectivity.ts",
-    "./downloads": "./src/downloads.ts"
+    "./downloads": "./src/downloads.ts",
+    "./images": "./src/images.ts"
   },
   "dependencies": {
     "web-streams-polyfill": "4.3.0",

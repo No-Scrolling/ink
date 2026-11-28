@@ -32,7 +32,8 @@ kotlin {
             "../../../platform/android/app/src/notifications/kotlin", "../../../platform/android/app/src/crypto/kotlin",
             "../../../platform/android/app/src/noBackground/kotlin", "../../../platform/android/app/src/lightSdkToolManager/kotlin",
             "../../../platform/android/app/src/vibration/kotlin", "../../../platform/android/app/src/lightSdk/kotlin",
-            "../../../platform/android/app/src/noLightSdkRingtone/kotlin", "../../../platform/android/app/src/contacts/kotlin"))
+            "../../../platform/android/app/src/noLightSdkRingtone/kotlin", "../../../platform/android/app/src/contacts/kotlin",
+            "../../../platform/android/app/src/noWebSockets/kotlin"))
         include(
             "**/ContractInstrumentation.kt", "**/ContractTests.kt", "**/NativeAdapter.kt",
             "**/PermissionsAdapter.kt", "**/LightSdkAdapter.kt", "**/PermissionContracts.kt",
@@ -49,6 +50,7 @@ kotlin {
             "**/VibrationContracts.kt", "**/VibrationAdapter.kt", "**/InkVibrationAdapter.kt",
             "**/InkLightSdkAdapter.kt", "**/RingtoneFiles.kt", "**/NoRingtoneFiles.kt",
             "**/ContactsContracts.kt", "**/ContactsAdapter.kt", "**/InkContactsAdapter.kt",
+            "**/OfflineImageContracts.kt", "**/InkOfflineImages.kt", "**/InkNetworkAdapter.kt", "**/NetworkAdapter.kt", "**/InkWebSockets.kt",
         )
     }
 }

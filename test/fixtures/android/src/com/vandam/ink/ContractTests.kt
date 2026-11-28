@@ -29,6 +29,7 @@ internal class ContractTests(private val context: Context) {
         test("streams cancel queued file work and close upload ownership", ::streamCancellation)
         test("streams send a real HTTP upload and receive response bytes", ::httpStreams)
         test("idle streams and uploads expire after 60 seconds", ::streamExpiry)
+        OfflineImageContracts(context).run(test)
     }
 
     private fun equal(expected: Any?, actual: Any?) {

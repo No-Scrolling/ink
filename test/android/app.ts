@@ -182,6 +182,10 @@ try {
   contract("durable downloads deduplicate jobs and expose exact managed-file bytes", () => {
     deepStrictEqual(first.download, { duplicate: true, received: 7, total: 7, bytes: [0, 17, 34, 51, 255, 13, 10] });
   });
+  contract("downloads accept more than 1,024 jobs and keep key conflicts", () => {
+    const bulk = first.bulkDownloads as { count: number; conflict: string; removed: string };
+    equal(bulk.count, 1_100); match(bulk.conflict, /Download key already identifies different content/); match(bulk.removed, /Download not found/);
+  });
   contract("multipart uploads retain native-file slices and UTF-8 text", () => {
     equal(first.multipart, "multipart received"); deepStrictEqual(multipartRequests, [{ caption: "café", name: "slice.bin", bytes: [17, 34, 51, 255] }]);
   });

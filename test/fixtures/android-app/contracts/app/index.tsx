@@ -129,6 +129,14 @@ async function observe() {
       form.append("attachment", file.slice(1, 5), "slice.bin");
       details.multipart = await (await fetch(`${origin}/multipart`, { method: "POST", body: form })).text();
       await downloads.remove(job.id);
+      const bulk: { id: string }[] = [];
+      for (let start = 0; start < 1_100; start += 50) {
+        bulk.push(...await Promise.all(Array.from({ length: 50 }, (_, offset) =>
+          downloads.enqueue({ key: `contract-bulk-${start + offset}`, url: `${origin}/download`, name: `bulk-${start + offset}.bin` }))));
+      }
+      const conflict = await downloads.enqueue({ key: "contract-bulk-0", url: `${origin}/download`, name: "other.bin" }).then(() => "accepted", message);
+      for (let start = 0; start < bulk.length; start += 50) await Promise.all(bulk.slice(start, start + 50).map(item => downloads.remove(item.id)));
+      details.bulkDownloads = { count: new Set(bulk.map(item => item.id)).size, conflict, removed: await downloads.get(bulk[0].id).then(() => "found", message) };
 
       details.socket = await new Promise((resolve, reject) => {
         const socket = new WebSocket(`${origin.replace("http:", "ws:")}/socket`, "ink-contract");
