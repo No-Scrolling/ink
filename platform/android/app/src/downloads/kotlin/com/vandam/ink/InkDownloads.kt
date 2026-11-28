@@ -193,7 +193,8 @@ private class DownloadStore(private val context: Context) {
         schedule()
     }
     fun ready(now: Long, unmetered: Boolean, limit: Int): List<JSONObject> = if (limit <= 0) emptyList() else
-        query("state = 'queued' AND ready_at <= $now" + if (unmetered) "" else " AND network = 'connected'", emptyArray(), limit)
+        query("state = 'queued' AND ready_at <= $now" + if (unmetered) "" else " AND network = 'connected'", emptyArray(), limit + runs.size)
+            .filter { !runs.containsKey(it.getString("id")) }.take(limit)
     fun nextReady(unmetered: Boolean): Long? = db.rawQuery("SELECT MIN(ready_at) FROM downloads WHERE state = 'queued'" +
         if (unmetered) "" else " AND network = 'connected'", null).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
     fun hasQueued() = db.rawQuery("SELECT 1 FROM downloads WHERE state = 'queued' LIMIT 1", null).use { it.moveToFirst() }

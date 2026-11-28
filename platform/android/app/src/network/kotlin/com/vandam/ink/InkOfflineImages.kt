@@ -63,10 +63,10 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
     }
 
     @Synchronized private fun replace(group: String, urls: Set<String>) {
-        val groups = load()
-        val previous = groups[group].orEmpty()
-        if (urls.isEmpty()) groups.remove(group) else groups[group] = urls
-        save(groups)
+        val previous = load()[group].orEmpty()
+        val next = LinkedHashMap(load()).apply { if (urls.isEmpty()) remove(group) else put(group, urls) }
+        save(next)
+        groups = next
         urls.forEach(::pin)
         previous.forEach(::unpin)
         fetch()
