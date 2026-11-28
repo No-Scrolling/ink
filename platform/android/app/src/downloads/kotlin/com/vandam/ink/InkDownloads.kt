@@ -410,8 +410,8 @@ class InkDownloadJobService : JobService() {
         executor.execute {
             try { transfer(store, run) }
             finally {
-                DownloadStore.runs.remove(run.id, run)
                 synchronized(DownloadStore.lock) {
+                    DownloadStore.runs.remove(run.id, run)
                     job.active.remove(run.id, run)
                     DownloadStore.lock.notifyAll()
                 }
