@@ -102,7 +102,7 @@ Network constraints and storage failures appear in state. Handle missing files w
 
 Ink retries I/O failures up to three times, after delays of 1, 3 and 10 seconds. The download stays queued between attempts and keeps its partial file. Resuming a failed download resets this retry limit. Native media providers can request their own retry delay for temporary failures.
 
-Android schedules transfers and restores pending work after reboot. Ink runs up to two transfers at a time, subject to Android's scheduling and network constraints. Force-stopping the app prevents background work until it opens again.
+Android schedules transfers and restores pending work after reboot. Ink runs up to two transfers at a time, subject to Android's scheduling and network constraints. One Android job works through the whole queue, so there is no limit on the number of downloads. Force-stopping the app prevents background work until it opens again.
 
 ## Download URLs
 

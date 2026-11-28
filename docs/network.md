@@ -194,11 +194,12 @@ Save small results with [Store](/store). A resource’s in-memory cache does not
 
 ## Connection state and downloads
 
-Separate imports provide [connection state](/connectivity) and [managed downloads](/downloads):
+Separate imports provide [connection state](/connectivity), [managed downloads](/downloads) and [offline images](/images#keep-images-offline):
 
 ```ts
 import { connectivity } from "@ink/network/connectivity";
 import { downloads } from "@ink/network/downloads";
+import { offlineImages } from "@ink/network/images";
 ```
 
 These imports work independently and do not install web globals. `@ink/network` alone includes neither feature. Images and maps load without it.

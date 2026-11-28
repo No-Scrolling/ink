@@ -120,6 +120,33 @@ export default function Artwork() {
 
 `src` accepts imported assets, HTTPS URLs and Ink-managed image sources from Camera or Files. Arbitrary `file://` paths are not supported. Width and height must be positive.
 
-Recently displayed images are cached in memory, so returning to a page can reuse them. Change the URL when remote image content changes.
+Recently displayed images are cached in memory, so returning to a page can reuse them. To show remote images without a connection, [keep them offline](#keep-images-offline). Change the URL when remote image content changes.
 
 Animated GIF and WebP images play natively while visible. Imported `.gif` assets are supported. `Image` respects the file's repeat count by default; set `loop` to repeat continuously. Images in `Message` and `ConversationScreen` always loop. Animation pauses when the image is off-screen.
+
+## Keep images offline
+
+`offlineImages` saves remote images on the device. Pass the same HTTPS URL to `src`, `Row` `image` or `PlayingScreen` `image`; Ink shows the saved file when it exists and loads from the network otherwise.
+
+```ts
+import { offlineImages } from "@ink/network/images";
+
+await offlineImages.keep(`album:${album.id}`, [album.coverUrl, ...album.tracks.map(track => track.coverUrl)]);
+```
+
+`album` comes from your app.
+
+The first argument names a group. `keep` replaces that group's URLs and resolves once Ink records them. Ink downloads missing images in the background and retries failed downloads with a growing delay and when a network becomes available. Kept URLs persist across app restarts, and Ink resumes unfinished downloads after the first screen appears.
+
+URLs must match exactly. A URL kept by several groups is stored once.
+
+### Release images
+
+`release` stops keeping a group's URLs and deletes images that no other group keeps. `clear` releases every group.
+
+```ts
+await offlineImages.release(`album:${album.id}`);
+await offlineImages.clear();
+```
+
+Kept images are stored in the app's files directory and count towards its storage. Ink has no count limit and does not remove kept images automatically; release groups the user no longer needs. Ink retries downloads that fail with a client error, such as `404`, or exceed 16 MiB only after the app restarts.

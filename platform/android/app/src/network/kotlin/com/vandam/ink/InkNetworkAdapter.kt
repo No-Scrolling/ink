@@ -1,7 +1,6 @@
 package com.vandam.ink
 
 import android.content.Context
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.net.http.HttpEngine
@@ -21,6 +20,7 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newFixedThreadPool(2)
     private val requests = ConcurrentHashMap<Long, UrlRequest>()
+    private val lookups = ConcurrentHashMap.newKeySet<Long>()
     private val httpEngine = lazy {
         HttpEngine.Builder(context)
             .apply {
@@ -36,9 +36,11 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
             .build()
     }
     private val engine by httpEngine
+    private val offline by lazy { InkOfflineImages.get(context) }
 
     override fun warm() {
         executor.execute { runCatching { engine } }
+        offline.resume()
     }
 
     private val streamTransport = lazy { InkFetchStreams(context, engine, executor, handler) }
@@ -60,6 +62,10 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
             sockets.execute(requestId, operation, payload, complete)
             return
         }
+        if (operation.startsWith("images-")) {
+            offline.execute(operation, payload, complete)
+            return
+        }
         if (operation != IMAGE_OPERATION) {
             complete(protocol("Unknown network operation: $operation"))
             return
@@ -73,13 +79,14 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
             complete(protocol("Network requests require HTTPS"))
             return
         }
-        startRequest(requestId, url, complete)
+        lookups.add(requestId)
+        executor.execute {
+            if (!lookups.remove(requestId)) return@execute
+            val saved = offline.file(url)
+            if (saved != null) complete(NativeResult.File(saved.path, deleteAfterRead = false))
+            else startRequest(requestId, url, complete)
+        }
     }
-
-    private fun allowedImageUrl(url: String): Boolean =
-        url.startsWith(HTTPS_PREFIX) || url.startsWith("http://") &&
-            (BuildConfig.INK_CLEARTEXT_NETWORK_ENABLED || BuildConfig.DEBUG &&
-                Uri.parse(url).host in setOf("localhost", "127.0.0.1", "::1", "10.0.2.2"))
 
     override fun executeBytes(requestId: Long, operation: String, payload: String, bytes: ByteArray, complete: NativeResultHandler) {
         when (operation) {
@@ -92,12 +99,14 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
     override fun cancel(requestId: Long) {
         if (streamTransport.isInitialized()) streams.cancel(requestId)
         if (socketTransport.isInitialized()) sockets.cancel(requestId)
+        lookups.remove(requestId)
         requests.remove(requestId)?.cancel()
     }
 
     override fun reset() {
         if (streamTransport.isInitialized()) streams.stop()
         if (socketTransport.isInitialized()) sockets.reset()
+        lookups.clear()
         requests.values.forEach(UrlRequest::cancel)
         requests.clear()
     }
@@ -219,7 +228,6 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
     private companion object {
         private const val IMAGE_OPERATION = "image"
         private const val URL_KEY = "url"
-        private const val HTTPS_PREFIX = "https://"
         private const val BUFFER_BYTES = 32 * 1024
         private const val REDIRECT_LIMIT = 5
         private const val IMAGE_LIMIT = 16 * 1024 * 1024

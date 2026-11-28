@@ -5,9 +5,13 @@ import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
+import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
-import android.os.PersistableBundle
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -21,6 +25,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.BooleanSupplier
+import kotlin.concurrent.thread
 
 internal fun createDownloadsAdapter(context: Context, publish: (Long, String) -> Unit): DownloadsAdapter =
     InkDownloadsAdapter(context, publish)
@@ -31,21 +36,23 @@ private class InkDownloadsAdapter(context: Context, private val publish: (Long, 
     private val allObservers = ConcurrentHashMap.newKeySet<Long>()
     private val stopped = AtomicBoolean(false)
     private val pending = ConcurrentHashMap.newKeySet<Long>()
-    private val changed: (String) -> Unit = { id ->
+    private val changed: (String, JSONObject?) -> Unit = { id, snapshot ->
         synchronized(DownloadStore.lock) {
-            val snapshot = store.read(id)
-            if (!stopped.get() && snapshot != null) observers.forEach { (controller, observed) ->
-                if (observed == id) publish(controller, store.snapshot(snapshot).toString())
+            if (!stopped.get() && snapshot != null) {
+                val text = snapshot.toString()
+                observers.forEach { (controller, observed) -> if (observed == id) publish(controller, text) }
             }
             if (!stopped.get() && allObservers.isNotEmpty()) {
-                val update = JSONObject().put("id", id)
-                    .put("item", snapshot?.let(store::snapshot) ?: JSONObject.NULL).toString()
+                val update = JSONObject().put("id", id).put("item", snapshot ?: JSONObject.NULL).toString()
                 allObservers.forEach { publish(it, update) }
             }
         }
     }
     private val executor = Executors.newSingleThreadExecutor()
-    init { DownloadStore.listeners.add(changed) }
+    init {
+        DownloadStore.listeners.add(changed)
+        executor.execute { runCatching { store.recover() } }
+    }
     override fun execute(requestId: Long, operation: String, payload: String, complete: NativeResultHandler) {
         if (stopped.get()) { complete(NativeResult.Failure(NativeErrorKind.UNAVAILABLE, "Download adapter is stopped", false)); return }
         pending.add(requestId)
@@ -112,19 +119,19 @@ private class InkDownloadsAdapter(context: Context, private val publish: (Long, 
 }
 
 private class DownloadStore(private val context: Context) {
-    private val prefs = context.getSharedPreferences("ink-downloads", Context.MODE_PRIVATE)
-    private val scheduler = context.getSystemService(JobScheduler::class.java).forNamespace("ink.downloads")
-    fun read(id: String): JSONObject? = synchronized(lock) {
-        prefs.getString("download.$id", null)?.let(::JSONObject)
-    }
-    fun all(): List<JSONObject> = synchronized(lock) {
-        prefs.all.entries.filter { it.key.startsWith("download.") }
-            .map { snapshot(JSONObject(it.value as String)) }
-    }
+    private val db get() = database(context)
+    fun read(id: String): JSONObject? = synchronized(lock) { runs[id]?.takeUnless { it.stopped.get() }?.value ?: find("id = ?", id) }
+    fun all(): List<JSONObject> = synchronized(lock) { query(null, emptyArray()).map { snapshot(current(it)) } }
     fun write(value: JSONObject) {
-        val id = value.getString("id")
-        synchronized(lock) { check(prefs.edit().putString("download.$id", value.toString()).commit()) { "Could not save download state" } }
-        listeners.forEach { listener -> runCatching { listener(id) } }
+        synchronized(lock) {
+            val id = value.getString("id")
+            if (db.update("downloads", values(value), "id = ?", arrayOf(id)) > 0) notify(id, snapshot(value))
+        }
+    }
+    fun progress(run: DownloadRun, received: Long) {
+        run.value.put("received", received)
+        if (System.nanoTime() - run.saved < 5_000_000_000L) notify(run.id, snapshot(run.value))
+        else { run.saved = System.nanoTime(); write(run.value) }
     }
     fun snapshot(value: JSONObject): JSONObject = JSONObject()
         .put("id", value.getString("id")).put("state", value.getString("state"))
@@ -140,53 +147,31 @@ private class DownloadStore(private val context: Context) {
         require(key.length in 1..256 && name.length in 1..256) { "Invalid download key or name" }
         validateUrl(url)
         require(network == "connected" || network == "unmetered") { "Invalid network constraint" }
-        val existing = prefs.all.entries.firstOrNull {
-            it.key.startsWith("download.") && JSONObject(it.value as String).optString("key") == key
-        }?.value?.let { JSONObject(it as String) }
+        val existing = find("key = ?", key)
         if (existing != null) {
             require(existing.getString("url") == url && existing.getString("network") == network && existing.getString("name") == name) {
                 "Download key already identifies different content"
             }
-            return@synchronized snapshot(existing)
+            return@synchronized snapshot(current(existing))
         }
-        require(prefs.all.entries.count { it.key.startsWith("download.") && JSONObject(it.value as String).has("key") } < 1024) { "Too many downloads; remove old entries" }
-        val jobId = prefs.getInt("nextId", 1)
-        check(jobId < Int.MAX_VALUE) { "Download identifiers exhausted" }
-        check(prefs.edit().putInt("nextId", jobId + 1).commit())
         val value = JSONObject().put("id", UUID.randomUUID().toString()).put("key", key)
-            .put("jobId", jobId).put("url", url).put("name", name).put("network", network)
+            .put("url", url).put("name", name).put("network", network)
             .put("state", "queued").put("received", 0)
-        write(value)
-        schedule(value)
+        check(db.insert("downloads", null, values(value)) != -1L) { "Could not save download state" }
+        notify(value.getString("id"), snapshot(value))
+        scheduleOrFail(value)
         snapshot(value)
-    }
-    private fun schedule(value: JSONObject, delayMillis: Long = 0) {
-        val job = JobInfo.Builder(value.getInt("jobId"), ComponentName(context, InkDownloadJobService::class.java))
-            .setRequiredNetworkType(if (value.getString("network") == "unmetered") JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
-            .setPersisted(true)
-            .setExtras(PersistableBundle().apply { putString("id", value.getString("id")) })
-            .apply { if (delayMillis > 0) setMinimumLatency(delayMillis) }
-            .build()
-        if (scheduler.schedule(job) != JobScheduler.RESULT_SUCCESS) {
-            write(value.put("state", "failed").put("error", "Android could not schedule the download"))
-            error("Android could not schedule the download")
-        }
-    }
-    fun retry(id: String, delayMillis: Long) = synchronized(lock) {
-        read(id)?.takeIf { it.optString("state") == "queued" }?.let { schedule(it, delayMillis) }
     }
     fun control(id: String, operation: String) = synchronized(lock) {
         val value = read(id) ?: error("Download not found")
         if (operation == "resume") {
             require(value.getString("state") in listOf("paused", "failed", "queued")) { "Download cannot be resumed" }
-            value.remove("retryAttempts")
-            write(value.put("state", "queued").put("error", JSONObject.NULL))
-            schedule(value)
+            write(value.put("state", "queued").put("error", JSONObject.NULL).put("retryAttempts", 0).put("readyAt", 0))
+            scheduleOrFail(value)
         } else {
             if (operation == "pause") require(value.getString("state") in listOf("queued", "running", "paused")) { "Download cannot be paused" }
             if (operation == "cancel") require(value.getString("state") != "completed") { "Use remove for a completed download" }
             runs[id]?.stop()
-            scheduler.cancel(value.getInt("jobId"))
             write(value.put("state", if (operation == "pause") "paused" else "cancelled"))
             if (operation != "pause") {
                 partial(id).delete()
@@ -195,11 +180,60 @@ private class DownloadStore(private val context: Context) {
                     if (uri.scheme == "ink-source") InkMediaSources.source(context, uri).removed(uri, id)
                     value.optJSONObject("file")?.let { InkManagedFiles(context).remove(it.getString("id")) }
                     write(value.put("file", JSONObject.NULL).put("received", 0))
-                    check(prefs.edit().remove("download.$id").commit()) { "Could not remove download" }
-                    listeners.forEach { listener -> runCatching { listener(id) } }
+                    check(db.delete("downloads", "id = ?", arrayOf(id)) > 0) { "Could not remove download" }
+                    notify(id, null)
                 }
             }
+            lock.notifyAll()
         }
+    }
+    fun recover() = synchronized(lock) {
+        query("state = 'running'", emptyArray()).filter { value -> runs[value.getString("id")]?.stopped?.get() != false }
+            .forEach { write(it.put("state", "queued")) }
+        schedule()
+    }
+    fun ready(now: Long, unmetered: Boolean, limit: Int): List<JSONObject> = if (limit <= 0) emptyList() else
+        query("state = 'queued' AND ready_at <= $now" + if (unmetered) "" else " AND network = 'connected'", emptyArray(), limit)
+    fun nextReady(unmetered: Boolean): Long? = db.rawQuery("SELECT MIN(ready_at) FROM downloads WHERE state = 'queued'" +
+        if (unmetered) "" else " AND network = 'connected'", null).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
+    fun hasQueued() = db.rawQuery("SELECT 1 FROM downloads WHERE state = 'queued' LIMIT 1", null).use { it.moveToFirst() }
+    fun schedule() = synchronized(lock) {
+        if (worker != null) { lock.notifyAll(); return@synchronized }
+        val next = db.rawQuery("SELECT network, MIN(ready_at) FROM downloads WHERE state = 'queued' GROUP BY network", null).use { cursor ->
+            buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getLong(1)) }
+        }
+        val connected = next["connected"]
+        val unmeteredAt = next["unmetered"]
+        if (connected == null && unmeteredAt == null) {
+            if (scheduled != null) scheduler(context).cancel(JOB_ID)
+            scheduled = null
+            return@synchronized
+        }
+        val network = if (connected == null) "unmetered" else "connected"
+        val at = when {
+            connected == null -> unmeteredAt!!
+            unmeteredAt != null && unmetered() -> minOf(connected, unmeteredAt)
+            else -> connected
+        }
+        val delay = at - System.currentTimeMillis()
+        val plan = network to if (delay > 0) at else 0L
+        if (plan == scheduled) return@synchronized
+        val job = JobInfo.Builder(JOB_ID, ComponentName(context, InkDownloadJobService::class.java))
+            .setRequiredNetworkType(if (network == "unmetered") JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
+            .setPersisted(true)
+            .setBackoffCriteria(10_000, JobInfo.BACKOFF_POLICY_LINEAR)
+            .apply { if (delay > 0) setMinimumLatency(delay) }
+            .build()
+        check(scheduler(context).schedule(job) == JobScheduler.RESULT_SUCCESS) { "Android could not schedule the download" }
+        scheduled = plan
+    }
+    private fun scheduleOrFail(value: JSONObject) = try { schedule() } catch (error: Exception) {
+        write(value.put("state", "failed").put("error", "Android could not schedule the download"))
+        throw error
+    }
+    fun unmetered(): Boolean {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        return connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
     }
     fun partial(id: String): File = File(context.filesDir, "ink-downloads/$id.part").also { it.parentFile!!.mkdirs() }
     fun validateUrl(url: String) {
@@ -215,71 +249,186 @@ private class DownloadStore(private val context: Context) {
             "Downloads require HTTPS"
         }
     }
+    private fun current(value: JSONObject) = runs[value.getString("id")]?.takeUnless { it.stopped.get() }?.value ?: value
+    private fun find(selection: String, argument: String) = query(selection, arrayOf(argument), 1).firstOrNull()
+    private fun query(selection: String?, arguments: Array<String>, limit: Int? = null): List<JSONObject> =
+        db.query("downloads", columns, selection, arguments, null, null, "rowid", limit?.toString()).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(record(cursor)) }
+        }
+    private fun record(cursor: Cursor) = JSONObject()
+        .put("id", cursor.getString(0)).put("key", cursor.getString(1)).put("url", cursor.getString(2))
+        .put("name", cursor.getString(3)).put("network", cursor.getString(4)).put("state", cursor.getString(5))
+        .put("received", cursor.getLong(6)).put("total", if (cursor.isNull(7)) JSONObject.NULL else cursor.getLong(7))
+        .put("file", if (cursor.isNull(8)) JSONObject.NULL else JSONObject(cursor.getString(8)))
+        .put("error", cursor.getString(9) ?: JSONObject.NULL)
+        .apply { cursor.getString(10)?.let { put("validator", it) } }
+        .put("retryAttempts", cursor.getInt(11)).put("readyAt", cursor.getLong(12))
+    private fun values(value: JSONObject) = ContentValues().apply {
+        listOf("id", "key", "url", "name", "network", "state").forEach { put(it, value.getString(it)) }
+        put("received", value.optLong("received"))
+        put("total", if (value.isNull("total")) null else value.getLong("total"))
+        put("file", value.optJSONObject("file")?.toString())
+        put("error", if (value.isNull("error")) null else value.getString("error"))
+        put("validator", if (value.isNull("validator")) null else value.getString("validator"))
+        put("attempts", value.optInt("retryAttempts"))
+        put("ready_at", value.optLong("readyAt"))
+    }
+    private fun notify(id: String, snapshot: JSONObject?) = listeners.forEach { listener -> runCatching { listener(id, snapshot) } }
+
     companion object {
-        val lock = Any()
-        val listeners = CopyOnWriteArraySet<(String) -> Unit>()
+        const val JOB_ID = 0
+        val lock = java.lang.Object()
+        val listeners = CopyOnWriteArraySet<(String, JSONObject?) -> Unit>()
         val runs = ConcurrentHashMap<String, DownloadRun>()
+        var worker: DownloadDrain? = null
+        private var scheduled: Pair<String, Long>? = null
+        private var database: SQLiteDatabase? = null
+        private val columns = arrayOf("id", "key", "url", "name", "network", "state", "received", "total", "file", "error", "validator", "attempts", "ready_at")
+        fun scheduler(context: Context): JobScheduler = context.getSystemService(JobScheduler::class.java).forNamespace("ink.downloads")
+        fun started() { scheduled = null }
+        private fun database(context: Context): SQLiteDatabase = synchronized(lock) { database ?: open(context).also { database = it } }
+        private fun open(context: Context): SQLiteDatabase {
+            val file = context.getDatabasePath("ink-downloads.db").also { it.parentFile?.mkdirs() }
+            val options = SQLiteDatabase.OpenParams.Builder()
+                .addOpenFlags(SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+                .setJournalMode("WAL")
+                .setSynchronousMode("FULL")
+                .build()
+            val database = SQLiteDatabase.openDatabase(file, options)
+            try {
+                when (database.version) {
+                    0 -> {
+                        database.beginTransactionNonExclusive()
+                        try {
+                            database.execSQL("CREATE TABLE downloads (id TEXT PRIMARY KEY NOT NULL, key TEXT NOT NULL UNIQUE, url TEXT NOT NULL, name TEXT NOT NULL, " +
+                                "network TEXT NOT NULL, state TEXT NOT NULL, received INTEGER NOT NULL, total INTEGER, file TEXT, error TEXT, validator TEXT, " +
+                                "attempts INTEGER NOT NULL, ready_at INTEGER NOT NULL)")
+                            database.execSQL("CREATE INDEX downloads_queue ON downloads (state, ready_at)")
+                            database.version = 1
+                            database.setTransactionSuccessful()
+                        } finally { database.endTransaction() }
+                        context.deleteSharedPreferences("ink-downloads")
+                        scheduler(context).cancelAll()
+                        File(context.filesDir, "ink-downloads").listFiles()?.forEach { it.delete() }
+                    }
+                    1 -> Unit
+                    else -> error("Unsupported downloads database version")
+                }
+                return database
+            } catch (error: Exception) {
+                database.close()
+                throw error
+            }
+        }
     }
 }
 
-private class DownloadRun {
+private class DownloadRun(val value: JSONObject) {
+    val id: String = value.getString("id")
     val stopped = AtomicBoolean(false)
     @Volatile var connection: HttpURLConnection? = null
     @Volatile var stream: InkMediaStream? = null
-    var retryAfterMillis: Long? = null
+    var saved = System.nanoTime()
     fun stop() { stopped.set(true); connection?.disconnect(); runCatching { stream?.close() } }
+}
+
+private class DownloadDrain(val params: JobParameters) {
+    val active = HashMap<String, DownloadRun>()
+    var stopped = false
 }
 
 class InkDownloadJobService : JobService() {
     private val executor = Executors.newFixedThreadPool(2)
-    private val active = ConcurrentHashMap<Int, Pair<String, DownloadRun>>()
+    private var drain: DownloadDrain? = null
     override fun onStartJob(params: JobParameters): Boolean {
-        val id = params.extras.getString("id") ?: return false
-        val run = DownloadRun()
-        active[params.jobId] = id to run
-        DownloadStore.runs.put(id, run)?.stop()
-        executor.execute {
-            try { transfer(id, run) }
-            finally {
-                DownloadStore.runs.remove(id, run)
-                if (active.remove(params.jobId, id to run)) {
-                    jobFinished(params, false)
-                    if (!run.stopped.get()) run.retryAfterMillis?.let { DownloadStore(this).retry(id, it) }
-                }
-            }
+        if (params.jobId != DownloadStore.JOB_ID) return false
+        val job = DownloadDrain(params)
+        synchronized(DownloadStore.lock) {
+            drain?.let { stop(it) }
+            drain = job
+            DownloadStore.worker = job
+            DownloadStore.started()
         }
+        thread(name = "ink-downloads") { drain(job) }
         return true
     }
-    override fun onStopJob(params: JobParameters): Boolean {
-        val (id, run) = active.remove(params.jobId) ?: return false
-        run.stop()
-        val store = DownloadStore(this)
-        synchronized(DownloadStore.lock) {
-            store.read(id)?.takeIf { it.optString("state") == "running" }?.let { store.write(it.put("state", "queued")) }
-        }
-        return store.read(id)?.optString("state") in listOf("queued", "running")
+    override fun onStopJob(params: JobParameters): Boolean = synchronized(DownloadStore.lock) {
+        val job = drain ?: return false
+        stop(job)
+        DownloadStore(this).hasQueued()
     }
     override fun onDestroy() {
-        active.values.forEach { it.second.stop() }
+        synchronized(DownloadStore.lock) { drain?.let { stop(it) } }
         executor.shutdown()
         super.onDestroy()
     }
-    private fun transfer(id: String, run: DownloadRun) {
+    private fun stop(job: DownloadDrain) {
+        job.stopped = true
+        if (drain === job) drain = null
+        if (DownloadStore.worker === job) DownloadStore.worker = null
         val store = DownloadStore(this)
-        val value = store.read(id) ?: return
-        if (run.stopped.get() || value.getString("state") !in listOf("queued", "running")) return
+        job.active.values.forEach { requeue(store, it) }
+        job.active.clear()
+        DownloadStore.lock.notifyAll()
+    }
+    private fun requeue(store: DownloadStore, run: DownloadRun) {
+        if (run.stopped.get()) return
+        run.stop()
+        if (run.value.optString("state") == "running") store.write(run.value.put("state", "queued"))
+    }
+    private fun drain(job: DownloadDrain) {
+        val store = DownloadStore(this)
+        val started = System.nanoTime()
+        synchronized(DownloadStore.lock) {
+            try {
+                store.recover()
+                while (!job.stopped) {
+                    val now = System.currentTimeMillis()
+                    val unmetered = store.unmetered()
+                    if (!unmetered) job.active.values.filter { it.value.getString("network") == "unmetered" }.forEach { requeue(store, it) }
+                    val starting = System.nanoTime() - started < 480_000_000_000L
+                    if (starting) store.ready(now, unmetered, 2 - job.active.size).forEach { start(job, store, it) }
+                    if (job.active.isEmpty()) break
+                    val wait = if (starting && job.active.size < 2) store.nextReady(unmetered)?.minus(now) ?: 5_000 else 5_000
+                    DownloadStore.lock.wait(wait.coerceIn(10, 5_000))
+                }
+            } finally {
+                if (!job.stopped) {
+                    stop(job)
+                    jobFinished(job.params, false)
+                    runCatching { store.schedule() }
+                }
+            }
+        }
+    }
+    private fun start(job: DownloadDrain, store: DownloadStore, value: JSONObject) {
+        val run = DownloadRun(value)
+        DownloadStore.runs.put(run.id, run)?.stop()
+        job.active[run.id] = run
+        store.write(value.put("state", "running").put("error", JSONObject.NULL))
+        executor.execute {
+            try { transfer(store, run) }
+            finally {
+                DownloadStore.runs.remove(run.id, run)
+                synchronized(DownloadStore.lock) {
+                    job.active.remove(run.id, run)
+                    DownloadStore.lock.notifyAll()
+                }
+            }
+        }
+    }
+    private fun transfer(store: DownloadStore, run: DownloadRun) {
+        val id = run.id
+        val value = run.value
+        if (run.stopped.get()) return
         val partial = store.partial(id)
         var connection: HttpURLConnection? = null
         try {
-            synchronized(DownloadStore.lock) {
-                if (run.stopped.get()) return
-                store.write(value.put("state", "running").put("error", JSONObject.NULL))
-            }
             val validator = value.optString("validator")
             var offset = if (validator.isNotEmpty() && partial.exists()) partial.length() else 0L
             var url = value.getString("url")
             if (Uri.parse(url).scheme == "ink-source") {
-                transferSource(store, value, partial, run, offset, validator)
+                transferSource(store, run, partial, offset, validator)
                 return
             }
             var responseTotal: Long? = null
@@ -327,8 +476,11 @@ class InkDownloadJobService : JobService() {
             val length = current.contentLengthLong
             val total = responseTotal ?: if (length >= 0) offset + length else null
             val etag = current.getHeaderField("ETag")?.takeUnless { it.startsWith("W/") }
-            value.put("validator", etag ?: current.getHeaderField("Last-Modified").orEmpty())
-                .put("total", total ?: JSONObject.NULL).put("received", offset)
+            synchronized(DownloadStore.lock) {
+                if (run.stopped.get()) return
+                store.write(value.put("validator", etag ?: current.getHeaderField("Last-Modified").orEmpty())
+                    .put("total", total ?: JSONObject.NULL).put("received", offset))
+            }
             var received = offset
             var checkpoint = System.nanoTime()
             current.inputStream.use { input ->
@@ -340,9 +492,7 @@ class InkDownloadJobService : JobService() {
                         output.write(buffer, 0, size)
                         received += size
                         if (System.nanoTime() - checkpoint > 1_000_000_000L) {
-                            synchronized(DownloadStore.lock) {
-                                if (!run.stopped.get()) store.write(value.put("received", received))
-                            }
+                            synchronized(DownloadStore.lock) { if (!run.stopped.get()) store.progress(run, received) }
                             checkpoint = System.nanoTime()
                         }
                     }
@@ -375,8 +525,8 @@ class InkDownloadJobService : JobService() {
                         else -> null
                     }
                     if (delay != null) {
-                        run.retryAfterMillis = delay
-                        store.write(value.put("state", "queued").put("error", JSONObject.NULL).put("retryAttempts", attempt + 1))
+                        store.write(value.put("state", "queued").put("error", JSONObject.NULL).put("retryAttempts", attempt + 1)
+                            .put("readyAt", System.currentTimeMillis() + delay))
                     } else store.write(value.put("state", "failed").put("error", error.message ?: "Download failed"))
                 }
             }
@@ -389,8 +539,9 @@ class InkDownloadJobService : JobService() {
         }
     }
 
-    private fun transferSource(store: DownloadStore, value: JSONObject, partial: File, run: DownloadRun, offset: Long, validator: String) {
-        val id = value.getString("id")
+    private fun transferSource(store: DownloadStore, run: DownloadRun, partial: File, offset: Long, validator: String) {
+        val id = run.id
+        val value = run.value
         val uri = Uri.parse(value.getString("url"))
         val source = InkMediaSources.source(this, uri)
         val stream = source.open(uri, offset, validator.takeIf(String::isNotEmpty), InkMediaPurpose.DOWNLOAD, BooleanSupplier { run.stopped.get() })
@@ -398,9 +549,11 @@ class InkDownloadJobService : JobService() {
         try {
             stream.use {
                 require(stream.position == 0L || (stream.position == offset && stream.identity == validator)) { "Media source returned an invalid download range" }
-                if (run.stopped.get()) return
                 var received = stream.position
-                value.put("validator", stream.identity).put("total", stream.total ?: JSONObject.NULL).put("received", received)
+                synchronized(DownloadStore.lock) {
+                    if (run.stopped.get()) return
+                    store.write(value.put("validator", stream.identity).put("total", stream.total ?: JSONObject.NULL).put("received", received))
+                }
                 var checkpoint = System.nanoTime()
                 java.io.FileOutputStream(partial, stream.position > 0).use { output ->
                     val buffer = ByteArray(65536)
@@ -411,7 +564,7 @@ class InkDownloadJobService : JobService() {
                         received += count
                         require(stream.total == null || received <= stream.total) { "Media source exceeded its declared length" }
                         if (System.nanoTime() - checkpoint > 1_000_000_000L) {
-                            synchronized(DownloadStore.lock) { if (!run.stopped.get()) store.write(value.put("received", received)) }
+                            synchronized(DownloadStore.lock) { if (!run.stopped.get()) store.progress(run, received) }
                             checkpoint = System.nanoTime()
                         }
                     }

@@ -9,6 +9,9 @@
     ],
     "src/downloads.ts": [
       "downloads"
+    ],
+    "src/images.ts": [
+      "network"
     ]
   }
 }

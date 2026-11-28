@@ -11,7 +11,7 @@ persistence after a process restart, binary HTTP uploads and responses, redirect
 replay and rewriting, incremental response reading through EOF, cancellation,
 pre-aborted requests, manual and error redirect policies, HTTP error responses,
 cookie isolation, credentials across origins, timeouts, stream uploads, durable
-downloads, multipart managed-file slices, and WebSocket protocol negotiation,
+downloads (including 1,100 queued jobs and key conflicts), multipart managed-file slices, and WebSocket protocol negotiation,
 text and binary messages, and clean closure.
 
 The controlled HTTP peer is a real local Bun server. Its expected request bytes are explicit, and response bytes are authored separately from the fixture's observations. The runner maps device loopback port 18765 to a dynamic host port, refuses an existing mapping or fixture installation, and uses the same per-device lock as the adapter suite. Request records, both process observations and build/device logs remain in ignored `.test-output/android-app/`.
