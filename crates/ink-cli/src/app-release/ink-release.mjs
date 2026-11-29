@@ -111,7 +111,7 @@ switch (process.argv[2]) {
       run(["git", "fetch", "origin", `${ref}:${ref}`]);
       if (run(["git", "rev-parse", `${tag}^{commit}`]) !== process.env.GITHUB_SHA)
         throw new Error(`${tag} already belongs to a different commit; choose a new version`);
-    } else {
+    } else if (process.argv[3] !== "--check") {
       run(["git", "tag", tag, process.env.GITHUB_SHA]);
       run(["git", "push", "origin", ref]);
     }

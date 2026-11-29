@@ -45,9 +45,10 @@ jobs:
             echo '::error::Add INK_KEYSTORE_BASE64 and INK_KEYSTORE_PASSWORD secrets and the INK_SIGNING_CERT_SHA256 variable in repository Settings → Secrets and variables → Actions.'
             exit 1
           fi
-      - name: Reserve the release tag
+      # The tag is created when the release is published, so a failed build leaves none behind.
+      - name: Check the release tag is free
         if: steps.app.outputs.changed == 'true' && (github.event_name == 'push' || inputs.publish)
-        run: bun .github/ink-release.mjs tag
+        run: bun .github/ink-release.mjs tag --check
       - name: Install the pinned Ink release
         if: steps.app.outputs.changed == 'true'
         env:
