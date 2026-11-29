@@ -21,6 +21,7 @@ ink-compiler = { path = "../ink-compiler" }
 ink-core = { path = "../ink-core", features = ["design-fonts"] }
 ink-renderer-vulkan = { path = "../ink-renderer-vulkan", features = ["offscreen"] }
 ink-runtime = { path = "../ink-runtime" }
+miniz_oxide.workspace = true
 owo-colors.workspace = true
 serde_json.workspace = true
 sha2 = "0.10.9"

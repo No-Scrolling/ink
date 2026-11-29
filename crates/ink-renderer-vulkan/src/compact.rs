@@ -12,7 +12,7 @@ use ab_glyph::{Font, FontArc, FontRef, GlyphId, PxScale, ScaleFont};
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use ink_core::{
-    Colour, ImageAssetEncoding, ImageData, ImageFit, ImageRun, Mask, PUBLIC_SANS, Rect, Scene, SmolStr,
+    Colour, ImageAssetEncoding, ImageData, ImageFit, ImageRun, Mask, Rect, Scene, SmolStr, primary_font_bytes,
     TextAlign, TextRun, font_for_character, is_emoji_grapheme, tabular_digit_width,
     visual_text_width_with_numbers as text_width_with_numbers,
 };
@@ -510,7 +510,7 @@ struct GlyphAtlas {
 
 impl GlyphAtlas {
     fn new(device: &gpu::Device, size: u32) -> Result<Self> {
-        let font = FontRef::try_from_slice(PUBLIC_SANS).context("Public Sans is invalid")?;
+        let font = FontRef::try_from_slice(primary_font_bytes()).context("Public Sans is invalid")?;
         let texture = device.texture(size, size, true);
         let bind_group = texture.bind_group();
 
@@ -831,6 +831,12 @@ impl Renderer {
         Self::from_surface(gpu::Surface::offscreen(width, height)?, width, height)
     }
 
+    /// Draw to the page's WebGPU canvas.
+    #[cfg(target_arch = "wasm32")]
+    pub fn web(width: u32, height: u32) -> Result<Self> {
+        Self::from_surface(gpu::Surface::web(), width, height)
+    }
+
     #[cfg(feature = "offscreen")]
     pub fn pixels(&mut self) -> Result<Vec<u8>> {
         self.surface.pixels()
@@ -976,6 +982,11 @@ impl Renderer {
                 drop(prepare_trace);
                 self.perf.prepare_ns += elapsed_ns(prepare_started);
             }
+        }
+        // Some runs (such as animation labels) first resolve their glyphs during preparation.
+        #[cfg(target_arch = "wasm32")]
+        if ink_core::fallback_fonts_needed() {
+            return Ok(RenderOutcome::Deferred);
         }
         #[cfg(feature = "perf")]
         let upload_started = Instant::now();
@@ -1266,6 +1277,13 @@ impl Renderer {
             image_texture_bytes,
             system_glyph_texture_bytes: self.system_glyph_atlas.texture_capacity_bytes(),
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn fallback_fonts_changed(&mut self) {
+        self.glyph_atlas.characters.retain(|_, glyph| glyph.id.0 != 0);
+        self.prepared.ready = false;
+        self.prepared.text_runs.clear();
     }
 
     pub fn install_system_glyph(&mut self, request_id: u64, pixels: Option<&[u8]>) -> Result<()> {

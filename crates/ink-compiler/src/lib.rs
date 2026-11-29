@@ -31,6 +31,7 @@ pub struct Project {
     config_path: PathBuf,
     config: ResolvedConfig,
     preview: bool,
+    work_directory: &'static str,
 }
 
 impl Project {
@@ -44,6 +45,7 @@ impl Project {
             config_path,
             config,
             preview: false,
+            work_directory: ".ink",
         })
     }
 
@@ -51,12 +53,20 @@ impl Project {
     pub fn for_preview(&self) -> Self {
         let mut project = self.clone();
         project.preview = true;
+        project.work_directory = ".ink/design";
         project.config.worker_entry = None;
         project
     }
 
+    /// Compile browser builds separately, so `ink web`, its exports and `ink dev` can run together.
+    pub fn for_web(&self, export: bool) -> Self {
+        let mut project = self.clone();
+        project.work_directory = if export { ".ink/web-export" } else { ".ink/web" };
+        project
+    }
+
     pub fn work_path(&self) -> PathBuf {
-        self.root().join(if self.preview { ".ink/design" } else { ".ink" })
+        self.root().join(self.work_directory)
     }
 
     pub fn name(&self) -> &str {

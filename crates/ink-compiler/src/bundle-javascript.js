@@ -4,7 +4,7 @@ import { parseEnv } from "node:util";
 import { collectIconSizes } from "./icon-usage.js";
 import { compileDataViews } from "./data-views.js";
 import { compileNativeLists } from "./native-lists.js";
-const [root, entry, output, profile = "release", routing] = Bun.argv.slice(2);
+const [root, entry, output, profile = "release", routing, target] = Bun.argv.slice(2);
 const development = profile === "development";
 
 // Keep Preact's component/key/ref reconciliation, replacing only its browser
@@ -145,6 +145,8 @@ const mixedExportsByPath = new Map();
 const pendingConversions = new Map();
 const convertedModules = new Map();
 let discovering = development;
+const deferredDecoders = new Map();
+let deferHtmlDecodeTree = target === "web-export" && !development;
 async function inspect(path) {
   path = await realpath(path);
   if (inspectedPackages.has(path)) return inspectedPackages.get(path);
@@ -254,6 +256,18 @@ function buildOptions(bootstrap = false) { return {
       let contents = await Bun.file(path).text();
       if (packageName === "preact" && path.endsWith("/dist/preact.mjs")) contents = nativePreact(contents);
       if (packageName === "linkify-it") contents = contents.replace("tlds: unpackTlds(),", "tlds: /* @__PURE__ */ unpackTlds(),");
+      if (deferHtmlDecodeTree && path.endsWith("/node_modules/entities/dist/esm/decode.js")) {
+        const initializer = "const htmlDecoder = /* #__PURE__ */ getDecoder(htmlDecodeTree);";
+        if (contents.includes(initializer)) {
+          const table = resolve(dirname(path), "generated/decode-data-html.js");
+          const name = new Bun.CryptoHasher("sha256").update(await Bun.file(table).bytes()).digest("hex") + ".js";
+          deferredDecoders.set(path, { table, name });
+          contents = contents.replace(initializer, `let decodeHtml;
+function htmlDecoder(...args) {
+  return (decodeHtml ??= getDecoder(globalThis.__inkLoadAsset(${JSON.stringify(name)})))(...args);
+}`);
+        }
+      }
       if (!inspectedNativeModules.has(path)) {
         inspectedNativeModules.add(path);
         const source = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true);
@@ -381,6 +395,30 @@ function buildOptions(bootstrap = false) { return {
 }; }
 
 let result = await Bun.build(buildOptions());
+if (result.success && deferredDecoders.size) {
+  const contributions = new Set();
+  for (const { inputs } of Object.values(result.metafile.outputs)) {
+    for (const [path, input] of Object.entries(inputs)) {
+      if (input.bytesInOutput) contributions.add(resolve(bundleDirectory, path));
+    }
+  }
+  // Some parsers import the typed array itself. Keep the original build when it is
+  // still reachable so those parsers and the decoder continue to share the same table.
+  if ([...deferredDecoders.values()].some(({ table }) => contributions.has(table))) {
+    deferHtmlDecodeTree = false;
+    result = await Bun.build(buildOptions());
+  } else {
+    for (const [decoder, { table, name }] of deferredDecoders) {
+      if (!contributions.has(decoder)) continue;
+      const asset = await Bun.build({ entrypoints: [table], target: "browser", format: "cjs", minify: true });
+      if (!asset.success) throw new AggregateError(asset.logs, "Could not build the HTML entity table");
+      const path = resolve(dirname(output), name);
+      await Bun.write(path, 'globalThis.__inkAsset = (() => { const module = { exports: {} };\n'
+        + await asset.outputs[0].text() + '\nreturn module.exports.htmlDecodeTree; })();\n');
+      assets.set(name, path);
+    }
+  }
+}
 if (development && result.success) {
   // Bun builds cannot be nested inside onLoad. Convert discovered modules between passes.
   for (const [path, prepared] of pendingConversions) {

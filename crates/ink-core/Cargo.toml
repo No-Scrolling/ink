@@ -20,6 +20,7 @@ video = []
 maps = []
 perf = []
 design-fonts = []
+external-primary-font = []
 
 [dependencies]
 arabic_reshaper = "0.4.2"

@@ -74,6 +74,13 @@ pub fn open(directory: &Path) -> &'static MediaPreviews {
     previews
 }
 
+/// Keeps previews in memory only, for hosts without a file system such as browsers.
+pub fn in_memory() -> &'static MediaPreviews {
+    PREVIEWS.get_or_init(|| MediaPreviews {
+        pack: RwLock::new(Pack { map: None, file: None, index: HashMap::new(), revision: 0 }),
+    })
+}
+
 pub fn previews() -> Option<&'static MediaPreviews> {
     PREVIEWS.get()
 }

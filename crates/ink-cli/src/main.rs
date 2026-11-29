@@ -13,6 +13,7 @@ mod output;
 mod process;
 mod quality;
 mod watch;
+mod web;
 
 use std::{fs, path::Path};
 
@@ -40,7 +41,7 @@ fn run() -> Result<()> {
         return Ok(());
     };
 
-    if matches!(&command, InkCommand::Install | InkCommand::Add { .. } | InkCommand::Check | InkCommand::Format | InkCommand::Lint | InkCommand::Build { .. } | InkCommand::Dev { .. } | InkCommand::Export(_)) {
+    if matches!(&command, InkCommand::Install | InkCommand::Add { .. } | InkCommand::Check | InkCommand::Format | InkCommand::Lint | InkCommand::Build { .. } | InkCommand::Dev { .. } | InkCommand::Web { .. } | InkCommand::Export(_)) {
         let config = find_config(cli.directory.as_deref())?;
         let root = config.parent().expect("config has a parent");
         if distribution::installed_root().is_some() {
@@ -129,6 +130,13 @@ fn run() -> Result<()> {
                 distribution::run("doctor", None, &[])
             } else {
                 android::doctor()
+            }
+        }
+        InkCommand::Web { port, no_open, export } => {
+            let project = load_project(cli.directory.as_deref())?;
+            match export {
+                Some(directory) => web::export(project, &directory, cli.verbose),
+                None => web::run(project, port, !no_open, cli.verbose),
             }
         }
         InkCommand::Devices => list_devices(),

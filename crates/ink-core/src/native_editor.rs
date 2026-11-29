@@ -56,6 +56,37 @@ impl Engine {
         }).to_string()
     }
 
+    /// The focused field's caret in screen pixels, for hosts that draw it over Ink's own text.
+    pub fn text_input_caret(&self) -> Option<Rect> {
+        let state = self.focused_input?;
+        let input = self.text_inputs.iter().find(|input| input.state == state)?;
+        let Some(StateValue::String(text)) = self.state.get(state.0) else {
+            return None;
+        };
+        let cursor = text_cursor_boundary(text, self.focused_input_cursor);
+        let font_size = self.scaled_font(TEXT_INPUT_TEXT_SIZE);
+        let line_height = self.scaled(TEXT_INPUT_HEIGHT - TEXT_INPUT_BOTTOM_PADDING);
+        let (line, start) = if input.action == TextInputAction::Return {
+            let lines = self.input_lines(text, input.text_rect.width);
+            let line = lines.iter().rposition(|(start, _)| *start <= cursor).unwrap_or(0);
+            (line, lines.get(line).map_or(0, |(start, _)| *start))
+        } else {
+            (0, 0)
+        };
+        let horizontal = if input.action == TextInputAction::Return { 0.0 } else { input.scroll_offset };
+        let vertical = if input.action == TextInputAction::Return { input.scroll_offset } else { 0.0 };
+        let scrolled = if input.scrolling { self.scroll_origin - self.scroll_offset } else { 0.0 };
+        let x = input.text_rect.x + self.text_width(&text[start..cursor], font_size) - horizontal;
+        // Match Android's EditText cursor, measured on the Light Phone III: 2 dp wide, starting
+        // 2/3 dp before the insertion point, centred on the line and 0.98 × the font height tall.
+        let width = (self.scaled(2.0) * 3.0 / 2.55).round().max(1.0);
+        let height = (font_size * 0.98).round();
+        let x = x - width / 3.0;
+        let y = input.text_rect.y + line as f32 * line_height + (line_height - height) / 2.0 - vertical + scrolled;
+        let caret = Rect { x: x.round(), y: y.round(), width, height };
+        (caret.x <= input.text_rect.x + input.text_rect.width + caret.width).then_some(caret)
+    }
+
     pub(super) fn apply_editor_update(&mut self, payload: &str) -> bool {
         let Ok(data) = serde_json::from_str::<Value>(payload) else {
             return false;

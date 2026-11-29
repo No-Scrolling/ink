@@ -21,6 +21,12 @@ mod fonts;
 mod canvas;
 mod capture;
 pub use capture::CaptureKind;
+#[cfg(target_arch = "wasm32")]
+pub use fonts::fallback_fonts_needed;
+#[cfg(all(target_arch = "wasm32", feature = "external-primary-font"))]
+pub use fonts::{install_primary_font, primary_font_bytes};
+#[cfg(all(not(target_os = "android"), not(feature = "design-fonts")))]
+pub use fonts::install_fallback_fonts;
 pub use fonts::{font_for_character, tabular_digit_width, text_graphemes, text_width, text_width_with_numbers, visual_text, visual_text_width_with_numbers};
 
 mod icon_assets;
@@ -80,7 +86,13 @@ pub fn perf_trace_counter(name: &'static [u8], _value: u64) {
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", feature = "external-primary-font")))]
 pub const PUBLIC_SANS: &[u8] = include_bytes!("../../../assets/fonts/PublicSans-Regular.ttf");
+
+#[cfg(not(all(target_arch = "wasm32", feature = "external-primary-font")))]
+pub fn primary_font_bytes() -> &'static [u8] {
+    PUBLIC_SANS
+}
 
 const DEFAULT_TEXT_SIZE: f32 = 30.0;
 #[cfg(feature = "text-input")]
@@ -1218,6 +1230,7 @@ pub struct CameraPortal {
     pub controller: ControllerId,
     pub kind: CameraPreviewKind,
     pub rect: Rect,
+    pub clip: Rect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1791,7 +1804,7 @@ impl Engine {
             next_image_generation: 1,
             back_icon: None,
             navigation_handler: None,
-            font: FontRef::try_from_slice(PUBLIC_SANS).expect("bundled Public Sans is valid"),
+            font: FontRef::try_from_slice(primary_font_bytes()).expect("Public Sans is valid"),
             wrapped_text: HashMap::default(),
             #[cfg(feature = "perf")]
             perf: CorePerfMetrics::default(),
@@ -3299,6 +3312,17 @@ impl Engine {
             .navigation_handler
             .as_ref()
             .map(|(icon, _)| icon.clone());
+        self.relayout_scene();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn fallback_fonts_changed(&mut self) {
+        self.wrapped_text.clear();
+        self.reuse = reuse::Reuse::default();
+        #[cfg(feature = "ui-lists")]
+        for metrics in self.list_metrics.values_mut() {
+            metrics.reset_versions();
+        }
         self.relayout_scene();
     }
 
@@ -5931,6 +5955,7 @@ impl Engine {
             controller,
             kind,
             rect,
+            clip: rect.intersection(self.clip),
         });
     }
 

@@ -91,6 +91,22 @@ pub enum InkCommand {
         no_open: bool,
     },
 
+    /// Run the app in a browser and reload it when files change
+    #[command(after_help = "Requires a browser with WebGPU. Network requests go through a local proxy, or a Worker in exports.")]
+    Web {
+        /// Port for the local server
+        #[arg(long, default_value_t = 4173)]
+        port: u16,
+
+        /// Serve without opening a browser
+        #[arg(long)]
+        no_open: bool,
+
+        /// Write a static site and Cloudflare Worker to this directory instead of serving
+        #[arg(long, value_name = "DIR")]
+        export: Option<PathBuf>,
+    },
+
     /// List connected Android devices
     Devices,
 

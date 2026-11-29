@@ -1,9 +1,11 @@
 use std::sync::OnceLock;
+#[cfg(all(target_arch = "wasm32", not(feature = "design-fonts")))]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{PUBLIC_SANS, is_emoji_grapheme};
+use crate::is_emoji_grapheme;
 
 #[cfg(any(target_os = "android", test))]
 mod android;
@@ -43,7 +45,7 @@ pub fn font_for_character(character: char) -> (usize, &'static FontArc) {
 fn glyph_for_character(character: char) -> (usize, &'static FontArc, GlyphId) {
     static PRIMARY: OnceLock<FontArc> = OnceLock::new();
     let primary = PRIMARY.get_or_init(|| {
-        FontArc::try_from_slice(PUBLIC_SANS).expect("bundled Public Sans is valid")
+        FontArc::try_from_slice(crate::primary_font_bytes()).expect("Public Sans is valid")
     });
     let glyph = if character.is_ascii() {
         static ASCII: OnceLock<[GlyphId; 128]> = OnceLock::new();
@@ -53,6 +55,10 @@ fn glyph_for_character(character: char) -> (usize, &'static FontArc, GlyphId) {
     };
     if glyph.0 != 0 {
         return (0, primary, glyph);
+    }
+    #[cfg(all(target_arch = "wasm32", not(feature = "design-fonts")))]
+    if !character.is_control() && FALLBACK_FONTS.get().is_none() {
+        FALLBACK_NEEDED.store(true, Ordering::Relaxed);
     }
     #[cfg(target_os = "android")]
     {
@@ -71,9 +77,49 @@ fn glyph_for_character(character: char) -> (usize, &'static FontArc, GlyphId) {
     (0, primary, glyph)
 }
 
+#[cfg(all(target_arch = "wasm32", feature = "external-primary-font"))]
+static PRIMARY_FONT: OnceLock<Vec<u8>> = OnceLock::new();
+
+#[cfg(all(target_arch = "wasm32", feature = "external-primary-font"))]
+pub fn primary_font_bytes() -> &'static [u8] {
+    PRIMARY_FONT.get().expect("Public Sans must be installed before starting the engine")
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "external-primary-font"))]
+pub fn install_primary_font(bytes: Vec<u8>) -> anyhow::Result<()> {
+    ab_glyph::FontRef::try_from_slice(&bytes)?;
+    let _ = PRIMARY_FONT.set(bytes);
+    Ok(())
+}
+
+#[cfg(all(not(target_os = "android"), not(feature = "design-fonts")))]
+static FALLBACK_FONTS: OnceLock<Vec<FontArc>> = OnceLock::new();
+
+#[cfg(all(target_arch = "wasm32", not(feature = "design-fonts")))]
+static FALLBACK_NEEDED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_arch = "wasm32")]
+pub fn fallback_fonts_needed() -> bool {
+    #[cfg(not(feature = "design-fonts"))]
+    { FALLBACK_NEEDED.load(Ordering::Relaxed) }
+    #[cfg(feature = "design-fonts")]
+    { false }
+}
+
+/// Supply fallback fonts at runtime, for hosts that download them separately from the engine
+/// (browsers). Invalidate text layout when installing them after the engine starts.
+#[cfg(all(not(target_os = "android"), not(feature = "design-fonts")))]
+pub fn install_fallback_fonts(fonts: Vec<Vec<u8>>) -> anyhow::Result<()> {
+    let fonts = fonts.into_iter().map(FontArc::try_from_vec).collect::<Result<_, _>>()?;
+    let _ = FALLBACK_FONTS.set(fonts);
+    #[cfg(target_arch = "wasm32")]
+    FALLBACK_NEEDED.store(false, Ordering::Relaxed);
+    Ok(())
+}
+
 #[cfg(all(not(target_os = "android"), not(feature = "design-fonts")))]
 fn system_fonts() -> impl Iterator<Item = (usize, &'static FontArc)> {
-    std::iter::empty()
+    FALLBACK_FONTS.get().into_iter().flatten().enumerate().map(|(index, font)| (index + 1, font))
 }
 
 #[cfg(all(not(target_os = "android"), feature = "design-fonts"))]

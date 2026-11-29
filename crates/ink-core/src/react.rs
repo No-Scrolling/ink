@@ -232,7 +232,10 @@ impl ReactTree {
 
     #[cfg(any(feature = "ui-lists", feature = "ui-playing", feature = "ui-messages"))]
     pub(super) fn native_id(&mut self) -> Result<usize> {
-        ensure!(self.next_native_id as u64 > 9_007_199_254_740_991, "native identifiers exhausted");
+        // Native identifiers count down from the top of usize; JavaScript's count up from 1.
+        // 32-bit builds (browsers) keep the upper half for native nodes.
+        const FLOOR: u64 = if usize::BITS == 64 { 9_007_199_254_740_991 } else { 1 << (usize::BITS - 1) };
+        ensure!(self.next_native_id as u64 > FLOOR, "native identifiers exhausted");
         let id = self.next_native_id;
         self.next_native_id -= 1;
         Ok(id)
