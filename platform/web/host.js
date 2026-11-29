@@ -86,6 +86,9 @@ async function start() {
       visibility: "visible",
     });
   }
+  // Safari shows nothing on a WebGPU canvas resized before its context exists until it is
+  // resized again, so create the context before fit() sizes it.
+  canvas.getContext("webgpu");
   fit();
   addEventListener("resize", fit);
   const app = await (await fetch("app/ink-web.json")).json();
