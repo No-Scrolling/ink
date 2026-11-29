@@ -29,7 +29,7 @@ Every page is exactly one of these types. Use the listed components and nothing 
 | Page type | Use it for | Build with |
 | --- | --- | --- |
 | Main task | The app's primary reading or tool | `Screen` with the one thing users came for. Use `centered` for short content. Header icons for Settings and secondary pages |
-| Collection | Items users browse or open | `List` of `Row`. `EmptyState` when there are no items. `add` header icon to create |
+| Collection | Items users browse or open | `List` of `Row`. `EmptyState` when there are no items, without an `action` that repeats a header icon. `add` header icon to create |
 | Detail | One item | `Screen` titled with the item name. Content first, `moreHoriz` header icon for actions |
 | Settings | Preferences | `Toggle`, `Field` and `Button` as direct children of `Screen` |
 | Choice | Pick one value for a setting | `SettingsChoices` only. Save, then `back()` |
