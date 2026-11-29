@@ -12,7 +12,6 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
-import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import java.io.File
 
 class MainActivity : Activity() {
@@ -22,7 +21,6 @@ class MainActivity : Activity() {
     private val backCallback = OnBackInvokedCallback { handleBack() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen().setOnExitAnimationListener { it.remove() }
         super.onCreate(savedInstanceState)
         window.setWindowAnimations(0)
         window.setDecorFitsSystemWindows(false)
@@ -34,7 +32,8 @@ class MainActivity : Activity() {
 
         runtime = InkUiRuntime(this, InkBundle(this, "app"), { runtime ->
             InkActivityBindings(this, runtime) { createAppNativeAdapters(this) }.also { bindings = it }
-        }, onFailure = ::runtimeFailed)
+        }, windowSurface = BuildConfig.INK_WINDOW_SURFACE, onFailure = ::runtimeFailed)
+        if (BuildConfig.INK_WINDOW_SURFACE) window.takeSurface(runtime.surfaceCallback)
         setContentView(bindings.root)
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
         enterFullscreen()

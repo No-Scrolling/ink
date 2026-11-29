@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- MapLibre's TextureView needs hardware acceleration; Ink's SurfaceView renders through Vulkan. -->
+    <!-- MapLibre's TextureView needs hardware acceleration; Ink renders through Vulkan. -->
     <application
+        android:name=".InkApplication"
         android:allowBackup="false"
         android:hardwareAccelerated="${inkMapsHardwareAcceleration}"
         android:icon="@mipmap/ic_launcher"

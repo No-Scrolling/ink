@@ -166,9 +166,25 @@ fn save_pipeline_cache(path: std::path::PathBuf, saved: Vec<u8>, data: Vec<u8>) 
     });
 }
 
+/// Vulkan preparation started before the process's first engine, keyed by pipeline cache path.
+struct Prewarm {
+    closed: bool,
+    preparation: Option<(Option<std::path::PathBuf>, RendererPreparation)>,
+}
+
+static PREWARMED_RENDERER: Mutex<Prewarm> = Mutex::new(Prewarm { closed: false, preparation: None });
+
+fn pipeline_cache_path(directory: &str) -> Option<std::path::PathBuf> {
+    (!directory.is_empty()).then(|| std::path::Path::new(directory).join("ink-vulkan-pipelines.bin"))
+}
+
 impl AndroidEngine {
     fn new(cache: Option<std::path::PathBuf>) -> Self {
-        let preparing_renderer = Some(RendererPreparation::start(cache.clone(), None));
+        let prewarmed = PREWARMED_RENDERER.lock().ok().and_then(|mut prewarm| {
+            prewarm.closed = true;
+            prewarm.preparation.take()
+        }).and_then(|(path, preparation)| (path == cache).then_some(preparation));
+        let preparing_renderer = Some(prewarmed.unwrap_or_else(|| RendererPreparation::start(cache.clone(), None)));
         Self {
             engine: Engine::new(),
             script: None,
@@ -572,7 +588,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCreate(
     if media_previews && !cache.is_empty() {
         ink_core::media_previews::open(&std::path::Path::new(&cache).join("ink-media-previews"));
     }
-    let cache = (!cache.is_empty()).then(|| std::path::Path::new(&cache).join("ink-vulkan-pipelines.bin"));
+    let cache = pipeline_cache_path(&cache);
     PANIC_HOOK.call_once(|| {
         std::panic::set_hook(Box::new(|panic| {
             android_log(ANDROID_LOG_ERROR, &format!("native panic: {panic}"));
@@ -585,6 +601,49 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCreate(
     let id = engines.next_id;
     engines.active.insert(id, Arc::new(parking_lot::Mutex::new(AndroidEngine::new(cache))));
     id
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrewarm(
+    mut env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    cache_directory: JString<'_>,
+) {
+    let cache = env
+        .with_env(|env| cache_directory.try_to_string(env))
+        .resolve::<jni::errors::LogErrorAndDefault>();
+    let cache = pipeline_cache_path(&cache);
+    if let Ok(mut prewarm) = PREWARMED_RENDERER.lock()
+        && !prewarm.closed
+        && prewarm.preparation.is_none()
+    {
+        prewarm.preparation = Some((cache.clone(), RendererPreparation::start(cache, None)));
+    }
+    // The first graphics buffer a process allocates looks up the allocator and mapper services.
+    // Doing that here keeps it out of the window's first swapchain.
+    let desc = ndk_sys::AHardwareBuffer_Desc {
+        width: 1,
+        height: 1,
+        layers: 1,
+        format: ndk_sys::AHardwareBuffer_Format::AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM.0,
+        usage: (ndk_sys::AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT.0
+            | ndk_sys::AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY.0) as u64,
+        stride: 0,
+        rfu0: 0,
+        rfu1: 0,
+    };
+    let mut buffer = std::ptr::null_mut();
+    if unsafe { ndk_sys::AHardwareBuffer_allocate(&desc, &mut buffer) } == 0 && !buffer.is_null() {
+        unsafe { ndk_sys::AHardwareBuffer_release(buffer) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDiscardPrewarm(_env: EnvUnowned<'_>, _class: JClass<'_>) {
+    if let Ok(mut prewarm) = PREWARMED_RENDERER.lock() {
+        prewarm.closed = true;
+        prewarm.preparation = None;
+    }
 }
 
 #[unsafe(no_mangle)]

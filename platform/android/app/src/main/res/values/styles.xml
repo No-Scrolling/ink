@@ -31,10 +31,9 @@
         <item name="android:singleLine">true</item>
     </style>
 
-    <style name="Theme.Ink.Starting" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">@color/black</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/transparent_splash_icon</item>
-        <item name="postSplashScreenTheme">@style/Theme.Ink</item>
+    <style name="Theme.Ink.Starting">
+        <item name="android:windowSplashScreenBackground">@color/black</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/transparent_splash_icon</item>
         <item name="android:windowSplashScreenAnimationDuration">0</item>
     </style>
 </resources>

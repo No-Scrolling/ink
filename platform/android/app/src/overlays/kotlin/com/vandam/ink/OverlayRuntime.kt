@@ -10,7 +10,7 @@ internal class OverlayRuntime(context: Context, scale: Float, stop: () -> Unit) 
         Log.e("InkOverlay", error)
         stop()
     }
-    val view get() = runtime.view
+    val view get() = runtime.content
 
     init {
         try { runtime.start() }

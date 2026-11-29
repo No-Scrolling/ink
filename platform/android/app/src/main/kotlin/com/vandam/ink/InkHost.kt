@@ -13,9 +13,17 @@ import android.view.SurfaceView
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import kotlin.math.abs
 
-internal class InkHost(context: Context, handle: Long, private val callbacks: Callbacks, private val scale: Float = 0f) : SurfaceHolder.Callback, AutoCloseable {
+internal class InkHost(
+    context: Context,
+    handle: Long,
+    private val callbacks: Callbacks,
+    private val scale: Float = 0f,
+    private val windowSurface: Boolean = false,
+) : SurfaceHolder.Callback2, AutoCloseable {
     interface Callbacks {
         fun beforeFrame() {}
         fun changed() {}
@@ -27,11 +35,21 @@ internal class InkHost(context: Context, handle: Long, private val callbacks: Ca
     private var handle = handle
     var surfaceAttached = false
         private set
+    private var surfaceHolder: SurfaceHolder? = null
+    // A window surface stays behind its starting window until the first frame is presented.
+    private var pendingWindowDraw: Runnable? = null
+    private val finishWindowDraw = Runnable {
+        val drawingFinished = pendingWindowDraw ?: return@Runnable
+        pendingWindowDraw = null
+        drawingFinished.run()
+        completeWindowSync()
+    }
     private val handler = Handler(Looper.getMainLooper())
-    private val systemGlyphRasterizer = SystemGlyphRasterizer()
-    val view = InkSurfaceView(context).apply {
-        holder.setFormat(PixelFormat.OPAQUE)
-        holder.addCallback(this@InkHost)
+    // Polls renderer preparation without waiting behind the window's traversal barrier.
+    private val preparationHandler = Handler.createAsync(Looper.getMainLooper())
+    private var presentedFrames = 0L
+    private val systemGlyphRasterizer by lazy(LazyThreadSafetyMode.NONE) { SystemGlyphRasterizer() }
+    val view = InkView(context).apply {
         setOnApplyWindowInsetsListener { _, insets ->
             val bounds = insets.displayCutout?.boundingRects.orEmpty()
                 .flatMap { listOf(it.left, it.top, it.right, it.bottom) }.toIntArray()
@@ -42,18 +60,31 @@ internal class InkHost(context: Context, handle: Long, private val callbacks: Ca
             insets
         }
     }
+    private val surfaceView = if (windowSurface) null else SurfaceView(context).apply {
+        holder.setFormat(PixelFormat.OPAQUE)
+        holder.addCallback(this@InkHost)
+    }
+
+    /** The view to place in a window. A window surface host receives the window's own surface instead. */
+    val content: View = surfaceView?.let { surface ->
+        FrameLayout(context).apply {
+            addView(surface, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+    } ?: view
 
     init { check(handle != 0L) { "Ink could not create the runtime" } }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        surfaceHolder = holder
         if (handle == 0L || surfaceAttached) return
         val frame = holder.surfaceFrame
         val result = InkNative.nativeAttachSurface(handle, holder.surface, frame.width().coerceAtLeast(1), frame.height().coerceAtLeast(1))
         surfaceAttached = result == 1
         if (!surfaceAttached) {
             if (result == 2) {
-                handler.removeCallbacks(recoverSurface)
-                handler.postDelayed(recoverSurface, 8L)
+                preparationHandler.removeCallbacks(recoverSurface)
+                preparationHandler.postDelayed(recoverSurface, 1L)
             } else scheduleSurfaceRecovery()
             return
         }
@@ -63,6 +94,7 @@ internal class InkHost(context: Context, handle: Long, private val callbacks: Ca
         // A commit may already be ready while the renderer was preparing.
         view.requestCommitFrame()
         callbacks.changed()
+        if (pendingWindowDraw != null) view.presentNow()
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -73,10 +105,39 @@ internal class InkHost(context: Context, handle: Long, private val callbacks: Ca
         callbacks.changed()
     }
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) = detachSurface()
+    override fun surfaceRedrawNeeded(holder: SurfaceHolder) {
+        view.presentNow()
+    }
+
+    // Present inside the window's draw instead of on a later vsync. A window surface must queue a
+    // new buffer for every draw request, or the window manager waits a second for its sync.
+    override fun surfaceRedrawNeededAsync(holder: SurfaceHolder, drawingFinished: Runnable) {
+        if (view.presentNow(force = windowSurface) || !windowSurface || handle == 0L) {
+            drawingFinished.run()
+            if (windowSurface) completeWindowSync()
+            return
+        }
+        handler.removeCallbacks(finishWindowDraw)
+        finishWindowDraw.run()
+        pendingWindowDraw = drawingFinished
+        handler.postDelayed(finishWindowDraw, WINDOW_DRAW_TIMEOUT_MS)
+    }
+
+    // The window's sync can start waiting after the buffer for its draw was queued. Another frame
+    // of the same content on the next vsync completes it instead of the one-second timeout.
+    private fun completeWindowSync() {
+        if (handle != 0L && surfaceAttached) view.requestFrame()
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        detachSurface()
+        surfaceHolder = null
+    }
 
     private fun detachSurface() {
         handler.removeCallbacksAndMessages(null)
+        preparationHandler.removeCallbacksAndMessages(null)
+        finishWindowDraw.run()
         view.stopScrolling()
         // Also cancel a window-specific worker whose result has not reached the UI thread.
         if (handle != 0L) InkNative.nativeDetachSurface(handle)
@@ -86,7 +147,7 @@ internal class InkHost(context: Context, handle: Long, private val callbacks: Ca
     override fun close() {
         detachSurface()
         view.release()
-        view.holder.removeCallback(this)
+        surfaceView?.holder?.removeCallback(this)
         handle = 0L
     }
 
@@ -96,7 +157,8 @@ internal class InkHost(context: Context, handle: Long, private val callbacks: Ca
 
     private var surfaceRetryDelay = 16L
     private val recoverSurface = Runnable {
-        if (handle != 0L && view.holder.surface.isValid && !surfaceAttached) surfaceCreated(view.holder)
+        val holder = surfaceHolder
+        if (handle != 0L && holder != null && holder.surface.isValid && !surfaceAttached) surfaceCreated(holder)
     }
     private fun scheduleSurfaceRecovery() {
         handler.removeCallbacks(recoverSurface)
@@ -120,7 +182,10 @@ internal class InkHost(context: Context, handle: Long, private val callbacks: Ca
             }
             val request = InkNative.nativeRender(handle)
             if (request == "presented") {
+                presentedFrames++
                 callbacks.presented()
+                handler.removeCallbacks(finishWindowDraw)
+                finishWindowDraw.run()
                 return
             }
             if (request.isEmpty()) return
@@ -157,7 +222,9 @@ internal class InkHost(context: Context, handle: Long, private val callbacks: Ca
         }
     }
 
-    inner class InkSurfaceView(context: Context) : SurfaceView(context) {
+    inner class InkView(context: Context) : View(context) {
+        init { setWillNotDraw(true) }
+
         private val longPresses = mutableMapOf<Int, Runnable>()
         private val touchStarts = mutableMapOf<Int, Pair<Float, Float>>()
 
@@ -517,6 +584,30 @@ internal class InkHost(context: Context, handle: Long, private val callbacks: Ca
             }
         }
 
+        /** Present a ready commit, or the current scene when [force] is set. Returns whether a frame was presented. */
+        fun presentNow(force: Boolean = false): Boolean {
+            if (handle == 0L || !surfaceAttached) return false
+            callbacks.beforeFrame()
+            if (force) renderPending = true
+            if (!renderPending) return false
+            if (!canPresentCommit() || !InkNative.nativeFrameReady(handle)) {
+                // The next vsync presents it instead.
+                postFrame()
+                return false
+            }
+            removeCallbacks(commitFrame)
+            commitFramePosted = false
+            if (framePosted) {
+                choreographer.removeFrameCallback(frameCallback)
+                framePosted = false
+            }
+            renderPending = false
+            val before = presentedFrames
+            presentFrame()
+            // Rendering can wait for images, glyphs or the GPU without queueing a buffer.
+            return presentedFrames != before
+        }
+
         private fun canPresentCommit(): Boolean =
             !touchActive && !pinchActive && !hasPendingMove && fling.isFinished && waitingFlingVelocity == 0 &&
                 !InkNative.nativeHasSceneAnimations(handle)
@@ -597,5 +688,6 @@ internal class InkHost(context: Context, handle: Long, private val callbacks: Ca
         const val POINTER_CAPTURED = 1 shl 2
         const val POINTER_HAPTIC = 1 shl 3
         const val RESOURCE_LOG_TAG = "InkResource"
+        const val WINDOW_DRAW_TIMEOUT_MS = 1000L
     }
 }
