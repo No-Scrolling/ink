@@ -52,6 +52,19 @@ export function videoModule({ emit, playbackClock, resolve }) {
       container.style.opacity = "1";
       publish();
     });
+    // Safari reports a paused video's time from its last timeupdate, up to a quarter second
+    // behind where playback reached, so the progress bar jumped back on pause. Seek to where
+    // playback reached before publishing.
+    let resumed = null;
+    video.addEventListener("playing", () => { resumed = [performance.now(), video.currentTime]; });
+    for (const name of ["seeking", "waiting", "ended"]) video.addEventListener(name, () => { resumed = null; });
+    video.addEventListener("pause", () => {
+      if (!resumed) return;
+      const reached = resumed[1] + (performance.now() - resumed[0]) / 1000 * video.playbackRate;
+      resumed = null;
+      const behind = reached - video.currentTime;
+      if (behind > 0.02 && behind < 0.5) video.currentTime = reached;
+    });
     for (const name of ["play", "pause", "ended", "seeked", "waiting", "playing", "durationchange"]) video.addEventListener(name, publish);
     video.addEventListener("error", () => emit(controller, { error: video.error?.message || "This video could not be played" }));
     if (controls) container.addEventListener("click", () => { if (state.ready) video.paused ? play(state) : video.pause(); });

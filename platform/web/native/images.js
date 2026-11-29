@@ -65,14 +65,27 @@ export async function decodeBlob(blob, target) {
       try {
         const frame = new VideoFrame(bitmap, { timestamp: 0 });
         try {
-          const pixels = new Uint8ClampedArray(width * height * 4);
-          await frame.copyTo(pixels, { format: "RGBA" });
-          return { width, height, pixels };
+          // Safari ignores a requested RGBA format and copies BGRA, so copy the frame's own
+          // layout and swap red and blue here.
+          const bgr = frame.format?.startsWith("BGR");
+          if (bgr || frame.format?.startsWith("RGB")) {
+            const pixels = new Uint8ClampedArray(width * height * 4);
+            await frame.copyTo(pixels);
+            for (let index = 0; index < pixels.length; index += 4) {
+              if (bgr) {
+                const blue = pixels[index];
+                pixels[index] = pixels[index + 2];
+                pixels[index + 2] = blue;
+              }
+              pixels[index + 3] = 255;
+            }
+            return { width, height, pixels };
+          }
         } finally {
           frame.close();
         }
       } catch {
-        // Browsers without RGBA conversion in WebCodecs use the canvas below.
+        // Browsers that cannot copy the frame use the canvas below.
       }
     }
     const canvas = new OffscreenCanvas(width, height);

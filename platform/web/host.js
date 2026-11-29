@@ -419,8 +419,34 @@ async function start() {
     return changed;
   }
   let gesture = null;
+  // Like Android's ScaleGestureDetector, a second finger on a zoomable image takes the gesture.
+  const fingers = new Map();
+  let pinch = null;
+  const spread = () => {
+    const [[ax, ay], [bx, by]] = fingers.values();
+    return [Math.hypot(ax - bx, ay - by), (ax + bx) / 2, (ay + by) / 2];
+  };
+  function endPinch() {
+    pinch = null;
+    call("ink_image_pinch_end");
+    touchActive = false;
+    requestFrame();
+  }
   canvas.addEventListener("pointerdown", event => {
-    if (event.button !== 0 || gesture) return;
+    if (event.pointerType === "touch") fingers.set(event.pointerId, position(event));
+    if (fingers.size === 2 && !pinch) {
+      const [distance, x, y] = spread();
+      if (distance > 0 && call("ink_image_pinch_begin", x, y)) {
+        if (gesture) clearTimeout(gesture.longPress);
+        gesture = null;
+        pendingMoves.clear();
+        stopFling();
+        touchActive = true;
+        pinch = { distance };
+        requestFrame();
+      }
+    }
+    if (event.button !== 0 || gesture || pinch) return;
     // Synthetic pointers have no capture target; drags still track through window events.
     try { canvas.setPointerCapture(event.pointerId); } catch {}
     const [x, y] = position(event);
@@ -437,6 +463,15 @@ async function start() {
     postFrame();
   });
   canvas.addEventListener("pointermove", event => {
+    if (fingers.has(event.pointerId)) fingers.set(event.pointerId, position(event));
+    if (pinch && fingers.has(event.pointerId)) {
+      const [distance, x, y] = spread();
+      if (distance > 0) {
+        if (call("ink_image_pinch_update", distance / pinch.distance, x, y)) requestFrame();
+        pinch.distance = distance;
+      }
+      return;
+    }
     if (gesture?.id !== event.pointerId) return;
     const [x, y] = position(event);
     gesture.samples.push([event.timeStamp, y]);
@@ -449,6 +484,8 @@ async function start() {
     postFrame();
   });
   const finish = cancel => event => {
+    fingers.delete(event.pointerId);
+    if (pinch && fingers.size < 2) endPinch();
     if (gesture?.id !== event.pointerId) return;
     const [x, y] = position(event);
     clearTimeout(gesture.longPress);
