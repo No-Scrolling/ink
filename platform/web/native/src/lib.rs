@@ -275,6 +275,25 @@ pub extern "C" fn ink_pointer(action: i32, id: i32, x: f32, y: f32) -> i32 {
     })
 }
 
+/// Pinch-to-zoom on images. Begin returns whether an image took the gesture.
+#[unsafe(no_mangle)]
+pub extern "C" fn ink_image_pinch_begin(x: f32, y: f32) -> bool {
+    with_host(|host| Ok(host.engine.image_pinch_begin(x, y)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ink_image_pinch_update(scale: f32, x: f32, y: f32) -> bool {
+    with_host(|host| Ok(host.engine.image_pinch_update(scale, x, y)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ink_image_pinch_end() {
+    with_host(|host| {
+        host.engine.image_pinch_end();
+        Ok(())
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn ink_can_present_pointer_move(id: i32, y: f32) -> bool {
     with_host(|host| Ok(host.engine.can_present_pointer_move(id, y)))
