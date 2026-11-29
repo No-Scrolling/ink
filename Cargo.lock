@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "ink-cli"
-version = "0.1.0-alpha.24"
+version = "0.1.0-alpha.25"
 dependencies = [
  "ab_glyph",
  "anyhow",
