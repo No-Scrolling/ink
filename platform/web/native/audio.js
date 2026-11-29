@@ -3,7 +3,7 @@
 // native progress bars read the playback clock instead of per-frame state.
 
 import { NativeError } from "./error.js";
-import { mediaUrl } from "./network.js";
+import { mediaUrl, viaProxy } from "./network.js";
 
 const SKIP_MS = 15_000;
 const RESTART_MS = 3_000;
@@ -14,6 +14,8 @@ export function audioModule({ emit, playbackClock, recordings }) {
   let audio = null, queue = [], index = -1, revision = 0, failure = null;
   let playWhenReady = false, ended = false, shuffle = false, repeat = "off";
   let skipSilence = false, voiceBoost = false, speed = 1, scheduled = false;
+  // Where Ink's server found each source's redirects end, or null while it looks.
+  const redirects = new Map();
 
   const item = () => queue[index] ?? null;
   const milliseconds = seconds => Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 1000)) : 0;
@@ -79,9 +81,27 @@ export function audioModule({ emit, playbackClock, recordings }) {
       publish();
     });
     audio.addEventListener("error", () => {
-      if (!audio.getAttribute("src")) return;
-      failure = new NativeError("unavailable", audio.error?.message || "Could not play this audio", true);
-      publish();
+      const entry = item();
+      if (!audio.getAttribute("src") || !entry) return;
+      const fail = () => {
+        failure = new NativeError("unavailable", audio.error?.message || "Could not play this audio", true);
+        publish();
+      };
+      // Podcast feeds chain tracking redirects, which tracker blockers in browsers refuse or
+      // replace. Ink's server follows them instead, as Android's player does, and the browser
+      // plays the address they end at. A failing address is looked up again on the next attempt.
+      if (!/^https?:/i.test(entry.src) || redirects.has(entry.src)) {
+        if (redirects.get(entry.src)) redirects.delete(entry.src);
+        return void fail();
+      }
+      redirects.set(entry.src, null);
+      const at = index, positionMs = milliseconds(audio.currentTime);
+      viaProxy(entry.src, { method: "HEAD" }).then(({ url }) => {
+        if (item() !== entry) return;
+        if (url === entry.src) return void fail();
+        redirects.set(entry.src, url);
+        load(at, positionMs, playWhenReady);
+      }, () => { if (item() === entry) fail(); });
     });
     return audio;
   }
@@ -92,7 +112,8 @@ export function audioModule({ emit, playbackClock, recordings }) {
     ended = false;
     // Browsers refuse playback without a user gesture; report it as paused rather than failing.
     player.play().catch(error => {
-      if (error?.name === "AbortError") return;
+      // A failed source rejects too; the error event handles it.
+      if (error?.name !== "NotAllowedError") return;
       playWhenReady = false;
       publish();
     });
@@ -108,7 +129,7 @@ export function audioModule({ emit, playbackClock, recordings }) {
     failure = null;
     ended = false;
     const entry = item();
-    player.src = mediaUrl(recordings.url(entry.src));
+    player.src = mediaUrl(redirects.get(entry.src) ?? recordings.url(entry.src));
     player.playbackRate = speed;
     if (positionMs > 0) player.currentTime = positionMs / 1000;
     if (preload) player.load();

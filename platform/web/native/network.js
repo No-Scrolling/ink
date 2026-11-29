@@ -33,7 +33,8 @@ export async function proxyFetch(url, options = {}) {
   return viaProxy(url, options);
 }
 
-async function viaProxy(url, { method = "GET", headers = {}, body, signal } = {}) {
+/** Fetch `url` through the server's proxy, for requests the browser refuses or alters. */
+export async function viaProxy(url, { method = "GET", headers = {}, body, signal } = {}) {
   const response = await fetch(`/__ink/fetch?url=${encodeURIComponent(url)}`, {
     method: method === "GET" || method === "HEAD" ? "GET" : "POST",
     headers: { "x-ink-method": method, "x-ink-headers": JSON.stringify(headers) },
