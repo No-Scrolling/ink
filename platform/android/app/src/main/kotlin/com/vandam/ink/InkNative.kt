@@ -12,6 +12,14 @@ internal object InkNative {
         System.loadLibrary("ink_android")
     }
 
+    /** Start preparing Vulkan before an engine exists. The next engine with this cache directory adopts it. */
+    @JvmStatic
+    external fun nativePrewarm(cacheDirectory: String)
+
+    /** Release a prepared renderer that no engine adopted. */
+    @JvmStatic
+    external fun nativeDiscardPrewarm()
+
     @JvmStatic
     external fun nativeCreate(cacheDirectory: String, mediaPreviews: Boolean): Long
 

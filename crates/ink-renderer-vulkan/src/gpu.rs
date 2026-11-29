@@ -1172,6 +1172,11 @@ impl Surface {
                     self.loader.get_physical_device_surface_support(self.core.physical, self.core.family, surface)?,
                     "Vulkan queue cannot present to this window"
                 );
+                // Android's loader always offers R8G8B8A8 sRGB windows. Querying makes it probe
+                // gralloc for every other format, which costs several milliseconds at launch.
+                if cfg!(target_os = "android") && self.format == vk::Format::R8G8B8A8_SRGB {
+                    return Ok(());
+                }
                 ensure!(
                     self.loader.get_physical_device_surface_formats(self.core.physical, surface)?.iter()
                         .any(|f| f.format == self.format && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR),

@@ -96,6 +96,12 @@ val inkLightServerPackage = providers.gradleProperty("inkLightServerPackage").or
 val inkUsesDownloads = inkUses("downloads")
 val inkUsesMaps = inkUses("maps")
 val inkUsesFiles = inkUses("files")
+// Apps that place Android views over Ink keep a SurfaceView; others render into the window's own surface.
+val inkUsesWindowSurface = inkCapabilities.map { capabilities ->
+    val cameraSession = ((inkCatalogue["androidCameraSources"] as Map<*, *>)["session"] as Map<*, *>)["capabilities"] as List<*>
+    listOf("maps", "text-input", "video").none(capabilities::contains) && cameraSession.none(capabilities::contains) &&
+        rootProject.findProject(":app-native") == null
+}
 val inkAuthRedirectUri = providers.gradleProperty("inkAuthRedirectUri").orElse("")
 val inkLightSdkVersion = "0.2.7"
 val inkCapabilityFingerprint = inkCapabilities.map { it.sorted().joinToString(",") }
@@ -256,6 +262,7 @@ android {
         buildConfigField("boolean", "INK_VIDEO_ENABLED", inkUses("video").get().toString())
         buildConfigField("boolean", "INK_MAPS_ENABLED", inkUsesMaps.get().toString())
         buildConfigField("boolean", "INK_MEDIA_LIBRARY_ENABLED", inkUses("media-library").get().toString())
+        buildConfigField("boolean", "INK_WINDOW_SURFACE", inkUsesWindowSurface.get().toString())
         buildConfigField("boolean", "INK_PRESENTATION_TIMING", (inkBridgeTiming.get() || inkPresentationTiming.get()).toString())
         buildConfigField("boolean", "INK_CLEARTEXT_NETWORK_ENABLED", inkUsesCleartextNetwork.get().toString())
         buildConfigField("boolean", "INK_FILE_IMAGES_ENABLED", inkUses("file-images").get().toString())
@@ -483,7 +490,6 @@ dependencies {
     if (inkUsesWebSockets.get()) {
         implementation("com.squareup.okhttp3:okhttp:5.4.0")
     }
-    implementation("androidx.core:core-splashscreen:1.0.1")
     if (inkUsesLightSdkPush.get()) {
         implementation("org.unifiedpush.android:connector:3.3.2")
     }

@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.HapticFeedbackConstants
+import android.view.SurfaceHolder
 import android.view.View
 import java.io.File
 import java.util.concurrent.Executors
@@ -40,6 +41,7 @@ internal class InkUiRuntime(
     val bundle: InkBundle,
     createModules: (InkUiRuntime) -> InkUiModules,
     scale: Float = 0f,
+    windowSurface: Boolean = false,
     private val onFailure: (String) -> Unit,
 ) : InkJavaScriptHost, AudioProcessing, PlaybackClock, AutoCloseable {
     var handle = InkNative.nativeCreate(context.codeCacheDir.absolutePath, BuildConfig.INK_MEDIA_LIBRARY_ENABLED)
@@ -61,8 +63,11 @@ internal class InkUiRuntime(
         }
         override fun presented() { modules.presentation?.presented() }
         override fun haptic(view: View) = performHaptic()
-    }, scale)
-    val view: InkHost.InkSurfaceView get() = host.view
+    }, scale, windowSurface)
+    val view: InkHost.InkView get() = host.view
+    val content: View get() = host.content
+    /** Pass to [android.view.Window.takeSurface] when created with a window surface. */
+    val surfaceCallback: SurfaceHolder.Callback2 get() = host
     private val imageExecutor = Executors.newFixedThreadPool(4)
     private var sceneRequests = NativeRequests(handler, NativeRequests.Policy.SCENE)
     private var refreshCompatibility: String? = null

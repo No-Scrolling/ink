@@ -23,7 +23,7 @@ internal class InkActivityBindings(
     private val engineHandle get() = runtime.handle
     private val inkView get() = runtime.view
     val root = FrameLayout(activity).apply {
-        addView(inkView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        addView(runtime.content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
     private val clipboardAdapter by lazy { ClipboardAdapter(activity) }
     private val permissionsAdapter by lazy { PermissionsAdapter(activity, lightSdkAdapter) }
