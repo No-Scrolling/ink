@@ -58,7 +58,7 @@ Ink passes these values to the function.
 | Name | Description |
 | --- | --- |
 | `NativeError` | Error class for failures. |
-| `proxyFetch` | Fetches HTTP and HTTPS URLs through Ink’s proxy. |
+| `proxyFetch` | Fetches HTTP and HTTPS URLs, through Ink’s proxy when the site does not allow browsers to read it. |
 | `emit` | Sends a value to a native controller. |
 | `send` | Sends a native message to the app, such as `media-changed`. |
 | `storeMediaPreview` | Stores the grid preview for an `ink-media://` source from an image `Blob`. |
@@ -101,4 +101,4 @@ npx wrangler deploy --cwd dist/web
 
 Ink writes the app to `dist/web/public` and a Cloudflare Worker that forwards its network requests. The Worker only forwards `GET` and `HEAD` requests from the demo’s page. Other scripts can still use it to read public web pages.
 
-You can also serve `dist/web/public` from a static host. The app’s network requests need the Worker.
+You can also serve `dist/web/public` from a static host. Requests to sites that do not allow browsers to read them need the Worker.
