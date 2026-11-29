@@ -91,7 +91,7 @@ internal class InkMediaLibrary(private val activity: Activity, private val emit:
                         val ids = data.getJSONArray("ids")
                         val uris = (0 until ids.length()).map { media(ids.getString(it)).second }
                         requireAccess("all")
-                        if (pending.remove(id) != null) withConsent(id, MediaStore.createDeleteRequest(activity.contentResolver, uris), complete) { delete(uris).toString() }
+                        if (pending.remove(id) != null) withConsent(id, { MediaStore.createDeleteRequest(activity.contentResolver, uris) }, complete) { delete(uris).toString() }
                         return@execute
                     }
                     "media-rotate" -> {
@@ -100,7 +100,7 @@ internal class InkMediaLibrary(private val activity: Activity, private val emit:
                         val degrees = data.getInt("degrees")
                         require(degrees % 90 == 0) { "Rotation must be a quarter turn" }
                         requireAccess("image")
-                        if (pending.remove(id) != null) withConsent(id, MediaStore.createWriteRequest(activity.contentResolver, listOf(media.second)), complete) { rotate(media.second, degrees).toString() }
+                        if (pending.remove(id) != null) withConsent(id, { MediaStore.createWriteRequest(activity.contentResolver, listOf(media.second)) }, complete) { rotate(media.second, degrees).toString() }
                         return@execute
                     }
                     "image" -> {
@@ -164,16 +164,18 @@ internal class InkMediaLibrary(private val activity: Activity, private val emit:
         } }).sumOf { it.get() }
     }
 
-    private fun withConsent(id: Long, request: android.app.PendingIntent, complete: NativeResultHandler, run: () -> String) {
+    private fun withConsent(id: Long, request: () -> android.app.PendingIntent, complete: NativeResultHandler, run: () -> String) {
         val finish: NativeResultHandler = { result -> if (!stopped) complete(result) else disposeNativeResult(result) }
         // Direct changes work with all-files access; otherwise Android asks once for these items.
         try { finish(NativeResult.Success(run())); return }
         catch (error: SecurityException) {}
         catch (error: Exception) { finish(failure(error)); return }
+        // Ask only after the direct attempt: its refusal replaces any earlier request for these items.
+        val consent = try { request() } catch (error: Exception) { finish(failure(error)); return }
         val code = CONSENT_REQUEST + (id % 1000).toInt()
         consents[code] = Consent(run, finish)
         activity.runOnUiThread {
-            try { activity.startIntentSenderForResult(request.intentSender, code, null, 0, 0, 0) }
+            try { activity.startIntentSenderForResult(consent.intentSender, code, null, 0, 0, 0) }
             catch (error: Exception) { consents.remove(code)?.complete?.invoke(failure(error)) }
         }
     }
