@@ -29,6 +29,16 @@ Use optional `components/`, `lib/` and `assets/` folders for reusable components
 
 Ink generates the app entry point. Add `app/_layout.tsx` when pages need shared state or tabs; see [layouts](/navigation#layouts).
 
+## App details
+
+`app` holds the `name`, `package` and `version` from `ink.toml`:
+
+```tsx
+import { app, Screen } from "ink";
+
+<Screen title={`Settings (v${app.version})`} />
+```
+
 ## Environment variables
 
 Prefix environment variables with `INK_PUBLIC_` to include them in the app:

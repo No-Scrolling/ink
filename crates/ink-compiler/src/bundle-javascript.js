@@ -213,7 +213,7 @@ function buildOptions(bootstrap = false) { return {
   entrypoints: [entry], target: "browser", format: development && !bootstrap ? "cjs" : "iife", minify: !development,
   sourcemap: development ? "external" : "none",
   metafile: true,
-  define: { self: "globalThis", "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production"), "import.meta.env": JSON.stringify(publicEnvironment) },
+  define: { self: "globalThis", "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production"), "import.meta.env": JSON.stringify(publicEnvironment), ...process.env.INK_APP && { "globalThis.__INK_APP__": process.env.INK_APP } },
   plugins: [{ name: "ink-resolved-inputs", setup(build) {
     build.onLoad({ filter: /\.svg$/i }, async ({ path }) => {
       return { contents: `export default ${JSON.stringify(await svgReference(path))}`, loader: "js" };
