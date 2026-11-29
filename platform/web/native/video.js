@@ -46,12 +46,18 @@ export function videoModule({ emit, playbackClock, resolve }) {
       start(state);
       publish();
     });
-    // A paused video shows its first frame once it is decoded, as Android's surface does.
-    video.addEventListener("loadeddata", () => {
+    // Like Android's player, an inline video draws nothing until it plays or seeks, so the app's
+    // thumbnail stays until then. A player with controls shows its first frame, so it can still
+    // be started when the browser blocks autoplay.
+    const reveal = () => {
+      if (state.rendered || video.readyState < 2) return;
       state.rendered = true;
       container.style.opacity = "1";
       publish();
-    });
+    };
+    video.addEventListener("playing", reveal);
+    video.addEventListener("seeked", reveal);
+    if (controls) video.addEventListener("loadeddata", reveal);
     // Where and when playback last continued, for pause() to correct Safari's position.
     const anchor = () => { state.resumed = video.paused || video.readyState < 3 ? null : [performance.now(), video.currentTime]; };
     video.addEventListener("playing", anchor);
