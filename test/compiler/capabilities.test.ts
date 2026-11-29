@@ -99,6 +99,14 @@ export default function Page() { return <Screen><Button onPress={() => contacts.
   });
 }, 60_000);
 
+test("media location is an explicit opt-in for media changes", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "ink.toml"), 'name = "Compiler contract"\npackage = "dev.ink.compilercontract"\ncapabilities = ["media-location"]\n');
+    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["external", "files", "image", "media-library", "media-library-manage", "media-location"] });
+  });
+}, 60_000);
+
 test.each([
   { declaration: { version: 2, modules: { "index.ts": ["crypto"] } }, message: "Unsupported native requirements declaration" },
   { declaration: { version: 1, modules: { "index.ts": [123] } }, message: "Unsupported native requirements declaration" },
