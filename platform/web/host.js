@@ -422,8 +422,8 @@ async function start() {
   // Like Android's ScaleGestureDetector, a second finger on a zoomable image takes the gesture.
   const fingers = new Map();
   let pinch = null;
-  const spread = () => {
-    const [[ax, ay], [bx, by]] = fingers.values();
+  const spread = ids => {
+    const [[ax, ay], [bx, by]] = ids.map(id => fingers.get(id));
     return [Math.hypot(ax - bx, ay - by), (ax + bx) / 2, (ay + by) / 2];
   };
   function endPinch() {
@@ -435,14 +435,15 @@ async function start() {
   canvas.addEventListener("pointerdown", event => {
     if (event.pointerType === "touch") fingers.set(event.pointerId, position(event));
     if (fingers.size === 2 && !pinch) {
-      const [distance, x, y] = spread();
+      const ids = [...fingers.keys()];
+      const [distance, x, y] = spread(ids);
       if (distance > 0 && call("ink_image_pinch_begin", x, y)) {
         if (gesture) clearTimeout(gesture.longPress);
         gesture = null;
         pendingMoves.clear();
         stopFling();
         touchActive = true;
-        pinch = { distance };
+        pinch = { ids, distance };
         requestFrame();
       }
     }
@@ -465,7 +466,8 @@ async function start() {
   canvas.addEventListener("pointermove", event => {
     if (fingers.has(event.pointerId)) fingers.set(event.pointerId, position(event));
     if (pinch && fingers.has(event.pointerId)) {
-      const [distance, x, y] = spread();
+      if (!pinch.ids.includes(event.pointerId)) return;
+      const [distance, x, y] = spread(pinch.ids);
       if (distance > 0) {
         if (call("ink_image_pinch_update", distance / pinch.distance, x, y)) requestFrame();
         pinch.distance = distance;
@@ -485,7 +487,7 @@ async function start() {
   });
   const finish = cancel => event => {
     fingers.delete(event.pointerId);
-    if (pinch && fingers.size < 2) endPinch();
+    if (pinch?.ids.includes(event.pointerId)) endPinch();
     if (gesture?.id !== event.pointerId) return;
     const [x, y] = position(event);
     clearTimeout(gesture.longPress);

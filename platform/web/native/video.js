@@ -31,7 +31,7 @@ export function videoModule({ emit, playbackClock, resolve }) {
     icon.hidden = true;
     container.append(video, icon);
     document.body.append(container);
-    const state = { container, video, icon, controls, ready: false, rendered: false, mounted: false, autoPlay: controls };
+    const state = { container, video, icon, controls, ready: false, rendered: false, mounted: false, autoPlay: controls, resumed: null };
 
     const publish = () => {
       const duration = Number.isFinite(video.duration) ? video.duration : 0;
@@ -52,22 +52,14 @@ export function videoModule({ emit, playbackClock, resolve }) {
       container.style.opacity = "1";
       publish();
     });
-    // Safari reports a paused video's time from its last timeupdate, up to a quarter second
-    // behind where playback reached, so the progress bar jumped back on pause. Seek to where
-    // playback reached before publishing.
-    let resumed = null;
-    video.addEventListener("playing", () => { resumed = [performance.now(), video.currentTime]; });
-    for (const name of ["seeking", "waiting", "ended"]) video.addEventListener(name, () => { resumed = null; });
-    video.addEventListener("pause", () => {
-      if (!resumed) return;
-      const reached = resumed[1] + (performance.now() - resumed[0]) / 1000 * video.playbackRate;
-      resumed = null;
-      const behind = reached - video.currentTime;
-      if (behind > 0.02 && behind < 0.5) video.currentTime = reached;
-    });
+    // Where and when playback last continued, for pause() to correct Safari's position.
+    const anchor = () => { state.resumed = video.paused || video.readyState < 3 ? null : [performance.now(), video.currentTime]; };
+    video.addEventListener("playing", anchor);
+    video.addEventListener("seeked", anchor);
+    for (const name of ["seeking", "waiting", "ended", "pause"]) video.addEventListener(name, () => { state.resumed = null; });
     for (const name of ["play", "pause", "ended", "seeked", "waiting", "playing", "durationchange"]) video.addEventListener(name, publish);
     video.addEventListener("error", () => emit(controller, { error: video.error?.message || "This video could not be played" }));
-    if (controls) container.addEventListener("click", () => { if (state.ready) video.paused ? play(state) : video.pause(); });
+    if (controls) container.addEventListener("click", () => { if (state.ready) video.paused ? play(state) : pause(state); });
     sessions.set(controller, state);
     return state;
   }
@@ -83,6 +75,17 @@ export function videoModule({ emit, playbackClock, resolve }) {
     if (state.video.ended) state.video.currentTime = 0;
     // Browsers refuse playback without a user gesture; the state stays paused.
     state.video.play().catch(() => state.publish());
+  }
+  // Safari reports a paused video's time from its last timeupdate, up to a quarter second
+  // behind where playback reached, so the progress bar jumped back. Seek to where it reached.
+  function pause(state) {
+    const { video, resumed } = state;
+    const reached = resumed && resumed[1] + (performance.now() - resumed[0]) / 1000 * video.playbackRate;
+    video.pause();
+    if (!resumed) return;
+    state.resumed = null;
+    const behind = reached - video.currentTime;
+    if (behind > 0.02 && behind < 0.5) video.currentTime = reached;
   }
 
   function close(controller) {
@@ -117,7 +120,7 @@ export function videoModule({ emit, playbackClock, resolve }) {
     async pause(_payload, { controller }) {
       const state = session(controller);
       state.autoPlay = false;
-      state.video.pause();
+      pause(state);
       return "";
     },
     // Scrubbing may land near the position; the final seek is exact.
@@ -134,7 +137,7 @@ export function videoModule({ emit, playbackClock, resolve }) {
       for (const [controller, state] of sessions) {
         const shown = portal?.controller === controller;
         if (!shown) {
-          if (state.mounted) state.video.pause();
+          if (state.mounted) pause(state);
           state.mounted = false;
           state.container.hidden = true;
           continue;
