@@ -1,6 +1,6 @@
 {
   "name": "@ink/audio",
-  "version": "0.1.0-alpha.23",
+  "version": "0.1.0-alpha.24",
   "private": true,
   "exports": {
     ".": "./src/index.ts",
@@ -8,8 +8,8 @@
     "./recording": "./src/recording.ts"
   },
   "peerDependencies": {
-    "@ink/files": "0.1.0-alpha.23",
-    "ink": "0.1.0-alpha.23",
+    "@ink/files": "0.1.0-alpha.24",
+    "ink": "0.1.0-alpha.24",
     "react": "19.2.8"
   }
 }
