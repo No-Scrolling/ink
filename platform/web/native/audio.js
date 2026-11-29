@@ -14,8 +14,9 @@ export function audioModule({ emit, playbackClock, recordings }) {
   let audio = null, queue = [], index = -1, revision = 0, failure = null;
   let playWhenReady = false, ended = false, shuffle = false, repeat = "off";
   let skipSilence = false, voiceBoost = false, speed = 1, scheduled = false;
-  // Where Ink's server found each source's redirects end, or null while it looks.
+  // Where Ink's server found each source's redirects end, and a count that ends stale lookups.
   const redirects = new Map();
+  let loads = 0;
 
   const item = () => queue[index] ?? null;
   const milliseconds = seconds => Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 1000)) : 0;
@@ -90,23 +91,23 @@ export function audioModule({ emit, playbackClock, recordings }) {
       // Podcast feeds chain tracking redirects, which tracker blockers in browsers refuse or
       // replace. Ink's server follows them instead, as Android's player does, and the browser
       // plays the address they end at. A failing address is looked up again on the next attempt.
-      if (!/^https?:/i.test(entry.src) || redirects.has(entry.src)) {
-        if (redirects.get(entry.src)) redirects.delete(entry.src);
-        return void fail();
-      }
-      redirects.set(entry.src, null);
-      const at = index, positionMs = milliseconds(audio.currentTime);
+      const resolved = redirects.get(entry.src);
+      if (resolved) redirects.delete(entry.src);
+      if (resolved || !/^https?:/i.test(entry.src)) return void fail();
+      const generation = loads;
       viaProxy(entry.src, { method: "HEAD" }).then(({ url }) => {
-        if (item() !== entry) return;
+        if (generation !== loads || item() !== entry) return;
         if (url === entry.src) return void fail();
         redirects.set(entry.src, url);
-        load(at, positionMs, playWhenReady);
-      }, () => { if (item() === entry) fail(); });
+        load(index, milliseconds(audio.currentTime), playWhenReady);
+      }, () => { if (generation === loads && item() === entry) fail(); });
     });
     return audio;
   }
 
   function start() {
+    // Load a failed item again, so an address the browser refused can be looked up again.
+    if (failure && index >= 0) return void load(index, milliseconds(audio?.currentTime), true);
     const player = element();
     playWhenReady = true;
     ended = false;
@@ -125,14 +126,16 @@ export function audioModule({ emit, playbackClock, recordings }) {
 
   function load(next, positionMs = 0, play = playWhenReady, preload = true) {
     const player = element();
+    loads++;
     index = next;
     failure = null;
     ended = false;
     const entry = item();
     player.src = mediaUrl(redirects.get(entry.src) ?? recordings.url(entry.src));
+    // Loading resets the rate and position, so set them afterwards.
+    if (preload) player.load();
     player.playbackRate = speed;
     if (positionMs > 0) player.currentTime = positionMs / 1000;
-    if (preload) player.load();
     if (play) start(); else playWhenReady = false;
     publish();
   }
