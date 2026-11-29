@@ -68,17 +68,7 @@ class SplineFling {
 }
 
 async function start() {
-  const app = await (await fetch("app/ink-web.json")).json();
-  document.title = app.name;
-  let memory;
-  const [module, icons, shader, appModules, primaryFont] = await Promise.all([
-    WebAssembly.compileStreaming(fetch("ink.wasm")),
-    loadIcons(app.development),
-    fetch("shader.wgsl").then(response => response.text()),
-    app.native ? import("./app-native.js").then(module => module.default) : null,
-    app.development ? null : loadFont("PublicSans-Regular.ttf"),
-  ]);
-  const gpu = await createGpu(canvas, shader, () => memory);
+  // Place the screen's frame before downloading the app, so it shows while the app loads.
   let width = WIDTH, height = HEIGHT;
   function fit() {
     const ratio = devicePixelRatio;
@@ -93,9 +83,22 @@ async function start() {
       width: `${width / ratio}px`, height: `${height / ratio}px`,
       left: `${Math.round((innerWidth * ratio - width) / 2) / ratio}px`,
       top: `${Math.round((innerHeight * ratio - height) / 2) / ratio}px`,
+      visibility: "visible",
     });
   }
   fit();
+  addEventListener("resize", fit);
+  const app = await (await fetch("app/ink-web.json")).json();
+  document.title = app.name;
+  let memory;
+  const [module, icons, shader, appModules, primaryFont] = await Promise.all([
+    WebAssembly.compileStreaming(fetch("ink.wasm")),
+    loadIcons(app.development),
+    fetch("shader.wgsl").then(response => response.text()),
+    app.native ? import("./app-native.js").then(module => module.default) : null,
+    app.development ? null : loadFont("PublicSans-Regular.ttf"),
+  ]);
+  const gpu = await createGpu(canvas, shader, () => memory);
   const instance = await WebAssembly.instantiate(module, {
     wasi_snapshot_preview1: wasi(() => memory),
     ink_gpu: gpu.imports,
@@ -520,8 +523,8 @@ async function start() {
     caret.getAnimations().forEach(animation => { animation.currentTime = 0; });
   }
   // Zoom and moving to another display change the pixel ratio, which also fires resize.
+  // The resize listener added before loading has already refitted the canvas.
   addEventListener("resize", () => {
-    fit();
     call("ink_set_viewport", width, height);
     placed = "";
     videoPlaced = cameraPlaced = null;
