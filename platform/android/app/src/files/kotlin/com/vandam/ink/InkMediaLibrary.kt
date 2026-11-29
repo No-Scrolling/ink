@@ -91,7 +91,11 @@ internal class InkMediaLibrary(private val activity: Activity, private val emit:
                         val ids = data.getJSONArray("ids")
                         val uris = (0 until ids.length()).map { media(ids.getString(it)).second }
                         requireAccess("all")
-                        if (pending.remove(id) != null) withConsent(id, { MediaStore.createDeleteRequest(activity.contentResolver, uris) }, complete) { delete(uris).toString() }
+                        if (pending.remove(id) != null) withConsent(id, { MediaStore.createDeleteRequest(activity.contentResolver, uris) }, complete,
+                            afterApproval = { deletedIds(ids, uris).toString() }) {
+                            for (uri in uris) activity.contentResolver.delete(uri, null)
+                            ids.toString()
+                        }
                         return@execute
                     }
                     "media-rotate" -> {
@@ -164,7 +168,7 @@ internal class InkMediaLibrary(private val activity: Activity, private val emit:
         } }).sumOf { it.get() }
     }
 
-    private fun withConsent(id: Long, request: () -> android.app.PendingIntent, complete: NativeResultHandler, run: () -> String) {
+    private fun withConsent(id: Long, request: () -> android.app.PendingIntent, complete: NativeResultHandler, afterApproval: (() -> String)? = null, run: () -> String) {
         val finish: NativeResultHandler = { result -> if (!stopped) complete(result) else disposeNativeResult(result) }
         // Direct changes work with all-files access; otherwise Android asks once for these items.
         try { finish(NativeResult.Success(run())); return }
@@ -173,7 +177,8 @@ internal class InkMediaLibrary(private val activity: Activity, private val emit:
         // Ask only after the direct attempt: its refusal replaces any earlier request for these items.
         val consent = try { request() } catch (error: Exception) { finish(failure(error)); return }
         val code = CONSENT_REQUEST + (id % 1000).toInt()
-        consents[code] = Consent(run, finish)
+        // Delete requests perform the operation themselves. Write requests grant access to do it.
+        consents[code] = Consent(afterApproval ?: run, finish)
         activity.runOnUiThread {
             try { activity.startIntentSenderForResult(consent.intentSender, code, null, 0, 0, 0) }
             catch (error: Exception) { consents.remove(code)?.complete?.invoke(failure(error)) }
@@ -190,13 +195,21 @@ internal class InkMediaLibrary(private val activity: Activity, private val emit:
         return true
     }
 
-    private fun delete(uris: List<Uri>): JSONArray {
-        val deleted = JSONArray()
-        for (uri in uris) {
-            // After consent the provider may already have removed the item.
-            activity.contentResolver.delete(uri, null)
-            deleted.put("${if (uri.toString().contains("/video/")) "video" else "image"}:${ContentUris.parseId(uri)}")
+    private fun deletedIds(ids: JSONArray, uris: List<Uri>): JSONArray {
+        requireAccess("all")
+        val query = Bundle().apply {
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, identities(ids))
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
         }
+        val remaining = mutableSetOf<Long>()
+        val files = MediaStore.Files.getContentUri("external")
+        requireNotNull(activity.contentResolver.query(files, arrayOf(MediaStore.Files.FileColumns._ID), query, null)) { "Media library could not be read" }.use { rows ->
+            while (rows.moveToNext()) remaining.add(rows.getLong(0))
+        }
+        val deleted = JSONArray()
+        uris.forEachIndexed { index, uri -> if (ContentUris.parseId(uri) !in remaining) deleted.put(ids.getString(index)) }
+        check(deleted.length() > 0) { "The selected items could not be deleted" }
         return deleted
     }
 
