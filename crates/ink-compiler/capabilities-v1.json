@@ -248,6 +248,15 @@
         "android.permission.MANAGE_EXTERNAL_STORAGE"
       ]
     },
+    "media-location": {
+      "cost": "photo location access for media changes without confirmation",
+      "dependencies": [
+        "media-library-manage"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_MEDIA_LOCATION"
+      ]
+    },
     "microphone-permission": {
       "cost": "microphone permission and recording access",
       "dependencies": [],
