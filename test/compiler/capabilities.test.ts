@@ -274,3 +274,13 @@ path = "${path}"
     expect(result.output).toContain(message);
   });
 }, 60_000);
+
+test("app exposes the name, package and version from ink.toml", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "ink.toml"), 'name = "Compiler contract"\npackage = "dev.ink.compilercontract"\nversion = "4.5.6"\n');
+    await writeFile(resolve(root, "app/index.tsx"), 'import { app, Screen, Text } from "ink";\nexport default function Page() { return <Screen><Text>{`${app.name} ${app.package} v${app.version}`}</Text></Screen>; }\n');
+    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    const bundle = await readFile(resolve(root, ".ink/android/assets/app.js"), "utf8");
+    for (const value of ["Compiler contract", "dev.ink.compilercontract", "4.5.6"]) expect(bundle).toContain(JSON.stringify(value));
+  });
+}, 60_000);
