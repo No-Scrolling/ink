@@ -1,0 +1,66 @@
+plugins {
+    id 'java'
+    id 'org.teavm' version '0.17.0'
+}
+
+repositories {
+    mavenCentral()
+}
+
+configurations {
+    zxingSources
+}
+
+def scanner = providers.gradleProperty('scanner').isPresent()
+def bundleName = scanner ? 'scanner-zxing.js' : 'barcode-zxing.js'
+
+dependencies {
+    // Keep this version aligned with platform/android/app/build.gradle.kts.
+    zxingSources 'com.google.zxing:core:3.5.4:sources'
+    implementation teavm.libs.jsoApis
+}
+
+// TeaVM lacks Charset.isSupported and recognises canonical names only.
+def zxing = tasks.register('prepareZxing', Sync) {
+    from({ zipTree(configurations.zxingSources.singleFile) }) {
+        include '**/*.java'
+        filesMatching('com/google/zxing/common/CharacterSetECI.java') {
+            filter { line -> line
+                .replace('Charset.isSupported(eci.name())', 'ink.BarcodeWriter.isCharsetSupported(eci.charsetName())')
+                .replace('return Charset.forName(name());', 'return Charset.forName(charsetName());')
+                .replace('  public Charset getCharset() {', '''  private String charsetName() {
+    return otherEncodingNames.length > 0 ? otherEncodingNames[0] : name();
+  }
+
+  public Charset getCharset() {''') }
+        }
+        filesMatching('com/google/zxing/pdf417/encoder/PDF417HighLevelEncoder.java') {
+            // TeaVM's UTF-8 encoder accepts a lone high surrogate in canEncode(char).
+            filter { line -> line.replace('!encoder.canEncode(input.charAt(idx))',
+                '(Character.isSurrogate(input.charAt(idx)) || !encoder.canEncode(input.charAt(idx)))') }
+        }
+    }
+    into layout.buildDirectory.dir('generated/zxing')
+}
+sourceSets.main.java.srcDir(zxing)
+
+teavm.js {
+    mainClass = scanner ? 'ink.BarcodeReader' : 'ink.BarcodeWriter'
+    moduleType = org.teavm.gradle.api.JSModuleType.ES2015
+    targetFileName = bundleName
+}
+
+tasks.register('updateBarcodeBundle') {
+    dependsOn tasks.generateJavaScript
+    def bundle = layout.buildDirectory.file("generated/teavm/js/$bundleName")
+    def output = layout.projectDirectory.file("../native/$bundleName")
+    inputs.file(bundle)
+    outputs.file(output)
+    doLast {
+        def option = scanner ? ' -Pscanner' : ''
+        output.asFile.text = """// ZXing 3.5.4 and the TeaVM runtime, licensed under Apache 2.0.
+// Regenerate with ./platform/android/gradlew -p platform/web/barcode-generator updateBarcodeBundle$option
+// See ../barcode-generator/LICENCES.txt for notices.
+""" + bundle.get().asFile.text
+    }
+}

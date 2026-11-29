@@ -9,6 +9,7 @@ members = [
   "crates/ink-renderer-vulkan",
   "crates/ink-runtime",
   "crates/ink-protocol",
+  "platform/web/native",
   "platform/android/native",
   "test/native",
 ]
@@ -52,6 +53,10 @@ strip = "symbols"
 inherits = "dev"
 debug = 1
 opt-level = 2
+
+[profile.ink-web-release]
+inherits = "release"
+opt-level = "z"
 
 [profile.release.package.jni]
 opt-level = "s"

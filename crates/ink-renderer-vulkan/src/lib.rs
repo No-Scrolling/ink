@@ -1,6 +1,5 @@
 #[cfg(all(target_os = "android", feature = "image"))]
 mod android_image;
-mod gpu;
 #[cfg(all(target_os = "android", not(feature = "image")))]
 mod android_image {
     use anyhow::{Result, anyhow};
@@ -10,6 +9,8 @@ mod android_image {
     }
 }
 mod compact;
+#[cfg_attr(target_arch = "wasm32", path = "gpu/web.rs")]
+mod gpu;
 mod merlin;
 mod system_glyph;
 

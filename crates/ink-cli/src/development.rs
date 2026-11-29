@@ -32,7 +32,7 @@ pub fn run(
     let mut installed = None;
     let mut log_stream = None;
     loop {
-        let before = watch::capture(project.root())?;
+        let before = watch::capture(&project)?;
         let result = (|| -> Result<()> {
             let build_started = Instant::now();
             if let Err(error) = ink_compiler::compile_development(&project) {
@@ -86,7 +86,7 @@ pub fn run(
             output::error(format!("{error:#}"));
         }
         // Refresh the resolved graph after compilation; an edit during the build still retries.
-        let baseline = watch::capture(project.root())?;
+        let baseline = watch::capture(&project)?;
         if !watch::inputs_changed(&before, &baseline)
             && wait_for_change(&project, &device, &baseline)? == WaitAction::Quit
         {
@@ -100,7 +100,7 @@ pub fn run(
                 }
                 Err(error) => {
                     output::error(format!("{error:#}"));
-                    let baseline = watch::capture(project.root())?;
+                    let baseline = watch::capture(&project)?;
                     if wait_for_change(&project, &device, &baseline)? == WaitAction::Quit {
                         return Ok(());
                     }
@@ -144,7 +144,7 @@ fn wait_for_change(
     loop {
         let raw_input = RawInput::enable()?;
         let mut action = WaitAction::Changed;
-        let result = watch::wait(project.root(), baseline, || {
+        let result = watch::wait(project, baseline, || {
             if raw_input.is_none() {
                 return Ok(false);
             }

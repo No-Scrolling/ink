@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use ink_compiler::Project;
 
 static FRAMEWORK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
@@ -26,7 +27,8 @@ struct FileState {
     length: u64,
 }
 
-pub fn capture(root: &Path) -> Result<Snapshot> {
+pub fn capture(project: &Project) -> Result<Snapshot> {
+    let root = project.root();
     let mut files = BTreeMap::new();
     visit(root, root, &mut files)?;
     if let Some(framework) = FRAMEWORK.get() {
@@ -53,8 +55,7 @@ pub fn capture(root: &Path) -> Result<Snapshot> {
             visit(&directory, &directory, &mut files)?;
         }
     }
-    let manifest = root.join(".ink/android/assets/ink-bundle-v1.json");
-    if let Ok(bytes) = fs::read(manifest)
+    if let Ok(bytes) = fs::read(project.bundle_manifest_path())
         && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
         && let Some(inputs) = value["inputs"].as_array()
     {
@@ -102,7 +103,7 @@ pub fn inputs_changed(before: &Snapshot, after: &Snapshot) -> bool {
 }
 
 pub fn wait(
-    root: &Path,
+    project: &Project,
     baseline: &Snapshot,
     mut on_tick: impl FnMut() -> Result<bool>,
 ) -> Result<()> {
@@ -111,19 +112,19 @@ pub fn wait(
         if on_tick()? {
             return Ok(());
         }
-        let current = capture(root)?;
+        let current = capture(project)?;
         if &current != baseline {
-            settle(root, current)?;
+            settle(project, current)?;
             return Ok(());
         }
     }
 }
 
-pub fn settle(root: &Path, mut current: Snapshot) -> Result<Snapshot> {
+pub fn settle(project: &Project, mut current: Snapshot) -> Result<Snapshot> {
     let mut quiet = Duration::ZERO;
     while quiet < DEBOUNCE {
         thread::sleep(POLL_INTERVAL);
-        let next = capture(root)?;
+        let next = capture(project)?;
         if next == current {
             quiet += POLL_INTERVAL;
         } else {
@@ -173,4 +174,44 @@ fn ignored(relative: &Path) -> bool {
             Some(".ink" | ".git" | "target" | "build" | ".gradle" | "dist" | "node_modules")
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Workspace(PathBuf);
+    impl Drop for Workspace {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    // `ink dev` and `ink web` compile the same app into different bundles. When one watched the
+    // other's bundle manifest, each rebuild changed the other's inputs and they rebuilt forever.
+    #[test]
+    fn web_builds_ignore_development_bundle_inputs() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../.test-output/watch-separation-{}", std::process::id()));
+        let _workspace = Workspace(base.clone());
+        let root = base.join("app");
+        fs::create_dir_all(root.join("app")).unwrap();
+        fs::write(root.join("ink.toml"), "name = \"Watch\"\npackage = \"com.example.watch\"\nversion = \"1.0.0\"\nversion_code = 1\n").unwrap();
+        // A linked package outside the app, such as a local SDK checkout.
+        let package = base.join("package.ts");
+        fs::write(&package, "export const value = 1;\n").unwrap();
+        let development = Project::load(root.join("ink.toml")).unwrap();
+        let web = development.for_web(false);
+
+        let before = capture(&web).unwrap();
+        fs::create_dir_all(development.bundle_manifest_path().parent().unwrap()).unwrap();
+        fs::write(development.bundle_manifest_path(), serde_json::json!({ "inputs": [package.canonicalize().unwrap()] }).to_string()).unwrap();
+        assert!(capture(&web).unwrap() == before, "a development build changed what ink web watches");
+
+        let watching = capture(&development).unwrap();
+        thread::sleep(Duration::from_millis(20));
+        fs::write(&package, "export const value = 2;\n").unwrap();
+        assert!(capture(&development).unwrap() != watching, "ink dev stopped watching its bundle inputs");
+        assert!(capture(&web).unwrap() == before, "ink web rebuilt for an input only ink dev uses");
+    }
 }

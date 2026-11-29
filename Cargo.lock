@@ -981,6 +981,7 @@ dependencies = [
  "ink-core",
  "ink-renderer-vulkan",
  "ink-runtime",
+ "miniz_oxide 0.8.9",
  "owo-colors",
  "roxmltree",
  "semver",
@@ -1091,6 +1092,18 @@ dependencies = [
  "ink-runtime",
  "miniz_oxide 0.8.9",
  "rusqlite",
+ "serde_json",
+]
+
+[[package]]
+name = "ink-web"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ink-audio",
+ "ink-core",
+ "ink-renderer-vulkan",
+ "serde",
  "serde_json",
 ]
 

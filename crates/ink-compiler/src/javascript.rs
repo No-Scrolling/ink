@@ -75,7 +75,8 @@ pub(super) fn bundle_entry(project: &Project, development: bool, entry_source: O
         } else {
             "release"
         })
-        .arg(if routes { "routes" } else { "component" }))?;
+        .arg(if routes { "routes" } else { "component" })
+        .args((project.work_directory == ".ink/web-export").then_some("web-export")))?;
     let source =
         fs::read(&output).with_context(|| format!("could not read {}", output.display()))?;
     let mut uses: Metadata =

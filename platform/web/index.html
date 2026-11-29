@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ink</title>
+<link rel="icon" type="image/png" href="icon.png">
+<link rel="modulepreload" href="host.js">
+<style>
+  :root { color-scheme: dark; }
+  html, body { height: 100%; margin: 0; background: #000; }
+  body { overflow: hidden; font: 13px/1.4 system-ui, sans-serif; }
+  /* host.js sizes and places the canvas in whole device pixels. */
+  canvas {
+    position: fixed;
+    display: block;
+    outline: 1px solid #3a3a3a;
+    background: #000;
+    touch-action: none;
+    user-select: none;
+  }
+  #keyboard { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; font-size: 16px; }
+  #caret {
+    position: fixed;
+    background: #fff;
+    mix-blend-mode: difference;
+    pointer-events: none;
+    animation: blink 1s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+  /* host.js places videos over the canvas where Ink draws them. */
+  .ink-video { position: fixed; opacity: 0; }
+  .ink-video video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .ink-video-play { position: absolute; inset: 0; pointer-events: none; }
+  .ink-video-play svg { width: 100%; height: 100%; }
+  .ink-camera { position: fixed; pointer-events: none; }
+  .ink-camera video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #status {
+    position: fixed;
+    inset: auto 16px 16px;
+    max-height: 40vh;
+    margin: 0;
+    padding: 12px 14px;
+    overflow: auto;
+    border-radius: 8px;
+    background: #1a0b0b;
+    color: #f5c2c2;
+    white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+<canvas width="1080" height="1240" aria-label="App screen"></canvas>
+<textarea id="keyboard" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Text entry"></textarea>
+<div id="caret" hidden></div>
+<pre id="status" role="alert" hidden></pre>
+<script type="module" src="host.js" onerror="Object.assign(document.querySelector('#status'), { hidden: false, textContent: 'Ink could not load its browser host. Restart ink web and reload.' })"></script>
+</body>
+</html>

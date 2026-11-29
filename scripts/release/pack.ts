@@ -21,7 +21,7 @@ const files = run(["git", "ls-files", "--cached", "--others", "--exclude-standar
   .filter(Boolean);
 for (const file of files) {
   if (
-    !/^(crates\/|platform\/android\/|vendor\/|assets\/(fonts|icons)\/|packages\/|tools\/oxlint\/|scripts\/(release\/runtime\.ts|ink)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|sdk\.json$|oxlint\.config\.mjs$|LICENSE$)/.test(
+    !/^(crates\/|platform\/(android|web)\/|vendor\/|assets\/(fonts|icons|licenses)\/|packages\/|tools\/oxlint\/|scripts\/(release\/runtime\.ts|ink)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|sdk\.json$|oxlint\.config\.mjs$|LICENSE$)/.test(
       file,
     )
   )

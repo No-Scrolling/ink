@@ -1,0 +1,30 @@
+[package]
+name = "ink-web"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["camera", "maps", "text-input", "ui-canvas", "ui-lists", "ui-messages", "ui-playing", "video"]
+external-primary-font = ["ink-core/external-primary-font"]
+camera = ["ink-core/camera"]
+maps = ["ink-core/maps"]
+text-input = ["ink-core/text-input"]
+ui-canvas = ["ink-core/ui-canvas"]
+ui-lists = ["ink-core/ui-lists"]
+ui-messages = ["ink-core/ui-messages"]
+ui-playing = ["ink-core/ui-playing"]
+video = ["ink-core/video"]
+
+[dependencies]
+anyhow.workspace = true
+ink-audio = { path = "../../../crates/ink-audio" }
+ink-core = { path = "../../../crates/ink-core", default-features = false }
+ink-renderer-vulkan = { path = "../../../crates/ink-renderer-vulkan" }
+serde.workspace = true
+serde_json.workspace = true
