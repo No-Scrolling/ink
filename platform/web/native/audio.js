@@ -3,7 +3,7 @@
 // native progress bars read the playback clock instead of per-frame state.
 
 import { NativeError } from "./error.js";
-import { mediaUrl } from "./network.js";
+import { mediaUrl, viaProxy } from "./network.js";
 
 const SKIP_MS = 15_000;
 const RESTART_MS = 3_000;
@@ -14,6 +14,9 @@ export function audioModule({ emit, playbackClock, recordings }) {
   let audio = null, queue = [], index = -1, revision = 0, failure = null;
   let playWhenReady = false, ended = false, shuffle = false, repeat = "off";
   let skipSilence = false, voiceBoost = false, speed = 1, scheduled = false;
+  // Where Ink's server found each source's redirects end, and a count that ends stale lookups.
+  const redirects = new Map();
+  let loads = 0;
 
   const item = () => queue[index] ?? null;
   const milliseconds = seconds => Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 1000)) : 0;
@@ -79,20 +82,41 @@ export function audioModule({ emit, playbackClock, recordings }) {
       publish();
     });
     audio.addEventListener("error", () => {
-      if (!audio.getAttribute("src")) return;
-      failure = new NativeError("unavailable", audio.error?.message || "Could not play this audio", true);
-      publish();
+      const entry = item();
+      if (!audio.getAttribute("src") || !entry) return;
+      const fail = () => {
+        failure = new NativeError("unavailable", audio.error?.message || "Could not play this audio", true);
+        playWhenReady = false;
+        publish();
+      };
+      // Podcast feeds chain tracking redirects, which tracker blockers in browsers refuse or
+      // replace. Ink's server follows them instead, as Android's player does, and the browser
+      // plays the address they end at. A failing address is looked up again on the next attempt.
+      const resolved = redirects.get(entry.src);
+      if (resolved) redirects.delete(entry.src);
+      if (resolved || !/^https?:/i.test(entry.src)) return void fail();
+      const { src } = entry, generation = loads;
+      const current = () => generation === loads && item()?.src === src;
+      viaProxy(src, { method: "HEAD" }).then(({ url }) => {
+        if (!current()) return;
+        if (url === src) return void fail();
+        redirects.set(src, url);
+        load(index, milliseconds(audio.currentTime), playWhenReady);
+      }, () => { if (current()) fail(); });
     });
     return audio;
   }
 
   function start() {
+    // Load a failed item again, so an address the browser refused can be looked up again.
+    if (failure && index >= 0) return void load(index, milliseconds(audio?.currentTime), true);
     const player = element();
     playWhenReady = true;
     ended = false;
     // Browsers refuse playback without a user gesture; report it as paused rather than failing.
     player.play().catch(error => {
-      if (error?.name === "AbortError") return;
+      // A failed source rejects too; the error event handles it.
+      if (error?.name !== "NotAllowedError") return;
       playWhenReady = false;
       publish();
     });
@@ -104,14 +128,16 @@ export function audioModule({ emit, playbackClock, recordings }) {
 
   function load(next, positionMs = 0, play = playWhenReady, preload = true) {
     const player = element();
+    loads++;
     index = next;
     failure = null;
     ended = false;
     const entry = item();
-    player.src = mediaUrl(recordings.url(entry.src));
+    player.src = mediaUrl(redirects.get(entry.src) ?? recordings.url(entry.src));
+    // Loading resets the rate and position, so set them afterwards.
+    if (preload) player.load();
     player.playbackRate = speed;
     if (positionMs > 0) player.currentTime = positionMs / 1000;
-    if (preload) player.load();
     if (play) start(); else playWhenReady = false;
     publish();
   }
