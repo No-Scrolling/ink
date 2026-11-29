@@ -86,6 +86,7 @@ export function audioModule({ emit, playbackClock, recordings }) {
       if (!audio.getAttribute("src") || !entry) return;
       const fail = () => {
         failure = new NativeError("unavailable", audio.error?.message || "Could not play this audio", true);
+        playWhenReady = false;
         publish();
       };
       // Podcast feeds chain tracking redirects, which tracker blockers in browsers refuse or
@@ -94,13 +95,14 @@ export function audioModule({ emit, playbackClock, recordings }) {
       const resolved = redirects.get(entry.src);
       if (resolved) redirects.delete(entry.src);
       if (resolved || !/^https?:/i.test(entry.src)) return void fail();
-      const generation = loads;
-      viaProxy(entry.src, { method: "HEAD" }).then(({ url }) => {
-        if (generation !== loads || item() !== entry) return;
-        if (url === entry.src) return void fail();
-        redirects.set(entry.src, url);
+      const { src } = entry, generation = loads;
+      const current = () => generation === loads && item()?.src === src;
+      viaProxy(src, { method: "HEAD" }).then(({ url }) => {
+        if (!current()) return;
+        if (url === src) return void fail();
+        redirects.set(src, url);
         load(index, milliseconds(audio.currentTime), playWhenReady);
-      }, () => { if (generation === loads && item() === entry) fail(); });
+      }, () => { if (current()) fail(); });
     });
     return audio;
   }
