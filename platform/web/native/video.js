@@ -82,8 +82,8 @@ export function videoModule({ emit, playbackClock, resolve }) {
     const { video, resumed } = state;
     const reached = resumed && resumed[1] + (performance.now() - resumed[0]) / 1000 * video.playbackRate;
     video.pause();
-    if (!resumed) return;
     state.resumed = null;
+    if (!resumed || video.seeking) return;
     const behind = reached - video.currentTime;
     if (behind > 0.02 && behind < 0.5) video.currentTime = reached;
   }
