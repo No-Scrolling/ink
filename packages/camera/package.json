@@ -1,14 +1,14 @@
 {
   "name": "@ink/camera",
-  "version": "0.1.0-alpha.25",
+  "version": "0.1.0-alpha.26",
   "private": true,
   "exports": {
     ".": "./src/index.ts",
     "./internal": "./src/shared.ts"
   },
   "peerDependencies": {
-    "@ink/files": "0.1.0-alpha.25",
-    "ink": "0.1.0-alpha.25",
+    "@ink/files": "0.1.0-alpha.26",
+    "ink": "0.1.0-alpha.26",
     "react": "19.2.8"
   }
 }
