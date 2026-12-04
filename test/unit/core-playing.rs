@@ -166,3 +166,20 @@ fn a_changed_cover_holds_the_frame_until_it_loads() {
     assert!(engine.screen_images_ready());
     assert!(has_text(&engine, "Station B") && has_text(&engine, "Show B"));
 }
+
+#[test]
+fn a_slow_cover_holds_the_frame_only_once() {
+    let (mut tree, mut engine) = mount_playing_screen(json!({ "image": "https://example.com/a.png" }));
+    load_next_image(&mut engine);
+    let update = |position: u64| ReactCommit(vec![Operation::Update { id: 1, props: playing_props(json!({
+        "image": "https://example.com/b.png", "position": position,
+    })) }]);
+    tree.apply(update(600_000), &mut engine).unwrap();
+    assert!(!engine.screen_images_ready());
+    for started in engine.image_screens.values_mut().flatten() {
+        *started -= std::time::Duration::from_secs(2);
+    }
+    assert!(engine.screen_images_ready(), "the wait ends after a second");
+    tree.apply(update(601_000), &mut engine).unwrap();
+    assert!(engine.screen_images_ready(), "later updates do not wait again for the same cover");
+}

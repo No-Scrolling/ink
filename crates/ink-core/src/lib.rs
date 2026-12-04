@@ -1698,6 +1698,8 @@ pub struct Engine {
     visible_images: BTreeSet<RemoteImageKey>,
     blocking_images: BTreeSet<RemoteImageKey>,
     image_screens: HashMap<NodeIdentity, Option<Instant>>,
+    /// The last retained image each screen waited for, so a slow one is waited for only once.
+    screen_retained_waits: HashMap<NodeIdentity, RemoteImageKey>,
     visible_image_screens: BTreeSet<NodeIdentity>,
     image_zooms: HashMap<NodeIdentity, ImageZoomState>,
     #[cfg(feature = "ui-canvas")]
@@ -1804,6 +1806,7 @@ impl Engine {
             visible_images: BTreeSet::new(),
             blocking_images: BTreeSet::new(),
             image_screens: HashMap::new(),
+            screen_retained_waits: HashMap::new(),
             visible_image_screens: BTreeSet::new(),
             #[cfg(feature = "ui-playing")]
             marquees: HashMap::new(),
@@ -3512,6 +3515,7 @@ impl Engine {
         self.root = root;
         self.finish_reuse();
         self.image_screens.retain(|id, _| self.visible_image_screens.contains(id));
+        self.screen_retained_waits.retain(|id, _| self.visible_image_screens.contains(id));
         #[cfg(feature = "ui-playing")]
         self.marquees.retain(|_, marquee| marquee.visible);
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
@@ -4335,7 +4339,8 @@ impl Engine {
                     rect,
                 );
                 // A retained image loading a new source, such as a changed cover, waits like a new screen.
-                let replacing = self.pending_images[pending_start..].iter().any(|image| image.retained);
+                let retained = self.pending_images[pending_start..].iter().find(|image| image.retained).map(|image| image.key.clone());
+                let replacing = retained.is_some_and(|key| self.screen_retained_waits.insert(node.identity, key.clone()) != Some(key));
                 if (waiting || replacing) && (self.scene.images.len() > image_start || self.pending_images.len() > pending_start) {
                     let blocking: Vec<_> = self.pending_images[pending_start..].iter()
                         .filter(|image| pending_image_on_screen(&self.scene, image))
