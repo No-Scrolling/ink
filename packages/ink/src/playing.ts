@@ -9,7 +9,7 @@ export interface Playback {
   readonly state: { position: number; duration: number; playWhenReady: boolean; loading?: boolean; buffering?: boolean; speed?: number };
   readonly [playbackController]?: number;
   toggle(): void | Promise<void>;
-  seek(position: number): void | Promise<void>;
+  seek?(position: number): void | Promise<void>;
   seekBy?(offset: number): void | Promise<void>;
   previous?(options?: { restart?: boolean }): void | Promise<void>;
   next?(): void | Promise<void>;
@@ -27,22 +27,26 @@ export type PlayingScreenProps = {
   onTitlePress?: () => void;
   artists: readonly { name: string; onPress?: () => void }[];
   playback: Playback;
-  previous?: TransportControl;
-  next?: TransportControl;
+  /** `false` hides the progress bar and keeps its space. Labels replace the elapsed and total times, such as a live show's start and end times. */
+  progress?: false | { startLabel: string; endLabel: string };
+  /** `null` hides the control and keeps play and pause centred. */
+  previous?: TransportControl | null;
+  next?: TransportControl | null;
   actions?: readonly (({ icon: IconAsset; label?: never } | { label: string; icon?: never }) & { selected?: boolean; disabled?: boolean; onPress: PlaybackAction })[];
 };
 
 const replayIcons = { 5: replay5Filled, 10: replay10Filled, 15: replay15Filled, 30: replay30Filled };
 const forwardIcons = { 5: forward5Filled, 10: forward10Filled, 15: forward15Filled, 30: forward30Filled };
 
-export function PlayingScreen({ image, preloadImages = [], title, onTitlePress, artists, playback, previous = { kind: "track" }, next = { kind: "track" }, actions = [] }: PlayingScreenProps) {
+export function PlayingScreen({ image, preloadImages = [], title, onTitlePress, artists, playback, progress, previous = { kind: "track" }, next = { kind: "track" }, actions = [] }: PlayingScreenProps) {
   const retry = useRef<PlaybackAction>(() => {});
   const command = useAction(async (operation: PlaybackAction) => {
     retry.current = operation;
     await operation();
   });
   const run = command.run;
-  const transport = (action: TransportControl, direction: -1 | 1): PlaybackAction | undefined => {
+  const transport = (action: TransportControl | null, direction: -1 | 1): PlaybackAction | undefined => {
+    if (!action) return undefined;
     if (action.kind === "custom") return action.onPress;
     if (action.kind === "skip") {
       const seekBy = playback.seekBy;
@@ -58,6 +62,8 @@ export function PlayingScreen({ image, preloadImages = [], title, onTitlePress, 
   const previousPress = transport(previous, -1);
   const nextPress = transport(next, 1);
   const bind = (operation: PlaybackAction | undefined) => operation && (() => run(operation));
+  // Players without `seek` show a progress bar that cannot be dragged.
+  const seek = playback.seek;
   const { position, duration, playWhenReady: playing, loading = false, buffering = false, speed = 1 } = playback.state;
   const clock = playback[playbackController];
   if (command.status === "error") return createElement(Screen, { title: "Playback" },
@@ -67,15 +73,16 @@ export function PlayingScreen({ image, preloadImages = [], title, onTitlePress, 
   }
   return createElement("PlayingScreen", {
     image, preloadImages, title, onTitlePress, playing, loading, buffering, position, duration, clock, speed,
+    progress: progress && [progress.startLabel, progress.endLabel],
     artists: artists.map(artist => ({ name: artist.name, interactive: !!artist.onPress })),
     onArtistPress: (index: number) => artists[index]?.onPress?.(),
-    onPlayPause: () => run(() => playback.toggle()), onSeek: (seconds: number) => run(() => playback.seek(seconds * 1000)),
-    previousIcon: previous.kind === "custom" ? previous.icon : previous.kind === "skip" ? replayIcons[previous.seconds] : skipPreviousFilled,
-    previousDisabled: previous.disabled || !previousPress,
-    onPreviousPress: bind(previousPress), onPreviousLongPress: bind(previous.onLongPress),
-    nextIcon: next.kind === "custom" ? next.icon : next.kind === "skip" ? forwardIcons[next.seconds] : skipNextFilled,
-    nextDisabled: next.disabled || !nextPress,
-    onNextPress: bind(nextPress), onNextLongPress: bind(next.onLongPress),
+    onPlayPause: () => run(() => playback.toggle()), onSeek: seek && ((seconds: number) => run(() => seek.call(playback, seconds * 1000))),
+    previousIcon: previous && (previous.kind === "custom" ? previous.icon : previous.kind === "skip" ? replayIcons[previous.seconds] : skipPreviousFilled),
+    previousDisabled: previous?.disabled || !previousPress,
+    onPreviousPress: bind(previousPress), onPreviousLongPress: bind(previous?.onLongPress),
+    nextIcon: next && (next.kind === "custom" ? next.icon : next.kind === "skip" ? forwardIcons[next.seconds] : skipNextFilled),
+    nextDisabled: next?.disabled || !nextPress,
+    onNextPress: bind(nextPress), onNextLongPress: bind(next?.onLongPress),
     playIcon: playArrowFilled, pauseIcon: pauseFilled,
     actions: actions.map(({ onPress, ...action }) => action),
     onActionPress: (index: number) => { const action = actions[index]; if (action) run(action.onPress); },

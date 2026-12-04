@@ -658,6 +658,22 @@ pub struct Node {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct NodeIdentity(usize);
 
+/// How a progress bar draws.
+#[cfg(any(feature = "ui-playing", feature = "video"))]
+#[derive(Clone, Debug, PartialEq)]
+enum ProgressStyle {
+    /// The bar alone.
+    Bar,
+    /// The bar with elapsed and total times.
+    Times,
+    /// The bar with fixed start and end labels.
+    #[cfg_attr(not(feature = "ui-playing"), allow(dead_code))]
+    Labels(Box<[String; 2]>),
+    /// Nothing, keeping the space of a labelled bar so nearby controls stay in place.
+    #[cfg_attr(not(feature = "ui-playing"), allow(dead_code))]
+    Space,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum NodeKind {
     #[cfg(feature = "ui-canvas")]
@@ -682,7 +698,7 @@ enum NodeKind {
     PlayingLabel { text: String, size: f32 },
     RowTitle { children: Vec<Node>, text: String, size: f32, max_lines: Option<u32> },
     #[cfg(any(feature = "ui-playing", feature = "video"))]
-    PlayingProgress { position: f32, duration: f32, playing: bool, seek: bool, show_times: bool, clock: Option<u64>, speed: f32 },
+    PlayingProgress { position: f32, duration: f32, playing: bool, seek: bool, style: ProgressStyle, clock: Option<u64>, speed: f32 },
     PitchIndicator { cents: Option<f32> },
     CaptureReadout { controller: u64, kind: CaptureKind },
     Row {
@@ -1520,6 +1536,8 @@ struct PendingImage {
     fit: ImageFit,
     scrolling: bool,
     needs_layout: bool,
+    /// The image keeps its previous source on screen while this one loads.
+    retained: bool,
 }
 
 #[derive(Clone)]
@@ -1680,6 +1698,8 @@ pub struct Engine {
     visible_images: BTreeSet<RemoteImageKey>,
     blocking_images: BTreeSet<RemoteImageKey>,
     image_screens: HashMap<NodeIdentity, Option<Instant>>,
+    /// The last retained image each screen waited for, so a slow one is waited for only once.
+    screen_retained_waits: HashMap<NodeIdentity, RemoteImageKey>,
     visible_image_screens: BTreeSet<NodeIdentity>,
     image_zooms: HashMap<NodeIdentity, ImageZoomState>,
     #[cfg(feature = "ui-canvas")]
@@ -1786,6 +1806,7 @@ impl Engine {
             visible_images: BTreeSet::new(),
             blocking_images: BTreeSet::new(),
             image_screens: HashMap::new(),
+            screen_retained_waits: HashMap::new(),
             visible_image_screens: BTreeSet::new(),
             #[cfg(feature = "ui-playing")]
             marquees: HashMap::new(),
@@ -3494,6 +3515,7 @@ impl Engine {
         self.root = root;
         self.finish_reuse();
         self.image_screens.retain(|id, _| self.visible_image_screens.contains(id));
+        self.screen_retained_waits.retain(|id, _| self.visible_image_screens.contains(id));
         #[cfg(feature = "ui-playing")]
         self.marquees.retain(|_, marquee| marquee.visible);
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
@@ -3664,9 +3686,9 @@ impl Engine {
                 height: children.iter().map(|child| self.measure(child, available).height).fold(0.0, f32::max),
             },
             #[cfg(any(feature = "ui-playing", feature = "video"))]
-            NodeKind::PlayingProgress { show_times, .. } => MeasuredSize {
+            NodeKind::PlayingProgress { style, .. } => MeasuredSize {
                 width: available.width,
-                height: self.scaled(6.0) + if *show_times { self.scaled(1.0) + self.text_line_height(12.0) } else { 0.0 },
+                height: self.scaled(6.0) + if *style == ProgressStyle::Bar { 0.0 } else { self.scaled(1.0) + self.text_line_height(12.0) },
             },
             NodeKind::PitchIndicator { .. } => MeasuredSize { width: available.width, height: self.scaled(40.0) },
             NodeKind::CaptureReadout { kind, .. } => MeasuredSize { width: available.width, height: self.text_line_height(kind.size()) },
@@ -4185,7 +4207,9 @@ impl Engine {
                 }
             }
             #[cfg(any(feature = "ui-playing", feature = "video"))]
-            NodeKind::PlayingProgress { position, duration, playing, seek, show_times, clock, speed } => {
+            NodeKind::PlayingProgress { style: ProgressStyle::Space, .. } => {}
+            #[cfg(any(feature = "ui-playing", feature = "video"))]
+            NodeKind::PlayingProgress { position, duration, playing, seek, style, clock, speed } => {
                 let anchor = clock.and_then(|id| self.playback_clocks.get(&id)).cloned();
                 let scrub = self.scrub.filter(|scrub| scrub.progress == node.identity).map(|scrub| scrub.position);
                 let position = scrub.as_ref().or(anchor.as_ref().map(|value| &value.position)).unwrap_or(position);
@@ -4221,13 +4245,20 @@ impl Engine {
                 progress.visible = true;
                 progress.elapsed_label = None;
                 let current = progress.current().max(0.0).floor() as u64;
-                if *show_times {
-                    let run = self.scene.text.len();
-                    let label = Rect { y: rect.y + self.scaled(7.0), height: self.text_line_height(12.0), ..rect };
-                    self.layout_text(&playback_time(current), Some(12.0), TextAlign::Start, Some(1), true, label);
-                    let elapsed_run = (self.scene.text.len() > run).then_some((run, current));
-                    self.layout_text(&playback_time(duration.max(0.0).floor() as u64), Some(12.0), TextAlign::End, Some(1), true, label);
-                    self.playback_progress.get_mut(&node.identity).unwrap().elapsed_label = elapsed_run;
+                let label = Rect { y: rect.y + self.scaled(7.0), height: self.text_line_height(12.0), ..rect };
+                match style {
+                    ProgressStyle::Bar | ProgressStyle::Space => {}
+                    ProgressStyle::Times => {
+                        let run = self.scene.text.len();
+                        self.layout_text(&playback_time(current), Some(12.0), TextAlign::Start, Some(1), true, label);
+                        let elapsed_run = (self.scene.text.len() > run).then_some((run, current));
+                        self.layout_text(&playback_time(duration.max(0.0).floor() as u64), Some(12.0), TextAlign::End, Some(1), true, label);
+                        self.playback_progress.get_mut(&node.identity).unwrap().elapsed_label = elapsed_run;
+                    }
+                    ProgressStyle::Labels(text) => {
+                        self.layout_text(&text[0], Some(12.0), TextAlign::Start, Some(1), true, label);
+                        self.layout_text(&text[1], Some(12.0), TextAlign::End, Some(1), true, label);
+                    }
                 }
                 if *seek && *duration > 0.0 {
                     self.push_hit_region(Rect { y: bar.y - self.scaled(15.0), height: self.scaled(36.0), ..bar }, Action::Seek { id: node.identity.0, left: rect.x, width: rect.width, duration: *duration });
@@ -4307,15 +4338,21 @@ impl Engine {
                     *overlay_bars,
                     rect,
                 );
-                if waiting && (self.scene.images.len() > image_start || self.pending_images.len() > pending_start) {
+                // A retained image loading a new source, such as a changed cover, waits like a new screen.
+                let retained = self.pending_images[pending_start..].iter().find(|image| image.retained).map(|image| image.key.clone());
+                let replacing = match retained {
+                    Some(key) => self.screen_retained_waits.insert(node.identity, key.clone()) != Some(key),
+                    None => { self.screen_retained_waits.remove(&node.identity); false }
+                };
+                if (waiting || replacing) && (self.scene.images.len() > image_start || self.pending_images.len() > pending_start) {
                     let blocking: Vec<_> = self.pending_images[pending_start..].iter()
                         .filter(|image| pending_image_on_screen(&self.scene, image))
                         .map(|image| image.key.clone()).collect();
                     let ready = !blocking.iter().any(|key| {
                         matches!(self.remote_images.get(key), Some(RemoteImageState::Loading { .. }))
                     });
-                    let started = self.image_screens.entry(node.identity).or_insert_with(|| Some(Instant::now()));
-                    if ready { *started = None; }
+                    let started = self.image_screens.entry(node.identity).or_insert(None);
+                    if ready { *started = None; } else if started.is_none() { *started = Some(Instant::now()); }
                     self.blocking_images.extend(blocking);
                 }
             },
@@ -5800,7 +5837,7 @@ impl Engine {
             if rect.intersection(self.clip).width > 0.0 {
                 self.pending_images.push(PendingImage {
                     avatar: None, key, index: self.scene.images.len(), rect, clip: self.clip, fit,
-                    scrolling: self.scrolling, needs_layout: true,
+                    scrolling: self.scrolling, needs_layout: true, retained: false,
                 });
             }
             return;
@@ -5865,6 +5902,7 @@ impl Engine {
                                 fit,
                                 scrolling: self.scrolling,
                                 needs_layout: zoomable || fallback.is_some() || retain_while_loading || rotation.is_some(),
+                                retained: retain_while_loading,
                             });
                         }
                         self.queue_remote_image(key);
