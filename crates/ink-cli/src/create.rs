@@ -188,6 +188,59 @@ pub fn add_modules(project: &ink_compiler::Project, modules: &[String]) -> Resul
         "bun install",
         false,
     )?;
+    link_local_packages(project.root())?;
     super::output::tree_step("Add", &modules.join(", "), true, true);
     Ok(())
+}
+
+/// Bun copies `file:` packages into `node_modules`, so edits in a source checkout would not reach
+/// the app and the build would reject the copy. Link Ink's local packages to the checkout instead.
+pub fn link_local_packages(root: &Path) -> Result<()> {
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(root.join("package.json"))?)?;
+    for section in ["dependencies", "overrides"] {
+        let Some(entries) = manifest[section].as_object() else { continue };
+        for (name, spec) in entries {
+            let Some(path) = spec.as_str().and_then(|spec| spec.strip_prefix("file:")) else { continue };
+            if name != "ink" && !name.starts_with("@ink/") { continue }
+            let installed = root.join("node_modules").join(name);
+            // Packages that are not installed yet are left for `bun install`.
+            let Ok(metadata) = fs::symlink_metadata(&installed) else { continue };
+            let target = root.join(path).canonicalize()
+                .with_context(|| format!("{name} points to a missing package: {path}"))?;
+            if metadata.is_symlink() {
+                if installed.canonicalize().ok().as_ref() == Some(&target) { continue }
+                fs::remove_file(&installed)?;
+            } else {
+                fs::remove_dir_all(&installed)?;
+            }
+            std::os::unix::fs::symlink(&target, &installed)
+                .with_context(|| format!("could not link {name} to {}", target.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copied_local_packages_are_linked_to_the_checkout() {
+        let root = std::env::temp_dir().join(format!("ink-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let checkout = root.join("sdk/packages/ink");
+        let app = root.join("app");
+        fs::create_dir_all(&checkout).unwrap();
+        fs::create_dir_all(app.join("node_modules/ink")).unwrap();
+        fs::write(app.join("node_modules/ink/stale.ts"), "").unwrap();
+        fs::write(app.join("package.json"), r#"{"dependencies":{"ink":"file:../sdk/packages/ink","react":"19.2.8"}}"#).unwrap();
+
+        link_local_packages(&app).unwrap();
+        link_local_packages(&app).unwrap();
+
+        let installed = app.join("node_modules/ink");
+        assert!(fs::symlink_metadata(&installed).unwrap().is_symlink());
+        assert_eq!(installed.canonicalize().unwrap(), checkout.canonicalize().unwrap());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
