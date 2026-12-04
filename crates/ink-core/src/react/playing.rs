@@ -63,15 +63,25 @@ impl ReactTree {
         let duration = playback_seconds(props, "duration", 1000.0)?;
         let playing = props.get("playing") == Some(&Json::Bool(true));
         let loading = props.get("loading") == Some(&Json::Bool(true));
+        let style = match props.get("progress") {
+            Some(Json::Bool(false)) => ProgressStyle::Space,
+            Some(Json::Array(labels)) => {
+                let label = |index: usize| labels.get(index).and_then(Json::as_str).map(str::to_owned).context("progress labels must be two strings");
+                ProgressStyle::Labels(Box::new([label(0)?, label(1)?]))
+            }
+            _ => ProgressStyle::Times,
+        };
         content.push(Node { identity: NodeIdentity(id), kind: NodeKind::PlayingProgress {
             position: position.min(duration), duration,
             clock: props.get("clock").and_then(Json::as_u64), speed: playback_speed(props)?,
             playing: playing && !loading && props.get("buffering") != Some(&Json::Bool(true)),
-            seek: props.get("onSeek") == Some(&Json::Bool(true)), show_times: true,
+            seek: props.get("onSeek") == Some(&Json::Bool(true)), style,
         } });
         let control = |part, prefix: &str, press, long_press| -> Result<Node> {
+            // A hidden control keeps its slot so play and pause stay centred.
+            let Some(name) = string(props, &format!("{prefix}Icon")) else { return Ok(vertical(Vec::new(), 0.0, Alignment::Centre)) };
             let disabled = props.get(&format!("{prefix}Disabled")) == Some(&Json::Bool(true));
-            Ok(pressable(part, icon(string(props, &format!("{prefix}Icon")).context("missing transport icon")?, 56.0, disabled)?,
+            Ok(pressable(part, icon(name, 56.0, disabled)?,
                 (!disabled).then(|| action(part, press, vec![])),
                 (!disabled && props.get(long_press) == Some(&Json::Bool(true))).then(|| action(part, long_press, vec![])), false))
         };
