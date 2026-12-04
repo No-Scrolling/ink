@@ -84,7 +84,13 @@ switch (process.argv[2]) {
     const previous = git("tag", "--merged", tag, "--sort=-version:refname")
       .split("\n")
       .find((name) => /^v\d+\.\d+\.\d+/.test(name) && name !== tag);
-    const commits = git("log", "--no-merges", "--reverse", "--format=%H %s", previous ? `${previous}..${tag}` : tag)
+    const commits = git(
+      "log",
+      "--no-merges",
+      "--reverse",
+      "--format=%H %s",
+      previous ? `${previous}..${tag}` : tag,
+    )
       .split("\n")
       .filter(Boolean)
       .map((line) => {
@@ -95,11 +101,13 @@ switch (process.argv[2]) {
 
     console.log("## What's changed\n");
     for (const { hash, subject } of commits) {
-      const title = subject.replace(/[\\`*_{}\[\]<>]/g, "\\$&");
+      const title = subject.replace(/[\\`*_{}[\]<>]/g, "\\$&");
       console.log(`- ${title} ([${hash.slice(0, 7)}](${repository}/commit/${hash}))`);
     }
     if (!commits.length) console.log("No changes beyond release metadata.");
-    const changelog = previous ? `${repository}/compare/${previous}...${tag}` : `${repository}/commits/${tag}`;
+    const changelog = previous
+      ? `${repository}/compare/${previous}...${tag}`
+      : `${repository}/commits/${tag}`;
     console.log(`\n[Full changelog](${changelog})`);
     break;
   }
