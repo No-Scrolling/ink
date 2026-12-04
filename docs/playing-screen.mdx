@@ -124,20 +124,39 @@ Use `{ kind: "custom", icon, onPress }` for a custom transport action. Its icon 
 
 ## Live streams
 
-For radio and other live streams, set `progress` to show a schedule instead of the stream's timeline. The labels replace the elapsed and total times. Pass `position` and `duration` in your custom player's state to place the bar, such as the time since a show started and the show's length, and leave out `seek()` so the bar cannot be dragged.
+<div className="pattern-example">
+<div>
+
+<p>For radio and other live streams, set <code>progress</code> to show a schedule instead of the stream's timeline. The labels replace the elapsed and total times.</p>
+
+<p>Pass <code>position</code> and <code>duration</code> in your custom player's state to place the bar, such as the time since a show started and the show's length. Leave out <code>seek()</code> so the bar cannot be dragged.</p>
 
 ```tsx
 <PlayingScreen
-  title="NTS 1"
+  image={artwork}
+  title="Studio 1"
   artists={[{ name: show.title }]}
   playback={radio}
-  progress={{ startLabel: "14:00", endLabel: "15:00" }}
+  progress={{ startLabel: "07:00", endLabel: "09:00" }}
   previous={null}
   next={null}
 />
 ```
 
-Set `progress={false}` to hide the bar when there is no schedule. Its space stays reserved, so the controls do not move. Set `previous` or `next` to `null` to hide that control. Play and pause stay centred.
+<p>Set <code>progress={false}</code> to hide the bar when there is no schedule. Its space stays reserved, so the controls do not move. Set <code>previous</code> or <code>next</code> to <code>null</code> to hide that control. Play and pause stay centred.</p>
+
+</div>
+<div className="pattern-preview">
+<Tabs inline>
+<Tab title="Schedule">
+<img src="/images/patterns/playing-live.png" alt="A live show from 07:00 to 09:00 with only a play button." width="1080" height="1240" />
+</Tab>
+<Tab title="No schedule">
+<img src="/images/patterns/playing-live-no-progress.png" alt="A live stream without a progress bar, with the play button in the same place." width="1080" height="1240" />
+</Tab>
+</Tabs>
+</div>
+</div>
 
 ## Title and artists
 
