@@ -71,6 +71,10 @@ fn run() -> Result<()> {
                 .with_context(|| format!("could not start {}", launcher.display()))?;
             std::process::exit(status.code().unwrap_or(1));
         }
+        // Install and add link packages after their own install.
+        if distribution::installed_root().is_none() && !matches!(&command, InkCommand::Install | InkCommand::Add { .. }) {
+            create::link_local_packages(root)?;
+        }
     }
 
     match command {
@@ -87,6 +91,7 @@ fn run() -> Result<()> {
                     "bun install",
                     cli.verbose,
                 )?;
+                create::link_local_packages(config.parent().expect("config has a parent"))?;
                 output::tree_step("Packages", "installed", true, true);
                 Ok(())
             }

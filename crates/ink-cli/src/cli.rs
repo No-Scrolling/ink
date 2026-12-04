@@ -40,6 +40,8 @@ pub enum InkCommand {
     },
     /// Create an app using the selected local SDK
     Create {
+        // A distinct ID keeps the global -C directory from also receiving this value.
+        #[arg(id = "app_directory", value_name = "DIRECTORY")]
         directory: PathBuf,
         #[arg(long)]
         name: Option<String>,
@@ -147,4 +149,18 @@ pub enum SetupCommand {
     Release,
     /// Point coding agents to Ink's design guide in AGENTS.md
     Agents,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn create_directory_is_not_also_the_working_directory() {
+        let cli = Cli::try_parse_from(["ink", "create", "my-app"]).unwrap();
+        assert_eq!(cli.directory, None);
+        let Some(InkCommand::Create { directory, .. }) = cli.command else { panic!("expected create") };
+        assert_eq!(directory, PathBuf::from("my-app"));
+    }
 }
