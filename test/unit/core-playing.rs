@@ -183,3 +183,18 @@ fn a_slow_cover_holds_the_frame_only_once() {
     tree.apply(update(601_000), &mut engine).unwrap();
     assert!(engine.screen_images_ready(), "later updates do not wait again for the same cover");
 }
+
+#[test]
+fn returning_to_a_slow_cover_holds_the_frame_again() {
+    let (mut tree, mut engine) = mount_playing_screen(json!({ "image": "https://example.com/a.png" }));
+    load_next_image(&mut engine);
+    let show = |tree: &mut ReactTree, engine: &mut Engine, image: &str| {
+        tree.apply(ReactCommit(vec![Operation::Update { id: 1, props: playing_props(json!({ "image": image })) }]), engine).unwrap();
+    };
+    show(&mut tree, &mut engine, "https://example.com/b.png");
+    assert!(!engine.screen_images_ready());
+    show(&mut tree, &mut engine, "https://example.com/a.png");
+    assert!(engine.screen_images_ready(), "a loaded cover shows straight away");
+    show(&mut tree, &mut engine, "https://example.com/b.png");
+    assert!(!engine.screen_images_ready(), "the still-loading cover holds the frame again");
+}

@@ -4340,7 +4340,10 @@ impl Engine {
                 );
                 // A retained image loading a new source, such as a changed cover, waits like a new screen.
                 let retained = self.pending_images[pending_start..].iter().find(|image| image.retained).map(|image| image.key.clone());
-                let replacing = retained.is_some_and(|key| self.screen_retained_waits.insert(node.identity, key.clone()) != Some(key));
+                let replacing = match retained {
+                    Some(key) => self.screen_retained_waits.insert(node.identity, key.clone()) != Some(key),
+                    None => { self.screen_retained_waits.remove(&node.identity); false }
+                };
                 if (waiting || replacing) && (self.scene.images.len() > image_start || self.pending_images.len() > pending_start) {
                     let blocking: Vec<_> = self.pending_images[pending_start..].iter()
                         .filter(|image| pending_image_on_screen(&self.scene, image))
