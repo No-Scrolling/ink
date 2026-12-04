@@ -38,7 +38,7 @@ import artwork from "../assets/wallsocket.jpg";
 
 `PlayingScreen` reads the native clock from its playback binding. Apps do not pass position, speed or seek handlers separately. See [native playback progress](/audio#keep-visual-progress-native).
 
-Custom players implement the exported `Playback` interface: state, `toggle()` and `seek()`. Optional `previous()`, `next()` and `seekBy()` methods enable the corresponding buttons. Native clock bindings remain internal to Ink players. Custom players and controlled previews render their supplied state.
+Custom players implement the exported `Playback` interface: state and `toggle()`. Optional `seek()`, `previous()`, `next()` and `seekBy()` methods enable dragging the progress bar and the corresponding buttons. Native clock bindings remain internal to Ink players. Custom players and controlled previews render their supplied state.
 
 Transport commands and bottom actions may return promises. The screen prevents overlapping commands, shows failures and retries the command that failed. App-specific commands supplied in the binding still run, including persistence and sleep-timer logic.
 
@@ -49,6 +49,8 @@ Pass up to two cover sources in `preloadImages`, such as the next and previous t
 ```tsx
 <PlayingScreen image={track.artwork} preloadImages={nearbyCovers} {...playbackProps} />
 ```
+
+When `image` changes, the screen waits up to one second for the new cover, as a screen does for its [first images](/screens#loading-images), so the artwork, title and progress change together. If the cover takes longer, the previous cover stays until it loads.
 
 ## Without artwork
 
@@ -119,6 +121,23 @@ Transport controls default to `{ kind: "track" }`. Previous calls `playback.prev
 `{ kind: "skip", seconds: 10 }` calls `seekBy()` with the matching direction and interval. Unavailable methods disable the control.
 
 Use `{ kind: "custom", icon, onPress }` for a custom transport action. Its icon and handler are explicit, so there is no default action to override. Every variant accepts `onLongPress` and `disabled`; long presses remain separate from taps.
+
+## Live streams
+
+For radio and other live streams, set `progress` to show a schedule instead of the stream's timeline. The labels replace the elapsed and total times. Pass `position` and `duration` in your custom player's state to place the bar, such as the time since a show started and the show's length, and leave out `seek()` so the bar cannot be dragged.
+
+```tsx
+<PlayingScreen
+  title="NTS 1"
+  artists={[{ name: show.title }]}
+  playback={radio}
+  progress={{ startLabel: "14:00", endLabel: "15:00" }}
+  previous={null}
+  next={null}
+/>
+```
+
+Set `progress={false}` to hide the bar when there is no schedule. Its space stays reserved, so the controls do not move. Set `previous` or `next` to `null` to hide that control. Play and pause stay centred.
 
 ## Title and artists
 

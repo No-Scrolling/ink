@@ -17,6 +17,8 @@ use super::{
 
 #[cfg(feature = "camera")]
 use super::CameraPreviewKind;
+#[cfg(any(feature = "ui-playing", feature = "video"))]
+use super::ProgressStyle;
 #[cfg(feature = "text-input")]
 use super::{StateId, StateValue, TextInputAction};
 
@@ -1028,7 +1030,7 @@ impl ReactTree {
             HostKind::PlayingProgress => Node { identity: NodeIdentity(id), kind: NodeKind::PlayingProgress {
                 position: playback_seconds(props, "position", 1.0)?, duration: playback_seconds(props, "duration", 1.0)?, seek: props.get("onSeek") == Some(&Json::Bool(true)),
                 playing: props.get("playing") == Some(&Json::Bool(true)),
-                show_times: props.get("showTimes") == Some(&Json::Bool(true)),
+                style: if props.get("showTimes") == Some(&Json::Bool(true)) { ProgressStyle::Times } else { ProgressStyle::Bar },
                 clock: props.get("clock").and_then(Json::as_u64), speed: playback_speed(props)?,
             } },
             HostKind::RowTitle => Node { identity: NodeIdentity(id), kind: NodeKind::RowTitle {
