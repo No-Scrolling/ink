@@ -535,6 +535,23 @@ export default function App() {
   });
 });
 
+test("playing screen omits seeking without seek and passes live stream options", async () => {
+  await project(async (_root, build) => {
+    const app = runtime();
+    app.evaluate(await build(`
+import { PlayingScreen } from "ink";
+export default function App() {
+  return <PlayingScreen title="Live contract" artists={[]}
+    progress={{startLabel: "14:00", endLabel: "15:00"}} previous={null} next={null}
+    playback={{state: {position: 600000, duration: 3600000, playWhenReady: true}, toggle() {}}} />;
+}`));
+    await app.settle();
+    const screen = app.batches.flat().find(op => op.type === "PlayingScreen")!;
+    expect(screen.props).toMatchObject({ progress: ["14:00", "15:00"], previousDisabled: true, nextDisabled: true });
+    for (const name of ["onSeek", "previousIcon", "nextIcon"]) expect(screen.props[name] ?? null).toBeNull();
+  });
+});
+
 test("notification navigation releases the push inbox before attaching its replacement", async () => {
   await project(async (root, build) => {
     await mkdir(resolve(root, "node_modules/@ink"));
