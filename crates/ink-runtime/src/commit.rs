@@ -1,7 +1,11 @@
-use std::{cell::RefCell, rc::Rc, sync::mpsc::TrySendError};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, mpsc::TrySendError},
+};
 
 use ink_protocol::{Operation, ReactCommit};
-use rquickjs::{Array, Ctx, Exception, FromJs, Function, Object, Result, Value};
+use rquickjs::{Array, Ctx, Exception, FromJs, Function, Object, Result, TypedArray, Value};
 
 use crate::{Event, EventSink, MAX_MESSAGE_BYTES};
 
@@ -54,6 +58,7 @@ fn send(
 fn read(batch: Array<'_>) -> Result<(ReactCommit, usize)> {
     let ctx = batch.ctx();
     let mut bytes = batch.len().saturating_mul(32);
+    let mut extra_queue_bytes = 0;
     check_size(ctx, bytes)?;
     let mut operations = Vec::with_capacity(batch.len());
     for item in batch.iter::<Object>() {
@@ -73,6 +78,23 @@ fn read(batch: Array<'_>) -> Result<(ReactCommit, usize)> {
                 id: item.get::<_, Id>("id")?.0,
                 props: json(ctx, &item, "props", &mut bytes)?,
             },
+            "canvaspath" => {
+                let id = item.get::<_, Id>("id")?.0;
+                let create = item.get::<_, Option<bool>>("create")?.unwrap_or(false);
+                let mut style_bytes = 0;
+                let props = json(ctx, &item, "props", &mut style_bytes)?;
+                // A delta can include explicit defaults that the old full props omitted.
+                let reset_allowance = br##"{"stroke":"#ffffff","strokeWidth":1}"##.len();
+                bytes = bytes.saturating_add(style_bytes.saturating_sub(reset_allowance));
+                check_size(ctx, bytes)?;
+                let points = item.get::<_, Option<TypedArray<f32>>>("points")?
+                    .map(|points| path_points(ctx, points, &mut bytes, &mut extra_queue_bytes))
+                    .transpose()?;
+                if create && points.is_none() {
+                    return Err(Exception::throw_type(ctx, "CanvasPath requires points"));
+                }
+                Operation::CanvasPath { id, create, points, props }
+            }
             "insert" => Operation::Insert {
                 id: item.get::<_, Id>("id")?.0,
                 parent: item.get::<_, Id>("parent")?.0,
@@ -113,7 +135,36 @@ fn read(batch: Array<'_>) -> Result<(ReactCommit, usize)> {
             _ => return Err(Exception::throw_type(ctx, "unknown React operation")),
         });
     }
-    Ok((ReactCommit(operations), bytes))
+    Ok((ReactCommit(operations), bytes + extra_queue_bytes))
+}
+
+fn path_points<'js>(
+    ctx: &Ctx<'js>,
+    points: TypedArray<'js, f32>,
+    bytes: &mut usize,
+    extra_queue_bytes: &mut usize,
+) -> Result<Arc<[[f32; 2]]>> {
+    let raw = points.as_raw()
+        .ok_or_else(|| Exception::throw_type(ctx, "CanvasPath points buffer is detached"))?;
+    if raw.len() % size_of::<[f32; 2]>() != 0 {
+        return Err(Exception::throw_type(ctx, "CanvasPath points must be x, y pairs"));
+    }
+    // Use the old JSON lower bound for message admission to keep large paths compatible.
+    let pair_count = raw.len() / size_of::<[f32; 2]>();
+    let message_bytes = pair_count * b"0,0,".len();
+    *bytes = bytes.saturating_add(message_bytes);
+    check_size(ctx, *bytes)?;
+    *extra_queue_bytes += raw.len() - message_bytes;
+    // QuickJS cannot run between getting this pointer and copying the view.
+    let data = unsafe { raw.as_ref() };
+    let (coordinates, _) = data.as_chunks::<4>();
+    let pairs: Arc<[[f32; 2]]> = coordinates.as_chunks::<2>().0.iter()
+        .map(|&[x, y]| [f32::from_ne_bytes(x), f32::from_ne_bytes(y)])
+        .collect();
+    if !pairs.iter().flatten().all(|value| value.is_finite()) {
+        return Err(Exception::throw_type(ctx, "CanvasPath points must be finite numbers"));
+    }
+    Ok(pairs)
 }
 
 fn json<'js, T: serde::de::DeserializeOwned>(

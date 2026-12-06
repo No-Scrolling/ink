@@ -230,6 +230,26 @@ fn draining_output_releases_its_shared_byte_budget() {
 }
 
 #[test]
+fn canvas_path_queue_accounts_for_all_retained_coordinates() {
+    let (runtime, events) = AppRuntime::spawn(
+        "__inkCommit([{op:'canvaspath', id:1, create:true, props:{}, points:new Float32Array(280_000)}]);"
+            .into(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + WAIT;
+    assert!(matches!(next_event(&events, deadline), Event::Commit(_)));
+    assert!(matches!(next_event(&events, deadline), Event::Ready));
+
+    let (queued, high_water) = runtime.queue_metrics();
+    assert_eq!(queued, 0);
+    let coordinate_bytes = 280_000 * size_of::<f32>();
+    assert!(
+        high_water >= coordinate_bytes,
+        "queue recorded {high_water} bytes for {coordinate_bytes} bytes of coordinates",
+    );
+}
+
+#[test]
 fn stopping_interrupts_an_infinite_microtask_chain_and_closes_delivery() {
     let (runtime, events) = AppRuntime::spawn(
         "Promise.resolve().then(function again() { return Promise.resolve().then(again); });"

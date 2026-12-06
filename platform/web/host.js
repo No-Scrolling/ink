@@ -185,6 +185,7 @@ async function start() {
           break;
         case "G": glyphs.push(JSON.parse(body)); break;
         case "T": field = body ? JSON.parse(body) : null; break;
+        case "C": console.error("React commit rejected:", JSON.parse(body)); break;
         case "E": fail(JSON.parse(body)); break;
       }
     }
