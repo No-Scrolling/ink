@@ -712,8 +712,7 @@ enum NodeKind {
     ReactList {
         children: Vec<Node>,
         start: usize,
-        keys: Arc<[String]>,
-        content_versions: list::ListVersions,
+        rows: list::ListRows,
         revision: u64,
         gap: f32,
         follow_end: bool,
@@ -3352,6 +3351,16 @@ impl Engine {
         let (started, trace) = (Instant::now(), PerfTraceSection::new(b"Ink relayout\0"));
         let previous_offset = self.scroll_offset;
         #[cfg(feature = "ui-lists")]
+        struct Anchor {
+            id: usize,
+            key: String,
+            index: usize,
+            hint: Option<usize>,
+            pending_revision: Option<u64>,
+            position: f32,
+            follow: bool,
+        }
+        #[cfg(feature = "ui-lists")]
         let mut anchors: Vec<_> = self.react_list_positions.iter().filter_map(|(id, top)| {
             let metrics = self.list_metrics.get(id)?;
             let clip = self.scene.scroll_clip?;
@@ -3359,25 +3368,33 @@ impl Engine {
                 return None;
             }
             let index = metrics.index_at(self.scroll_offset + clip.y - top);
-            Some((*id, metrics.keys.get(index)?.clone(), index,
-                top + metrics.offset(index) - self.scroll_offset,
-                metrics.follow_end && self.pointers.is_empty()
-                    && self.scroll_max - self.scroll_offset <= self.scaled(64.0)))
+            Some(Anchor {
+                id: *id,
+                key: metrics.rows.key(index)?.to_owned(),
+                index,
+                hint: metrics.anchor_hint(index),
+                pending_revision: metrics.pending_revision(),
+                position: top + metrics.offset(index) - self.scroll_offset,
+                follow: metrics.follow_end && self.pointers.is_empty()
+                    && self.scroll_max - self.scroll_offset <= self.scaled(64.0),
+            })
         }).collect();
         #[cfg(feature = "ui-lists")]
         let clip_top = self.scene.scroll_clip.map_or(0.0, |clip| clip.y);
         #[cfg(feature = "ui-lists")]
-        anchors.sort_by(|left, right| (left.3 - clip_top).abs().total_cmp(&(right.3 - clip_top).abs()).then_with(|| left.0.cmp(&right.0)));
+        anchors.sort_by(|left, right| (left.position - clip_top).abs().total_cmp(&(right.position - clip_top).abs())
+            .then_with(|| left.id.cmp(&right.id)));
         self.relayout_scene_inner();
         #[cfg(feature = "ui-lists")]
-        for (id, key, old_index, position, follow) in anchors {
+        for Anchor { id, key, index: old_index, hint, pending_revision, position, follow } in anchors {
             let Some(top) = self.react_list_positions.get(&id) else { continue; };
             let Some(metrics) = self.list_metrics.get(&id) else { continue; };
-            if metrics.keys.is_empty() { continue; }
-            let index = if metrics.keys.get(old_index) == Some(&key) { old_index } else {
-                metrics.keys.iter().position(|candidate| candidate == &key)
-                    .unwrap_or(old_index.min(metrics.keys.len() - 1))
-            };
+            if metrics.rows.len() == 0 { continue; }
+            let index = match hint {
+                Some(index) if metrics.rows.key(index) == Some(&key) => Some(index),
+                None if pending_revision == Some(metrics.revision) => None,
+                _ => metrics.rows.position(&key),
+            }.unwrap_or(old_index.min(metrics.rows.len() - 1));
             let next = if follow { self.scroll_max } else { top + metrics.offset(index) - position }
                 .clamp(0.0, self.scroll_max);
             if (next - self.scroll_offset).abs() > 0.5 {
@@ -3636,13 +3653,13 @@ impl Engine {
             #[cfg(feature = "ui-lists")]
             NodeKind::MediaCell { .. } => MeasuredSize { width: available.width, height: available.width },
             #[cfg(feature = "ui-lists")]
-            NodeKind::ReactList { children, start, keys, content_versions, revision, gap, follow_end, .. } => {
+            NodeKind::ReactList { children, start, rows, revision, gap, follow_end } => {
                 let mut metrics = self.list_metrics.remove(&node.identity.0).unwrap_or_default();
-                metrics.prepare(keys, content_versions, *revision, available.width, self.scaled(*gap), self.scaled(40.0));
+                metrics.prepare(rows, *revision, available.width, self.scaled(*gap), self.scaled(40.0));
                 metrics.mounted = *start..*start + children.len();
                 metrics.follow_end = *follow_end;
                 for (index, child) in children.iter().enumerate() {
-                    if start + index < keys.len() {
+                    if start + index < rows.len() {
                         let size = self.measure(child, Rect { height: f32::INFINITY, ..available });
                         metrics.measure(start + index, size.height.max(1.0));
                     }
@@ -4001,9 +4018,9 @@ impl Engine {
             NodeKind::ReactList { children, start, gap, .. } => {
                 self.react_list_positions.insert(node.identity.0, rect.y + self.scroll_origin);
                 let Some(metrics) = self.list_metrics.get(&node.identity.0) else { return; };
-                let offsets: Vec<_> = (*start..=(*start + children.len()).min(metrics.keys.len()))
+                let offsets: Vec<_> = (*start..=(*start + children.len()).min(metrics.rows.len()))
                     .map(|row| metrics.offset(row)).collect();
-                let count = metrics.keys.len();
+                let count = metrics.rows.len();
                 for (index, child) in children.iter().enumerate() {
                     let row = start + index;
                     if index + 1 >= offsets.len() { break; }

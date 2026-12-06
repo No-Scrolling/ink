@@ -84,7 +84,7 @@ fn replacing_an_item_in_place_updates_its_row_and_press_without_touching_neighbo
 }
 
 #[test]
-fn prepending_preserves_the_visible_anchor_and_routes_its_new_index() {
+fn prepending_and_deleting_above_the_viewport_preserve_the_visible_anchor() {
     let mut app = list();
     app.engine.scroll_by(25000.0);
     app.refresh();
@@ -93,6 +93,12 @@ fn prepending_preserves_the_visible_anchor_and_routes_its_new_index() {
     let previous_commits = app.engine.scene().revision;
     command(&app.runtime, "prepend");
     app.pump_until(|app| app.engine.scene().revision > previous_commits);
+    let patch = app.native_list_update.as_ref().unwrap();
+    assert_eq!(patch["itemSplice"]["index"], 0);
+    assert_eq!(patch["itemSplice"]["remove"], 0);
+    assert_eq!(patch["itemSplice"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(patch["itemSplice"]["items"][0]["key"], "new");
+    assert!(!patch.contains_key("itemKeys") && !patch.contains_key("items"));
     let (after, x, after_y) = app.visible_label(&label);
     assert_eq!(after, label);
     assert!(
@@ -103,6 +109,48 @@ fn prepending_preserves_the_visible_anchor_and_routes_its_new_index() {
         app.tap(x, after_y),
         json!({"type":"selected", "key":index.to_string(), "index":index+1, "prefix":"A", "label":format!("Item {index}")})
     );
+    let revision = app.engine.scene().revision;
+    app.runtime
+        .send(json!({"type":"test", "command":"remove", "key":"new"}).to_string())
+        .unwrap();
+    app.pump_until(|app| app.engine.scene().revision > revision);
+    let patch = app.native_list_update.as_ref().unwrap();
+    assert_eq!(patch["itemSplice"], json!({"index":0, "remove":1, "items":[]}));
+    assert!(!patch.contains_key("itemKeys") && !patch.contains_key("items"));
+    let (_, x, restored_y) = app.visible_label(&label);
+    assert!((before_y - restored_y).abs() <= 1.0);
+    assert!(app.engine.list_viewports_ready());
+    assert!(app.labels().len() < 100);
+    assert_eq!(
+        app.tap(x, restored_y),
+        json!({"type":"selected", "key":index.to_string(), "index":index, "prefix":"A", "label":format!("Item {index}")})
+    );
+}
+
+#[test]
+fn inserting_between_rows_sends_only_the_insert_and_updates_visible_order() {
+    let mut app = list();
+    app.engine.scroll_by(app.engine.scroll_max() / 2.0);
+    app.refresh();
+    command(&app.runtime, "insert");
+    app.pump_until(|app| app.labels().iter().any(|label| label == "A: Middle item"));
+    let patch = app.native_list_update.as_ref().unwrap();
+    assert_eq!(patch["itemSplice"]["index"], 1000);
+    assert_eq!(patch["itemSplice"]["remove"], 0);
+    assert_eq!(patch["itemSplice"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(patch["itemSplice"]["items"][0]["key"], "middle");
+    assert!(!patch.contains_key("itemKeys") && !patch.contains_key("items"));
+    let labels = app.labels();
+    let start = labels.iter().position(|label| label == "A: Item 998").unwrap();
+    assert_eq!(
+        &labels[start..start + 5],
+        ["A: Item 998", "A: Item 999", "A: Middle item", "A: Item 1000", "A: Item 1001"],
+    );
+    let (_, x, y) = app.visible_label("A: Item 1000");
+    assert_eq!(
+        app.tap(x, y),
+        json!({"type":"selected", "key":"1000", "index":1001, "prefix":"A", "label":"Item 1000"})
+    );
 }
 
 #[test]
@@ -111,6 +159,12 @@ fn reversed_rows_dispatch_the_current_item_and_index() {
     let revision = app.engine.scene().revision;
     command(&app.runtime, "reverse");
     app.pump_until(|app| app.engine.scene().revision > revision);
+    let patch = app.native_list_update.as_ref().unwrap();
+    let keys = patch["itemKeys"].as_array().unwrap();
+    assert_eq!(keys.len(), 2000);
+    assert_eq!(keys[0], "1999");
+    assert_eq!(keys[1999], "0");
+    assert!(!patch.contains_key("itemSplice"));
     app.engine.scroll_by(-f32::MAX);
     app.refresh();
     assert!(app.labels().iter().any(|label| label == "A: Item 1999"));

@@ -46,10 +46,9 @@ fn fixture() -> (ReactTree, Engine, Vec<Json>) {
 }
 
 #[test]
-fn sparse_patch_preserves_key_storage_and_invalidates_only_changed_heights() {
+fn sparse_patch_remeasures_only_the_changed_row() {
     let (mut tree, mut engine, _) = fixture();
-    let keys = tree.native_lists[&2].keys.clone();
-    let versions = tree.native_lists[&2].versions.clone();
+    let before = engine.list_metrics[&2].offset(2) - engine.list_metrics[&2].offset(1);
     let changed_label = "A much taller row ".repeat(80);
     tree.apply(
         ReactCommit(vec![Operation::Update {
@@ -65,9 +64,11 @@ fn sparse_patch_preserves_key_storage_and_invalidates_only_changed_heights() {
     )
     .unwrap();
     tree.refresh_native_lists(&mut engine).unwrap();
-    assert!(Arc::ptr_eq(&keys, &tree.native_lists[&2].keys));
-    assert_eq!(tree.native_lists[&2].versions[1..], versions[1..]);
-    assert!(tree.native_lists[&2].versions[0] > versions[0]);
+    let after = engine.list_metrics[&2].offset(2) - engine.list_metrics[&2].offset(1);
+    assert!(
+        (before - after).abs() < 0.01,
+        "the neighbouring row should keep its measured height"
+    );
     assert!(
         engine
             .scene
@@ -83,6 +84,40 @@ fn sparse_patch_preserves_key_storage_and_invalidates_only_changed_heights() {
     tree.refresh_native_lists(&mut engine).unwrap();
     engine.set_viewport(1080, 1240);
     tree.refresh_native_lists(&mut engine).unwrap();
+    assert!(engine.list_viewports_ready());
+}
+
+#[test]
+fn a_batch_can_insert_and_update_the_same_row_before_layout() {
+    let (mut tree, mut engine, _) = fixture();
+    let update = |props: Json| Operation::Update {
+        id: 2,
+        props: props.as_object().unwrap().clone(),
+    };
+    tree.apply(
+        ReactCommit(vec![
+            update(json!({"key":"id", "gap":12, "itemSplice":{
+                "index":3, "remove":0, "items":[{"id":"inserted", "label":"Inserted"}]
+            }})),
+            update(json!({"key":"id", "gap":12, "itemIndices":[3],
+                "itemChanges":[{"id":"inserted", "label":"Renamed after insert"}]
+            })),
+        ]),
+        &mut engine,
+    )
+    .unwrap();
+    tree.refresh_native_lists(&mut engine).unwrap();
+    let labels: Vec<_> = engine
+        .scene()
+        .text
+        .iter()
+        .map(|run| run.text.as_str())
+        .take(5)
+        .collect();
+    assert_eq!(
+        labels,
+        ["Row 0", "Row 1", "Row 2", "Renamed after insert", "Row 3"]
+    );
     assert!(engine.list_viewports_ready());
 }
 
@@ -108,7 +143,7 @@ fn keyed_updates_preserve_anchor_identity_and_route_row_actions() {
     let metrics = &engine.list_metrics[&2];
     let top = engine.react_list_positions[&2];
     let index = metrics.index_at(engine.scroll_offset + engine.scene.scroll_clip.unwrap().y - top);
-    let key = metrics.keys[index].clone();
+    let key = metrics.rows.key(index).unwrap().to_owned();
     let old_y = top + metrics.offset(index) - engine.scroll_offset;
     let root = tree.native_lists[&2].rows[&key].root;
     let text = tree.native_lists[&2].rows[&key].nodes[1];
@@ -136,7 +171,7 @@ fn keyed_updates_preserve_anchor_identity_and_route_row_actions() {
     tree.refresh_native_lists(&mut engine).unwrap();
     assert_eq!(tree.native_lists[&2].rows[&key].root, root);
     let metrics = &engine.list_metrics[&2];
-    let index = metrics.keys.iter().position(|item| item == &key).unwrap();
+    let index = metrics.rows.position(&key).unwrap();
     let y = engine.react_list_positions[&2] + metrics.offset(index) - engine.scroll_offset;
     assert!((y - old_y).abs() < 1.0, "anchor moved: {old_y} to {y}");
     items.reverse();

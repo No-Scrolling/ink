@@ -17,6 +17,8 @@ export default function App() {
         if (message.command === "prefix") setPrefix(String(message.value));
         if (message.command === "prepend")
           setItems((previous) => [{ id: "new", label: "New item" }, ...previous]);
+        if (message.command === "insert")
+          setItems((previous) => [...previous.slice(0, 1000), { id: "middle", label: "Middle item" }, ...previous.slice(1000)]);
         if (message.command === "reverse") setItems((previous) => [...previous].reverse());
         if (message.command === "remove")
           setItems((previous) => previous.filter((item) => item.id !== message.key));

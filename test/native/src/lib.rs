@@ -62,6 +62,8 @@ pub struct SceneApp {
     pub tree: ReactTree,
     pub engine: Engine,
     pub native_list_creates: usize,
+    native_list_id: Option<usize>,
+    pub native_list_update: Option<serde_json::Map<String, Value>>,
 }
 
 impl SceneApp {
@@ -77,6 +79,8 @@ impl SceneApp {
             tree: ReactTree::with_icons(&icons).unwrap(),
             engine,
             native_list_creates: 0,
+            native_list_id: None,
+            native_list_update: None,
         }
     }
 
@@ -98,14 +102,15 @@ impl SceneApp {
                 }) {
                 Event::Commit(commit) => {
                     for operation in &commit.0 {
-                        if matches!(
-                            operation,
-                            ink_protocol::Operation::Create {
-                                r#type: ink_protocol::HostKind::NativeList,
-                                ..
+                        match operation {
+                            ink_protocol::Operation::Create { id, r#type: ink_protocol::HostKind::NativeList, .. } => {
+                                self.native_list_creates += 1;
+                                self.native_list_id = Some(*id);
                             }
-                        ) {
-                            self.native_list_creates += 1;
+                            ink_protocol::Operation::Update { id, props } if Some(*id) == self.native_list_id => {
+                                self.native_list_update = Some(props.clone());
+                            }
+                            _ => {}
                         }
                     }
                     self.tree.apply(commit, &mut self.engine).unwrap();
