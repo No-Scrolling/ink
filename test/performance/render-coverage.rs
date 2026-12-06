@@ -209,10 +209,9 @@ fn multilingual_turnover(samples: usize, warmup: usize) -> Value {
     for step in 0..samples + warmup {
         let phase = step % 2;
         let sample = render(&mut renderer, &turnover_scene(phase == 1, step as u64 + 1));
-        assert!(
-            sample.cache_misses > 0,
-            "switch must rasterise after atlas turnover"
-        );
+        if step >= 2 {
+            assert_eq!(sample.cache_misses, 0, "both phases must stay resident after warming");
+        }
         let pixels = renderer.pixels().unwrap();
         assert_eq!(
             pixels, references[phase],
@@ -239,7 +238,7 @@ fn multilingual_turnover(samples: usize, warmup: usize) -> Value {
             ("Lowercase atlas", "abcdefghijklmnopqrstuvwxyz"),
             ("Lowercase phase footer", "Málaga · Łódź · été · Grüße"),
             ("Uppercase phase footer", "Þjóð · Zürich · canción · cœur")]),
-            "turnover_evidence":"new rasterisation on every alternating switch; public metrics do not expose an atlas reset counter",
+            "retention_evidence":"zero glyph uploads after both phases are rendered once",
             "cache_misses_per_switch":misses,"memory_after_readback":memory,
             "reference_artifacts":reference_artifacts,"correctness":endpoints,
             "oracle":"all RGBA bytes match the saved output of an independent fresh renderer for that phase; visible multilingual footer checked separately"

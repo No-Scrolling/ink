@@ -46,6 +46,7 @@ struct TextOutput {
     @location(0) uv: vec2<f32>,
     @location(1) colour: vec4<f32>,
     @location(2) circle: vec2<f32>,
+    @location(3) @interpolate(flat) atlas_transform: vec3<f32>,
 }
 
 @vertex
@@ -54,6 +55,7 @@ fn text_vertex(
     @location(0) rect: vec4<f32>,
     @location(1) uv_rect: vec4<f32>,
     @location(2) colour: vec4<f32>,
+    @location(3) atlas_transform: vec4<f32>,
 ) -> TextOutput {
     let corner = unit_corner(vertex_index);
     let position = rect.xy + corner * (rect.zw - rect.xy);
@@ -62,6 +64,7 @@ fn text_vertex(
     output.uv = uv_rect.xy + corner * (uv_rect.zw - uv_rect.xy);
     output.colour = colour;
     output.circle = vec2<f32>(0.0);
+    output.atlas_transform = atlas_transform.xyz;
     if colour.z < 0.0 && colour.w > 0.0 {
         let uv = output.uv;
         if colour.x == 90.0 {
@@ -102,7 +105,14 @@ fn text_fragment(input: TextOutput) -> @location(0) vec4<f32> {
         let outline = select(0.0, ring, input.colour.z < 0.0);
         return vec4<f32>(mix(pixel.rgb, vec3<f32>(1.0), outline), pixel.a * portrait + outline);
     }
-    return textureSample(glyph_atlas, glyph_sampler, input.uv) * input.colour;
+    var uv = input.uv;
+    if input.atlas_transform.z > 0.0 {
+        // Snap local UVs before adding the page offset so atlas placement cannot change
+        // subpixel filtering. A 4096 px page still represents every step exactly.
+        let local = round(uv * 4096.0) * (1.0 / 4096.0);
+        uv = local * input.atlas_transform.z + input.atlas_transform.xy;
+    }
+    return textureSample(glyph_atlas, glyph_sampler, uv) * input.colour;
 }
 
 struct LineOutput {
