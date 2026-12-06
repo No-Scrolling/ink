@@ -1129,7 +1129,8 @@ impl Renderer {
             if !scene.lines.is_empty() && self.line_pipeline.is_none() {
                 self.line_pipeline = Some(self.device.pipeline(self.config.format, gpu::PipelineKind::Line)?);
             }
-            let mut lines = line_instances(scene, false);
+            let mut lines = Vec::with_capacity(scene.lines.len());
+            lines.extend(line_instances(scene, false));
             let fixed_end = lines.len() as u32;
             lines.extend(line_instances(scene, true));
             let _uploaded_bytes = self.line_buffer.write(&self.device, &self.queue, &lines);
@@ -1619,19 +1620,18 @@ fn push_quad_instance(instances: &mut Vec<QuadInstance>, scene: &Scene, quad: &i
     });
 }
 
-fn line_instances(scene: &Scene, scrolling: bool) -> Vec<LineInstance> {
+fn line_instances(scene: &Scene, scrolling: bool) -> impl Iterator<Item = LineInstance> {
     let scale = [2.0 / scene.width as f32, 2.0 / scene.height as f32];
     scene
         .lines
         .iter()
-        .filter(|line| line.scrolling == scrolling)
-        .map(|line| LineInstance {
+        .filter(move |line| line.scrolling == scrolling)
+        .map(move |line| LineInstance {
             ends: [line.from[0], line.from[1], line.to[0], line.to[1]],
             clip: [line.clip.x, line.clip.y, line.clip.x + line.clip.width, line.clip.y + line.clip.height],
             colour: colour(line.colour),
             shape: [line.width / 2.0, scale[0], scale[1], 0.0],
         })
-        .collect()
 }
 
 fn push_scrollbar_instances(scene: &Scene, instances: &mut Vec<QuadInstance>) {
