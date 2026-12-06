@@ -2,6 +2,8 @@
 use anyhow::{Context, Result, anyhow, ensure};
 use ash::{Entry, vk};
 
+use crate::glyph_atlas::MaskUpload;
+
 #[cfg(feature = "offscreen")]
 mod offscreen;
 use std::{
@@ -657,8 +659,24 @@ impl Device {
             );
             return None;
         }
-        let mut uploads = std::mem::take(&mut *pending);
+        let uploads = std::mem::take(&mut *pending);
         drop(pending);
+        Some(self.encode_uploads(
+            uploads,
+            reusable,
+            None,
+            #[cfg(feature = "perf")]
+            perf,
+        ))
+    }
+
+    fn encode_uploads(
+        &self,
+        mut uploads: Uploads,
+        reusable: &mut UploadStaging,
+        command: Option<vk::CommandBuffer>,
+        #[cfg(feature = "perf")] perf: &mut UploadPerf,
+    ) -> UploadBatch {
         // Shared pixels follow the copied bytes in the staging buffer.
         let mut size = uploads.bytes.len();
         let mut shared_offsets = Vec::new();
@@ -749,7 +767,7 @@ impl Device {
             .collect::<Vec<_>>();
         let d = &self.0.device;
         let source = staging.as_ref().map(|buffer| buffer.0.buffer);
-        self.0.record_uploads(|cmd| unsafe {
+        let record = |cmd| unsafe {
             let transitions = |entries: &mut dyn Iterator<Item = (vk::Image, vk::ImageLayout, vk::ImageLayout, vk::AccessFlags, vk::AccessFlags)>| {
                 entries
                     .map(|(image, old, new, src, dst)| {
@@ -833,15 +851,20 @@ impl Device {
                     (entry.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ)
                 })),
             );
-        });
-        if uploads.bytes.capacity() <= MAX_RETAINED_UPLOAD_BYTES {
+        };
+        if let Some(command) = command {
+            record(command);
+        } else {
+            self.0.record_uploads(record);
+        }
+        if command.is_none() && uploads.bytes.capacity() <= MAX_RETAINED_UPLOAD_BYTES {
             uploads.bytes.clear();
             self.1.lock().unwrap().bytes = uploads.bytes;
         }
-        Some(UploadBatch {
+        UploadBatch {
             _staging: staging,
             _commands: uploads.commands,
-        })
+        }
     }
     /// Serialised pipeline cache, for reuse by a later process.
     pub fn pipeline_cache_data(&self) -> Result<Vec<u8>> {
@@ -873,7 +896,7 @@ impl Device {
             // Every instance attribute is a vec4.
             let attributes = match kind {
                 PipelineKind::Quad => 2,
-                PipelineKind::Text => 3,
+                PipelineKind::Text => 4,
                 PipelineKind::Line => 4,
             };
             let words = |bytes: &[u8]| {
@@ -982,23 +1005,32 @@ impl Device {
     }
 }
 fn render_pass(d: &ash::Device, format: vk::Format) -> Result<vk::RenderPass> {
-    render_pass_layout(d, format, vk::ImageLayout::PRESENT_SRC_KHR)
+    render_pass_layout(d, format, vk::ImageLayout::PRESENT_SRC_KHR, false)
 }
 
 fn render_pass_layout(
     d: &ash::Device,
     format: vk::Format,
     final_layout: vk::ImageLayout,
+    resume: bool,
 ) -> Result<vk::RenderPass> {
     unsafe {
         let attachments = [vk::AttachmentDescription::default()
             .format(format)
             .samples(vk::SampleCountFlags::TYPE_1)
-            .load_op(vk::AttachmentLoadOp::CLEAR)
+            .load_op(if resume {
+                vk::AttachmentLoadOp::LOAD
+            } else {
+                vk::AttachmentLoadOp::CLEAR
+            })
             .store_op(vk::AttachmentStoreOp::STORE)
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .initial_layout(vk::ImageLayout::UNDEFINED)
+            .initial_layout(if resume {
+                final_layout
+            } else {
+                vk::ImageLayout::UNDEFINED
+            })
             .final_layout(final_layout)];
         let colours = [vk::AttachmentReference {
             attachment: 0,
@@ -1012,7 +1044,8 @@ fn render_pass_layout(
             .dst_subpass(0)
             .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
             .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
-            .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)];
+            .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+            .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE)];
         Ok(d.create_render_pass(
             &vk::RenderPassCreateInfo::default()
                 .attachments(&attachments)
@@ -1100,12 +1133,14 @@ pub struct Surface {
     views: Vec<vk::ImageView>,
     frames: Vec<vk::Framebuffer>,
     pass: vk::RenderPass,
+    resume_pass: Option<vk::RenderPass>,
     command: vk::CommandBuffer,
     acquired: vk::Semaphore,
     rendered: Vec<vk::Semaphore>,
     fence: vk::Fence,
     submitted: bool,
     uploads: Option<UploadBatch>,
+    stream_uploads: Vec<UploadBatch>,
     upload_staging: UploadStaging,
     dirty: bool,
     requested: [u32; 2],
@@ -1212,6 +1247,7 @@ impl Surface {
         self.surface = vk::SurfaceKHR::null();
         self.submitted = false;
         self.uploads = None;
+        self.stream_uploads.clear();
         self.upload_staging = UploadStaging::default();
         self.dirty = true;
     }
@@ -1481,6 +1517,7 @@ impl Surface {
                 } else {
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL
                 },
+                false,
             )?;
             let cleanup_pass = Cleanup(Some(|| device.destroy_render_pass(pass, None)));
             cleanup_pass.disarm();
@@ -1530,12 +1567,14 @@ impl Surface {
                 views: vec![],
                 frames: vec![],
                 pass,
+                resume_pass: None,
                 command: buffers[1],
                 acquired,
                 rendered: vec![],
                 fence,
                 submitted: false,
                 uploads: None,
+                stream_uploads: Vec::new(),
                 upload_staging: UploadStaging::default(),
                 dirty: true,
                 requested: [width, height],
@@ -1702,7 +1741,12 @@ impl Surface {
         (
             self.upload_staging.buffer.as_ref().map_or(0, |buffer| buffer.0.size),
             self.upload_staging.buffer.as_ref().map_or(0, |buffer| buffer.0.allocation_bytes),
-            self.uploads.as_ref().and_then(|batch| batch._staging.as_ref()).map_or(0, |buffer| buffer.0.size),
+            self.uploads
+                .iter()
+                .chain(&self.stream_uploads)
+                .filter_map(|batch| batch._staging.as_ref())
+                .map(|buffer| buffer.0.size)
+                .sum(),
         )
     }
 
@@ -1715,6 +1759,7 @@ impl Surface {
             }
             self.submitted = false;
             self.uploads = None;
+            self.stream_uploads.clear();
             #[cfg(feature = "perf")]
             {
                 self.gpu_ns = self.timing.as_ref().map(GpuTiming::read).transpose()?;
@@ -1723,7 +1768,15 @@ impl Surface {
         Ok(())
     }
 
-    pub fn begin(&mut self, light: bool) -> Result<Option<RenderPass<'_>>> {
+    pub fn begin(&mut self, light: bool, stream: bool) -> Result<Option<RenderPass<'_>>> {
+        if stream && self.resume_pass.is_none() {
+            let layout = if self.windowless {
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL
+            } else {
+                vk::ImageLayout::PRESENT_SRC_KHR
+            };
+            self.resume_pass = Some(render_pass_layout(&self.core.device, self.format, layout, true)?);
+        }
         unsafe {
             if self.dirty {
                 self.recreate()?
@@ -1813,6 +1866,9 @@ impl Drop for Surface {
             let _ = self.core.device.device_wait_idle();
             self.clear_chain();
             self.core.device.destroy_render_pass(self.pass, None);
+            if let Some(pass) = self.resume_pass {
+                self.core.device.destroy_render_pass(pass, None);
+            }
             self.core.device.destroy_fence(self.fence, None);
             self.core.device.destroy_semaphore(self.acquired, None);
             if self.surface != vk::SurfaceKHR::null() {
@@ -1833,6 +1889,44 @@ impl RenderPass<'_> {
             &mut self.surface.upload_perf,
         );
     }
+    /// The next group of text draws needs the same page with different glyphs.
+    pub fn reload_mask_texture(&mut self, queue: &Queue, texture: &Texture, writes: &[MaskUpload]) {
+        let s = &mut self.surface;
+        let d = &s.core.device;
+        unsafe { d.cmd_end_render_pass(s.command) };
+        let commands = std::iter::once(Upload::Clear(texture.clone()))
+            .chain(writes.iter().map(|write| Upload::Write {
+                texture: texture.clone(),
+                source: UploadSource::Shared(write.pixels.clone()),
+                origin: write.origin,
+                size: write.size,
+            }))
+            .collect();
+        s.stream_uploads.push(queue.encode_uploads(
+            Uploads {
+                commands,
+                bytes: Vec::new(),
+            },
+            &mut UploadStaging::default(),
+            Some(s.command),
+            #[cfg(feature = "perf")]
+            &mut s.upload_perf,
+        ));
+        unsafe {
+            d.cmd_begin_render_pass(
+                s.command,
+                &vk::RenderPassBeginInfo::default()
+                    .render_pass(s.resume_pass.unwrap())
+                    .framebuffer(s.frames[self.index as usize])
+                    .render_area(vk::Rect2D {
+                        offset: vk::Offset2D::default(),
+                        extent: s.extent,
+                    }),
+                vk::SubpassContents::INLINE,
+            );
+        }
+    }
+
     pub fn set_pipeline(&mut self, p: &RenderPipeline) {
         unsafe {
             self.surface.core.device.cmd_bind_pipeline(
