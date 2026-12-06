@@ -30,6 +30,14 @@ export default function App() {
         if (message.command === "prefix") setPrefix(String(message.value));
         if (message.command === "prepend")
           setItems((previous) => [{ id: "new", label: "New item" }, ...previous]);
+        if (message.command === "slide")
+          setItems([{ id: "new", label: "New item" }, ...rows.slice(0, -1)]);
+        if (message.command === "slide-with-rename")
+          setItems([{ id: "new", label: "New item" }, ...rows.slice(0, -1).map((item) =>
+            item.id === "1" ? { ...item, label: "Renamed" } : item)]);
+        if (message.command === "slide-with-duplicate")
+          setItems([{ id: "1", label: "Duplicate item" }, ...rows.slice(0, -1)]);
+        if (message.command === "restore") setItems(rows);
         if (message.command === "insert")
           setItems((previous) => [...previous.slice(0, 1000), { id: "middle", label: "Middle item" }, ...previous.slice(1000)]);
         if (message.command === "reverse") setItems((previous) => [...previous].reverse());

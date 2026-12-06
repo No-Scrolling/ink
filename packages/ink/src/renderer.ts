@@ -166,7 +166,7 @@ function sameListValue(a: unknown, b: unknown): boolean {
   return keys.length === Object.keys(next).length && keys.every(key => Object.hasOwn(next, key) && sameListValue(previous[key], next[key]));
 }
 
-function compiledListUpdate(previous: Props, props: Props): Props | null {
+function updateCompiledList(id: number, previous: Props, props: Props) {
   const before = previous.items as ListData, after = props.items as ListData;
   const patch = listPatch(before, after);
   let reordered = patch ? patch.keys !== undefined : before.length !== after.length;
@@ -194,12 +194,15 @@ function compiledListUpdate(previous: Props, props: Props): Props | null {
   const next = nativeProps({ ...props, items: undefined, template: undefined }, "NativeList");
   const metadataChanged = Object.keys({ ...previous, ...props }).some(name =>
     name !== "items" && name !== "template" && !Object.is(nativeValue(previous[name]), nativeValue(props[name])));
-  if (!changes.length && !reordered && !patch?.splice && !metadataChanged) return null;
+  if (!changes.length && !reordered && !patch?.splices && !metadataChanged) return;
   next.itemChanges = changes;
   if (reordered) next.itemKeys = patch?.keys ?? afterRows!.map(item => item.key);
   else if (indices.length) next.itemIndices = indices;
-  if (patch?.splice) next.itemSplice = patch.splice;
-  return next;
+  if (patch?.splices) {
+    for (const itemSplice of patch.splices) queue({ op: "update", id, props: { ...next, itemSplice } }, true);
+  } else {
+    queue({ op: "update", id, props: next }, true);
+  }
 }
 
 function update(instance: Instance, type: string, _oldProps: Props, props: Props) {
@@ -210,8 +213,7 @@ function update(instance: Instance, type: string, _oldProps: Props, props: Props
   instance.props = props;
   if (!instance.mounted) return;
   if (type === "NativeList" && props.items instanceof ListData && previous.items instanceof ListData && previous.template === props.template) {
-    const next = compiledListUpdate(previous, props);
-    if (next) queue({ op: "update", id: instance.id, props: next }, true);
+    updateCompiledList(instance.id, previous, props);
     return;
   }
   if (isText) {
