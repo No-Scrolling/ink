@@ -1,5 +1,8 @@
-use ink_test::{SceneApp, command};
+use ink_protocol::Operation;
+use ink_runtime::Event;
+use ink_test::{SceneApp, WAIT, command, next_event};
 use serde_json::json;
+use std::time::Instant;
 
 fn list() -> SceneApp {
     let mut app = SceneApp::new("lists");
@@ -84,7 +87,7 @@ fn replacing_an_item_in_place_updates_its_row_and_press_without_touching_neighbo
 }
 
 #[test]
-fn prepending_preserves_the_visible_anchor_and_routes_its_new_index() {
+fn prepending_and_deleting_above_the_viewport_preserve_the_visible_anchor() {
     let mut app = list();
     app.engine.scroll_by(25000.0);
     app.refresh();
@@ -93,6 +96,12 @@ fn prepending_preserves_the_visible_anchor_and_routes_its_new_index() {
     let previous_commits = app.engine.scene().revision;
     command(&app.runtime, "prepend");
     app.pump_until(|app| app.engine.scene().revision > previous_commits);
+    let patch = app.native_list_update.as_ref().unwrap();
+    assert_eq!(patch["itemSplice"]["index"], 0);
+    assert_eq!(patch["itemSplice"]["remove"], 0);
+    assert_eq!(patch["itemSplice"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(patch["itemSplice"]["items"][0]["key"], "new");
+    assert!(!patch.contains_key("itemKeys") && !patch.contains_key("items"));
     let (after, x, after_y) = app.visible_label(&label);
     assert_eq!(after, label);
     assert!(
@@ -103,6 +112,195 @@ fn prepending_preserves_the_visible_anchor_and_routes_its_new_index() {
         app.tap(x, after_y),
         json!({"type":"selected", "key":index.to_string(), "index":index+1, "prefix":"A", "label":format!("Item {index}")})
     );
+    let revision = app.engine.scene().revision;
+    app.runtime
+        .send(json!({"type":"test", "command":"remove", "key":"new"}).to_string())
+        .unwrap();
+    app.pump_until(|app| app.engine.scene().revision > revision);
+    let patch = app.native_list_update.as_ref().unwrap();
+    assert_eq!(patch["itemSplice"], json!({"index":0, "remove":1, "items":[]}));
+    assert!(!patch.contains_key("itemKeys") && !patch.contains_key("items"));
+    let (_, x, restored_y) = app.visible_label(&label);
+    assert!((before_y - restored_y).abs() <= 1.0);
+    assert!(app.engine.list_viewports_ready());
+    assert!(app.labels().len() < 100);
+    assert_eq!(
+        app.tap(x, restored_y),
+        json!({"type":"selected", "key":index.to_string(), "index":index, "prefix":"A", "label":format!("Item {index}")})
+    );
+}
+
+#[test]
+fn shifting_rows_between_list_edges_preserves_the_visible_anchor_in_one_commit() {
+    let mut app = list();
+    app.engine.scroll_by(25000.0);
+    app.refresh();
+    let (anchor, _, before_y) = app.visible_label("A: Item ");
+
+    command(&app.runtime, "slide");
+    let Event::Commit(commit) = next_event(&app.events, Instant::now() + WAIT) else {
+        panic!("expected a native commit for the edge edits");
+    };
+    let updates: Vec<_> = commit.0.iter()
+        .filter_map(|op| match op {
+            Operation::Update { props, .. } if props.contains_key("keyField") => Some(props),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0]["itemSplice"], json!({"index":1999,"remove":1,"items":[]}));
+    assert_eq!(updates[1]["itemSplice"]["index"], 0);
+    assert_eq!(updates[1]["itemSplice"]["remove"], 0);
+    assert_eq!(updates[1]["itemSplice"]["items"][0]["key"], "new");
+    assert!(updates.iter().all(|props| !props.contains_key("itemKeys") && !props.contains_key("items")));
+    app.tree.apply(commit, &mut app.engine).unwrap();
+    app.refresh();
+    let (_, _, after_y) = app.visible_label(&anchor);
+    assert!((after_y - before_y).abs() <= 1.0);
+
+    app.engine.scroll_by(f32::MAX);
+    app.refresh();
+    assert!(app.labels().iter().any(|label| label == "A: Item 1998"));
+    assert!(!app.labels().iter().any(|label| label == "A: Item 1999"));
+    command(&app.runtime, "restore");
+    app.pump_until(|app| app.labels().iter().any(|label| label == "A: Item 1999"));
+    app.engine.scroll_by(-f32::MAX);
+    app.refresh();
+    assert!(app.labels().iter().any(|label| label == "A: Item 0"));
+    assert!(!app.labels().iter().any(|label| label == "A: New item"));
+}
+
+#[test]
+fn shifting_rows_toward_the_list_head_removes_before_inserting() {
+    let mut app = list();
+    command(&app.runtime, "rotate");
+    let Event::Commit(commit) = next_event(&app.events, Instant::now() + WAIT) else {
+        panic!("expected a native commit for the edge edits");
+    };
+    let splices: Vec<_> = commit.0.iter()
+        .filter_map(|op| match op {
+            Operation::Update { props, .. } => props.get("itemSplice").cloned(),
+            _ => None,
+        })
+        .collect();
+    // A full list must shrink before it grows, so the head removal comes first.
+    assert_eq!(splices.len(), 2);
+    assert_eq!(splices[0], json!({"index":0,"remove":1,"items":[]}));
+    assert_eq!(splices[1]["index"], 1999);
+    assert_eq!(splices[1]["remove"], 0);
+    assert_eq!(splices[1]["items"][0]["key"], "new");
+    app.tree.apply(commit, &mut app.engine).unwrap();
+    app.refresh();
+    assert!(app.labels().iter().any(|label| label == "A: Item 1"));
+    assert!(!app.labels().iter().any(|label| label == "A: Item 0"));
+    app.engine.scroll_by(f32::MAX);
+    app.refresh();
+    let labels = app.labels();
+    assert!(labels.iter().any(|label| label == "A: Item 1999"));
+    assert!(labels.iter().any(|label| label == "A: New item"));
+}
+
+#[test]
+fn shifting_list_edges_reconciles_a_changed_row_in_the_shared_range() {
+    let mut app = list();
+    command(&app.runtime, "slide-with-rename");
+    app.pump_until(|app| app.labels().iter().any(|label| label == "A: Renamed"));
+    let labels = app.labels();
+    assert!(labels.iter().any(|label| label == "A: New item"));
+    assert!(labels.iter().any(|label| label == "A: Item 0"));
+    assert!(!labels.iter().any(|label| label == "A: Item 1"));
+    let (_, x, y) = app.visible_label("A: Renamed");
+    assert_eq!(app.tap(x, y), json!({"type":"selected", "key":"1", "index":2, "prefix":"A", "label":"Renamed"}));
+}
+
+#[test]
+fn shifting_list_edges_rejects_a_duplicate_key_in_the_shared_range() {
+    let app = list();
+    command(&app.runtime, "slide-with-duplicate");
+    match next_event(&app.events, Instant::now() + WAIT) {
+        Event::Error(error) => assert!(error.contains("List keys must be unique strings"), "{error}"),
+        Event::Commit(_) => panic!("duplicate key reached the native tree"),
+        _ => panic!("expected a duplicate key error"),
+    }
+}
+
+#[test]
+fn moving_the_visible_anchor_in_one_splice_batch_matches_full_reconciliation() {
+    let move_anchor = |batched| {
+        let mut app = list();
+        let (_, _, first_y) = app.visible_label("A: Item 0");
+        let (_, _, second_y) = app.visible_label("A: Item 1");
+        let viewport_top = app.engine.scene().scroll_clip.unwrap().y;
+        app.engine
+            .scroll_by(20.0 * (second_y - first_y) + first_y - viewport_top - 6.0);
+        app.refresh();
+        let label = "A: Item 20";
+        let (before, _, before_y) = app.visible_label(label);
+        assert_eq!(before, label);
+        assert_eq!(app.visible_label("A: Item ").0, label);
+
+        command(&app.runtime, if batched { "move-batched" } else { "move" });
+        let Event::Commit(commit) = next_event(&app.events, Instant::now() + WAIT) else {
+            panic!("expected a native commit for the move");
+        };
+        let updates: Vec<_> = commit.0.iter()
+            .filter_map(|op| match op {
+                Operation::Update { props, .. } if props.contains_key("keyField") => Some(props),
+                _ => None,
+            })
+            .collect();
+        if batched {
+            assert_eq!(updates.len(), 2, "both splices must reach one native commit");
+            assert_eq!(updates[0]["itemSplice"], json!({"index":20,"remove":1,"items":[]}));
+            let insert = &updates[1]["itemSplice"];
+            assert_eq!(insert["index"], 10);
+            assert_eq!(insert["remove"], 0);
+            assert_eq!(insert["items"][0]["key"], "20");
+        } else {
+            assert_eq!(updates.len(), 1);
+            assert_eq!(updates[0]["itemKeys"][10], "20");
+        }
+        app.tree.apply(commit, &mut app.engine).unwrap();
+        app.refresh();
+        assert!(app.engine.list_viewports_ready());
+        let scene = app.engine.scene();
+        let run = scene.text.iter().find(|run| run.text == label).unwrap();
+        let after_y = run.rect.y + run.rect.height / 2.0 + scene.scroll_origin - scene.scroll_offset;
+        assert!((after_y - before_y).abs() <= 1.0, "anchor moved from {before_y} to {after_y}");
+        let selected = app.tap(run.rect.x + run.rect.width / 2.0, after_y);
+        assert_eq!(selected["key"], "20");
+        assert_eq!(selected["index"], 10);
+        after_y
+    };
+    let full_y = move_anchor(false);
+    let delta_y = move_anchor(true);
+    assert!((full_y - delta_y).abs() <= 1.0);
+}
+
+#[test]
+fn inserting_between_rows_sends_only_the_insert_and_updates_visible_order() {
+    let mut app = list();
+    app.engine.scroll_by(app.engine.scroll_max() / 2.0);
+    app.refresh();
+    command(&app.runtime, "insert");
+    app.pump_until(|app| app.labels().iter().any(|label| label == "A: Middle item"));
+    let patch = app.native_list_update.as_ref().unwrap();
+    assert_eq!(patch["itemSplice"]["index"], 1000);
+    assert_eq!(patch["itemSplice"]["remove"], 0);
+    assert_eq!(patch["itemSplice"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(patch["itemSplice"]["items"][0]["key"], "middle");
+    assert!(!patch.contains_key("itemKeys") && !patch.contains_key("items"));
+    let labels = app.labels();
+    let start = labels.iter().position(|label| label == "A: Item 998").unwrap();
+    assert_eq!(
+        &labels[start..start + 5],
+        ["A: Item 998", "A: Item 999", "A: Middle item", "A: Item 1000", "A: Item 1001"],
+    );
+    let (_, x, y) = app.visible_label("A: Item 1000");
+    assert_eq!(
+        app.tap(x, y),
+        json!({"type":"selected", "key":"1000", "index":1001, "prefix":"A", "label":"Item 1000"})
+    );
 }
 
 #[test]
@@ -111,6 +309,12 @@ fn reversed_rows_dispatch_the_current_item_and_index() {
     let revision = app.engine.scene().revision;
     command(&app.runtime, "reverse");
     app.pump_until(|app| app.engine.scene().revision > revision);
+    let patch = app.native_list_update.as_ref().unwrap();
+    let keys = patch["itemKeys"].as_array().unwrap();
+    assert_eq!(keys.len(), 2000);
+    assert_eq!(keys[0], "1999");
+    assert_eq!(keys[1999], "0");
+    assert!(!patch.contains_key("itemSplice"));
     app.engine.scroll_by(-f32::MAX);
     app.refresh();
     assert!(app.labels().iter().any(|label| label == "A: Item 1999"));

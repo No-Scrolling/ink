@@ -2,7 +2,7 @@ import { createElement, useLayoutEffect, useMemo, useRef, useState, type Compone
 import { ReactList, useListPaginationEvents, type ListPagination, type ListProps } from "./list";
 import type { Row } from "./image";
 import { pressHandler } from "./press";
-import { rememberListPatch, type NativeListItem } from "./list-patch";
+import { ListData, rememberListPatch, type NativeListItem, type ListSplice } from "./list-patch";
 
 export { fixedListRow } from "./fixed-list-row";
 
@@ -18,6 +18,9 @@ declare const __inkIsProxy: (value: unknown) => boolean;
 const isProxy = typeof __inkIsProxy === "function" ? __inkIsProxy : undefined;
 declare const __inkIsDenseArray: (value: unknown) => boolean;
 const isDenseArray = typeof __inkIsDenseArray === "function" ? __inkIsDenseArray : undefined;
+declare const __inkSameArrayRange: (before: readonly unknown[], earlier: number,
+  after: readonly unknown[], later: number, count: number) => boolean;
+const sameArrayRange = typeof __inkSameArrayRange === "function" ? __inkSameArrayRange : undefined;
 
 function bareFunctionPrototype(value: unknown, owner: Function): value is object {
   if (value === null || typeof value !== "object" || isProxy?.(value)) return false;
@@ -102,8 +105,8 @@ function nativeValue(value: unknown, previous?: unknown): unknown {
 }
 
 type NativeItem = NativeListItem;
-type Records<T> = { data: NativeItem[]; positions: Map<string, number>; template: string;
-  items: readonly T[]; key: string | Function; measurementKey?: string | number; scope?: Scope };
+type Records<T> = { data: ListData; keys: Set<string>; keyChanges?: { removed: string[]; added: string[] }; template: string;
+  items: readonly T[]; key: string | Function; measurementKey?: string | number; scope?: Scope; dense: boolean };
 const cooperativeListSize = 512;
 const preparationBudget = 4;
 const minimumPreparationRows = 32;
@@ -121,31 +124,122 @@ function listItem<T>(items: readonly T[], index: number): T {
   return property.value;
 }
 
-/**
- * Reproject only the items replaced in place, when every key stays at its position.
- * Returns undefined when keys move, so the caller rebuilds the whole list.
- */
 function* replaceInPlace<T>(previous: Records<T>, items: readonly T[], plan: Plan<T>,
   keyExtractor: ListProps<T>["keyExtractor"], dense: boolean): Generator<void, Records<T> | undefined> {
-  let data: NativeItem[] | undefined;
+  let data = previous.data;
   const changes: NativeItem[] = [];
-  const length = items.length;
-  for (let index = 0; index < length; index++) {
+  const indices: number[] = [];
+  for (let index = 0; index < items.length; index++) {
     const item = dense ? items[index] : listItem(items, index);
-    if (item === previous.items[index]) continue;
-    const before = previous.data[index];
+    const prior = previous.items[index];
+    if (item === prior && (item !== 0 || Object.is(item, prior))) continue;
+    const before = previous.data.at(index)!;
     if (!plainData(item)) throw needsReact;
     if (keyExtractor(item, index) !== before.key) return undefined;
     const projected = nativeValue(plan.project(item, index), before.values);
     if (projected !== before.values) {
       const record = { key: before.key, values: projected, measurementKey: before.measurementKey };
-      (data ??= previous.data.slice())[index] = record;
+      data = data.replace(index, record);
       changes.push(record);
+      indices.push(index);
     }
     yield;
   }
-  if (data) rememberListPatch(data, { previous: previous.data, changes });
-  return { ...previous, data: data ?? previous.data, items };
+  if (data !== previous.data) rememberListPatch(data, { previous: previous.data, changes, indices });
+  return { ...previous, keyChanges: undefined, data, items, dense };
+}
+
+// `index` addresses the previous rows; `at` is the splice position when earlier edits shift it.
+type RowEdit = { index: number; remove: number; insertAt: number; insert: number; at?: number };
+
+function shiftedEdges<T>(before: readonly T[], items: readonly T[]): RowEdit[] | undefined {
+  if (!sameArrayRange || !before.length || !items.length) return undefined;
+  const oldHead = listItem(before, 0), newHead = listItem(items, 0);
+  if (Object.is(oldHead, newHead)
+    || Object.is(listItem(before, before.length - 1), listItem(items, items.length - 1))) return undefined;
+
+  let oldStart = 0, newStart = 0;
+  for (let offset = 1; offset <= maximumPreparationRows; offset++) {
+    if (offset < items.length && Object.is(listItem(items, offset), oldHead)) {
+      newStart = offset;
+      break;
+    }
+    if (offset < before.length && Object.is(listItem(before, offset), newHead)) {
+      oldStart = offset;
+      break;
+    }
+  }
+  if (oldStart === newStart) return undefined;
+  const shared = Math.min(before.length - oldStart, items.length - newStart);
+  const oldEnd = oldStart + shared, newEnd = newStart + shared;
+  const remove = before.length - oldEnd, insert = items.length - newEnd;
+  if ((!remove && !insert) || oldStart + newStart + remove + insert > maximumPreparationRows) return undefined;
+  if (!Object.is(listItem(before, oldEnd - 1), listItem(items, newEnd - 1))) return undefined;
+  // Validate the retained slots and check that no shared row needs to be reprojected.
+  if (!sameArrayRange(before, oldStart, items, newStart, shared)) return undefined;
+
+  const head = { index: 0, remove: oldStart, insertAt: 0, insert: newStart };
+  // Remove head rows first so a full list cannot briefly exceed the native row limit.
+  if (oldStart) return [head, { index: oldEnd, remove, insertAt: newEnd, insert, at: newEnd }];
+  // Otherwise apply the tail edit first so the head edit cannot shift its index.
+  return [{ index: oldEnd, remove, insertAt: newEnd, insert }, head];
+}
+
+function* spliceInPlace<T>(previous: Records<T>, items: readonly T[], plan: Plan<T>,
+  keyExtractor: ListProps<T>["keyExtractor"]): Generator<void, Records<T> | undefined> {
+  const before = previous.items;
+  const shared = Math.min(before.length, items.length);
+  let index = 0;
+  while (index < shared) {
+    const prior = before[index], item = items[index];
+    if (prior !== item || prior === 0 && !Object.is(prior, item)) break;
+    index++;
+  }
+  let suffix = 0;
+  while (suffix < shared - index) {
+    const prior = before[before.length - 1 - suffix], item = items[items.length - 1 - suffix];
+    if (prior !== item || prior === 0 && !Object.is(prior, item)) break;
+    suffix++;
+  }
+  const remove = before.length - index - suffix;
+  const insert = items.length - index - suffix;
+  if (suffix && remove !== insert && plan.scope?.usesIndex !== false) return undefined;
+  // Large replacements and reorders use the cooperative keyed reconciliation.
+  if (remove + insert > maximumPreparationRows && remove && insert) return undefined;
+  return yield* projectSplices(previous, items, plan, keyExtractor, [{ index, remove, insertAt: index, insert }]);
+}
+
+function* projectSplices<T>(previous: Records<T>, items: readonly T[], plan: Plan<T>,
+  keyExtractor: ListProps<T>["keyExtractor"], edits: RowEdit[]): Generator<void, Records<T> | undefined> {
+  const removed = new Set<string>();
+  for (const edit of edits) {
+    for (let offset = 0; offset < edit.remove; offset++) {
+      removed.add(previous.data.at(edit.index + offset)!.key);
+      yield;
+    }
+  }
+  const added = new Set<string>();
+  const splices: ListSplice[] = [];
+  let data = previous.data;
+  for (const edit of edits) {
+    const inserted: NativeItem[] = [];
+    for (let offset = 0; offset < edit.insert; offset++) {
+      const row = edit.insertAt + offset;
+      const item = listItem(items, row);
+      if (!plainData(item)) throw needsReact;
+      const key = keyExtractor(item, row);
+      if (removed.has(key)) return undefined;
+      if (typeof key !== "string" || added.has(key) || previous.keys.has(key)) throw new Error("List keys must be unique strings");
+      added.add(key);
+      inserted.push({ key, values: nativeValue(plan.project(item, row)), measurementKey: previous.measurementKey ?? null });
+      yield;
+    }
+    const splice = { index: edit.at ?? edit.index, remove: edit.remove, items: inserted };
+    data = data.splice(splice);
+    splices.push(splice);
+  }
+  rememberListPatch(data, { previous: previous.data, changes: [], splices });
+  return { ...previous, data, items, dense: true, keyChanges: { removed: [...removed], added: [...added] } };
 }
 
 function captureValue(value: unknown, cache: WeakMap<object, Captured>, visiting = new Set<object>()): Captured {
@@ -208,7 +302,7 @@ function capturesMatch<T>(request: Request<T>, latestPlan: Plan<T> | null): bool
 
 function* prepareRecords<T>(previous: Records<T> | null, items: readonly T[], plan: Plan<T>,
   keyExtractor: ListProps<T>["keyExtractor"], keyIdentity: string | Function,
-  measurementKey: string | number | undefined, scope: Scope | undefined, dense: boolean): Generator<void, Records<T> | null> {
+  measurementKey: string | number | undefined, scope: Scope | undefined): Generator<void, Records<T> | null> {
   try {
     if (isProxy?.(items) || Object.getPrototypeOf(items) !== Array.prototype) throw needsReact;
     const length = items.length;
@@ -216,46 +310,63 @@ function* prepareRecords<T>(previous: Records<T> | null, items: readonly T[], pl
     if (previous && previous.items === items && previous.key === keyIdentity
       && previous.template === plan.template && previous.measurementKey === measurementKey
       && unchangedScope) return previous;
-    if (previous && unchangedScope && typeof keyIdentity === "string" && previous.key === keyIdentity
-      && previous.template === plan.template && previous.measurementKey === measurementKey
-      && previous.items.length === length) {
-      const patched = yield* replaceInPlace(previous, items, plan, keyExtractor, dense);
-      if (patched !== undefined) return { ...patched, scope };
+    const canPatch = previous && unchangedScope && typeof keyIdentity === "string" && previous.key === keyIdentity
+      && previous.template === plan.template && previous.measurementKey === measurementKey;
+    if (canPatch && previous.dense && plan.scope?.usesIndex === false) {
+      const edges = shiftedEdges(previous.items, items);
+      if (edges) {
+        const patched = yield* projectSplices(previous, items, plan, keyExtractor, edges);
+        if (patched !== undefined) return { ...patched, scope };
+      }
     }
-    const positions = new Map<string, number>();
-    let unchanged = length === previous?.data.length;
+    const dense = isDenseArray?.(items) ?? false;
+    if (canPatch) {
+      if (previous.items.length === length) {
+        const patched = yield* replaceInPlace(previous, items, plan, keyExtractor, dense);
+        if (patched !== undefined) return { ...patched, scope };
+      }
+      if (dense && previous.dense) {
+        const patched = yield* spliceInPlace(previous, items, plan, keyExtractor);
+        if (patched !== undefined) return { ...patched, scope };
+      }
+    }
+    const beforeData = previous?.data.toArray();
+    const positions = previous?.template === plan.template && beforeData ? new Map<string, number>() : undefined;
+    beforeData?.forEach((row, index) => positions?.set(row.key, index));
+    const seen = new Set<string>();
+    let unchanged = length === beforeData?.length;
     let reordered = !unchanged;
-    const changes: NativeItem[] = [];
-    let data: NativeItem[] = [];
+    const changes: NativeItem[] = [], indices: number[] = [];
+    const data: NativeItem[] = [];
     const itemKeys: string[] = [];
     for (let index = 0; index < length; index++) {
       const item = dense ? items[index] : listItem(items, index);
       if (!plainData(item)) throw needsReact;
-      const key = typeof keyIdentity === "string" && previous?.key === keyIdentity && previous.items[index] === item
-        ? previous.data[index].key : keyExtractor(item, index);
-      if (typeof key !== "string" || positions.has(key)) throw new Error("List keys must be unique strings");
-      const beforeIndex = previous?.template === plan.template ? previous.positions.get(key) : undefined;
-      const before = previous && beforeIndex !== undefined ? previous.data[beforeIndex] : undefined;
-      const projected = previous && beforeIndex !== undefined && unchangedScope && previous.items[beforeIndex] === item
+      const key = typeof keyIdentity === "string" && previous?.key === keyIdentity && beforeData?.[index] && Object.is(previous.items[index], item)
+        ? beforeData![index].key : keyExtractor(item, index);
+      if (typeof key !== "string" || seen.has(key)) throw new Error("List keys must be unique strings");
+      const beforeIndex = positions?.get(key);
+      const before = beforeIndex === undefined ? undefined : beforeData![beforeIndex];
+      const projected = previous && beforeIndex !== undefined && unchangedScope && Object.is(previous.items[beforeIndex], item)
         && (beforeIndex === index || plan.scope?.usesIndex === false)
-        ? previous.data[beforeIndex].values : nativeValue(plan.project(item, index), before?.values);
+        ? before!.values : nativeValue(plan.project(item, index), before?.values);
       const measurement = measurementKey ?? null;
       const record = before && before.values === projected && before.measurementKey === measurement
         ? before : { key, values: projected, measurementKey: measurement };
-      positions.set(key, index);
+      seen.add(key);
       itemKeys.push(key);
-      if (record !== previous?.data[index]) {
+      if (record !== beforeData?.[index]) {
         unchanged = false;
-        if (record !== before) changes.push(record);
-        if (key !== previous?.data[index]?.key) reordered = true;
+        if (record !== before) { changes.push(record); indices.push(index); }
+        if (key !== beforeData?.[index]?.key) reordered = true;
       }
       data.push(record);
       yield;
     }
-    if (unchanged && previous) data = previous.data;
-    else if (previous) rememberListPatch(data, { previous: previous.data, changes,
-      ...(reordered ? { keys: itemKeys } : {}) });
-    return { data, positions, template: plan.template, items, key: keyIdentity, measurementKey, scope };
+    const projected = unchanged && previous ? previous.data : ListData.from(data);
+    if (!unchanged && previous) rememberListPatch(projected, { previous: previous.data, changes,
+      ...(reordered ? { keys: itemKeys } : { indices }) });
+    return { data: projected, keys: seen, template: plan.template, items, key: keyIdentity, measurementKey, scope, dense };
   } catch (error) {
     if (error !== needsReact) throw error;
     return null;
@@ -310,8 +421,7 @@ export function CompiledList<T>({ plan, pagination, ...props }: ListProps<T> & {
       && pending.plan.template === plan.template && pending.measurementKey === measurementKey
       && sameScope(pending.scope, scope)) return pending;
     const previous = committed.current;
-    const dense = isDenseArray?.(items) ?? false;
-    const preparation: Preparation<T> = { steps: prepareRecords(previous, items, plan, keyExtractor, keyIdentity, measurementKey, scope, dense) };
+    const preparation: Preparation<T> = { steps: prepareRecords(previous, items, plan, keyExtractor, keyIdentity, measurementKey, scope) };
     // First population must exist when List's one-shot initialPosition effect scrolls its Screen.
     const cooperative = !!isProxy && !!scope && typeof keyIdentity === "string"
       && !!previous?.items.length && previous.template === plan.template && items.length >= cooperativeListSize;
@@ -352,6 +462,10 @@ export function CompiledList<T>({ plan, pagination, ...props }: ListProps<T> & {
     targets: typeof targets; positions: Map<string, number | undefined>;
   } | null>(null);
   useLayoutEffect(() => {
+    if (records && records !== committed.current && records.keyChanges) {
+      for (const key of records.keyChanges.removed) records.keys.delete(key);
+      for (const key of records.keyChanges.added) records.keys.add(key);
+    }
     committed.current = records;
     committedRequest.current = request;
     committedPlan.current = plan;
@@ -388,13 +502,14 @@ export function CompiledList<T>({ plan, pagination, ...props }: ListProps<T> & {
     };
   }, [request]);
   const paginationProps = useListPaginationEvents(pagination, preparing || !records,
-    records?.data.length ?? 0, records?.data[0]?.key, records?.data.at(-1)?.key);
+    records?.data.length ?? 0, records?.data.at(0)?.key, records?.data.at(records.data.length - 1)?.key);
   if (outcome?.status === "error") throw outcome.error;
   if (!records) return createElement(ReactList<T>, { ...props, pagination });
   const nativeProps = {
     items: records.data, keyField: "key", template: records.template, gap, followEnd, initialEnd: initialPosition === "end",
     ...paginationProps,
-    onRowEvent(key: string, target: number, name: string, ...args: unknown[]) {
+    indexedRowEvents: true,
+    onRowEvent(key: string, target: number, name: string, row: number, ...args: unknown[]) {
       const latest = events.current;
       const path = latest?.targets.get(target)?.[name];
       if (!latest || !path || isProxy?.(latest.items)) return;
@@ -403,10 +518,9 @@ export function CompiledList<T>({ plan, pagination, ...props }: ListProps<T> & {
         return !!property && "value" in property && plainData(property.value)
           && latest.keyExtractor(property.value, index) === key;
       };
-      let index = latest.items === records.items ? records.positions.get(key) : latest.positions.get(key);
-      if (latest.items !== records.items && !latest.positions.has(key)) {
-        const beforeIndex = records.positions.get(key);
-        if (beforeIndex !== undefined && matches(beforeIndex)) index = beforeIndex;
+      let index = latest.positions.get(key);
+      if (!latest.positions.has(key)) {
+        if (matches(row)) index = row;
         else {
           for (let candidate = 0; candidate < latest.items.length; candidate++) {
             if (matches(candidate)) { index = candidate; break; }
