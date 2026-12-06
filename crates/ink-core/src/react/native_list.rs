@@ -1,9 +1,7 @@
 use super::*;
-use crate::list::{ListChange, ListSnapshot, ListSource};
+use crate::list::{ListEdit, ListRows, ListSplice, NativeOrder, RowVersion};
 
-// Small lists keep their cheaper flat representation. Promotion and structural
-// updates build the persistent tree; subsequent stable-key edits copy its paths.
-const AUTOMATIC_SOURCE_MIN_ROWS: usize = 1024;
+const MAX_ROWS: usize = 100_000;
 
 #[derive(Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +23,7 @@ pub(super) struct RowEvent {
 #[derive(Clone)]
 struct Row {
     root: usize,
+    index: usize,
     nodes: Vec<usize>,
     item: Arc<Json>,
 }
@@ -33,12 +32,10 @@ struct Row {
 pub(super) struct NativeList {
     template: Template,
     event_list: Option<usize>,
-    items: FxHashMap<String, Arc<Json>>,
-    source: Option<Arc<ListSnapshot>>,
-    automatic: Option<ListSource>,
-    keys: Arc<[String]>,
-    indices: FxHashMap<String, usize>,
-    versions: Arc<[u64]>,
+    indexed_events: bool,
+    items: FxHashMap<Arc<str>, Arc<Json>>,
+    order: NativeOrder,
+    legacy_positions: Option<FxHashMap<Arc<str>, usize>>,
     revision: u64,
     start: usize,
     rows: FxHashMap<String, Row>,
@@ -46,24 +43,273 @@ pub(super) struct NativeList {
     follow_end: bool,
 }
 
+#[derive(Default)]
+struct NativeListBatch {
+    last_update: usize,
+    window: Option<WindowAnchor>,
+}
+
+struct WindowAnchor {
+    start: usize,
+    leading_rows: usize,
+    key: Option<Arc<str>>,
+    index: Option<usize>,
+}
+
 impl NativeList {
     pub(super) fn is_media_grid(&self) -> bool {
         self.template.kind == HostKind::MediaGridRow
     }
 
-    fn item(&self, key: &str) -> Result<&Arc<Json>> {
-        match &self.source {
-            Some(snapshot) => snapshot.get(key).map(|record| &record.value),
-            None => self.items.get(key),
-        }.context("native list is missing a row")
+    fn rebuild(
+        &mut self,
+        props: &Map<String, Json>,
+        key_field: &str,
+        anchor_key: Option<&str>,
+    ) -> Result<Option<usize>> {
+        let mut changes = FxHashMap::default();
+        let keys = if let Some(data) = props.get("items") {
+            let data = data
+                .as_array()
+                .context("NativeList requires an items array")?;
+            ensure!(data.len() <= MAX_ROWS, "native list is too large");
+            data.iter()
+                .map(|item| {
+                    let key = item_key(item, key_field)?;
+                    ensure!(
+                        changes.insert(key, item).is_none(),
+                        "native list keys must be unique"
+                    );
+                    Ok(key)
+                })
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            let keys = props["itemKeys"]
+                .as_array()
+                .context("NativeList requires an itemKeys array")?;
+            ensure!(keys.len() <= MAX_ROWS, "native list is too large");
+            for item in item_changes(props)? {
+                ensure!(
+                    changes.insert(item_key(item, key_field)?, item).is_none(),
+                    "duplicate native list patch key"
+                );
+            }
+            keys.iter()
+                .map(|key| key.as_str().context("native list keys must be strings"))
+                .collect::<Result<Vec<_>>>()?
+        };
+        let previous: FxHashMap<_, _> = self.order.iter().map(|row| (&*row.key, row)).collect();
+        let revision = self.revision + 1;
+        let mut anchor = None;
+        let mut items = FxHashMap::with_capacity_and_hasher(keys.len(), Default::default());
+        let mut order = Vec::with_capacity(keys.len());
+        for key in keys {
+            if Some(key) == anchor_key {
+                anchor = Some(order.len());
+            }
+            let old_item = self.items.get(key);
+            let old_row = previous.get(key).copied();
+            let item = changes
+                .remove(key)
+                .or(old_item.map(Arc::as_ref))
+                .context("native list patch is missing a row")?;
+            let shared = old_item.filter(|old| old.as_ref() == item);
+            let row = match old_row {
+                Some(old) => RowVersion {
+                    key: old.key.clone(),
+                    revision: if shared.is_some() {
+                        old.revision
+                    } else {
+                        revision
+                    },
+                },
+                None => RowVersion {
+                    key: Arc::from(key),
+                    revision,
+                },
+            };
+            let item = shared.cloned().unwrap_or_else(|| Arc::new(item.clone()));
+            ensure!(
+                items.insert(row.key.clone(), item).is_none(),
+                "native list keys must be unique"
+            );
+            order.push(row);
+        }
+        ensure!(changes.is_empty(), "invalid native list patch key");
+        self.items = items;
+        self.legacy_positions = (!self.indexed_events).then(|| {
+            order
+                .iter()
+                .enumerate()
+                .map(|(index, row)| (row.key.clone(), index))
+                .collect()
+        });
+        self.order = NativeOrder::new(&order);
+        self.revision = revision;
+        Ok(anchor)
     }
 
-    fn flatten_automatic(&mut self) {
-        if self.automatic.take().is_none() { return; }
-        let snapshot = self.source.take().expect("automatic source retains its snapshot");
-        self.versions = snapshot.iter().map(|record| record.revision).collect();
-        self.items = snapshot.iter().map(|record| (record.key.clone(), record.value.clone())).collect();
+    fn patch(
+        &mut self,
+        props: &Map<String, Json>,
+        key_field: &str,
+    ) -> Result<ListEdit> {
+        let revision = self.revision + 1;
+        let mut removed = Vec::new();
+        let mut inserted = Vec::new();
+        let splice = if let Some(value) = props.get("itemSplice") {
+            let index = list_index(&value["index"])?;
+            let remove = list_index(&value["remove"])?;
+            let rows = value["items"]
+                .as_array()
+                .context("NativeList splice requires an items array")?;
+            let len = self.order.len();
+            ensure!(
+                index <= len && remove <= len - index && rows.len() <= MAX_ROWS - (len - remove),
+                "invalid native list splice range"
+            );
+            let mut seen = FxHashSet::default();
+            let mut order = Vec::with_capacity(rows.len());
+            for item in rows {
+                let key = item_key(item, key_field)?;
+                ensure!(
+                    !self.items.contains_key(key) && seen.insert(key),
+                    "invalid native list splice key"
+                );
+                order.push(RowVersion {
+                    key: Arc::from(key),
+                    revision,
+                });
+                inserted.push(Arc::new(item.clone()));
+            }
+            let range = index..index + remove;
+            removed.extend(
+                range
+                    .clone()
+                    .map(|row| self.order.get(row).unwrap().clone()),
+            );
+            Some(ListSplice {
+                range,
+                inserted: order,
+            })
+        } else {
+            None
+        };
+
+        let changes = item_changes(props)?;
+        ensure!(
+            splice.is_none() || changes.is_empty(),
+            "native list splice cannot include replacements"
+        );
+        let indices = props
+            .get("itemIndices")
+            .map(|value| {
+                value
+                    .as_array()
+                    .context("invalid native list patch indices")
+            })
+            .transpose()?;
+        ensure!(
+            indices.is_none_or(|indices| indices.len() == changes.len()),
+            "invalid native list patch indices"
+        );
+        if indices.is_none() && !changes.is_empty() {
+            self.legacy_positions.get_or_insert_with(|| {
+                self.order
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| (row.key.clone(), index))
+                    .collect()
+            });
+        }
+        let mut seen = FxHashSet::default();
+        let mut replacements = Vec::new();
+        for (offset, item) in changes.iter().enumerate() {
+            let key = item_key(item, key_field)?;
+            let index = match indices {
+                Some(indices) => list_index(&indices[offset])?,
+                None => *self
+                    .legacy_positions
+                    .as_ref()
+                    .and_then(|positions| positions.get(key))
+                    .context("invalid native list patch key")?,
+            };
+            let before = self
+                .order
+                .get(index)
+                .filter(|row| &*row.key == key)
+                .context("invalid native list patch key")?;
+            ensure!(seen.insert(index), "duplicate native list patch key");
+            if self.items[key].as_ref() != item {
+                replacements.push((index, before.clone(), Arc::new(item.clone())));
+            }
+        }
+
+        let previous = self.revision;
+        if let Some(splice) = &splice {
+            for row in &removed {
+                self.items.remove(&row.key);
+            }
+            for (row, item) in splice.inserted.iter().zip(inserted) {
+                self.items.insert(row.key.clone(), item);
+            }
+            self.order.splice(splice.range.clone(), &splice.inserted);
+            self.legacy_positions = None;
+        }
+        let changed: Vec<_> = replacements
+            .into_iter()
+            .map(|(index, before, item)| {
+                self.items.insert(before.key.clone(), item);
+                self.order.set(
+                    index,
+                    RowVersion {
+                        key: before.key.clone(),
+                        revision,
+                    },
+                );
+                (index, before)
+            })
+            .collect();
+        if splice.is_some() || !changed.is_empty() {
+            self.revision = revision;
+        }
+        Ok(ListEdit {
+            previous,
+            revision: self.revision,
+            splice,
+            removed,
+            changed,
+        })
     }
+}
+
+fn item_key<'a>(item: &'a Json, key_field: &str) -> Result<&'a str> {
+    item.get(key_field)
+        .and_then(Json::as_str)
+        .context("native list keys must be strings")
+}
+
+fn item_changes(props: &Map<String, Json>) -> Result<&[Json]> {
+    let changes = props
+        .get("itemChanges")
+        .map(|value| {
+            value
+                .as_array()
+                .context("NativeList requires an itemChanges array")
+        })
+        .transpose()?;
+    ensure!(
+        changes.is_none_or(|items| items.len() <= MAX_ROWS),
+        "native list patch is too large"
+    );
+    Ok(changes.map_or(&[], Vec::as_slice))
+}
+
+fn list_index(value: &Json) -> Result<usize> {
+    value
+        .as_u64()
+        .and_then(|index| usize::try_from(index).ok())
+        .context("invalid native list index")
 }
 
 fn resolve(value: &Json, item: &Json) -> Result<Json> {
@@ -83,322 +329,439 @@ fn resolve(value: &Json, item: &Json) -> Result<Json> {
 impl ReactTree {
     #[cfg(feature = "perf")]
     pub(super) fn native_list_storage_diagnostics(&self) -> Json {
-        let mut automatic = 0;
-        let mut automatic_rows = 0;
-        let mut flat = 0;
-        let mut flat_records = 0;
-        let mut flat_versions = 0;
-        for list in self.native_lists.values() {
-            if list.automatic.is_some() {
-                automatic += 1;
-                automatic_rows += list.keys.len();
-            } else {
-                flat += 1;
-            }
-            flat_records += list.items.len();
-            flat_versions += list.versions.len();
-        }
-        json!({"automatic": automatic, "automatic_rows": automatic_rows,
-            "flat": flat, "flat_records": flat_records, "flat_versions": flat_versions})
+        let rows: usize = self
+            .native_lists
+            .values()
+            .map(|list| list.order.len())
+            .sum();
+        json!({"automatic": self.native_lists.len(), "automatic_rows": rows,
+            "flat": 0, "flat_records": 0, "flat_versions": 0})
     }
 
     pub fn route_native_message(&self, message: String) -> Result<String> {
-        if !cfg!(feature = "ui-lists") || self.native_events.is_empty() { return Ok(message); }
+        if !cfg!(feature = "ui-lists") || self.native_events.is_empty() {
+            return Ok(message);
+        }
         let mut event: Json = serde_json::from_str(&message)?;
-        if event.get("type").and_then(Json::as_str) != Some("event") { return Ok(message); }
-        let Some(id) = event.get("id").and_then(Json::as_u64).map(|id| id as usize) else { return Ok(message); };
-        let Some(row) = self.native_events.get(&id) else { return Ok(message); };
+        if event.get("type").and_then(Json::as_str) != Some("event") {
+            return Ok(message);
+        }
+        let Some(id) = event.get("id").and_then(Json::as_u64).map(|id| id as usize) else {
+            return Ok(message);
+        };
+        let Some(row) = self.native_events.get(&id) else {
+            return Ok(message);
+        };
         if let Some(list) = row.list {
             let name = event["name"].clone();
             event["id"] = json!(list);
             event["name"] = json!("onRowEvent");
-            let args = event["args"].as_array_mut().context("invalid event arguments")?;
+            let args = event["args"]
+                .as_array_mut()
+                .context("invalid event arguments")?;
+            if let Some(list) = self
+                .native_lists
+                .get(&list)
+                .filter(|list| list.indexed_events)
+            {
+                let index = list
+                    .rows
+                    .get(&row.key)
+                    .context("native event row is not mounted")?
+                    .index;
+                args.insert(0, json!(index));
+            }
             args.splice(0..0, [json!(row.key), json!(row.target), name]);
         } else {
             event["id"] = json!(row.target);
-            event["args"].as_array_mut().context("invalid event arguments")?.insert(0, json!(row.key));
+            event["args"]
+                .as_array_mut()
+                .context("invalid event arguments")?
+                .insert(0, json!(row.key));
         }
         Ok(event.to_string())
     }
 
-    fn row_operations(&mut self, template: &Template, item: &Json, key: &str, parent: usize,
-        previous: Option<&Row>, cursor: &mut usize, nodes: &mut Vec<usize>, operations: &mut Vec<Operation>, depth: usize, event_list: Option<usize>,
+    fn row_operations(
+        &mut self,
+        template: &Template,
+        item: &Json,
+        key: &str,
+        parent: usize,
+        previous: Option<&Row>,
+        cursor: &mut usize,
+        nodes: &mut Vec<usize>,
+        operations: &mut Vec<Operation>,
+        depth: usize,
+        event_list: Option<usize>,
     ) -> Result<usize> {
-        ensure!(depth < 128 && *cursor < 4096, "native row template is too large");
-        ensure!(!matches!(template.kind, HostKind::Root | HostKind::NativeList | HostKind::List | HostKind::PlayingScreen), "unsupported row template node");
-        let id = match previous.and_then(|row| row.nodes.get(*cursor)) { Some(id) => *id, None => self.native_id()? };
+        ensure!(
+            depth < 128 && *cursor < 4096,
+            "native row template is too large"
+        );
+        ensure!(
+            !matches!(
+                template.kind,
+                HostKind::Root | HostKind::NativeList | HostKind::List | HostKind::PlayingScreen
+            ),
+            "unsupported row template node"
+        );
+        let id = match previous.and_then(|row| row.nodes.get(*cursor)) {
+            Some(id) => *id,
+            None => self.native_id()?,
+        };
         *cursor += 1;
         nodes.push(id);
-        let mut props = template.props.iter().map(|(name, value)| Ok((name.clone(), resolve(value, item)?))).collect::<Result<Map<_, _>>>()?;
-        if event_list.is_some() { props.retain(|_, value| !value.is_null()); }
-        let hidden = props.remove("hidden").map(|value| value.as_bool().context("hidden must be a boolean")).transpose()?.unwrap_or(false);
-        let prepared = HostProps::new(template.kind, props.clone())?;
-        if previous.is_some() {
-            if self.node(id)?.props != prepared { operations.push(Operation::Update { id, props }); }
+        let mut props = template
+            .props
+            .iter()
+            .map(|(name, value)| Ok((name.clone(), resolve(value, item)?)))
+            .collect::<Result<Map<_, _>>>()?;
+        if event_list.is_some() {
+            props.retain(|_, value| !value.is_null());
+        }
+        let hidden = props
+            .remove("hidden")
+            .map(|value| value.as_bool().context("hidden must be a boolean"))
+            .transpose()?
+            .unwrap_or(false);
+        if let Some(previous) = previous {
+            let before = template
+                .props
+                .get("hidden")
+                .map(|value| resolve(value, &previous.item))
+                .transpose()?
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            operations.push(Operation::Update { id, props });
+            if hidden != before {
+                operations.push(Operation::Hidden { id, value: hidden });
+            }
         } else {
-            self.native_events.insert(id, RowEvent { target: template.id, key: key.to_owned(), list: event_list });
-            operations.push(Operation::Create { id, r#type: template.kind, props });
-            operations.push(Operation::Insert { id, parent, before: None });
+            self.native_events.insert(
+                id,
+                RowEvent {
+                    target: template.id,
+                    key: key.to_owned(),
+                    list: event_list,
+                },
+            );
+            operations.push(Operation::Create {
+                id,
+                r#type: template.kind,
+                props,
+            });
+            operations.push(Operation::Insert {
+                id,
+                parent,
+                before: None,
+            });
+            if hidden {
+                operations.push(Operation::Hidden { id, value: true });
+            }
         }
-        if previous.map_or(hidden, |_| self.nodes.get(&id).is_some_and(|node| node.hidden != hidden)) {
-            operations.push(Operation::Hidden { id, value: hidden });
+        for child in &template.children {
+            self.row_operations(
+                child,
+                item,
+                key,
+                id,
+                previous,
+                cursor,
+                nodes,
+                operations,
+                depth + 1,
+                event_list,
+            )?;
         }
-        for child in &template.children { self.row_operations(child, item, key, id, previous, cursor, nodes, operations, depth + 1, event_list)?; }
         Ok(id)
     }
 
-    fn mount_window(&mut self, id: usize, list: &mut NativeList, start: usize, end: usize, operations: &mut Vec<Operation>) -> Result<()> {
-        let start = start.min(list.keys.len());
-        let end = end.min(list.keys.len()).max(start);
-        let wanted: FxHashSet<_> = list.keys[start..end].iter().cloned().collect();
-        let removed: Vec<_> = list.rows.keys().filter(|key| !wanted.contains(*key)).cloned().collect();
-        for key in removed {
-            let row = list.rows.remove(&key).unwrap();
-            operations.push(Operation::Remove { id: row.root, parent: id });
-        }
-        for key in &list.keys[start..end] {
-            let item = list.item(key)?;
-            let previous = list.rows.get(key);
-            if previous.is_none_or(|row| !Arc::ptr_eq(&row.item, item) && row.item != *item) {
-                let item = item.clone();
-                let mut nodes = Vec::new();
-                let root = self.row_operations(&list.template, &item, key, id, previous, &mut 0, &mut nodes, operations, 0, list.event_list)?;
-                list.rows.insert(key.clone(), Row { root, nodes, item: item.clone() });
+    fn mount_window(
+        &mut self,
+        id: usize,
+        list: &mut NativeList,
+        start: usize,
+        end: usize,
+        operations: &mut Vec<Operation>,
+    ) -> Result<()> {
+        let start = start.min(list.order.len());
+        let end = end.min(list.order.len()).max(start);
+        let wanted: Vec<_> = (start..end)
+            .map(|index| list.order.get(index).unwrap().key.clone())
+            .collect();
+        let already_ordered = wanted.len() == list.rows.len()
+            && wanted
+                .first()
+                .and_then(|key| list.rows.get(&**key))
+                .is_some_and(|first| {
+                    wanted.iter().enumerate().all(|(offset, key)| {
+                        list.rows
+                            .get(&**key)
+                            .is_some_and(|row| row.index == first.index + offset)
+                    })
+                });
+        let wanted_keys: FxHashSet<_> = wanted.iter().map(|key| &**key).collect();
+        list.rows.retain(|key, row| {
+            if wanted_keys.contains(key.as_str()) {
+                return true;
             }
-            // Reinsert retained rows in their current keyed order.
-            operations.push(Operation::Insert { id: list.rows[key].root, parent: id, before: None });
+            operations.push(Operation::Remove {
+                id: row.root,
+                parent: id,
+            });
+            false
+        });
+        for (index, key) in (start..end).zip(wanted) {
+            let item = list.items[&key].clone();
+            let previous = list.rows.get_mut(&*key);
+            if let Some(previous) =
+                previous.filter(|row| Arc::ptr_eq(&row.item, &item) || row.item == item)
+            {
+                previous.index = index;
+            } else {
+                self.update_row(id, list, &key, index, item, operations)?;
+            }
+            if !already_ordered {
+                operations.push(Operation::Insert {
+                    id: list.rows[&*key].root,
+                    parent: id,
+                    before: None,
+                });
+            }
         }
         list.start = start;
         Ok(())
     }
 
-    fn patch_source_list(&mut self, id: usize, list: &mut NativeList, change: ListChange,
-        engine: &mut Engine, operations: &mut Vec<Operation>,
+    fn update_row(
+        &mut self,
+        id: usize,
+        list: &mut NativeList,
+        key: &str,
+        index: usize,
+        item: Arc<Json>,
+        operations: &mut Vec<Operation>,
     ) -> Result<()> {
-        let ListChange { snapshot, previous_revision, changed_keys } = change;
-        let rows = changed_keys.iter().map(|key| {
-            list.indices.get(key).copied().context("source patch has an unknown key")
-        }).collect::<Result<Vec<_>>>()?;
-        for key in &changed_keys {
-            if let Some(previous) = list.rows.get(key) {
-                let item = snapshot.get(key).context("source patch is missing a row")?.value.clone();
-                let mut nodes = Vec::new();
-                let root = self.row_operations(&list.template, &item, key, id, Some(previous), &mut 0,
-                    &mut nodes, operations, 0, list.event_list)?;
-                list.rows.insert(key.clone(), Row { root, nodes, item });
-            }
-        }
-        if let Some(metrics) = engine.list_metrics.get_mut(&id) { metrics.patch_source(previous_revision, &snapshot, &rows); }
-        list.revision = snapshot.revision;
-        list.source = Some(snapshot);
+        let mut nodes = Vec::new();
+        let root = self.row_operations(
+            &list.template,
+            &item,
+            key,
+            id,
+            list.rows.get(key),
+            &mut 0,
+            &mut nodes,
+            operations,
+            0,
+            list.event_list,
+        )?;
+        list.rows.insert(
+            key.to_owned(),
+            Row {
+                root,
+                index,
+                nodes,
+                item,
+            },
+        );
         Ok(())
     }
 
-    pub(super) fn expand_native_lists(&mut self, operations: Vec<Operation>, engine: &mut Engine) -> Result<Vec<Operation>> {
-        if !cfg!(feature = "ui-lists") { return Ok(operations); }
-        let mut expanded = Vec::with_capacity(operations.len());
-        for operation in operations {
-            let (id, props) = match &operation {
-                Operation::Create { id, r#type: HostKind::NativeList, props } => (*id, props),
-                Operation::Update { id, props } if self.native_lists.contains_key(id) => (*id, props),
-                _ => { expanded.push(operation); continue; }
+    pub(super) fn expand_native_lists(
+        &mut self,
+        operations: Vec<Operation>,
+        engine: &mut Engine,
+    ) -> Result<Vec<Operation>> {
+        if !cfg!(feature = "ui-lists") {
+            return Ok(operations);
+        }
+        // Materialise each window at its last update, before any later removal.
+        let mut batches: FxHashMap<usize, NativeListBatch> = FxHashMap::default();
+        for (index, operation) in operations.iter().enumerate() {
+            let id = match operation {
+                Operation::Create { id, r#type: HostKind::NativeList, .. } => id,
+                Operation::Update { id, .. }
+                    if self.native_lists.contains_key(id) || batches.contains_key(id) => id,
+                _ => continue,
             };
-            if !props.contains_key("items") && !props.contains_key("itemKeys") {
-                if let Some(mut list) = self.native_lists.remove(&id) {
-                    let key_field = props.get("keyField").or_else(|| props.get("key")).and_then(Json::as_str).context("NativeList requires a key field")?;
-                    if let Some(template) = props.get("template") {
-                        let template: Template = serde_json::from_str(template.as_str().context("invalid native list template")?)?;
-                        ensure!(template == list.template, "native list templates cannot change after mount");
-                    }
-                    let changes = match props.get("itemChanges") {
-                        Some(value) => value.as_array().context("NativeList requires an itemChanges array")?.as_slice(),
-                        None => &[],
-                    };
-                    ensure!(changes.len() <= 100_000, "native list patch is too large");
-                    let mut seen = FxHashSet::default();
-                    let rows = changes.iter().map(|item| {
-                        let key = item.get(key_field).and_then(Json::as_str).context("native list keys must be strings")?;
-                        let index = *list.indices.get(key).context("invalid native list patch key")?;
-                        ensure!(seen.insert(index), "duplicate native list patch key");
-                        Ok(index)
-                    }).collect::<Result<Vec<_>>>()?;
-                    let revision = list.revision + 1;
-                    let mut backed = false;
-                    if !rows.is_empty() && let Some(source) = &mut list.automatic {
-                        let result = if source.key == key_field {
-                            source.set(list.revision, changes.iter().cloned().map(Arc::new).collect())
-                        } else {
-                            Err("native list key field changed".to_owned())
-                        };
-                        if let Ok(change) = result {
-                            backed = true;
-                            if let Some(change) = change {
-                                self.patch_source_list(id, &mut list, change, engine, &mut expanded)?;
-                            }
-                        } else {
-                            // Existing array lists accept data beyond the persistent store's limits.
-                            // A rejected promotion/edit keeps that behaviour via flat storage.
-                            list.flatten_automatic();
-                        }
-                    }
-                    if !rows.is_empty() && !backed {
-                        let versions = Arc::make_mut(&mut list.versions);
-                        for (&index, item) in rows.iter().zip(changes) {
-                            let key = &list.keys[index];
-                            let item = Arc::new(item.clone());
-                            list.items.insert(key.clone(), item.clone());
-                            versions[index] = revision;
-                            if let Some(previous) = list.rows.get(key) {
-                                let mut nodes = Vec::new();
-                                let root = self.row_operations(&list.template, &item, key, id, Some(previous), &mut 0,
-                                    &mut nodes, &mut expanded, 0, list.event_list)?;
-                                list.rows.insert(key.clone(), Row { root, nodes, item: item.clone() });
-                            }
-                        }
-                        if let Some(metrics) = engine.list_metrics.get_mut(&id) { metrics.patch(list.revision, revision, &rows); }
-                        list.revision = revision;
-                    }
-                    let gap = props.get("gap").and_then(Json::as_f64).unwrap_or(47.0) as f32;
-                    ensure!(gap.is_finite() && gap >= 0.0, "native list gap must be finite and non-negative");
-                    list.gap = gap;
-                    list.follow_end = props.get("followEnd") == Some(&Json::Bool(true));
-                    let mut operation = operation;
-                    if let Operation::Update { props, .. } = &mut operation {
-                        props.remove("itemChanges"); props.remove("template");
-                    }
+            batches.entry(*id).or_default().last_update = index;
+        }
+        let mut expanded = Vec::with_capacity(operations.len());
+        for (index, mut operation) in operations.into_iter().enumerate() {
+            let (id, props) = match &mut operation {
+                Operation::Create {
+                    id,
+                    r#type: HostKind::NativeList,
+                    props,
+                } => (*id, props),
+                Operation::Update { id, props } if self.native_lists.contains_key(id) => {
+                    (*id, props)
+                }
+                _ => {
                     expanded.push(operation);
-                    self.native_lists.insert(id, list);
                     continue;
                 }
-            }
-            let mut old = self.native_lists.remove(&id);
-            let key_field = props.get("keyField").or_else(|| props.get("key")).and_then(Json::as_str).context("NativeList requires a key field")?;
-            let template: Option<Template> = props.get("template").map(|value| -> Result<Template> {
-                Ok(serde_json::from_str(value.as_str().context("invalid native list template")?)?)
-            }).transpose()?;
-            let mut changed = FxHashSet::default();
-            let (mut items, keys) = if let Some(data) = props.get("items") {
-                let data = data.as_array().context("NativeList requires an items array")?;
-                ensure!(data.len() <= 100_000, "native list is too large");
-                let mut items = FxHashMap::with_capacity_and_hasher(data.len(), Default::default());
-                let mut keys = Vec::with_capacity(data.len());
-                let source = old.as_ref().and_then(|list| list.source.as_ref());
-                let mut shared = FxHashMap::with_capacity_and_hasher(
-                    source.map_or(0, |snapshot| snapshot.len()),
-                    Default::default(),
-                );
-                if let Some(snapshot) = source {
-                    shared.extend(snapshot.iter().map(|record| (&record.key, &record.value)));
-                }
-                for item in data {
-                    let key = item.get(key_field).and_then(Json::as_str).context("native list keys must be strings")?.to_owned();
-                    let previous = shared.get(&key).copied().or_else(|| old.as_ref().and_then(|list| list.items.get(&key)));
-                    let record = match previous.filter(|previous| previous.as_ref() == item) {
-                        Some(previous) => previous.clone(),
-                        None => { changed.insert(key.clone()); Arc::new(item.clone()) },
-                    };
-                    ensure!(items.insert(key.clone(), record).is_none(), "native list keys must be unique");
-                    keys.push(key);
-                }
-                (items, keys)
-            } else {
-                let list = old.as_mut().context("native list patches require a mounted list")?;
-                let changes = props.get("itemChanges").and_then(Json::as_array).context("NativeList requires items or itemChanges")?;
-                ensure!(changes.len() <= 100_000, "native list patch is too large");
-                let keys = match props.get("itemKeys") {
-                    Some(value) => serde_json::from_value::<Vec<String>>(value.clone())?,
-                    None => list.keys.to_vec(),
-                };
-                ensure!(keys.len() <= 100_000, "native list is too large");
-                let wanted: FxHashSet<_> = keys.iter().collect();
-                ensure!(wanted.len() == keys.len(), "native list keys must be unique");
-                let mut items = match &list.source {
-                    Some(snapshot) => snapshot.iter().filter(|record| wanted.contains(&record.key))
-                        .map(|record| (record.key.clone(), record.value.clone())).collect(),
-                    None => std::mem::take(&mut list.items),
-                };
-                for item in changes {
-                    let key = item.get(key_field).and_then(Json::as_str).context("native list keys must be strings")?;
-                    ensure!(wanted.contains(&key.to_owned()) && changed.insert(key.to_owned()), "invalid native list patch key");
-                    items.insert(key.to_owned(), Arc::new(item.clone()));
-                }
-                items.retain(|key, _| wanted.contains(key));
-                ensure!(keys.iter().all(|key| items.contains_key(key)), "native list patch is missing a row");
-                (items, keys)
             };
-            let previous_automatic = old.as_mut().and_then(|list| list.automatic.take());
-            let retained_automatic = previous_automatic.as_ref().is_some_and(|source| source.key == key_field);
-            let automatic = if keys.len() >= AUTOMATIC_SOURCE_MIN_ROWS {
-                let records = keys.iter().map(|key| items[key].clone()).collect();
-                match previous_automatic.filter(|source| source.key == key_field) {
-                    Some(mut source) => source.replace(source.snapshot().revision, records).ok().map(|()| source),
-                    None => ListSource::new(key_field.to_owned(), records).ok(),
-                }
-            } else { None };
-            let source = automatic.as_ref().map(|source| source.snapshot());
-            let revision = source.as_ref().map_or_else(|| old.as_ref().map_or(1, |list| list.revision + 1), |snapshot| snapshot.revision);
-            let versions: Arc<[u64]> = if source.is_some() {
-                items = FxHashMap::default();
-                if !retained_automatic && let Some(metrics) = engine.list_metrics.get_mut(&id) { metrics.reset_versions(); }
-                Arc::from([])
-            } else {
-                let old_versions: FxHashMap<_, _> = match &old {
-                    Some(list) => match &list.source {
-                        Some(snapshot) => snapshot.iter().map(|record| (&record.key, record.revision)).collect(),
-                        None => list.keys.iter().zip(list.versions.iter().copied()).collect(),
-                    },
-                    None => FxHashMap::default(),
-                };
-                keys.iter().map(|key| if changed.contains(key) { revision }
-                    else { old_versions.get(key).copied().unwrap_or(revision) }).collect()
-            };
+            let key_field = props
+                .get("keyField")
+                .or_else(|| props.get("key"))
+                .and_then(Json::as_str)
+                .context("NativeList requires a key field")?;
+            let template: Option<Template> = props
+                .get("template")
+                .map(|value| -> Result<Template> {
+                    Ok(serde_json::from_str(
+                        value.as_str().context("invalid native list template")?,
+                    )?)
+                })
+                .transpose()?;
             let gap = props.get("gap").and_then(Json::as_f64).unwrap_or(47.0) as f32;
-            ensure!(gap.is_finite() && gap >= 0.0, "native list gap must be finite and non-negative");
-            let mut list = if let Some(mut old) = old {
-                ensure!(template.as_ref().is_none_or(|template| old.template == *template),
-                    "native list templates cannot change after mount");
-                let visible = engine.list_metrics.get(&id).zip(engine.react_list_positions.get(&id)).zip(engine.scene.scroll_clip)
-                    .map(|((metrics, top), clip)| metrics.index_at(engine.scroll_offset + clip.y - top)).unwrap_or(old.start);
-                let anchor = old.keys.get(visible).and_then(|key| keys.iter().position(|candidate| candidate == key));
-                old.start = anchor.map(|index| index.saturating_sub(visible.saturating_sub(old.start)))
-                    .unwrap_or(old.start.min(keys.len().saturating_sub(1)));
-                old.indices = keys.iter().enumerate().map(|(index, key)| (key.clone(), index)).collect();
-                old.items = items; old.source = source; old.automatic = automatic;
-                old.keys = old.source.as_ref().map_or_else(|| keys.into(), |snapshot| snapshot.keys());
-                old.versions = versions; old.revision = revision;
-                old
+            ensure!(
+                gap.is_finite() && gap >= 0.0,
+                "native list gap must be finite and non-negative"
+            );
+            let full = props.contains_key("items") || props.contains_key("itemKeys");
+            ensure!(
+                !full || !props.contains_key("itemSplice"),
+                "native list splice requires a delta update"
+            );
+            let batch = batches.get_mut(&id).unwrap();
+            let mut list = if let Some(list) = self.native_lists.remove(&id) {
+                list
             } else {
-                let indices = keys.iter().enumerate().map(|(index, key)| (key.clone(), index)).collect();
-                let keys = source.as_ref().map_or_else(|| keys.into(), |snapshot| snapshot.keys());
-                NativeList { template: template.context("NativeList requires a template")?, event_list: (props.get("onRowEvent") == Some(&Json::Bool(true))).then_some(id), items, source, automatic, indices, keys, versions, revision, start: 0, rows: FxHashMap::default(), gap,
-                    follow_end: false }
+                ensure!(
+                    props.contains_key("items"),
+                    "NativeList requires an items array on mount"
+                );
+                NativeList {
+                    template: template.clone().context("NativeList requires a template")?,
+                    event_list: (props.get("onRowEvent") == Some(&Json::Bool(true))).then_some(id),
+                    indexed_events: props.get("indexedRowEvents") == Some(&Json::Bool(true)),
+                    items: FxHashMap::default(),
+                    order: NativeOrder::default(),
+                    legacy_positions: None,
+                    revision: 0,
+                    start: 0,
+                    rows: FxHashMap::default(),
+                    gap,
+                    follow_end: false,
+                }
+            };
+            let updated = (|| -> Result<Option<ListEdit>> {
+                ensure!(
+                    template
+                        .as_ref()
+                        .is_none_or(|template| list.template == *template),
+                    "native list templates cannot change after mount"
+                );
+                if (full || props.contains_key("itemSplice")) && batch.window.is_none() {
+                    let visible = engine.list_metrics.get(&id)
+                        .zip(engine.react_list_positions.get(&id))
+                        .zip(engine.scene.scroll_clip)
+                        .map_or(list.start, |((metrics, top), clip)| {
+                            metrics.index_at(engine.scroll_offset + clip.y - top)
+                        });
+                    let key = list.order.get(visible).map(|row| row.key.clone());
+                    batch.window = Some(WindowAnchor {
+                        start: list.start,
+                        leading_rows: visible.saturating_sub(list.start),
+                        index: key.as_ref().map(|_| visible),
+                        key,
+                    });
+                }
+                if full {
+                    let window = batch.window.as_mut().unwrap();
+                    window.index = list.rebuild(props, key_field, window.key.as_deref())?;
+                    Ok(None)
+                } else {
+                    let edit = list.patch(props, key_field)?;
+                    if let Some(splice) = &edit.splice
+                        && let Some(window) = &mut batch.window
+                        && let Some(key) = &window.key
+                    {
+                        window.index = splice.map_anchor(window.index, key);
+                    }
+                    Ok(Some(edit))
+                }
+            })();
+            let edit = match updated {
+                Ok(edit) => edit,
+                Err(error) => {
+                    if list.revision != 0 {
+                        self.native_lists.insert(id, list);
+                    }
+                    return Err(error);
+                }
             };
             list.gap = gap;
             list.follow_end = props.get("followEnd") == Some(&Json::Bool(true));
-            if list.rows.is_empty() && props.get("initialEnd") == Some(&Json::Bool(true)) { list.start = list.keys.len().saturating_sub(32); }
-            let start = list.start;
-            let end = start + list.rows.len().max(32);
-            let mut operation = operation;
-            if let Operation::Create { props, .. } | Operation::Update { props, .. } = &mut operation {
-                for field in ["items", "itemChanges", "itemKeys", "template"] { props.remove(field); }
+            let initial_end = props.get("initialEnd") == Some(&Json::Bool(true));
+            for field in [
+                "items",
+                "itemChanges",
+                "itemIndices",
+                "itemSplice",
+                "itemKeys",
+                "template",
+                "indexedRowEvents",
+            ] {
+                props.remove(field);
             }
             expanded.push(operation);
-            self.mount_window(id, &mut list, start, end, &mut expanded)?;
+            if let Some(window) = &batch.window
+                && index == batch.last_update
+            {
+                let start = if list.rows.is_empty() && initial_end {
+                    list.order.len().saturating_sub(32)
+                } else {
+                    window.index.map_or(
+                        window.start.min(list.order.len().saturating_sub(1)),
+                        |index| index.saturating_sub(window.leading_rows),
+                    )
+                };
+                let end = start + list.rows.len().max(32);
+                self.mount_window(id, &mut list, start, end, &mut expanded)?;
+            }
+            if let Some(edit) = edit.filter(|edit| edit.previous != edit.revision) {
+                if batch.window.is_none() {
+                    for (index, before) in &edit.changed {
+                        if list.rows.contains_key(&*before.key) {
+                            let item = list.items[&before.key].clone();
+                            self.update_row(id, &mut list, &before.key, *index, item, &mut expanded)?;
+                        }
+                    }
+                }
+                if let Some(metrics) = engine.list_metrics.get_mut(&id) {
+                    metrics.queue_edit(edit);
+                }
+            }
             self.native_lists.insert(id, list);
         }
         Ok(expanded)
     }
 
-    pub(super) fn render_native_list(&self, id: usize, host: &HostNode, depth: usize) -> Result<Option<Node>> {
-        let list = self.native_lists.get(&id).context("native list is not mounted")?;
-        Ok(Some(Node { identity: NodeIdentity(id), kind: NodeKind::ReactList {
-            children: self.children(host, depth)?, start: list.start, keys: list.keys.clone(),
-            content_versions: match &list.source {
-                Some(snapshot) => super::super::list::ListVersions::Source(snapshot.clone()),
-                None => super::super::list::ListVersions::Flat(list.versions.clone()),
+    pub(super) fn render_native_list(
+        &self,
+        id: usize,
+        host: &HostNode,
+        depth: usize,
+    ) -> Result<Option<Node>> {
+        let list = self
+            .native_lists
+            .get(&id)
+            .context("native list is not mounted")?;
+        Ok(Some(Node {
+            identity: NodeIdentity(id),
+            kind: NodeKind::ReactList {
+                children: self.children(host, depth)?,
+                start: list.start,
+                rows: ListRows::Native(list.order.clone()),
+                revision: list.revision,
+                gap: list.gap,
+                follow_end: list.follow_end,
             },
-            revision: list.revision, gap: list.gap, follow_end: list.follow_end,
-        } }))
+        }))
     }
 
     pub fn refresh_native_lists(&mut self, engine: &mut Engine) -> Result<()> {

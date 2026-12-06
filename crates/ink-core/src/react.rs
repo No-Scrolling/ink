@@ -644,13 +644,13 @@ impl ReactTree {
                 && node.props.get("hasOlder") == Some(&Json::Bool(true));
             let (load_more, load_older) = self.list_pagination.entry(*id)
                 .or_insert_with(|| super::list::ListPagination::new(node.kind == HostKind::List))
-                .requests(&metrics.keys, start, near_end, more, older);
+                .requests(&metrics.rows, start, near_end, more, older);
             if load_more {
-                let edge = json!([metrics.keys.len(), metrics.keys.last()]).to_string();
+                let edge = json!([metrics.rows.len(), metrics.rows.last()]).to_string();
                 events.push(json!({"type":"event", "id":id, "name":"onEndReached", "args":[edge]}));
             }
             if load_older {
-                let edge = json!([metrics.keys.len(), metrics.keys.first()]).to_string();
+                let edge = json!([metrics.rows.len(), metrics.rows.key(0)]).to_string();
                 events.push(json!({"type":"event", "id":id, "name":"onStartReached", "args":[edge]}));
             }
             if self.native_lists.contains_key(id) { continue; }
@@ -957,9 +957,8 @@ impl ReactTree {
             #[cfg(feature = "ui-lists")]
             HostKind::List => {
                 let HostProps::List(list) = props else { bail!("List requires metadata"); };
-                let keys = list.keys.clone();
-                let count = keys.len();
-                let content_versions = super::list::ListVersions::Flat(list.content_versions.clone());
+                let count = list.keys.len();
+                let rows = super::list::ListRows::React { keys: list.keys.clone(), versions: list.content_versions.clone() };
                 let start = props.get("start").and_then(Json::as_u64).context("List requires start")? as usize;
                 let revision = props.get("revision").and_then(Json::as_u64).context("List requires revision")?;
                 let gap = number(props, "gap")?.unwrap_or(0.0);
@@ -969,7 +968,7 @@ impl ReactTree {
                 Node {
                     identity: NodeIdentity(id),
                     kind: NodeKind::ReactList {
-                        children: self.children(host, depth)?, start, keys, content_versions, revision, gap,
+                        children: self.children(host, depth)?, start, rows, revision, gap,
                         follow_end: props.get("followEnd") == Some(&Json::Bool(true)),
                     },
                 }
