@@ -1,5 +1,8 @@
-use ink_test::{SceneApp, command};
+use ink_protocol::Operation;
+use ink_runtime::Event;
+use ink_test::{SceneApp, WAIT, command, next_event};
 use serde_json::json;
+use std::time::Instant;
 
 fn list() -> SceneApp {
     let mut app = SceneApp::new("lists");
@@ -125,6 +128,59 @@ fn prepending_and_deleting_above_the_viewport_preserve_the_visible_anchor() {
         app.tap(x, restored_y),
         json!({"type":"selected", "key":index.to_string(), "index":index, "prefix":"A", "label":format!("Item {index}")})
     );
+}
+
+#[test]
+fn moving_the_visible_anchor_in_one_splice_batch_matches_full_reconciliation() {
+    let move_anchor = |batched| {
+        let mut app = list();
+        let (_, _, first_y) = app.visible_label("A: Item 0");
+        let (_, _, second_y) = app.visible_label("A: Item 1");
+        let viewport_top = app.engine.scene().scroll_clip.unwrap().y;
+        app.engine
+            .scroll_by(20.0 * (second_y - first_y) + first_y - viewport_top - 6.0);
+        app.refresh();
+        let label = "A: Item 20";
+        let (before, _, before_y) = app.visible_label(label);
+        assert_eq!(before, label);
+        assert_eq!(app.visible_label("A: Item ").0, label);
+
+        command(&app.runtime, if batched { "move-batched" } else { "move" });
+        let Event::Commit(commit) = next_event(&app.events, Instant::now() + WAIT) else {
+            panic!("expected a native commit for the move");
+        };
+        let updates: Vec<_> = commit.0.iter()
+            .filter_map(|op| match op {
+                Operation::Update { props, .. } if props.contains_key("keyField") => Some(props),
+                _ => None,
+            })
+            .collect();
+        if batched {
+            assert_eq!(updates.len(), 2, "both splices must reach one native commit");
+            assert_eq!(updates[0]["itemSplice"], json!({"index":20,"remove":1,"items":[]}));
+            let insert = &updates[1]["itemSplice"];
+            assert_eq!(insert["index"], 10);
+            assert_eq!(insert["remove"], 0);
+            assert_eq!(insert["items"][0]["key"], "20");
+        } else {
+            assert_eq!(updates.len(), 1);
+            assert_eq!(updates[0]["itemKeys"][10], "20");
+        }
+        app.tree.apply(commit, &mut app.engine).unwrap();
+        app.refresh();
+        assert!(app.engine.list_viewports_ready());
+        let scene = app.engine.scene();
+        let run = scene.text.iter().find(|run| run.text == label).unwrap();
+        let after_y = run.rect.y + run.rect.height / 2.0 + scene.scroll_origin - scene.scroll_offset;
+        assert!((after_y - before_y).abs() <= 1.0, "anchor moved from {before_y} to {after_y}");
+        let selected = app.tap(run.rect.x + run.rect.width / 2.0, after_y);
+        assert_eq!(selected["key"], "20");
+        assert_eq!(selected["index"], 10);
+        after_y
+    };
+    let full_y = move_anchor(false);
+    let delta_y = move_anchor(true);
+    assert!((full_y - delta_y).abs() <= 1.0);
 }
 
 #[test]

@@ -163,15 +163,20 @@ impl ListRows {
 #[derive(Clone)]
 pub(super) struct ListSplice {
     pub range: Range<usize>,
-    pub inserted: usize,
+    pub inserted: Vec<RowVersion>,
 }
 
 impl ListSplice {
-    pub fn map(&self, index: usize) -> Option<usize> {
-        if index < self.range.start {
-            return Some(index);
+    pub fn map_anchor(&self, index: Option<usize>, key: &str) -> Option<usize> {
+        match index {
+            Some(index) if index < self.range.start => Some(index),
+            Some(index) if index >= self.range.end => {
+                Some(index - self.range.len() + self.inserted.len())
+            }
+            _ => self.inserted.iter()
+                .position(|row| &*row.key == key)
+                .map(|offset| self.range.start + offset),
         }
-        (index >= self.range.end).then(|| index - self.range.len() + self.inserted)
     }
 }
 
@@ -262,12 +267,10 @@ impl ListMetrics {
         }
     }
 
-    pub fn anchor_hint(&self, index: usize) -> Option<usize> {
-        self.pending.iter().try_fold(index, |index, edit| {
-            edit.splice
-                .as_ref()
-                .map_or(Some(index), |splice| splice.map(index))
-        })
+    pub fn anchor_hint(&self, index: usize, key: &str) -> Option<usize> {
+        self.pending.iter()
+            .filter_map(|edit| edit.splice.as_ref())
+            .fold(Some(index), |index, splice| splice.map_anchor(index, key))
     }
 
     pub fn pending_revision(&self) -> Option<u64> {
@@ -287,7 +290,7 @@ impl ListMetrics {
                 if let Some(splice) = &edit.splice {
                     index
                         .rows
-                        .splice(splice.range.clone(), &vec![None; splice.inserted]);
+                        .splice(splice.range.clone(), &vec![None; splice.inserted.len()]);
                 }
                 for (row, _) in &edit.changed {
                     if index.rows.get(*row).is_some_and(Option::is_some) {

@@ -43,6 +43,19 @@ pub(super) struct NativeList {
     follow_end: bool,
 }
 
+#[derive(Default)]
+struct NativeListBatch {
+    last_update: usize,
+    window: Option<WindowAnchor>,
+}
+
+struct WindowAnchor {
+    start: usize,
+    leading_rows: usize,
+    key: Option<Arc<str>>,
+    index: Option<usize>,
+}
+
 impl NativeList {
     pub(super) fn is_media_grid(&self) -> bool {
         self.template.kind == HostKind::MediaGridRow
@@ -52,8 +65,8 @@ impl NativeList {
         &mut self,
         props: &Map<String, Json>,
         key_field: &str,
-        visible: usize,
-    ) -> Result<()> {
+        anchor_key: Option<&str>,
+    ) -> Result<Option<usize>> {
         let mut changes = FxHashMap::default();
         let keys = if let Some(data) = props.get("items") {
             let data = data
@@ -87,12 +100,11 @@ impl NativeList {
         };
         let previous: FxHashMap<_, _> = self.order.iter().map(|row| (&*row.key, row)).collect();
         let revision = self.revision + 1;
-        let visible_key = self.order.get(visible).map(|row| &*row.key);
         let mut anchor = None;
         let mut items = FxHashMap::with_capacity_and_hasher(keys.len(), Default::default());
         let mut order = Vec::with_capacity(keys.len());
         for key in keys {
-            if Some(key) == visible_key {
+            if Some(key) == anchor_key {
                 anchor = Some(order.len());
             }
             let old_item = self.items.get(key);
@@ -124,7 +136,6 @@ impl NativeList {
             order.push(row);
         }
         ensure!(changes.is_empty(), "invalid native list patch key");
-        self.start = self.anchored_start(visible, anchor, order.len());
         self.items = items;
         self.legacy_positions = (!self.indexed_events).then(|| {
             order
@@ -135,20 +146,13 @@ impl NativeList {
         });
         self.order = NativeOrder::new(&order);
         self.revision = revision;
-        Ok(())
-    }
-
-    fn anchored_start(&self, visible: usize, anchor: Option<usize>, len: usize) -> usize {
-        anchor
-            .map(|index| index.saturating_sub(visible.saturating_sub(self.start)))
-            .unwrap_or(self.start.min(len.saturating_sub(1)))
+        Ok(anchor)
     }
 
     fn patch(
         &mut self,
         props: &Map<String, Json>,
         key_field: &str,
-        visible: usize,
     ) -> Result<ListEdit> {
         let revision = self.revision + 1;
         let mut removed = Vec::new();
@@ -165,19 +169,18 @@ impl NativeList {
                 "invalid native list splice range"
             );
             let mut seen = FxHashSet::default();
+            let mut order = Vec::with_capacity(rows.len());
             for item in rows {
                 let key = item_key(item, key_field)?;
                 ensure!(
                     !self.items.contains_key(key) && seen.insert(key),
                     "invalid native list splice key"
                 );
-                inserted.push((
-                    RowVersion {
-                        key: Arc::from(key),
-                        revision,
-                    },
-                    Arc::new(item.clone()),
-                ));
+                order.push(RowVersion {
+                    key: Arc::from(key),
+                    revision,
+                });
+                inserted.push(Arc::new(item.clone()));
             }
             let range = index..index + remove;
             removed.extend(
@@ -187,7 +190,7 @@ impl NativeList {
             );
             Some(ListSplice {
                 range,
-                inserted: inserted.len(),
+                inserted: order,
             })
         } else {
             None
@@ -244,22 +247,13 @@ impl NativeList {
 
         let previous = self.revision;
         if let Some(splice) = &splice {
-            self.start = self.anchored_start(
-                visible,
-                splice.map(visible),
-                self.order.len() - splice.range.len() + splice.inserted,
-            );
             for row in &removed {
                 self.items.remove(&row.key);
             }
-            let order: Vec<_> = inserted
-                .into_iter()
-                .map(|(row, item)| {
-                    self.items.insert(row.key.clone(), item);
-                    row
-                })
-                .collect();
-            self.order.splice(splice.range.clone(), &order);
+            for (row, item) in splice.inserted.iter().zip(inserted) {
+                self.items.insert(row.key.clone(), item);
+            }
+            self.order.splice(splice.range.clone(), &splice.inserted);
             self.legacy_positions = None;
         }
         let changed: Vec<_> = replacements
@@ -582,8 +576,19 @@ impl ReactTree {
         if !cfg!(feature = "ui-lists") {
             return Ok(operations);
         }
+        // Materialise each window at its last update, before any later removal.
+        let mut batches: FxHashMap<usize, NativeListBatch> = FxHashMap::default();
+        for (index, operation) in operations.iter().enumerate() {
+            let id = match operation {
+                Operation::Create { id, r#type: HostKind::NativeList, .. } => id,
+                Operation::Update { id, .. }
+                    if self.native_lists.contains_key(id) || batches.contains_key(id) => id,
+                _ => continue,
+            };
+            batches.entry(*id).or_default().last_update = index;
+        }
         let mut expanded = Vec::with_capacity(operations.len());
-        for mut operation in operations {
+        for (index, mut operation) in operations.into_iter().enumerate() {
             let (id, props) = match &mut operation {
                 Operation::Create {
                     id,
@@ -621,6 +626,7 @@ impl ReactTree {
                 !full || !props.contains_key("itemSplice"),
                 "native list splice requires a delta update"
             );
+            let batch = batches.get_mut(&id).unwrap();
             let mut list = if let Some(list) = self.native_lists.remove(&id) {
                 list
             } else {
@@ -649,20 +655,34 @@ impl ReactTree {
                         .is_none_or(|template| list.template == *template),
                     "native list templates cannot change after mount"
                 );
-                let visible = engine
-                    .list_metrics
-                    .get(&id)
-                    .zip(engine.react_list_positions.get(&id))
-                    .zip(engine.scene.scroll_clip)
-                    .and_then(|((metrics, top), clip)| {
-                        metrics.anchor_hint(metrics.index_at(engine.scroll_offset + clip.y - top))
-                    })
-                    .unwrap_or(list.start);
+                if (full || props.contains_key("itemSplice")) && batch.window.is_none() {
+                    let visible = engine.list_metrics.get(&id)
+                        .zip(engine.react_list_positions.get(&id))
+                        .zip(engine.scene.scroll_clip)
+                        .map_or(list.start, |((metrics, top), clip)| {
+                            metrics.index_at(engine.scroll_offset + clip.y - top)
+                        });
+                    let key = list.order.get(visible).map(|row| row.key.clone());
+                    batch.window = Some(WindowAnchor {
+                        start: list.start,
+                        leading_rows: visible.saturating_sub(list.start),
+                        index: key.as_ref().map(|_| visible),
+                        key,
+                    });
+                }
                 if full {
-                    list.rebuild(props, key_field, visible)?;
+                    let window = batch.window.as_mut().unwrap();
+                    window.index = list.rebuild(props, key_field, window.key.as_deref())?;
                     Ok(None)
                 } else {
-                    Ok(Some(list.patch(props, key_field, visible)?))
+                    let edit = list.patch(props, key_field)?;
+                    if let Some(splice) = &edit.splice
+                        && let Some(window) = &mut batch.window
+                        && let Some(key) = &window.key
+                    {
+                        window.index = splice.map_anchor(window.index, key);
+                    }
+                    Ok(Some(edit))
                 }
             })();
             let edit = match updated {
@@ -676,11 +696,7 @@ impl ReactTree {
             };
             list.gap = gap;
             list.follow_end = props.get("followEnd") == Some(&Json::Bool(true));
-            let remount = full || edit.as_ref().is_some_and(|edit| edit.splice.is_some());
-            if remount && list.rows.is_empty() && props.get("initialEnd") == Some(&Json::Bool(true))
-            {
-                list.start = list.order.len().saturating_sub(32);
-            }
+            let initial_end = props.get("initialEnd") == Some(&Json::Bool(true));
             for field in [
                 "items",
                 "itemChanges",
@@ -693,16 +709,27 @@ impl ReactTree {
                 props.remove(field);
             }
             expanded.push(operation);
-            if remount {
-                let start = list.start;
+            if let Some(window) = &batch.window
+                && index == batch.last_update
+            {
+                let start = if list.rows.is_empty() && initial_end {
+                    list.order.len().saturating_sub(32)
+                } else {
+                    window.index.map_or(
+                        window.start.min(list.order.len().saturating_sub(1)),
+                        |index| index.saturating_sub(window.leading_rows),
+                    )
+                };
                 let end = start + list.rows.len().max(32);
                 self.mount_window(id, &mut list, start, end, &mut expanded)?;
             }
             if let Some(edit) = edit.filter(|edit| edit.previous != edit.revision) {
-                for (index, before) in &edit.changed {
-                    if list.rows.contains_key(&*before.key) {
-                        let item = list.items[&before.key].clone();
-                        self.update_row(id, &mut list, &before.key, *index, item, &mut expanded)?;
+                if batch.window.is_none() {
+                    for (index, before) in &edit.changed {
+                        if list.rows.contains_key(&*before.key) {
+                            let item = list.items[&before.key].clone();
+                            self.update_row(id, &mut list, &before.key, *index, item, &mut expanded)?;
+                        }
                     }
                 }
                 if let Some(metrics) = engine.list_metrics.get_mut(&id) {

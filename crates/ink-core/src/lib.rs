@@ -3368,11 +3368,12 @@ impl Engine {
                 return None;
             }
             let index = metrics.index_at(self.scroll_offset + clip.y - top);
+            let key = metrics.rows.key(index)?;
             Some(Anchor {
                 id: *id,
-                key: metrics.rows.key(index)?.to_owned(),
+                key: key.to_owned(),
                 index,
-                hint: metrics.anchor_hint(index),
+                hint: metrics.anchor_hint(index, key),
                 pending_revision: metrics.pending_revision(),
                 position: top + metrics.offset(index) - self.scroll_offset,
                 follow: metrics.follow_end && self.pointers.is_empty()
