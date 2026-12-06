@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use std::time::{Duration, Instant};
 #[cfg(feature = "audio")]
 use ink_core::StateValue;
-use ink_core::{Engine, ReactCommit, ReactTree, TextEdit};
+use ink_core::{Engine, InvalidCanvasPathStyle, ReactCommit, ReactTree, TextEdit};
 use ink_runtime::{AppRuntime, Event, Script};
 use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString};
 use jni::sys::{jboolean, jlong};
@@ -177,8 +177,13 @@ impl ScriptRuntime {
                             &format!("ReactDecode bytes=0 ns={now} end_ns={now}"),
                         );
                     }
-                    self.apply(commit, engine)?;
-                    changed = true;
+                    match self.apply(commit, engine) {
+                        Ok(()) => changed = true,
+                        Err(error) if error.is::<InvalidCanvasPathStyle>() => {
+                            android_log(ANDROID_LOG_ERROR, &format!("React commit rejected: {error:#}"));
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 Event::Message(message) => {
                     let decoded: JavaScriptMessage = serde_json::from_str(&message)?;

@@ -1,6 +1,10 @@
-use std::{collections::HashMap, num::NonZeroUsize, sync::OnceLock};
 #[cfg(feature = "ui-lists")]
-use std::{collections::HashSet, sync::Arc};
+use std::collections::HashSet;
+use std::{
+    collections::HashMap,
+    num::NonZeroUsize,
+    sync::{Arc, OnceLock},
+};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -75,7 +79,63 @@ enum HostProps {
     },
     #[cfg(feature = "ui-lists")]
     List(Box<ListProps>),
+    CanvasPath(CanvasPathProps),
     Other(Map<String, Json>),
+}
+
+#[derive(Clone)]
+struct CanvasPathProps {
+    points: Arc<[[f32; 2]]>,
+    // Retain every field of a delta even if an invalid style prevents presenting it.
+    width: Option<f32>,
+    colour: Option<super::Colour>,
+}
+
+#[derive(Debug)]
+pub enum InvalidCanvasPathStyle {
+    Width,
+    Stroke,
+}
+
+impl std::fmt::Display for InvalidCanvasPathStyle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Width => "invalid strokeWidth",
+            Self::Stroke => "stroke must be a #RRGGBB colour",
+        })
+    }
+}
+
+impl std::error::Error for InvalidCanvasPathStyle {}
+
+impl PartialEq for CanvasPathProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width && self.colour == other.colour
+            && (Arc::ptr_eq(&self.points, &other.points) || self.points == other.points)
+    }
+}
+
+impl CanvasPathProps {
+    fn new(
+        points: Option<Arc<[[f32; 2]]>>,
+        props: Map<String, Json>,
+        previous: Option<&Self>,
+    ) -> Result<Self> {
+        let points = points.or_else(|| previous.map(|path| path.points.clone()))
+            .context("CanvasPath requires points")?;
+        let props = HostProps::Other(props);
+        let width = if props.get("strokeWidth").is_some() {
+            number(&props, "strokeWidth").ok().flatten()
+        } else {
+            previous.map_or(Some(1.0), |path| path.width)
+        };
+        let colour = if props.get("stroke").is_some() {
+            canvas_colour(&props, "stroke").ok().flatten()
+        } else {
+            previous.map_or(Some(super::Colour::WHITE), |path| path.colour)
+        };
+        Ok(Self { points, width, colour })
+    }
 }
 
 impl Default for HostProps {
@@ -95,6 +155,19 @@ impl HostProps {
                 bail!("invalid React text");
             };
             return Ok(Self::RawText(text.into()));
+        }
+        if kind == HostKind::CanvasPath {
+            let Some(Json::Array(coordinates)) = props.remove("points") else {
+                bail!("CanvasPath requires points");
+            };
+            let (pairs, rest) = coordinates.as_chunks::<2>();
+            ensure!(rest.is_empty(), "CanvasPath points must be x, y pairs");
+            let points = pairs.iter().map(|[x, y]| {
+                let coordinate = |value: &Json| value.as_f64().map(|n| n as f32)
+                    .filter(|n| n.is_finite()).context("CanvasPath points must be finite numbers");
+                Ok([coordinate(x)?, coordinate(y)?])
+            }).collect::<Result<Vec<_>>>()?;
+            return Ok(Self::CanvasPath(CanvasPathProps::new(Some(points.into()), props, None)?));
         }
         let props = Self::Other(props);
         if kind == HostKind::Text {
@@ -169,6 +242,7 @@ struct Siblings {
 #[derive(Clone)]
 pub struct ReactTree {
     nodes: FxHashMap<usize, HostNode>,
+    scene_outdated: bool,
     icons: HashMap<String, IconVariants>,
     #[cfg(feature = "text-input")]
     inputs: FxHashMap<usize, InputBinding>,
@@ -176,6 +250,8 @@ pub struct ReactTree {
     free_input_states: Vec<StateId>,
     active_screen: Option<usize>,
     scroll_positions: FxHashMap<usize, f32>,
+    pending_scroll_to_end: FxHashSet<usize>,
+    pending_dismiss_keyboard: FxHashSet<usize>,
     #[cfg(feature = "ui-lists")]
     list_windows: FxHashMap<usize, (usize, usize, u64)>,
     #[cfg(feature = "ui-lists")]
@@ -212,6 +288,7 @@ impl Default for ReactTree {
     fn default() -> Self {
         Self {
             nodes: [(0, HostNode::default())].into_iter().collect(),
+            scene_outdated: false,
             icons: HashMap::new(),
             #[cfg(feature = "text-input")]
             inputs: FxHashMap::default(),
@@ -219,6 +296,8 @@ impl Default for ReactTree {
             free_input_states: Vec::new(),
             active_screen: None,
             scroll_positions: FxHashMap::default(),
+            pending_scroll_to_end: FxHashSet::default(),
+            pending_dismiss_keyboard: FxHashSet::default(),
             #[cfg(feature = "ui-lists")]
             list_windows: FxHashMap::default(),
             #[cfg(feature = "ui-lists")]
@@ -294,7 +373,7 @@ impl ReactTree {
                     text_nodes += 1;
                     inline_text_bytes += text.len();
                 }
-                HostProps::Other(_) => other_property_nodes += 1,
+                HostProps::Other(_) | HostProps::CanvasPath(_) => other_property_nodes += 1,
                 #[cfg(feature = "ui-lists")]
                 HostProps::List(_) => other_property_nodes += 1,
             }
@@ -341,25 +420,19 @@ impl ReactTree {
         let operations = self.expand_native_lists(operations, engine)?;
         let structural = operations
             .iter()
-            .any(|operation| !matches!(operation, Operation::Update { .. } | Operation::Text { .. }));
+            .any(|operation| !matches!(operation, Operation::Update { .. } | Operation::Text { .. }
+                | Operation::CanvasPath { create: false, .. }));
         let target_count = operations.iter().map(|operation| match operation {
             Operation::Text { ids, .. } => ids.len(),
-            Operation::Update { .. } => 1,
+            Operation::Update { .. } | Operation::CanvasPath { create: false, .. } => 1,
             _ => 0,
         }).sum();
         let mut targets = FxHashSet::with_capacity_and_hasher(target_count, Default::default());
-        let mut scroll_to_end = FxHashSet::default();
-        let mut dismiss_keyboard = FxHashSet::default();
         let mut inputs_changed = structural;
         for operation in operations {
             match operation {
                 Operation::Create { id, r#type, props } => {
-                    ensure!(
-                        id != 0 && !self.nodes.contains_key(&id),
-                        "duplicate React node {id}"
-                    );
-                    ensure!(self.nodes.len() < 100_000, "React tree is too large");
-                    ensure!(host_enabled(r#type), "native component is not included in this build");
+                    self.validate_create(id, r#type)?;
                     #[cfg(feature = "ui-playing")]
                     if r#type == HostKind::PlayingScreen { self.prepare_playing(id, &props)?; }
                     #[cfg(feature = "ui-messages")]
@@ -373,6 +446,25 @@ impl ReactTree {
                         },
                     );
                 }
+                Operation::CanvasPath { id, create, points, props } => {
+                    if create {
+                        self.validate_create(id, HostKind::CanvasPath)?;
+                        self.nodes.insert(id, HostNode {
+                            kind: HostKind::CanvasPath,
+                            props: HostProps::CanvasPath(CanvasPathProps::new(points, props, None)?),
+                            ..HostNode::default()
+                        });
+                    } else {
+                        let node = self.node_mut(id)?;
+                        let HostProps::CanvasPath(previous) = &node.props else {
+                            bail!("CanvasPath update requires a CanvasPath node");
+                        };
+                        let next = CanvasPathProps::new(points, props, Some(previous))?;
+                        if *previous == next { continue; }
+                        node.props = HostProps::CanvasPath(next);
+                        targets.insert(self.update_target(id)?);
+                    }
+                }
                 Operation::Update { id, props } => {
                     #[cfg(feature = "ui-lists")]
                     let native_list = self.native_lists.contains_key(&id);
@@ -384,14 +476,10 @@ impl ReactTree {
                     if self.node(id)?.kind == HostKind::MessageContent { self.prepare_message(id, &props)?; }
                     let node = self.node_mut(id)?;
                     inputs_changed |= node.kind == HostKind::TextInput;
-                    if node.kind == HostKind::Screen && props.get("dismissKeyboard").is_some()
-                        && props.get("dismissKeyboard") != node.props.get("dismissKeyboard") {
-                        dismiss_keyboard.insert(id);
-                    }
-                    if node.kind == HostKind::Screen && props.get("scrollToEnd").is_some()
-                        && props.get("scrollToEnd") != node.props.get("scrollToEnd") {
-                        scroll_to_end.insert(id);
-                    }
+                    let dismiss_keyboard = node.kind == HostKind::Screen && props.get("dismissKeyboard").is_some()
+                        && props.get("dismissKeyboard") != node.props.get("dismissKeyboard");
+                    let scroll_to_end = node.kind == HostKind::Screen && props.get("scrollToEnd").is_some()
+                        && props.get("scrollToEnd") != node.props.get("scrollToEnd");
                     let next = match &node.props {
                         #[cfg(feature = "ui-lists")]
                         HostProps::List(previous) => HostProps::List(Box::new(ListProps::new(props, Some(previous))?)),
@@ -399,6 +487,8 @@ impl ReactTree {
                     };
                     if node.props == next && !native_list { continue; }
                     node.props = next;
+                    if dismiss_keyboard { self.pending_dismiss_keyboard.insert(id); }
+                    if scroll_to_end { self.pending_scroll_to_end.insert(id); }
                     targets.insert(self.update_target(id)?);
                 }
                 Operation::Text { ids, values } => {
@@ -433,8 +523,12 @@ impl ReactTree {
             engine.list_metrics.retain(|id, _| self.nodes.contains_key(id));
         }
         if inputs_changed { self.sync_inputs(engine)?; }
-        if !structural && targets.is_empty() && scroll_to_end.is_empty() && dismiss_keyboard.is_empty() { return Ok(()); }
-        if !structural && scroll_to_end.is_empty() && dismiss_keyboard.is_empty()
+        let rebuild = structural || self.scene_outdated;
+        let screen_requests_pending = !self.pending_scroll_to_end.is_empty() || !self.pending_dismiss_keyboard.is_empty();
+        if !rebuild && targets.is_empty() && !screen_requests_pending { return Ok(()); }
+        // A failed render can leave the scene behind the tree in more than one subtree.
+        self.scene_outdated = true;
+        if !rebuild && !screen_requests_pending
             && targets.iter().all(|id| {
                 self.nodes
                     .get(id)
@@ -467,6 +561,7 @@ impl ReactTree {
                         for (run, text) in text_patches { engine.scene.text[run].text = text; }
                         engine.scene.revision = engine.scene.revision.wrapping_add(1);
                     } else { engine.relayout_scene(); }
+                    self.scene_outdated = false;
                     return Ok(());
                 }
             }
@@ -499,13 +594,14 @@ impl ReactTree {
             screen = &tabs[index].screen;
         }
         let screen_id = screen.identity.0;
-        for id in &scroll_to_end {
+        let screen_changed = self.active_screen != Some(screen_id);
+        if screen_changed && let Some(previous) = self.active_screen {
+            self.scroll_positions.insert(previous, engine.scroll_offset);
+        }
+        for id in &self.pending_scroll_to_end {
             self.scroll_positions.insert(*id, f32::MAX);
         }
-        if self.active_screen != Some(screen_id) {
-            if let Some(previous) = self.active_screen {
-                self.scroll_positions.insert(previous, engine.scroll_offset);
-            }
+        if screen_changed {
             engine.scroll_offset = self
                 .scroll_positions
                 .get(&screen_id)
@@ -519,18 +615,28 @@ impl ReactTree {
             engine.auto_focus_node = None;
             self.active_screen = Some(screen_id);
         }
-        if scroll_to_end.contains(&screen_id) {
+        if self.pending_scroll_to_end.contains(&screen_id) {
             engine.scroll_offset = f32::MAX;
             #[cfg(feature = "ui-lists")]
             engine.react_list_positions.clear();
         }
-        if dismiss_keyboard.contains(&screen_id) {
+        if self.pending_dismiss_keyboard.contains(&screen_id) {
             engine.focused_input = None;
         }
         self.scroll_positions
             .retain(|id, _| self.nodes.contains_key(id));
         engine.root = root;
         engine.rebuild_scene();
+        self.pending_scroll_to_end.clear();
+        self.pending_dismiss_keyboard.clear();
+        self.scene_outdated = false;
+        Ok(())
+    }
+
+    fn validate_create(&self, id: usize, kind: HostKind) -> Result<()> {
+        ensure!(id != 0 && !self.nodes.contains_key(&id), "duplicate React node {id}");
+        ensure!(self.nodes.len() < 100_000, "React tree is too large");
+        ensure!(host_enabled(kind), "native component is not included in this build");
         Ok(())
     }
 
@@ -763,6 +869,8 @@ impl ReactTree {
 
     fn remove_subtree(&mut self, id: usize) -> Option<NonZeroUsize> {
         let node = self.nodes.remove(&id).unwrap();
+        self.pending_scroll_to_end.remove(&id);
+        self.pending_dismiss_keyboard.remove(&id);
         #[cfg(feature = "ui-lists")]
         self.native_lists.remove(&id);
         #[cfg(feature = "ui-lists")]
@@ -860,15 +968,11 @@ impl ReactTree {
                 for (child_id, child) in self.child_nodes(host) {
                     if child.hidden { continue; }
                     let props = &child.props;
-                    if child.kind == HostKind::CanvasPath {
-                        let coordinates = props.get("points").and_then(Json::as_array).context("CanvasPath requires points")?
-                            .iter().map(|value| value.as_f64().filter(|n| n.is_finite()).map(|n| n as f32))
-                            .collect::<Option<Vec<_>>>().context("CanvasPath points must be finite numbers")?;
-                        ensure!(coordinates.len() % 2 == 0, "CanvasPath points must be x, y pairs");
+                    if let HostProps::CanvasPath(path) = props {
                         drawings.push(super::canvas::Drawing::Path {
-                            points: coordinates.chunks_exact(2).map(|pair| [pair[0], pair[1]]).collect(),
-                            width: number(props, "strokeWidth")?.unwrap_or(1.0),
-                            colour: canvas_colour(props, "stroke")?.unwrap_or(super::Colour::WHITE),
+                            points: path.points.clone(),
+                            width: path.width.context(InvalidCanvasPathStyle::Width)?,
+                            colour: path.colour.context(InvalidCanvasPathStyle::Stroke)?,
                         });
                         continue;
                     }

@@ -11,8 +11,8 @@ use std::cell::RefCell;
 
 use anyhow::{Context, Result};
 use ink_core::{
-    Engine, ImageFit, NativeRequestKind, PointerOutcome, ReactCommit, ReactTree, ResourceError, ResourceErrorKind, TextEdit,
-    TextInputAction,
+    Engine, ImageFit, InvalidCanvasPathStyle, NativeRequestKind, PointerOutcome, ReactCommit,
+    ReactTree, ResourceError, ResourceErrorKind, TextEdit, TextInputAction,
 };
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
 use serde::Serialize;
@@ -47,7 +47,8 @@ fn push(kind: char, record: &str) {
 }
 
 fn push_error(error: &anyhow::Error) {
-    push('E', &serde_json::to_string(&format!("{error:#}")).expect("a string is valid JSON"));
+    let kind = if error.is::<InvalidCanvasPathStyle>() { 'C' } else { 'E' };
+    push(kind, &serde_json::to_string(&format!("{error:#}")).expect("a string is valid JSON"));
 }
 
 #[derive(Serialize)]
