@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { IconAsset } from "./assets";
-import { createElement } from "./react";
+import { createElement, useRef } from "./react";
 
 type Bounds = { x: number; y: number; width: number; height: number };
 
@@ -69,13 +69,68 @@ export function CanvasRange({
   });
 }
 
+type PathPoints = readonly (readonly [x: number, y: number])[];
+
+type PathSnapshot = {
+  xs: number[];
+  ys: number[];
+  geometry: Float32Array;
+};
+
+function snapshotPath(points: PathPoints, previous: PathSnapshot | undefined): PathSnapshot {
+  const count = points.length;
+  let index = 0;
+  let xs: number[] | undefined;
+  let ys: number[] | undefined;
+  let shared: Float32Array | undefined;
+  if (previous?.xs.length === count) {
+    const { xs: beforeX, ys: beforeY } = previous;
+    // Compare the original numbers to detect in-place edits without rounding each point.
+    for (; index < count; index++) {
+      const point = points[index];
+      if (point?.length === 2 && point[0] === beforeX[index] && point[1] === beforeY[index]) continue;
+      break;
+    }
+    if (index === count) return previous;
+    xs = beforeX.slice(0, index);
+    ys = beforeY.slice(0, index);
+    shared = previous.geometry;
+  }
+
+  xs ??= [];
+  ys ??= [];
+  const length = count * 2;
+  let geometry = shared ?? new Float32Array(length);
+  for (; index < count; index++) {
+    const point = points[index];
+    const x = point?.[0], y = point?.[1];
+    if (point?.length !== 2 || typeof x !== "number" || typeof y !== "number") {
+      throw new TypeError("CanvasPath points must be x, y pairs of numbers");
+    }
+    xs.push(x);
+    ys.push(y);
+    const offset = index * 2;
+    if (geometry === shared) {
+      if (geometry[offset] === Math.fround(x) && geometry[offset + 1] === Math.fround(y)) continue;
+      geometry = new Float32Array(length);
+      geometry.set(shared.subarray(0, offset));
+    }
+    geometry[offset] = x;
+    geometry[offset + 1] = y;
+  }
+  return { xs, ys, geometry };
+}
+
 /** A line through points in canvas units, with round ends and joins. Paths draw above the canvas's rectangles and text. */
 export function CanvasPath({ points, ...props }: {
-  points: readonly (readonly [x: number, y: number])[];
+  points: PathPoints;
   stroke?: string;
   strokeWidth?: number;
 }) {
-  return createElement("CanvasPath", { ...props, points: points.flat() });
+  const cache = useRef<PathSnapshot | undefined>(undefined);
+  const snapshot = snapshotPath(points, cache.current);
+  cache.current = snapshot;
+  return createElement("CanvasPath", { ...props, points: snapshot.geometry });
 }
 
 export function CanvasText({ children, ...props }: Bounds & {

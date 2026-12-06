@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 pub use smol_str::SmolStr;
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,15 @@ pub enum Operation {
     },
     Update {
         id: usize,
+        props: Map<String, Json>,
+    },
+    CanvasPath {
+        id: usize,
+        #[serde(default)]
+        create: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        points: Option<Arc<[[f32; 2]]>>,
+        // An omitted style property retains its value. Resets send the default explicitly.
         props: Map<String, Json>,
     },
     Insert {

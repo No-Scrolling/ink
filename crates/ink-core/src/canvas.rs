@@ -2,7 +2,7 @@ use super::{
     Action, Colour, Engine, Line, Mask, MaskRun, NodeIdentity, Pointer, PointerOutcome,
     PlaybackProgress, PressTarget, Quad, Rect, TextAlign, TextRun,
 };
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Drawing {
@@ -11,7 +11,7 @@ pub(super) enum Drawing {
         start_event: bool, commit_event: bool, snapshot_event: bool, seek_event: bool,
     },
     Icon { bounds: Rect, mask: Mask, colour: Colour },
-    Path { points: Vec<[f32; 2]>, colour: Colour, width: f32 },
+    Path { points: Arc<[[f32; 2]]>, colour: Colour, width: f32 },
     Rectangle {
         bounds: Rect,
         fill: Option<Colour>,
