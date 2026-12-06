@@ -174,6 +174,19 @@ impl Publication {
                 .map(|key| key.as_str().unwrap().to_owned())
                 .collect();
         }
+        if let Some(splice) = props.get("itemSplice") {
+            let index = splice["index"].as_u64().unwrap() as usize;
+            let remove = splice["remove"].as_u64().unwrap() as usize;
+            let inserted = splice["items"].as_array().unwrap();
+            for key in self.keys.splice(index..index + remove, inserted.iter().map(|item| {
+                item["key"].as_str().unwrap().to_owned()
+            })) {
+                self.records.remove(&key);
+            }
+            for item in inserted {
+                self.records.insert(item["key"].as_str().unwrap().to_owned(), item.clone());
+            }
+        }
         if let Some(changes) = props.get("itemChanges").and_then(Value::as_array) {
             for item in changes {
                 self.records
