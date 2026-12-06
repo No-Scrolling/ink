@@ -1,6 +1,6 @@
 export type NativeListItem = { key: string; values: unknown; measurementKey: string | number | null };
-type Splice = { index: number; remove: number; items: NativeListItem[] };
-type Patch = { previous: ListData; changes: NativeListItem[]; indices?: number[]; keys?: string[]; splice?: Splice };
+export type ListSplice = { index: number; remove: number; items: NativeListItem[] };
+type Patch = { previous: ListData; changes: NativeListItem[]; indices?: number[]; keys?: string[]; splices?: ListSplice[] };
 
 type Leaf = { rows: readonly NativeListItem[]; length: number; height: 1 };
 type Branch = { left: Node; right: Node; length: number; height: number };
@@ -106,7 +106,7 @@ export class ListData {
     return node.rows[index];
   }
 
-  splice({ index, remove, items }: Splice) {
+  splice({ index, remove, items }: ListSplice) {
     const [left, tail] = split(this.root, index);
     const [, right] = split(tail, remove);
     return new ListData(join(join(left, build(items, 0, items.length)), right));

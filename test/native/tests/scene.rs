@@ -131,6 +131,70 @@ fn prepending_and_deleting_above_the_viewport_preserve_the_visible_anchor() {
 }
 
 #[test]
+fn shifting_rows_between_list_edges_preserves_the_visible_anchor_in_one_commit() {
+    let mut app = list();
+    app.engine.scroll_by(25000.0);
+    app.refresh();
+    let (anchor, _, before_y) = app.visible_label("A: Item ");
+
+    command(&app.runtime, "slide");
+    let Event::Commit(commit) = next_event(&app.events, Instant::now() + WAIT) else {
+        panic!("expected a native commit for the edge edits");
+    };
+    let updates: Vec<_> = commit.0.iter()
+        .filter_map(|op| match op {
+            Operation::Update { props, .. } if props.contains_key("keyField") => Some(props),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0]["itemSplice"], json!({"index":1999,"remove":1,"items":[]}));
+    assert_eq!(updates[1]["itemSplice"]["index"], 0);
+    assert_eq!(updates[1]["itemSplice"]["remove"], 0);
+    assert_eq!(updates[1]["itemSplice"]["items"][0]["key"], "new");
+    assert!(updates.iter().all(|props| !props.contains_key("itemKeys") && !props.contains_key("items")));
+    app.tree.apply(commit, &mut app.engine).unwrap();
+    app.refresh();
+    let (_, _, after_y) = app.visible_label(&anchor);
+    assert!((after_y - before_y).abs() <= 1.0);
+
+    app.engine.scroll_by(f32::MAX);
+    app.refresh();
+    assert!(app.labels().iter().any(|label| label == "A: Item 1998"));
+    assert!(!app.labels().iter().any(|label| label == "A: Item 1999"));
+    command(&app.runtime, "restore");
+    app.pump_until(|app| app.labels().iter().any(|label| label == "A: Item 1999"));
+    app.engine.scroll_by(-f32::MAX);
+    app.refresh();
+    assert!(app.labels().iter().any(|label| label == "A: Item 0"));
+    assert!(!app.labels().iter().any(|label| label == "A: New item"));
+}
+
+#[test]
+fn shifting_list_edges_reconciles_a_changed_row_in_the_shared_range() {
+    let mut app = list();
+    command(&app.runtime, "slide-with-rename");
+    app.pump_until(|app| app.labels().iter().any(|label| label == "A: Renamed"));
+    let labels = app.labels();
+    assert!(labels.iter().any(|label| label == "A: New item"));
+    assert!(labels.iter().any(|label| label == "A: Item 0"));
+    assert!(!labels.iter().any(|label| label == "A: Item 1"));
+    let (_, x, y) = app.visible_label("A: Renamed");
+    assert_eq!(app.tap(x, y), json!({"type":"selected", "key":"1", "index":2, "prefix":"A", "label":"Renamed"}));
+}
+
+#[test]
+fn shifting_list_edges_rejects_a_duplicate_key_in_the_shared_range() {
+    let app = list();
+    command(&app.runtime, "slide-with-duplicate");
+    match next_event(&app.events, Instant::now() + WAIT) {
+        Event::Error(error) => assert!(error.contains("List keys must be unique strings"), "{error}"),
+        Event::Commit(_) => panic!("duplicate key reached the native tree"),
+        _ => panic!("expected a duplicate key error"),
+    }
+}
+
+#[test]
 fn moving_the_visible_anchor_in_one_splice_batch_matches_full_reconciliation() {
     let move_anchor = |batched| {
         let mut app = list();
