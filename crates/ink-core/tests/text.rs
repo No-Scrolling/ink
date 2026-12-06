@@ -84,3 +84,108 @@ fn strikethrough_updates_with_fixed_width_text_and_can_be_removed() {
     ])).unwrap(), &mut engine).unwrap();
     assert_eq!(engine.scene().quads.len(), count - 1);
 }
+
+fn wrapped_text_scene(mut props: serde_json::Value, children: &[serde_json::Value]) -> Engine {
+    let mut engine = Engine::new();
+    engine.set_viewport(1080, 1240);
+    engine.set_viewport_scale(1.0);
+    props["align"] = json!("justify");
+    let mut operations = vec![
+        json!({"op":"create","id":1,"type":"Screen","props":{}}),
+        json!({"op":"insert","id":1,"parent":0}),
+        json!({"op":"create","id":10,"type":"Stack","props":{"align":"start"}}),
+        json!({"op":"insert","id":10,"parent":1}),
+        json!({"op":"create","id":2,"type":"Text","props":props}),
+        json!({"op":"insert","id":2,"parent":10}),
+    ];
+    for (index, child) in children.iter().enumerate() {
+        let id = index + 3;
+        operations.push(json!({"op":"create","id":id,"type":"Text","props":child}));
+        operations.push(json!({"op":"insert","id":id,"parent":2}));
+    }
+    ReactTree::default()
+        .apply(serde_json::from_value(json!(operations)).unwrap(), &mut engine)
+        .unwrap();
+    engine
+}
+
+fn assert_wrapped_lines(engine: &Engine, expected: &[&str]) {
+    assert_eq!(
+        engine.scene().text.iter().map(|run| run.text.as_str()).collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn line_cap_marks_only_actual_overflow() {
+    use ink_core::TextAlign::{Justify, Start};
+
+    let fits = wrapped_text_scene(json!({"text":"xxxx xxxx   ", "width":100, "maxLines":2}), &[]);
+    assert_wrapped_lines(&fits, &["xxxx", "xxxx"]);
+    assert_eq!(fits.scene().text[0].align, Justify);
+    assert_eq!(fits.scene().text[1].align, Start);
+
+    let overflows = wrapped_text_scene(json!({"text":"xxxx xxxx xxxx", "width":100, "maxLines":2}), &[]);
+    assert_wrapped_lines(&overflows, &["xxxx", "xxxx…"]);
+    assert_eq!(overflows.scene().text[0].align, Justify);
+    assert_eq!(overflows.scene().text[1].align, Start);
+
+    let zero = wrapped_text_scene(json!({"text":"xxxx xxxx", "width":100, "maxLines":0}), &[]);
+    assert_wrapped_lines(&zero, &[]);
+}
+
+#[test]
+fn hard_newlines_count_even_when_the_next_line_is_empty() {
+    let fits = wrapped_text_scene(json!({"text":"xxxx\n\nxxxx", "width":100, "maxLines":3}), &[]);
+    assert_wrapped_lines(&fits, &["xxxx", "", "xxxx"]);
+
+    let overflows = wrapped_text_scene(json!({"text":"xxxx\n\nxxxx", "width":100, "maxLines":2}), &[]);
+    assert_wrapped_lines(&overflows, &["xxxx", "…"]);
+
+    let trailing = wrapped_text_scene(json!({"text":"xxxx\n", "width":100, "maxLines":1}), &[]);
+    assert_wrapped_lines(&trailing, &["xxxx…"]);
+}
+
+#[test]
+fn wrapping_preserves_logical_rtl_text_and_cjk_breaks() {
+    let rtl = wrapped_text_scene(json!({"text":"אבג אבג אבג", "width":90, "maxLines":2}), &[]);
+    assert_wrapped_lines(&rtl, &["אבג", "אבג…"]);
+
+    let cjk = wrapped_text_scene(json!({"text":"漢字仮名", "width":55}), &[]);
+    assert_wrapped_lines(&cjk, &["漢字", "仮名"]);
+}
+
+#[test]
+fn forced_wrapping_and_ellipsis_keep_graphemes_intact() {
+    let combining = wrapped_text_scene(json!({"text":"e\u{301}e\u{301}e\u{301}", "width":25}), &[]);
+    assert_wrapped_lines(&combining, &["e\u{301}", "e\u{301}", "e\u{301}"]);
+
+    let emoji = wrapped_text_scene(json!({"text":"👩‍💻👩‍💻", "width":20}), &[]);
+    assert_wrapped_lines(&emoji, &["👩‍💻", "👩‍💻"]);
+
+    let capped = wrapped_text_scene(json!({"text":"👩‍💻👩‍💻", "width":50, "maxLines":1}), &[]);
+    assert_wrapped_lines(&capped, &["…"]);
+}
+
+#[test]
+fn wrapped_inline_link_stays_together_and_tappable() {
+    let mut engine = wrapped_text_scene(json!({"text":"xxxx ", "width":120, "maxLines":3}), &[
+        json!({"text":"xx xx", "onPress":true}),
+        json!({"text":" xxxx"}),
+    ]);
+    assert_wrapped_lines(&engine, &["xxxx", "xx xx", "xxxx"]);
+
+    let linked_line = &engine.scene().text[1];
+    assert!(engine.tap(linked_line.rect.x + 10.0, linked_line.rect.y + 10.0));
+    let request = engine.take_native_request().unwrap();
+    assert_eq!(request.operation(), "event");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(request.payload()).unwrap(),
+        json!({"type":"event", "id":3, "name":"onPress", "args":[]})
+    );
+
+    let inline = wrapped_text_scene(json!({"text":"xxxx", "width":100}), &[
+        json!({"text":"xxxx", "onPress":true}),
+    ]);
+    assert_wrapped_lines(&inline, &["xxxx", "xxxx"]);
+}
