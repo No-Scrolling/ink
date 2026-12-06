@@ -7,10 +7,18 @@ const assets = new URL("ink-assets/", app).href;
 let nextId = 1;
 
 self.__inkCommit = batch => {
-  // The engine's JSON protocol uses separate arrays for text IDs and values.
   const operations = batch.map(operation => {
+    if (operation.op === "canvaspath" && operation.points) {
+      const { points } = operation;
+      return {
+        ...operation,
+        points: Array.from({ length: points.length / 2 }, (_, index) =>
+          [points[index * 2], points[index * 2 + 1]]),
+      };
+    }
     const { changes } = operation;
     if (operation.op !== "text" || !changes) return operation;
+    // The engine's JSON protocol uses separate arrays for text IDs and values.
     const ids = [], values = [];
     for (let index = 0; index < changes.length; index += 2) {
       ids.push(changes[index]);

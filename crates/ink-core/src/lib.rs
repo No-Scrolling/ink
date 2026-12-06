@@ -40,7 +40,7 @@ mod react;
 mod reuse;
 
 pub use icon_assets::ReactIcon;
-pub use react::{ReactCommit, ReactTree};
+pub use react::{InvalidCanvasPathStyle, ReactCommit, ReactTree};
 
 #[cfg(all(feature = "perf", target_os = "android"))]
 #[link(name = "android")]

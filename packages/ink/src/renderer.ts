@@ -82,6 +82,7 @@ type Instance = HostNode;
 type Operation =
   | { op: "create"; id: number; type: string; props: Props }
   | { op: "update"; id: number; props: Props }
+  | { op: "canvaspath"; id: number; create?: true; points?: Float32Array; props: Props }
   | { op: "text"; changes: (number | string)[] }
   | { op: "insert"; id: number; parent: number; before: number | null }
   | { op: "remove"; id: number; parent: number }
@@ -142,7 +143,12 @@ function publish(instance: Instance) {
   if (instance.mounted) return;
   instance.mounted = true;
   mounted.set(instance.id, instance);
-  queue({ op: "create", id: instance.id, type: instance.type, props: nativeProps(instance.props, instance.type) });
+  if (instance.type === "CanvasPath" && instance.props.points instanceof Float32Array) {
+    const { points, stroke, strokeWidth } = instance.props;
+    queue({ op: "canvaspath", id: instance.id, create: true, points, props: { stroke, strokeWidth } });
+  } else {
+    queue({ op: "create", id: instance.id, type: instance.type, props: nativeProps(instance.props, instance.type) });
+  }
   if (instance.hidden) queue({ op: "hidden", id: instance.id, value: true });
   for (let child = instance.firstChild; child; child = child.nextSibling) {
     publish(child);
@@ -212,6 +218,16 @@ function update(instance: Instance, type: string, _oldProps: Props, props: Props
   if (isText) props = hostProps(type, props);
   instance.props = props;
   if (!instance.mounted) return;
+  if (type === "CanvasPath" && props.points instanceof Float32Array) {
+    const points = props.points === previous.points ? undefined : props.points;
+    const style: Props = {};
+    if (!Object.is(previous.stroke, props.stroke)) style.stroke = props.stroke === undefined ? "#ffffff" : props.stroke;
+    if (!Object.is(previous.strokeWidth, props.strokeWidth)) style.strokeWidth = props.strokeWidth === undefined ? 1 : props.strokeWidth;
+    if (points || Object.keys(style).length) {
+      queue({ op: "canvaspath", id: instance.id, points, props: style }, true);
+    }
+    return;
+  }
   if (type === "NativeList" && props.items instanceof ListData && previous.items instanceof ListData && previous.template === props.template) {
     updateCompiledList(instance.id, previous, props);
     return;
