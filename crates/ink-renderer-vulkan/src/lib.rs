@@ -9,6 +9,7 @@ mod android_image {
     }
 }
 mod compact;
+mod glyph_atlas;
 #[cfg_attr(target_arch = "wasm32", path = "gpu/web.rs")]
 mod gpu;
 mod merlin;

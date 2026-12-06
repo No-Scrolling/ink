@@ -1,3 +1,6 @@
+use crate::glyph_atlas::{
+    AtlasLocation, AtlasSpace, CachedGlyph, CachedMask, GlyphAtlas, MAX_PAGES, MaskUpload,
+};
 use crate::gpu;
 #[cfg(feature = "perf")]
 use std::time::Instant;
@@ -5,15 +8,16 @@ use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     ops::Range,
-    sync::Arc,
 };
 
-use ab_glyph::{Font, FontArc, FontRef, GlyphId, PxScale, ScaleFont};
-use anyhow::{Context, Result, anyhow};
+use ab_glyph::{Font, PxScale, ScaleFont};
+#[cfg(any(feature = "image", not(target_os = "android")))]
+use anyhow::Context;
+use anyhow::{Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use ink_core::{
-    Colour, ImageAssetEncoding, ImageData, ImageFit, ImageRun, Mask, Rect, Scene, SmolStr, primary_font_bytes,
-    TextAlign, TextRun, font_for_character, is_emoji_grapheme, tabular_digit_width,
+    Colour, ImageAssetEncoding, ImageData, ImageFit, ImageRun, Rect, Scene, SmolStr,
+    TextAlign, TextRun, is_emoji_grapheme, tabular_digit_width,
     visual_text_width_with_numbers as text_width_with_numbers,
 };
 #[cfg(feature = "perf")]
@@ -25,11 +29,6 @@ use crate::system_glyph::{
 
 const MAX_QUADS: usize = 64;
 const MAX_GLYPHS: usize = 512;
-const ATLAS_SIZE: u32 = 1024;
-const MAX_ATLAS_SIZE: u32 = 4096;
-const ATLAS_PADDING: u32 = 1;
-const GLYPH_RASTER_CACHE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_GLYPH_RASTERS: usize = 4096;
 const IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -55,6 +54,8 @@ struct TextInstance {
     rect: [f32; 4],
     uv: [f32; 4],
     colour: [f32; 4],
+    /// Page origin and reciprocal page size. A zero scale marks ordinary UVs.
+    atlas_transform: [f32; 4],
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -149,7 +150,6 @@ struct PreparedScene {
     ready: bool,
     quads: Vec<ink_core::Quad>,
     lines: Vec<ink_core::Line>,
-    masks: Vec<PreparedMaskRun>,
     #[cfg(any(feature = "image", not(target_os = "android")))]
     images: Vec<PreparedImageRun>,
     #[cfg(any(feature = "image", not(target_os = "android")))]
@@ -158,12 +158,36 @@ struct PreparedScene {
     quad_scroll: Range<u32>,
     line_fixed: Range<u32>,
     line_scroll: Range<u32>,
-    text_fixed: Range<u32>,
-    text_scroll: Range<u32>,
+    text: TextPlan,
+    previous_text: Option<TextPlan>,
     #[cfg(any(feature = "image", not(target_os = "android")))]
     image_draws: Vec<ImageDraw>,
-    system_glyph_draws: Vec<SystemGlyphDraw>,
     text_runs: Vec<PreparedTextRun>,
+}
+
+#[derive(Default)]
+struct TextPlan {
+    runs: Vec<TextRun>,
+    masks: Vec<PreparedMaskRun>,
+    pages: [u64; MAX_PAGES],
+    instances: Vec<TextInstance>,
+    draws: Vec<TextDraw>,
+    system_instances: Vec<TextInstance>,
+    system_draws: Vec<SystemGlyphDraw>,
+    atlas_batches: Vec<Vec<MaskUpload>>,
+}
+
+impl TextPlan {
+    fn matches(&self, scene: &Scene) -> bool {
+        self.runs == scene.text && prepared_masks_match(&self.masks, &scene.masks)
+    }
+
+    fn can_revisit(&self) -> bool {
+        self.atlas_batches.is_empty()
+            && self.system_draws.is_empty()
+            && self.runs.len() + self.masks.len() <= MAX_GLYPHS
+            && self.instances.len() <= MAX_GLYPHS
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -224,58 +248,50 @@ impl From<&ImageRun> for PreparedImageRun {
 
 struct PreparedTextRun {
     run: TextRun,
-    text: Vec<TextInstance>,
+    text: Vec<AtlasInstance>,
+    pages: [u64; MAX_PAGES],
     system_glyphs: Vec<SystemGlyphInstances>,
+}
+
+struct AtlasInstance {
+    location: AtlasLocation,
+    instance: TextInstance,
+}
+
+struct TextDraw {
+    location: AtlasLocation,
+    instances: Range<u32>,
+    scrolling: bool,
+}
+
+struct TextGeometry {
+    runs: Vec<PreparedTextRun>,
+    instances: Vec<TextInstance>,
+    draws: Vec<TextDraw>,
+}
+
+impl TextGeometry {
+    fn push(&mut self, location: AtlasLocation, instance: TextInstance, scrolling: bool) {
+        let start = self.instances.len() as u32;
+        self.instances.push(instance);
+        if let Some(draw) = self.draws.last_mut()
+            && draw.location == location
+            && draw.scrolling == scrolling
+        {
+            draw.instances.end += 1;
+        } else {
+            self.draws.push(TextDraw {
+                location,
+                instances: start..start + 1,
+                scrolling,
+            });
+        }
+    }
 }
 
 struct SystemGlyphInstances {
     page: usize,
     instances: Vec<TextInstance>,
-}
-
-#[derive(Clone, Copy)]
-struct CachedGlyph {
-    atlas_x: u32,
-    atlas_y: u32,
-    width: u32,
-    height: u32,
-    offset_x: f32,
-    offset_y: f32,
-}
-
-struct GlyphRaster {
-    width: u32,
-    height: u32,
-    offset_x: f32,
-    offset_y: f32,
-    pixels: Vec<u8>,
-}
-
-#[derive(Default)]
-struct GlyphRasterCache {
-    glyphs: HashMap<(usize, GlyphId, u16), Arc<GlyphRaster>>,
-    bytes: usize,
-    #[cfg(feature = "perf")]
-    rasterisations: u64,
-    #[cfg(feature = "perf")]
-    hits: u64,
-}
-
-#[derive(Clone, Copy)]
-struct CachedCharacter {
-    font_index: usize,
-    font: &'static FontArc,
-    id: GlyphId,
-    advance: f32,
-    bitmap: Option<CachedGlyph>,
-}
-
-#[derive(Clone, Copy)]
-struct CachedMask {
-    atlas_x: u32,
-    atlas_y: u32,
-    width: u32,
-    height: u32,
 }
 
 #[cfg(any(feature = "image", not(target_os = "android")))]
@@ -480,231 +496,6 @@ struct SystemGlyphDraw {
 }
 
 #[derive(Debug)]
-struct AtlasFull;
-
-impl std::fmt::Display for AtlasFull {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the Ink glyph atlas is full")
-    }
-}
-
-impl std::error::Error for AtlasFull {}
-
-struct GlyphAtlas {
-    size: u32,
-    font: FontRef<'static>,
-    texture: gpu::Texture,
-    bind_group: gpu::BindGroup,
-    glyphs: HashMap<(usize, GlyphId, u16), CachedGlyph>,
-    rasters: GlyphRasterCache,
-    characters: HashMap<(char, u16), CachedCharacter>,
-    masks: HashMap<u64, CachedMask>,
-    cursor_x: u32,
-    cursor_y: u32,
-    row_height: u32,
-    #[cfg(feature = "perf")]
-    cache_misses: u64,
-    #[cfg(feature = "perf")]
-    uploaded_bytes: u64,
-}
-
-impl GlyphAtlas {
-    fn new(device: &gpu::Device, size: u32) -> Result<Self> {
-        let font = FontRef::try_from_slice(primary_font_bytes()).context("Public Sans is invalid")?;
-        let texture = device.texture(size, size, true);
-        let bind_group = texture.bind_group();
-
-        Ok(Self {
-            size,
-            font,
-            texture,
-            bind_group,
-            glyphs: HashMap::new(),
-            rasters: GlyphRasterCache::default(),
-            characters: HashMap::new(),
-            masks: HashMap::new(),
-            cursor_x: 0,
-            cursor_y: 0,
-            row_height: 0,
-            #[cfg(feature = "perf")]
-            cache_misses: 0,
-            #[cfg(feature = "perf")]
-            uploaded_bytes: 0,
-        })
-    }
-
-    fn character(&mut self, queue: &gpu::Queue, character: char, size: u16) -> Result<CachedCharacter> {
-        if let Some(cached) = self.characters.get(&(character, size)) {
-            return Ok(*cached);
-        }
-        let (font_index, font) = font_for_character(character);
-        let id = font.glyph_id(character);
-        let cached = CachedCharacter {
-            font_index,
-            font,
-            id,
-            advance: font.as_scaled(PxScale::from(size as f32)).h_advance(id),
-            bitmap: self.glyph(queue, font_index, font, id, size)?,
-        };
-        if self.characters.len() == 4096 { self.characters.clear(); }
-        self.characters.insert((character, size), cached);
-        Ok(cached)
-    }
-
-    fn glyph(
-        &mut self,
-        queue: &gpu::Queue,
-        font_index: usize,
-        font: &impl Font,
-        id: GlyphId,
-        size: u16,
-    ) -> Result<Option<CachedGlyph>> {
-        if let Some(glyph) = self.glyphs.get(&(font_index, id, size)) {
-            return Ok(Some(*glyph));
-        }
-
-        let key = (font_index, id, size);
-        let raster = if let Some(raster) = self.rasters.glyphs.get(&key) {
-            #[cfg(feature = "perf")]
-            { self.rasters.hits += 1; }
-            raster.clone()
-        } else {
-            let Some(outlined) = font.outline_glyph(id.with_scale(size as f32)) else {
-                return Ok(None);
-            };
-            let bounds = outlined.px_bounds();
-            let width = bounds.width() as u32;
-            let height = bounds.height() as u32;
-            if width == 0 || height == 0 {
-                return Ok(None);
-            }
-            if width + ATLAS_PADDING * 2 > self.size || height + ATLAS_PADDING * 2 > self.size {
-                return Err(AtlasFull.into());
-            }
-            let mut pixels = vec![0; (width * height) as usize];
-            outlined.draw(|x, y, coverage| {
-                pixels[(y * width + x) as usize] = (coverage * 255.0).round() as u8;
-            });
-            let raster = Arc::new(GlyphRaster {
-                width,
-                height,
-                offset_x: bounds.min.x - ATLAS_PADDING as f32,
-                offset_y: bounds.min.y - ATLAS_PADDING as f32,
-                pixels,
-            });
-            #[cfg(feature = "perf")]
-            { self.rasters.rasterisations += 1; }
-            if raster.pixels.len() <= GLYPH_RASTER_CACHE_BYTES {
-                if self.rasters.bytes + raster.pixels.len() > GLYPH_RASTER_CACHE_BYTES
-                    || self.rasters.glyphs.len() == MAX_GLYPH_RASTERS
-                {
-                    self.rasters.glyphs.clear();
-                    self.rasters.bytes = 0;
-                }
-                self.rasters.bytes += raster.pixels.len();
-                self.rasters.glyphs.insert(key, raster.clone());
-            }
-            raster
-        };
-        let width = raster.width + ATLAS_PADDING * 2;
-        let height = raster.height + ATLAS_PADDING * 2;
-        if width > self.size || height > self.size {
-            return Err(AtlasFull.into());
-        }
-        if self.cursor_x + width > self.size {
-            self.cursor_x = 0;
-            self.cursor_y += self.row_height;
-            self.row_height = 0;
-        }
-        if self.cursor_y + height > self.size {
-            return Err(AtlasFull.into());
-        }
-
-        queue.write_texture(
-            &self.texture,
-            [self.cursor_x + ATLAS_PADDING, self.cursor_y + ATLAS_PADDING],
-            [raster.width, raster.height],
-            &raster.pixels,
-        );
-
-        let glyph = CachedGlyph {
-            atlas_x: self.cursor_x,
-            atlas_y: self.cursor_y,
-            width,
-            height,
-            offset_x: raster.offset_x,
-            offset_y: raster.offset_y,
-        };
-        self.cursor_x += width;
-        self.row_height = self.row_height.max(height);
-        self.glyphs.insert((font_index, id, size), glyph);
-        #[cfg(feature = "perf")]
-        {
-            self.cache_misses += 1;
-            self.uploaded_bytes += raster.pixels.len() as u64;
-        }
-        Ok(Some(glyph))
-    }
-
-    fn mask(&mut self, queue: &gpu::Queue, mask: &Mask) -> Result<CachedMask> {
-        if let Some(mask) = self.masks.get(&mask.id) {
-            return Ok(*mask);
-        }
-
-        let width = u32::from(mask.width);
-        let height = u32::from(mask.height);
-        let pixels = mask.raster_pixels();
-        if pixels.len() != (width * height) as usize {
-            return Err(anyhow!("an Ink mask has invalid dimensions"));
-        }
-        let padded_width = width + ATLAS_PADDING * 2;
-        let padded_height = height + ATLAS_PADDING * 2;
-        if padded_width > self.size || padded_height > self.size {
-            return Err(AtlasFull.into());
-        }
-        if self.cursor_x + padded_width > self.size {
-            self.cursor_x = 0;
-            self.cursor_y += self.row_height;
-            self.row_height = 0;
-        }
-        if self.cursor_y + padded_height > self.size {
-            return Err(AtlasFull.into());
-        }
-
-        queue.write_texture(
-            &self.texture,
-            [self.cursor_x + ATLAS_PADDING, self.cursor_y + ATLAS_PADDING],
-            [width, height],
-            pixels.as_ref(),
-        );
-
-        let cached = CachedMask {
-            atlas_x: self.cursor_x + ATLAS_PADDING,
-            atlas_y: self.cursor_y + ATLAS_PADDING,
-            width,
-            height,
-        };
-        self.cursor_x += padded_width;
-        self.row_height = self.row_height.max(padded_height);
-        self.masks.insert(mask.id, cached);
-        #[cfg(feature = "perf")]
-        {
-            self.cache_misses += 1;
-            self.uploaded_bytes += pixels.len() as u64;
-        }
-        Ok(cached)
-    }
-
-    #[cfg(feature = "perf")]
-    fn take_perf(&mut self) -> (u64, u64) {
-        (
-            std::mem::take(&mut self.cache_misses),
-            std::mem::take(&mut self.uploaded_bytes),
-        )
-    }
-}
-
-#[derive(Debug)]
 pub enum RenderOutcome {
     Presented,
     Skipped,
@@ -880,7 +671,7 @@ impl Renderer {
         let image_cache = ImageCache::new();
         let system_glyph_buffer = InstanceBuffer::lazy("Ink system glyph instances");
         let atlas_span = crate::StartupSpan::new("atlas");
-        let glyph_atlas = GlyphAtlas::new(&device, ATLAS_SIZE)?;
+        let glyph_atlas = GlyphAtlas::new()?;
         drop(atlas_span);
 
         Ok(Self {
@@ -965,7 +756,10 @@ impl Renderer {
             let prepare_started = Instant::now();
             #[cfg(feature = "perf")]
             let prepare_trace = PerfTraceSection::new(b"Ink prepare\0");
-            self.prepare_with_atlas_recovery(scene)?;
+            if let Err(error) = self.prepare(scene) {
+                self.prepared.ready = false;
+                return Err(error);
+            }
             #[cfg(feature = "perf")]
             {
                 drop(prepare_trace);
@@ -1030,7 +824,8 @@ impl Renderer {
         let acquire_started = Instant::now();
         #[cfg(feature = "perf")]
         let acquire_trace = PerfTraceSection::new(b"Ink acquire\0");
-        let Some(mut pass) = self.surface.begin(scene.light)? else {
+        let streaming_text = !self.prepared.text.atlas_batches.is_empty();
+        let Some(mut pass) = self.surface.begin(scene.light, streaming_text)? else {
             return Ok(RenderOutcome::Deferred);
         };
         #[cfg(feature = "perf")]
@@ -1095,10 +890,10 @@ impl Renderer {
                 }
                 reset_scissor(&mut pass, scene);
             }
-            if !self.prepared.system_glyph_draws.is_empty() {
+            if !self.prepared.text.system_draws.is_empty() {
                 pass.set_pipeline(&self.text_pipeline);
                 pass.set_vertex_buffer(0, self.system_glyph_buffer.buffer());
-                for draw in &self.prepared.system_glyph_draws {
+                for draw in &self.prepared.text.system_draws {
                     pass.set_bind_group(
                         0,
                         if draw.scrolling {
@@ -1117,21 +912,38 @@ impl Renderer {
                 }
                 reset_scissor(&mut pass, scene);
             }
-            if !self.prepared.text_fixed.is_empty() {
+            if !self.prepared.text.draws.is_empty() {
                 pass.set_pipeline(&self.text_pipeline);
-                pass.set_bind_group(0, &self.fixed_transform);
-                pass.set_bind_group(1, &self.glyph_atlas.bind_group);
                 pass.set_vertex_buffer(0, self.text_buffer.buffer());
-                pass.draw(0..6, self.prepared.text_fixed.clone());
-            }
-            if !self.prepared.text_scroll.is_empty() {
-                pass.set_pipeline(&self.text_pipeline);
-                pass.set_bind_group(0, &self.scroll_transform);
-                pass.set_bind_group(1, &self.glyph_atlas.bind_group);
-                pass.set_vertex_buffer(0, self.text_buffer.buffer());
-                set_scroll_scissor(&mut pass, scene);
-                pass.draw(0..6, self.prepared.text_scroll.clone());
-                reset_scissor(&mut pass, scene);
+                let mut batch = 0;
+                let mut scrolling = None;
+                for draw in &self.prepared.text.draws {
+                    if draw.location.batch != 0 && draw.location.batch != batch {
+                        batch = draw.location.batch;
+                        pass.reload_mask_texture(
+                            &self.queue,
+                            self.glyph_atlas.texture(draw.location.page),
+                            &self.prepared.text.atlas_batches[batch - 1],
+                        );
+                        pass.set_pipeline(&self.text_pipeline);
+                        pass.set_vertex_buffer(0, self.text_buffer.buffer());
+                        scrolling = None;
+                    }
+                    if scrolling != Some(draw.scrolling) {
+                        scrolling = Some(draw.scrolling);
+                        if draw.scrolling {
+                            pass.set_bind_group(0, &self.scroll_transform);
+                            set_scroll_scissor(&mut pass, scene);
+                        } else {
+                            pass.set_bind_group(0, &self.fixed_transform);
+                        }
+                    }
+                    pass.set_bind_group(1, self.glyph_atlas.bind_group(draw.location.page));
+                    pass.draw(0..6, draw.instances.clone());
+                }
+                if scrolling == Some(true) {
+                    reset_scissor(&mut pass, scene);
+                }
             }
             if let Some(pipeline) = &self.line_pipeline {
                 if !self.prepared.line_fixed.is_empty() {
@@ -1166,8 +978,7 @@ impl Renderer {
                 + range_length(&self.prepared.quad_scroll)
                 + range_length(&self.prepared.line_fixed)
                 + range_length(&self.prepared.line_scroll)
-                + range_length(&self.prepared.text_fixed)
-                + range_length(&self.prepared.text_scroll)
+                + self.prepared.text.draws.iter().map(|draw| range_length(&draw.instances)).sum::<u64>()
                 + u64::from(overlay_end);
             #[cfg(any(feature = "image", not(target_os = "android")))]
             { instances += self
@@ -1177,8 +988,8 @@ impl Renderer {
                 .map(|draw| range_length(&draw.instances))
                 .sum::<u64>(); }
             instances += self
-                .prepared
-                .system_glyph_draws
+                .prepared.text
+                .system_draws
                 .iter()
                 .map(|draw| range_length(&draw.instances))
                 .sum::<u64>();
@@ -1189,9 +1000,8 @@ impl Renderer {
             let draw_calls = u64::from(!self.prepared.quad_fixed.is_empty())
                 + u64::from(!self.prepared.quad_scroll.is_empty())
                 + image_draw_calls
-                + self.prepared.system_glyph_draws.len() as u64
-                + u64::from(!self.prepared.text_fixed.is_empty())
-                + u64::from(!self.prepared.text_scroll.is_empty())
+                + self.prepared.text.system_draws.len() as u64
+                + self.prepared.text.draws.len() as u64
                 + u64::from(overlay_end > 0);
             self.perf.instances += instances;
             self.perf.draw_calls += draw_calls;
@@ -1271,9 +1081,12 @@ impl Renderer {
                 * size_of::<QuadInstance>()
                 + (self.text_buffer.instances.capacity()
                     + image_instances
-                    + self.system_glyph_buffer.instances.capacity())
+                    + self.system_glyph_buffer.instances.capacity()
+                    + self.prepared.text.instances.capacity()
+                    + self.prepared.text.system_instances.capacity()
+                    + self.prepared.previous_text.as_ref().map_or(0, |text| text.instances.capacity()))
                     * size_of::<TextInstance>(),
-            font_texture_bytes: self.glyph_atlas.size as usize * self.glyph_atlas.size as usize,
+            font_texture_bytes: self.glyph_atlas.texture_bytes(),
             image_texture_bytes,
             system_glyph_texture_bytes: self.system_glyph_atlas.texture_capacity_bytes(),
         }
@@ -1288,42 +1101,9 @@ impl Renderer {
 
     pub fn install_system_glyph(&mut self, request_id: u64, pixels: Option<&[u8]>) -> Result<()> {
         self.surface.wait_for_frame()?;
+        self.prepared.previous_text = None;
         self.system_glyph_atlas
             .install(&self.device, &self.queue, request_id, pixels)
-    }
-
-    fn prepare_with_atlas_recovery(&mut self, scene: &Scene) -> Result<()> {
-        let mut reclaimed = false;
-        loop {
-            match self.prepare(scene) {
-                Ok(()) => return Ok(()),
-                Err(error) if error.is::<AtlasFull>() => {
-                    // The previous GPU frame has finished. Rebuild every cached UV before drawing.
-                    self.prepared = PreparedScene::default();
-                    if !reclaimed {
-                        self.glyph_atlas.glyphs.clear();
-                        self.glyph_atlas.characters.clear();
-                        self.glyph_atlas.masks.clear();
-                        self.glyph_atlas.cursor_x = 0;
-                        self.glyph_atlas.cursor_y = 0;
-                        self.glyph_atlas.row_height = 0;
-                        self.queue.clear_texture(&self.glyph_atlas.texture);
-                        reclaimed = true;
-                    } else if self.glyph_atlas.size < MAX_ATLAS_SIZE {
-                        self.queue.discard_texture_uploads(&[&self.glyph_atlas.texture]);
-                        let mut atlas = GlyphAtlas::new(&self.device, self.glyph_atlas.size * 2)?;
-                        // CPU masks contain no atlas coordinates and survive texture generations.
-                        std::mem::swap(&mut atlas.rasters, &mut self.glyph_atlas.rasters);
-                        self.glyph_atlas = atlas;
-                    } else {
-                        return Err(
-                            error.context("current scene exceeds the 16 MiB glyph atlas limit")
-                        );
-                    }
-                }
-                Err(error) => return Err(error),
-            }
-        }
     }
 
     fn prepare(&mut self, scene: &Scene) -> Result<()> {
@@ -1362,74 +1142,37 @@ impl Renderer {
             self.prepared.lines.clone_from(&scene.lines);
         }
 
-        let text_changed = self.prepared.text_runs.len() != scene.text.len()
-            || self
-                .prepared
-                .text_runs
-                .iter()
-                .zip(&scene.text)
-                .any(|(prepared, run)| prepared.run != *run);
-        if !self.prepared.ready
-            || viewport_changed
-            || text_changed
-            || !prepared_masks_match(&self.prepared.masks, &scene.masks)
-        {
-            let text_runs = self.prepare_text_runs(scene)?;
-            let mut text = text_runs
-                .iter()
-                .filter(|run| !run.run.scrolling)
-                .flat_map(|run| run.text.iter().copied())
-                .collect::<Vec<_>>();
-            text.extend(self.mask_instances(scene, false)?);
-            let fixed_end = text.len() as u32;
-            text.extend(
-                text_runs
-                    .iter()
-                    .filter(|run| run.run.scrolling)
-                    .flat_map(|run| run.text.iter().copied()),
+        if !self.prepared.ready || viewport_changed || !self.prepared.text.matches(scene) {
+            self.glyph_atlas.begin_frame();
+            if self.prepared.ready
+                && !viewport_changed
+                && self.prepared.previous_text.as_ref().is_some_and(|text| {
+                    text.matches(scene) && self.glyph_atlas.reuse(&text.pages)
+                })
+            {
+                let previous = self.prepared.previous_text.as_mut().unwrap();
+                std::mem::swap(&mut self.prepared.text, previous);
+            } else {
+                let text = self.prepare_text(scene)?;
+                let old = std::mem::replace(&mut self.prepared.text, text);
+                self.prepared.previous_text =
+                    (self.prepared.ready && !viewport_changed && old.can_revisit()).then_some(old);
+            }
+
+            let _text_uploaded_bytes = self.text_buffer.write(
+                &self.device,
+                &self.queue,
+                &self.prepared.text.instances,
             );
-            text.extend(self.mask_instances(scene, true)?);
-
-            let mut groups = HashMap::<(bool, usize), Vec<TextInstance>>::new();
-            for run in &text_runs {
-                for glyphs in &run.system_glyphs {
-                    groups
-                        .entry((run.run.scrolling, glyphs.page))
-                        .or_default()
-                        .extend_from_slice(&glyphs.instances);
-                }
-            }
-            let mut groups = groups.into_iter().collect::<Vec<_>>();
-            groups.sort_by_key(|((scrolling, page), _)| (*scrolling, *page));
-            let mut system_glyph_instances = Vec::new();
-            let mut system_glyph_draws = Vec::with_capacity(groups.len());
-            for ((scrolling, page), instances) in groups {
-                let start = system_glyph_instances.len() as u32;
-                system_glyph_instances.extend(instances);
-                system_glyph_draws.push(SystemGlyphDraw {
-                    page,
-                    instances: start..system_glyph_instances.len() as u32,
-                    scrolling,
-                });
-            }
-
-            let _text_uploaded_bytes = self.text_buffer.write(&self.device, &self.queue, &text);
-            let _system_glyph_uploaded_bytes =
-                self.system_glyph_buffer
-                    .write(&self.device, &self.queue, &system_glyph_instances);
+            let _system_uploaded_bytes = self.system_glyph_buffer.write(
+                &self.device,
+                &self.queue,
+                &self.prepared.text.system_instances,
+            );
             #[cfg(feature = "perf")]
             {
-                self.perf.uploaded_bytes +=
-                    (_text_uploaded_bytes + _system_glyph_uploaded_bytes) as u64;
+                self.perf.uploaded_bytes += (_text_uploaded_bytes + _system_uploaded_bytes) as u64;
             }
-            self.prepared.text_fixed = 0..fixed_end;
-            self.prepared.text_scroll = fixed_end..text.len() as u32;
-            self.prepared.text_runs = text_runs;
-            self.prepared.system_glyph_draws = system_glyph_draws;
-            self.prepared.masks.clear();
-            self.prepared
-                .masks
-                .extend(scene.masks.iter().map(PreparedMaskRun::from));
         }
 
         #[cfg(any(feature = "image", not(target_os = "android")))]
@@ -1507,6 +1250,118 @@ impl Renderer {
         Ok((images, draws))
     }
 
+    fn prepare_text(&mut self, scene: &Scene) -> Result<TextPlan> {
+        let (geometry, atlas_batches) = self.prepare_text_geometry(scene)?;
+        let TextGeometry {
+            runs,
+            instances,
+            draws,
+        } = geometry;
+        let mut pages = [0; MAX_PAGES];
+        let mut groups = HashMap::<(bool, usize), Vec<TextInstance>>::new();
+        for run in &runs {
+            for glyphs in &run.system_glyphs {
+                groups
+                    .entry((run.run.scrolling, glyphs.page))
+                    .or_default()
+                    .extend_from_slice(&glyphs.instances);
+            }
+        }
+        let mut groups = groups.into_iter().collect::<Vec<_>>();
+        groups.sort_by_key(|((scrolling, page), _)| (*scrolling, *page));
+        let mut system_instances = Vec::new();
+        let mut system_draws = Vec::with_capacity(groups.len());
+        for ((scrolling, page), instances) in groups {
+            let start = system_instances.len() as u32;
+            system_instances.extend(instances);
+            system_draws.push(SystemGlyphDraw {
+                page,
+                instances: start..system_instances.len() as u32,
+                scrolling,
+            });
+        }
+        if atlas_batches.is_empty() {
+            for draw in &draws {
+                pages[draw.location.page] = self.glyph_atlas.generation(draw.location.page);
+            }
+            self.prepared.text_runs = runs;
+        }
+        Ok(TextPlan {
+            runs: scene.text.clone(),
+            masks: scene.masks.iter().map(PreparedMaskRun::from).collect(),
+            pages,
+            instances,
+            draws,
+            system_instances,
+            system_draws,
+            atlas_batches,
+        })
+    }
+
+    fn prepare_text_geometry(
+        &mut self,
+        scene: &Scene,
+    ) -> Result<(TextGeometry, Vec<Vec<MaskUpload>>)> {
+        // The full-size page is only needed while rendering an oversized glyph or mask.
+        if self.glyph_atlas.is_large() {
+            self.glyph_atlas.resize(&self.queue, false);
+            self.prepared.text_runs.clear();
+        }
+        let mut streaming = false;
+        loop {
+            let geometry = self.text_geometry(scene);
+            let batches = if streaming {
+                self.glyph_atlas.end_stream()
+            } else {
+                Vec::new()
+            };
+            match geometry {
+                Ok(geometry) => return Ok((geometry, batches)),
+                Err(error) => match error.downcast_ref() {
+                    Some(AtlasSpace::LargerPage) => {
+                        self.glyph_atlas.resize(&self.queue, true);
+                        streaming = false;
+                    }
+                    Some(AtlasSpace::AllPagesInUse) => {
+                        self.glyph_atlas.begin_stream(&self.queue);
+                        streaming = true;
+                    }
+                    None => return Err(error),
+                },
+            }
+        }
+    }
+
+    fn text_geometry(&mut self, scene: &Scene) -> Result<TextGeometry> {
+        let mut geometry = TextGeometry {
+            runs: self.prepare_text_runs(scene)?,
+            instances: Vec::new(),
+            draws: Vec::new(),
+        };
+        for scrolling in [false, true] {
+            // Consecutive instances can share a draw. Keep the original blend order
+            // within each scrolling layer, even when the atlas location changes.
+            for index in 0..geometry.runs.len() {
+                if geometry.runs[index].run.scrolling == scrolling {
+                    for instance_index in 0..geometry.runs[index].text.len() {
+                        let AtlasInstance { location, instance } =
+                            geometry.runs[index].text[instance_index];
+                        geometry.push(location, instance, scrolling);
+                    }
+                }
+            }
+            for run in scene.masks.iter().filter(|run| run.scrolling == scrolling) {
+                let mask = self.glyph_atlas.mask(&self.queue, &run.mask)?;
+                if let Some(instance) =
+                    mask_quad(scene, run.rect, run.clip, mask, run.colour, self.glyph_atlas.size)
+                {
+                    geometry.push(mask.location, instance, scrolling);
+                }
+            }
+        }
+        Ok(geometry)
+    }
+
     fn prepare_text_runs(&mut self, scene: &Scene) -> Result<Vec<PreparedTextRun>> {
         let mut previous = HashMap::<SmolStr, Vec<PreparedTextRun>>::new();
         for prepared in std::mem::take(&mut self.prepared.text_runs) {
@@ -1532,11 +1387,12 @@ impl Renderer {
                                 && contains(old.clip, old.rect)
                                 && contains(run.clip, run.rect))
                     })
+                    && self.glyph_atlas.reuse(&candidates[index].pages)
                 {
                     let mut prepared = candidates.swap_remove(index);
                     let dx = (run.rect.x - prepared.run.rect.x) * 2.0 / scene.width as f32;
                     let dy = (prepared.run.rect.y - run.rect.y) * 2.0 / scene.height as f32;
-                    for instance in prepared.text.iter_mut().chain(
+                    for instance in prepared.text.iter_mut().map(|glyph| &mut glyph.instance).chain(
                         prepared
                             .system_glyphs
                             .iter_mut()
@@ -1559,6 +1415,7 @@ impl Renderer {
         let font = self.glyph_atlas.font.clone();
         let visual_text = ink_core::visual_text(&run.text);
         let mut instances = Vec::new();
+        let mut pages = [0; MAX_PAGES];
         let mut system_glyphs = HashMap::<usize, Vec<TextInstance>>::new();
         let clip = intersect(run.rect, run.clip);
         if clip.width > 0.0 && clip.height > 0.0 {
@@ -1633,9 +1490,8 @@ impl Renderer {
                             pen_x += scaled.kern(previous_glyph, id);
                         }
                     }
-                    if let Some(glyph) = cached.bitmap {
-                        push_text_quad(
-                            &mut instances,
+                    if let Some(glyph) = cached.bitmap
+                        && let Some(instance) = text_quad(
                             scene,
                             clip,
                             Rect {
@@ -1647,7 +1503,11 @@ impl Renderer {
                             glyph,
                             run.colour,
                             self.glyph_atlas.size,
-                        );
+                        )
+                    {
+                        let location = glyph.location;
+                        pages[location.page] = self.glyph_atlas.generation(location.page);
+                        instances.push(AtlasInstance { location, instance });
                     }
                     pen_x += advance;
                     previous = if tabular {
@@ -1664,28 +1524,12 @@ impl Renderer {
         Ok(PreparedTextRun {
             run: run.clone(),
             text: instances,
+            pages,
             system_glyphs: system_glyphs
                 .into_iter()
                 .map(|(page, instances)| SystemGlyphInstances { page, instances })
                 .collect(),
         })
-    }
-
-    fn mask_instances(&mut self, scene: &Scene, scrolling: bool) -> Result<Vec<TextInstance>> {
-        let mut instances = Vec::with_capacity(scene.masks.len());
-        for run in scene.masks.iter().filter(|run| run.scrolling == scrolling) {
-            let mask = self.glyph_atlas.mask(&self.queue, &run.mask)?;
-            push_mask_quad(
-                &mut instances,
-                scene,
-                run.rect,
-                run.clip,
-                mask,
-                run.colour,
-                self.glyph_atlas.size,
-            );
-        }
-        Ok(instances)
     }
 
     #[cfg(any(feature = "image", not(target_os = "android")))]
@@ -1839,82 +1683,82 @@ fn reset_scissor(pass: &mut gpu::RenderPass<'_>, scene: &Scene) {
     pass.set_scissor_rect(0, 0, scene.width, scene.height);
 }
 
-fn push_text_quad(
-    instances: &mut Vec<TextInstance>,
+fn text_quad(
     scene: &Scene,
     clip: Rect,
     rect: Rect,
     glyph: CachedGlyph,
     glyph_colour: Colour,
     atlas_size: u32,
-) {
+) -> Option<TextInstance> {
     let left = rect.x.max(clip.x);
     let top = rect.y.max(clip.y);
     let right = (rect.x + rect.width).min(clip.x + clip.width);
     let bottom = (rect.y + rect.height).min(clip.y + clip.height);
     if left >= right || top >= bottom {
-        return;
+        return None;
     }
 
     let atlas_left = glyph.atlas_x as f32 / atlas_size as f32;
     let atlas_top = glyph.atlas_y as f32 / atlas_size as f32;
-    let atlas_width = glyph.width as f32 / atlas_size as f32;
-    let atlas_height = glyph.height as f32 / atlas_size as f32;
-    let u0 = atlas_left + (left - rect.x) / rect.width * atlas_width;
-    let v0 = atlas_top + (top - rect.y) / rect.height * atlas_height;
-    let u1 = atlas_left + (right - rect.x) / rect.width * atlas_width;
-    let v1 = atlas_top + (bottom - rect.y) / rect.height * atlas_height;
+    let atlas_width = glyph.width as f32;
+    let atlas_height = glyph.height as f32;
+    let u0 = (left - rect.x) / rect.width * atlas_width;
+    let v0 = (top - rect.y) / rect.height * atlas_height;
+    let u1 = (right - rect.x) / rect.width * atlas_width;
+    let v1 = (bottom - rect.y) / rect.height * atlas_height;
     let top_left = position(scene, left, top);
     let bottom_right = position(scene, right, bottom);
     let [ndc_left, ndc_top] = top_left;
     let [ndc_right, ndc_bottom] = bottom_right;
     let colour = colour(glyph_colour);
-    instances.push(TextInstance {
+    Some(TextInstance {
         rect: [ndc_left, ndc_top, ndc_right, ndc_bottom],
         uv: [u0, v0, u1, v1],
         colour,
-    });
+        atlas_transform: [atlas_left, atlas_top, 1.0 / atlas_size as f32, 0.0],
+    })
 }
 
-fn push_mask_quad(
-    instances: &mut Vec<TextInstance>,
+fn mask_quad(
     scene: &Scene,
     rect: Rect,
     clip: Rect,
     mask: CachedMask,
     mask_colour: Colour,
     atlas_size: u32,
-) {
+) -> Option<TextInstance> {
     let visible = intersect(rect, clip);
     if visible.width <= 0.0 || visible.height <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0 {
-        return;
+        return None;
     }
     let atlas_left = mask.atlas_x as f32 / atlas_size as f32;
     let atlas_top = mask.atlas_y as f32 / atlas_size as f32;
-    let atlas_width = mask.width as f32 / atlas_size as f32;
-    let atlas_height = mask.height as f32 / atlas_size as f32;
+    let atlas_width = mask.width as f32;
+    let atlas_height = mask.height as f32;
     let (u0, v0, u1, v1) = if mask.width == 1 && mask.height == 1 {
         // Stretching a single texel would filter in its empty neighbours, so solid fills
         // sample only its centre.
-        let (u, v) = (atlas_left + atlas_width / 2.0, atlas_top + atlas_height / 2.0);
+        let (u, v) = (atlas_width / 2.0, atlas_height / 2.0);
         (u, v, u, v)
     } else {
         (
-            atlas_left + (visible.x - rect.x) / rect.width * atlas_width,
-            atlas_top + (visible.y - rect.y) / rect.height * atlas_height,
-            atlas_left + (visible.x + visible.width - rect.x) / rect.width * atlas_width,
-            atlas_top + (visible.y + visible.height - rect.y) / rect.height * atlas_height,
+            (visible.x - rect.x) / rect.width * atlas_width,
+            (visible.y - rect.y) / rect.height * atlas_height,
+            (visible.x + visible.width - rect.x) / rect.width * atlas_width,
+            (visible.y + visible.height - rect.y) / rect.height * atlas_height,
         )
     };
     let [ndc_left, ndc_top] = position(scene, visible.x, visible.y);
     let [ndc_right, ndc_bottom] =
         position(scene, visible.x + visible.width, visible.y + visible.height);
     let colour = colour(mask_colour);
-    instances.push(TextInstance {
+    Some(TextInstance {
         rect: [ndc_left, ndc_top, ndc_right, ndc_bottom],
         uv: [u0, v0, u1, v1],
         colour,
-    });
+        atlas_transform: [atlas_left, atlas_top, 1.0 / atlas_size as f32, 0.0],
+    })
 }
 
 fn push_image_quad(
@@ -2005,6 +1849,7 @@ fn push_image_quad(
         rect: [left, top, right, bottom],
         uv: [clipped_u0, clipped_v0, clipped_u1, clipped_v1],
         colour,
+        atlas_transform: [0.; 4],
     });
 }
 
@@ -2034,6 +1879,7 @@ fn push_system_glyph_quad(
         rect: [left, top, right, bottom],
         uv: [clipped_u0, clipped_v0, clipped_u1, clipped_v1],
         colour,
+        atlas_transform: [0.; 4],
     });
 }
 

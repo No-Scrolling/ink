@@ -3,7 +3,7 @@
 // because WebGPU has no texture swizzles.
 
 const KINDS = ["quad", "text", "line"];
-const STRIDES = { quad: 2, text: 3, line: 4 };
+const STRIDES = { quad: 2, text: 4, line: 4 };
 
 function maskVariant(source) {
   const start = source.indexOf("@fragment\nfn text_fragment");
@@ -117,6 +117,17 @@ export async function createGpu(canvas, source, memory) {
       }] });
       active = null;
       return 1;
+    },
+    frame_pause() {
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+    },
+    frame_resume() {
+      encoder = device.createCommandEncoder();
+      pass = encoder.beginRenderPass({ colorAttachments: [{
+        view: target.createView({ format: view }), loadOp: "load", storeOp: "store",
+      }] });
+      active = null;
     },
     set_pipeline(index) { kind = KINDS[index]; },
     set_bind_group(index, id) {
