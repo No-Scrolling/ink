@@ -32,6 +32,8 @@ export default function App() {
           setItems((previous) => [{ id: "new", label: "New item" }, ...previous]);
         if (message.command === "slide")
           setItems([{ id: "new", label: "New item" }, ...rows.slice(0, -1)]);
+        if (message.command === "rotate")
+          setItems([...rows.slice(1), { id: "new", label: "New item" }]);
         if (message.command === "slide-with-rename")
           setItems([{ id: "new", label: "New item" }, ...rows.slice(0, -1).map((item) =>
             item.id === "1" ? { ...item, label: "Renamed" } : item)]);

@@ -149,7 +149,8 @@ function* replaceInPlace<T>(previous: Records<T>, items: readonly T[], plan: Pla
   return { ...previous, keyChanges: undefined, data, items, dense };
 }
 
-type RowEdit = { index: number; remove: number; insertAt: number; insert: number };
+// `index` addresses the previous rows; `at` is the splice position when earlier edits shift it.
+type RowEdit = { index: number; remove: number; insertAt: number; insert: number; at?: number };
 
 function shiftedEdges<T>(before: readonly T[], items: readonly T[]): RowEdit[] | undefined {
   if (!sameArrayRange || !before.length || !items.length) return undefined;
@@ -177,9 +178,11 @@ function shiftedEdges<T>(before: readonly T[], items: readonly T[]): RowEdit[] |
   // Validate the retained slots and check that no shared row needs to be reprojected.
   if (!sameArrayRange(before, oldStart, items, newStart, shared)) return undefined;
 
-  // Apply the tail edit first so the head edit cannot shift its index.
-  return [{ index: oldEnd, remove, insertAt: newEnd, insert },
-    { index: 0, remove: oldStart, insertAt: 0, insert: newStart }];
+  const head = { index: 0, remove: oldStart, insertAt: 0, insert: newStart };
+  // Remove head rows first so a full list cannot briefly exceed the native row limit.
+  if (oldStart) return [head, { index: oldEnd, remove, insertAt: newEnd, insert, at: newEnd }];
+  // Otherwise apply the tail edit first so the head edit cannot shift its index.
+  return [{ index: oldEnd, remove, insertAt: newEnd, insert }, head];
 }
 
 function* spliceInPlace<T>(previous: Records<T>, items: readonly T[], plan: Plan<T>,
@@ -231,7 +234,7 @@ function* projectSplices<T>(previous: Records<T>, items: readonly T[], plan: Pla
       inserted.push({ key, values: nativeValue(plan.project(item, row)), measurementKey: previous.measurementKey ?? null });
       yield;
     }
-    const splice = { index: edit.index, remove: edit.remove, items: inserted };
+    const splice = { index: edit.at ?? edit.index, remove: edit.remove, items: inserted };
     data = data.splice(splice);
     splices.push(splice);
   }

@@ -171,6 +171,36 @@ fn shifting_rows_between_list_edges_preserves_the_visible_anchor_in_one_commit()
 }
 
 #[test]
+fn shifting_rows_toward_the_list_head_removes_before_inserting() {
+    let mut app = list();
+    command(&app.runtime, "rotate");
+    let Event::Commit(commit) = next_event(&app.events, Instant::now() + WAIT) else {
+        panic!("expected a native commit for the edge edits");
+    };
+    let splices: Vec<_> = commit.0.iter()
+        .filter_map(|op| match op {
+            Operation::Update { props, .. } => props.get("itemSplice").cloned(),
+            _ => None,
+        })
+        .collect();
+    // A full list must shrink before it grows, so the head removal comes first.
+    assert_eq!(splices.len(), 2);
+    assert_eq!(splices[0], json!({"index":0,"remove":1,"items":[]}));
+    assert_eq!(splices[1]["index"], 1999);
+    assert_eq!(splices[1]["remove"], 0);
+    assert_eq!(splices[1]["items"][0]["key"], "new");
+    app.tree.apply(commit, &mut app.engine).unwrap();
+    app.refresh();
+    assert!(app.labels().iter().any(|label| label == "A: Item 1"));
+    assert!(!app.labels().iter().any(|label| label == "A: Item 0"));
+    app.engine.scroll_by(f32::MAX);
+    app.refresh();
+    let labels = app.labels();
+    assert!(labels.iter().any(|label| label == "A: Item 1999"));
+    assert!(labels.iter().any(|label| label == "A: New item"));
+}
+
+#[test]
 fn shifting_list_edges_reconciles_a_changed_row_in_the_shared_range() {
     let mut app = list();
     command(&app.runtime, "slide-with-rename");
