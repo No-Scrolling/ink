@@ -144,6 +144,11 @@ impl Reuse {
     }
 
     fn prepare(&mut self, node: &Node) -> bool {
+        // Empty stacks still count toward their parent's gaps. Measuring and
+        // laying them out is cheaper than creating and pruning cache entries.
+        if matches!(&node.kind, NodeKind::Stack { children, .. } if children.is_empty()) {
+            return false;
+        }
         // Content includes descendants and actions, after React operations and
         // native list patches. Generated nodes can share an owner, so identity
         // alone cannot establish cleanliness, even within the current pass.
