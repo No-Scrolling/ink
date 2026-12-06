@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::OnceLock};
+use std::{collections::HashMap, num::NonZeroUsize, sync::OnceLock};
 #[cfg(feature = "ui-lists")]
 use std::{collections::HashSet, sync::Arc};
 
@@ -146,9 +146,24 @@ impl HostProps {
 struct HostNode {
     kind: HostKind,
     props: HostProps,
-    children: Vec<usize>,
+    children: HostChildren,
     parent: Option<usize>,
+    siblings: Siblings,
     hidden: bool,
+}
+
+#[derive(Clone, Default)]
+struct HostChildren {
+    // The synthetic root (0) is never a child, so each optional link fits in one word.
+    first: Option<NonZeroUsize>,
+    last: Option<NonZeroUsize>,
+    len: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Siblings {
+    previous: Option<NonZeroUsize>,
+    next: Option<NonZeroUsize>,
 }
 
 #[derive(Clone)]
@@ -266,12 +281,10 @@ impl ReactTree {
         let mut text_nodes = 0;
         let mut inline_text_bytes = 0;
         let mut other_property_nodes = 0;
-        let mut child_capacity_bytes = 0;
         for (id, node) in &self.nodes {
             if *id == 0 {
                 continue;
             }
-            child_capacity_bytes += node.children.capacity() * size_of::<usize>();
             match &node.props {
                 HostProps::RawText(text) => {
                     raw_text_nodes += 1;
@@ -295,7 +308,7 @@ impl ReactTree {
             "text_nodes": text_nodes,
             "inline_text_bytes": inline_text_bytes,
             "other_property_nodes": other_property_nodes,
-            "child_id_capacity_bytes": child_capacity_bytes,
+            "child_id_capacity_bytes": 0,
         })
     }
 
@@ -405,12 +418,13 @@ impl ReactTree {
                 Operation::Hidden { id, value } => self.node_mut(id)?.hidden = value,
                 Operation::Insert { id, parent, before } => self.insert(id, parent, before)?,
                 Operation::Remove { id, parent } => {
+                    let node = self.node(id)?;
                     ensure!(
-                        id != 0 && self.node(id)?.parent == Some(parent),
+                        node.parent == Some(parent),
                         "invalid React removal"
                     );
-                    self.node_mut(parent)?.children.retain(|child| *child != id);
-                    self.remove(id);
+                    self.unlink(parent, node.siblings);
+                    self.remove_subtree(id);
                 }
             }
         }
@@ -439,7 +453,7 @@ impl ReactTree {
             }
             roots.sort_unstable();
             let mut patches = roots.iter()
-                .map(|&id| self.render_node(id, 0))
+                .map(|&id| self.render_node(id, self.node(id)?, 0))
                 .collect::<Result<Vec<_>>>()?;
             if patches.iter().all(Option::is_some) {
                 let text_patches = engine.fixed_text_patches(&patches);
@@ -459,19 +473,20 @@ impl ReactTree {
         }
 
         let roots = &self.node(0)?.children;
-        ensure!(roots.len() <= 1, "an Ink app must have one root screen");
-        let root = match roots.first() {
-            Some(id) => self.render_node(*id, 0)?.unwrap_or_else(empty_screen),
+        ensure!(roots.len <= 1, "an Ink app must have one root screen");
+        let first_root = roots.first.map(NonZeroUsize::get);
+        let root = match first_root {
+            Some(id) => self.render_node(id, self.node(id)?, 0)?.unwrap_or_else(empty_screen),
             None => empty_screen(),
         };
-        engine.navigation_handler = match roots.first() {
+        engine.navigation_handler = match first_root {
             Some(id)
-                if self.node(*id)?.kind == HostKind::Navigator
-                    && self.node(*id)?.props.get("onBack") == Some(&Json::Bool(true)) =>
+                if self.node(id)?.kind == HostKind::Navigator
+                    && self.node(id)?.props.get("onBack") == Some(&Json::Bool(true)) =>
             {
                 Some((
                     self.icon("arrow_back_ios")?,
-                    event_operation(*id, "onBack", vec![]),
+                    event_operation(id, "onBack", vec![]),
                 ))
             }
             _ => None,
@@ -687,67 +702,104 @@ impl ReactTree {
     }
 
     fn insert(&mut self, id: usize, parent: usize, before: Option<usize>) -> Result<()> {
-        ensure!(id != 0, "cannot insert the React root");
-        if before == Some(id) {
+        let id = NonZeroUsize::new(id).context("cannot insert the React root")?;
+        if before == Some(id.get()) {
             return Ok(());
         }
         let mut ancestor = Some(parent);
         let mut depth = 0;
         while let Some(current) = ancestor {
-            ensure!(current != id, "React tree contains a cycle");
+            ensure!(current != id.get(), "React tree contains a cycle");
             ensure!(depth < 256, "React tree is too deep");
             ancestor = self.node(current)?.parent;
             depth += 1;
         }
         if let Some(before) = before {
             ensure!(
-                self.node(parent)?.children.contains(&before),
+                self.nodes.get(&before).is_some_and(|node| node.parent == Some(parent)),
                 "invalid React insertion point"
             );
         }
-        if let Some(previous) = self.node(id)?.parent {
-            self.node_mut(previous)?
-                .children
-                .retain(|child| *child != id);
+        let node = self.node(id.get())?;
+        if let Some(old_parent) = node.parent {
+            self.unlink(old_parent, node.siblings);
         }
-        let children = &mut self.node_mut(parent)?.children;
-        let index = before
-            .and_then(|before| children.iter().position(|child| *child == before))
-            .unwrap_or(children.len());
-        children.insert(index, id);
-        self.node_mut(id)?.parent = Some(parent);
+        // Read the insertion point after unlinking, since a move may change its predecessor.
+        let next = before.and_then(NonZeroUsize::new);
+        let previous = next.map(|next| {
+            self.nodes.get_mut(&next.get()).unwrap().siblings.previous.replace(id)
+        });
+        let children = &mut self.nodes.get_mut(&parent).unwrap().children;
+        let previous = previous.unwrap_or_else(|| children.last.replace(id));
+        if previous.is_none() {
+            children.first = Some(id);
+        }
+        children.len += 1;
+        if let Some(previous) = previous {
+            self.nodes.get_mut(&previous.get()).unwrap().siblings.next = Some(id);
+        }
+        let node = self.nodes.get_mut(&id.get()).unwrap();
+        node.parent = Some(parent);
+        node.siblings = Siblings { previous, next };
         Ok(())
     }
 
-    fn remove(&mut self, id: usize) {
-        if let Some(node) = self.nodes.remove(&id) {
-            #[cfg(feature = "ui-lists")]
-            self.native_lists.remove(&id);
-            #[cfg(feature = "ui-lists")]
-            self.list_pagination.remove(&id);
-            #[cfg(feature = "ui-lists")]
-            self.native_events.remove(&id);
-            #[cfg(feature = "ui-playing")]
-            self.playing_ids.remove(&id);
-            #[cfg(feature = "ui-messages")]
-            self.message_ids.remove(&id);
-            for child in node.children {
-                self.remove(child);
-            }
+    fn unlink(&mut self, parent: usize, Siblings { previous, next }: Siblings) {
+        let children = &mut self.nodes.get_mut(&parent).unwrap().children;
+        if previous.is_none() {
+            children.first = next;
+        }
+        if next.is_none() {
+            children.last = previous;
+        }
+        children.len -= 1;
+        if let Some(previous) = previous {
+            self.nodes.get_mut(&previous.get()).unwrap().siblings.next = next;
+        }
+        if let Some(next) = next {
+            self.nodes.get_mut(&next.get()).unwrap().siblings.previous = previous;
         }
     }
 
-    fn append_text(&self, id: usize, depth: usize, text: &mut String, mut links: Option<&mut Vec<(std::ops::Range<usize>, Action)>>) -> Result<()> {
+    fn remove_subtree(&mut self, id: usize) -> Option<NonZeroUsize> {
+        let node = self.nodes.remove(&id).unwrap();
+        #[cfg(feature = "ui-lists")]
+        self.native_lists.remove(&id);
+        #[cfg(feature = "ui-lists")]
+        self.list_pagination.remove(&id);
+        #[cfg(feature = "ui-lists")]
+        self.native_events.remove(&id);
+        #[cfg(feature = "ui-playing")]
+        self.playing_ids.remove(&id);
+        #[cfg(feature = "ui-messages")]
+        self.message_ids.remove(&id);
+        let mut child = node.children.first;
+        while let Some(id) = child {
+            child = self.remove_subtree(id.get());
+        }
+        node.siblings.next
+    }
+
+    fn child_nodes<'a>(&'a self, host: &HostNode) -> impl Iterator<Item = (usize, &'a HostNode)> {
+        let mut next = host.children.first;
+        std::iter::from_fn(move || {
+            let id = next?.get();
+            let node = &self.nodes[&id];
+            next = node.siblings.next;
+            Some((id, node))
+        })
+    }
+
+    fn append_text(&self, id: usize, node: &HostNode, depth: usize, text: &mut String, mut links: Option<&mut Vec<(std::ops::Range<usize>, Action)>>) -> Result<()> {
         ensure!(depth < 256, "React text is too deep");
-        let node = self.node(id)?;
         if node.hidden { return Ok(()); }
         let start = text.len();
         match &node.props {
             HostProps::RawText(content) => text.push_str(content),
             HostProps::Text { text: content, on_press, .. } => {
                 text.push_str(content);
-                for child in &node.children {
-                    self.append_text(*child, depth + 1, text, links.as_deref_mut())?;
+                for (id, child) in self.child_nodes(node) {
+                    self.append_text(id, child, depth + 1, text, links.as_deref_mut())?;
                 }
                 if *on_press && let Some(links) = links {
                     links.push((start..text.len(), event(id, "onPress", vec![])));
@@ -758,9 +810,8 @@ impl ReactTree {
         Ok(())
     }
 
-    fn render_node(&self, id: usize, depth: usize) -> Result<Option<Node>> {
+    fn render_node(&self, id: usize, host: &HostNode, depth: usize) -> Result<Option<Node>> {
         ensure!(depth < 256, "React tree is too deep");
-        let host = self.node(id)?;
         if host.hidden {
             return Ok(None);
         }
@@ -776,14 +827,14 @@ impl ReactTree {
         } = &host.props
         {
             let mut text_links = Vec::new();
-            let text = if host.children.is_empty() {
+            let text = if host.children.first.is_none() {
                 if *on_press {
                     text_links.push((0..content.len(), event(id, "onPress", vec![])));
                 }
                 content.clone()
             } else {
                 let mut text = String::new();
-                self.append_text(id, depth, &mut text, Some(&mut text_links))?;
+                self.append_text(id, host, depth, &mut text, Some(&mut text_links))?;
                 text.into()
             };
             let mut node = Node::text(text, *size, *align, *max_lines, *tabular_numbers);
@@ -805,9 +856,8 @@ impl ReactTree {
                 let width = number(props, "width")?.context("Canvas requires width")?;
                 let height = number(props, "height")?.context("Canvas requires height")?;
                 ensure!(width > 0.0 && height > 0.0, "Canvas dimensions must be positive");
-                let mut drawings = Vec::with_capacity(host.children.len());
-                for child_id in &host.children {
-                    let child = self.node(*child_id)?;
+                let mut drawings = Vec::with_capacity(host.children.len);
+                for (child_id, child) in self.child_nodes(host) {
                     if child.hidden { continue; }
                     let props = &child.props;
                     if child.kind == HostKind::CanvasPath {
@@ -848,7 +898,7 @@ impl ReactTree {
                                 && spec.snap_points.iter().all(|n| n.is_finite()), "Invalid CanvasRange");
                             let range_props = HostProps::Other(range.as_object().context("CanvasRange requires an object")?.clone());
                             super::canvas::Drawing::Range {
-                                id: NodeIdentity(*child_id), bounds, spec,
+                                id: NodeIdentity(child_id), bounds, spec,
                                 fill: canvas_colour(props, "fill")?.unwrap_or(super::Colour::WHITE),
                                 inner_fill: canvas_colour(&range_props, "innerFill")?.unwrap_or(super::Colour::WHITE),
                                 progress_fill: canvas_colour(&range_props, "progressFill")?.unwrap_or(super::Colour::WHITE),
@@ -864,15 +914,15 @@ impl ReactTree {
                             stroke: canvas_colour(props, "stroke")?,
                             stroke_width: number(props, "strokeWidth")?.unwrap_or(1.0),
                             action: (props.get("onPress") == Some(&Json::Bool(true)))
-                                .then(|| event(*child_id, "onPress", vec![])),
+                                .then(|| event(child_id, "onPress", vec![])),
                             long_action: (props.get("onLongPress") == Some(&Json::Bool(true)))
-                                .then(|| event(*child_id, "onLongPress", vec![])),
+                                .then(|| event(child_id, "onLongPress", vec![])),
                             drag_action: (props.get("onDragEnter") == Some(&Json::Bool(true)))
-                                .then(|| event(*child_id, "onDragEnter", vec![])),
+                                .then(|| event(child_id, "onDragEnter", vec![])),
                             drag_start: (props.get("onDragStart") == Some(&Json::Bool(true)))
-                                .then(|| event(*child_id, "onDragStart", vec![])),
+                                .then(|| event(child_id, "onDragStart", vec![])),
                             drag_end: (props.get("onDragEnd") == Some(&Json::Bool(true)))
-                                .then(|| event(*child_id, "onDragEnd", vec![])),
+                                .then(|| event(child_id, "onDragEnd", vec![])),
                             haptic: props.get("haptic") != Some(&Json::Bool(false)),
                         },
                         HostKind::CanvasText => super::canvas::Drawing::Text {
@@ -914,7 +964,7 @@ impl ReactTree {
                 let revision = props.get("revision").and_then(Json::as_u64).context("List requires revision")?;
                 let gap = number(props, "gap")?.unwrap_or(0.0);
                 ensure!(gap >= 0.0 && ((40.0 + gap) * count as f32).is_finite()
-                    && count <= 1_000_000 && start <= count && host.children.len() <= count - start,
+                    && count <= 1_000_000 && start <= count && host.children.len <= count - start,
                     "invalid List dimensions");
                 Node {
                     identity: NodeIdentity(id),
@@ -936,17 +986,16 @@ impl ReactTree {
                     .and_then(Json::as_u64)
                     .context("Tabs requires an active index")?;
                 ensure!(
-                    !host.children.is_empty() && active < host.children.len() as u64,
+                    active < host.children.len as u64,
                     "invalid active tab"
                 );
-                let mut tabs = Vec::with_capacity(host.children.len());
-                for child in &host.children {
-                    let tab = self.node(*child)?;
+                let mut tabs = Vec::with_capacity(host.children.len);
+                for (id, tab) in self.child_nodes(host) {
                     ensure!(tab.kind == HostKind::Tab, "Tabs requires Tab children");
                     tabs.push(Tab::new(
                         self.icon(string(&tab.props, "icon").context("Tab requires an icon")?)?,
-                        event(*child, "onPress", vec![]),
-                        self.render_node(*child, depth + 1)?
+                        event(id, "onPress", vec![]),
+                        self.render_node(id, tab, depth + 1)?
                             .unwrap_or_else(empty_screen),
                     ));
                 }
@@ -970,7 +1019,7 @@ impl ReactTree {
             }
             #[cfg(feature = "ui-messages")]
             HostKind::ConversationComposer => {
-                ensure!((2..=3).contains(&host.children.len()), "Composer requires two or three children");
+                ensure!((2..=3).contains(&host.children.len), "Composer requires two or three children");
                 Node { identity: NodeIdentity(id), kind: NodeKind::ConversationComposer { children: self.children(host, depth)? } }
             },
             #[cfg(feature = "ui-messages")]
@@ -986,12 +1035,12 @@ impl ReactTree {
             #[cfg(feature = "ui-playing")]
             HostKind::PlayingTransport => {
                 let loading = props.get("loading") == Some(&Json::Bool(true));
-                ensure!(!loading || host.children.len() == 3, "Loading transport requires three controls");
+                ensure!(!loading || host.children.len == 3, "Loading transport requires three controls");
                 Node { identity: NodeIdentity(id), kind: NodeKind::PlayingTransport { children: self.children(host, depth)?, loading } }
             },
             #[cfg(any(feature = "ui-playing", feature = "video"))]
             HostKind::PlayingLayout => {
-                ensure!(host.children.len() == 2, "Playing layout requires content and actions");
+                ensure!(host.children.len == 2, "Playing layout requires content and actions");
                 Node { identity: NodeIdentity(id), kind: NodeKind::PlayingLayout {
                     children: self.children(host, depth)?,
                     centred: props.get("centered") == Some(&Json::Bool(true)),
@@ -1055,7 +1104,7 @@ impl ReactTree {
             HostKind::Avatar => self.render_avatar(id, props)?,
             #[cfg(feature = "ui-lists")]
             HostKind::MediaGridRow => {
-                ensure!(host.children.len() <= 3, "Media grid rows have at most three cells");
+                ensure!(host.children.len <= 3, "Media grid rows have at most three cells");
                 Node { identity: NodeIdentity(id), kind: NodeKind::MediaGridRow { children: self.children(host, depth)? } }
             },
             #[cfg(feature = "ui-lists")]
@@ -1108,10 +1157,9 @@ impl ReactTree {
                     props.iter().map(|(key, value)| (key.as_str(), value)),
                 ))?;
                 let mut state = None;
-                for child_id in &host.children {
-                    let child = self.node(*child_id)?;
+                for (child_id, child) in self.child_nodes(host) {
                     if !child.hidden && child.kind == HostKind::ScreenState {
-                        state = Some((*child_id, child));
+                        state = Some((child_id, child));
                         break;
                     }
                 }
@@ -1132,9 +1180,9 @@ impl ReactTree {
                     screen
                 } else {
                     let mut children = Vec::new();
-                    for child_id in &host.children {
-                        if self.node(*child_id)?.kind != HostKind::ScreenOverlay
-                            && let Some(child) = self.render_node(*child_id, depth + 1)?
+                    for (child_id, child) in self.child_nodes(host) {
+                        if child.kind != HostKind::ScreenOverlay
+                            && let Some(child) = self.render_node(child_id, child, depth + 1)?
                         {
                             children.push(child);
                         }
@@ -1143,8 +1191,7 @@ impl ReactTree {
                 };
                 if let NodeKind::Screen(screen) = &mut screen.kind {
                     if state.is_none() {
-                        for child_id in &host.children {
-                            let child = self.node(*child_id)?;
+                        for (_, child) in self.child_nodes(host) {
                             if !child.hidden && child.kind == HostKind::ScreenOverlay {
                                 screen.overlay.extend(self.children(child, depth + 1)?);
                             }
@@ -1426,8 +1473,8 @@ impl ReactTree {
             }
             HostKind::Button | HostKind::Field => {
                 let mut label = String::new();
-                for child in &host.children {
-                    self.append_text(*child, depth + 1, &mut label, None)?;
+                for (id, child) in self.child_nodes(host) {
+                    self.append_text(id, child, depth + 1, &mut label, None)?;
                 }
                 let action = (props.get("onPress") == Some(&Json::Bool(true))
                     && props.get("disabled") != Some(&Json::Bool(true)))
@@ -1465,9 +1512,8 @@ impl ReactTree {
     }
 
     fn children(&self, host: &HostNode, depth: usize) -> Result<Vec<Node>> {
-        host.children
-            .iter()
-            .filter_map(|id| self.render_node(*id, depth + 1).transpose())
+        self.child_nodes(host)
+            .filter_map(|(id, child)| self.render_node(id, child, depth + 1).transpose())
             .collect()
     }
 }
