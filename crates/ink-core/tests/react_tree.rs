@@ -105,6 +105,60 @@ fn sibling_edits_preserve_layout_order_and_press_targets() {
 }
 
 #[test]
+fn empty_stacks_keep_their_gap_and_can_gain_children_again() {
+    let mut engine = engine();
+    let mut tree = ReactTree::default();
+    commit(
+        &mut tree,
+        &mut engine,
+        json!([
+            {"op":"create","id":1,"type":"Screen","props":{}},
+            {"op":"insert","id":1,"parent":0},
+            {"op":"create","id":2,"type":"Stack","props":{"gap":12}},
+            {"op":"insert","id":2,"parent":1},
+            {"op":"create","id":3,"type":"Text","props":{"text":"Before"}},
+            {"op":"insert","id":3,"parent":2},
+            {"op":"create","id":4,"type":"Stack","props":{}},
+            {"op":"insert","id":4,"parent":2},
+            {"op":"create","id":5,"type":"Text","props":{"text":"After"}},
+            {"op":"insert","id":5,"parent":2},
+            {"op":"create","id":6,"type":"Text","props":{"text":"Inside","size":24}},
+            {"op":"insert","id":6,"parent":4}
+        ]),
+    );
+    assert_eq!(labels(&engine), ["Before", "Inside", "After"]);
+    let after_with_child = engine.scene().text[2].rect;
+
+    commit(
+        &mut tree,
+        &mut engine,
+        json!([{"op":"remove","id":6,"parent":4}]),
+    );
+    assert_eq!(labels(&engine), ["Before", "After"]);
+    let after_empty = engine.scene().text[1].rect;
+    assert_eq!(after_empty.y, after_with_child.y - 30.0);
+
+    commit(
+        &mut tree,
+        &mut engine,
+        json!([
+            {"op":"create","id":6,"type":"Text","props":{"text":"Inside again","size":24}},
+            {"op":"insert","id":6,"parent":4}
+        ]),
+    );
+    assert_eq!(labels(&engine), ["Before", "Inside again", "After"]);
+    assert_eq!(engine.scene().text[2].rect, after_with_child);
+
+    commit(
+        &mut tree,
+        &mut engine,
+        json!([{"op":"remove","id":6,"parent":4}, {"op":"remove","id":4,"parent":2}]),
+    );
+    assert_eq!(labels(&engine), ["Before", "After"]);
+    assert_eq!(engine.scene().text[1].rect.y, after_empty.y - 12.0);
+}
+
+#[test]
 fn a_moved_subtree_survives_its_old_parent_and_releases_descendants_on_removal() {
     let mut engine = engine();
     let mut tree = ReactTree::default();
