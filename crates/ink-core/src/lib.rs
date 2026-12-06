@@ -5387,7 +5387,7 @@ impl Engine {
                     .filter(|end| *end > start)
                     .take_while(|end| self.text_width(&paragraph[start..*end], font_size) <= width)
                     .last()
-                    .unwrap_or_else(|| Self::forced_text_break(paragraph, start, font_size, width, false));
+                    .unwrap_or_else(|| Self::forced_text_break(paragraph, start, font_size, width, false, fonts::has_rtl(paragraph)).0);
                 lines.push((offset + start, offset + end));
                 start = end;
             }
@@ -6061,8 +6061,12 @@ impl Engine {
         links: &[(std::ops::Range<usize>, Action)],
         first_line_inset: f32,
     ) -> WrappedLines {
+        let max_lines = max_lines.map_or(usize::MAX, |value| value as usize);
+        if max_lines == 0 {
+            return Vec::new().into();
+        }
         // Short labels that fit need no line-break candidates or truncation.
-        if text.len() <= 64 && links.is_empty() && !text.contains('\n') && max_lines != Some(0) {
+        if text.len() <= 64 && links.is_empty() && !text.contains('\n') {
             let display = text.trim_end();
             let width = text_width_with_numbers(display, font_size, tabular_numbers);
             if width <= (available_width - first_line_inset).max(0.0) {
@@ -6072,78 +6076,68 @@ impl Engine {
                 return lines;
             }
         }
-        let unbroken_links = links.iter().filter_map(|(range, _)| {
-            (text_width_with_numbers(&text[range.clone()], font_size, tabular_numbers) <= available_width)
-                .then_some(range)
-        }).collect::<Vec<_>>();
+        let mut links = links.iter().map(|(range, _)| range).collect::<Vec<_>>();
+        links.sort_unstable_by_key(|range| range.start);
+        let mut links = links.into_iter().peekable();
         let mut lines = Vec::new();
         let mut paragraph_offset = 0;
         for paragraph in text.split('\n') {
             let offset = paragraph_offset;
-            paragraph_offset += paragraph.len() + 1;
-            if paragraph.is_empty() {
-                lines.push(WrappedLine {
-                    text: "".into(),
-                    width: 0.0,
-                    wrapped: false,
-                });
-                continue;
-            }
-
+            let paragraph_end = offset + paragraph.len();
+            paragraph_offset = paragraph_end + 1;
             let rtl = fonts::has_rtl(paragraph);
-            let protected = unbroken_links.iter().copied().filter(|range| {
-                range.start >= offset && range.end <= offset + paragraph.len()
-            }).collect::<Vec<_>>();
-            let mut breakpoints = linebreaks(paragraph)
-                .map(|(index, _)| index)
-                .filter(|index| !protected.iter().any(|range| range.start < offset + index && offset + index < range.end))
-                .collect::<Vec<_>>();
-            if !protected.is_empty() {
-                for range in protected {
-                    breakpoints.extend([range.start - offset, range.end - offset]);
+            let mut protected = Vec::new();
+            while let Some(range) = links.next_if(|range| range.start <= paragraph_end) {
+                if range.end <= paragraph_end
+                    && text_width_with_numbers(&text[range.clone()], font_size, tabular_numbers) <= available_width
+                {
+                    protected.push(range.start - offset..range.end - offset);
                 }
-                breakpoints.sort_unstable();
-                breakpoints.dedup();
             }
+            let mut breakpoints = text_breakpoints(paragraph, protected).peekable();
             let mut start = 0;
-            while start < paragraph.len() {
-                let available_width = (available_width - if lines.is_empty() { first_line_inset } else { 0.0 }).max(0.0);
+            loop {
+                let line_width = (available_width - if lines.is_empty() { first_line_inset } else { 0.0 }).max(0.0);
                 let mut best = None;
                 let mut measured_end = start;
                 let mut measure = fonts::TextWidth::new(font_size, tabular_numbers);
-                for end in breakpoints.iter().copied().filter(|end| *end > start) {
+                while breakpoints.next_if(|&end| end <= start).is_some() {}
+                while let Some(&end) = breakpoints.peek() {
                     let display_end = trim_whitespace_end(paragraph, start, end);
                     let width = if rtl {
                         text_width_with_numbers(&paragraph[start..display_end], font_size, tabular_numbers)
                     } else { measure.push(&paragraph[measured_end..display_end]) };
                     measured_end = display_end;
-                    if width <= available_width {
+                    // Keep the first rejected breakpoint for the next line.
+                    if width <= line_width {
                         best = Some((end, display_end, width));
+                        breakpoints.next();
                     } else {
                         break;
                     }
                 }
 
                 let (end, display_end, width) = best.unwrap_or_else(|| {
-                    let end = Self::forced_text_break(paragraph, start, font_size, available_width, tabular_numbers);
-                    (end, end, text_width_with_numbers(&paragraph[start..end], font_size, tabular_numbers))
+                    let (end, width) = Self::forced_text_break(paragraph, start, font_size, line_width, tabular_numbers, rtl);
+                    (end, end, width)
                 });
-                lines.push(WrappedLine {
+                let mut line = WrappedLine {
                     text: paragraph[start..display_end].into(),
                     width,
                     wrapped: end < paragraph.len(),
-                });
+                };
                 start = skip_whitespace_start(paragraph, end);
-            }
-        }
-        if let Some(max_lines) = max_lines.map(|value| value as usize)
-            && lines.len() > max_lines
-        {
-            lines.truncate(max_lines);
-            if let Some(line) = lines.last_mut() {
-                line.text = Self::ellipsize_forced(&line.text, font_size, (available_width - if max_lines == 1 { first_line_inset } else { 0.0 }).max(0.0), tabular_numbers).into();
-                line.width = text_width_with_numbers(&line.text, font_size, tabular_numbers);
-                line.wrapped = false;
+                if lines.len() + 1 == max_lines && (start < paragraph.len() || paragraph_end < text.len()) {
+                    line.text = Self::ellipsize_forced(&line.text, font_size, line_width, tabular_numbers).into();
+                    line.width = text_width_with_numbers(&line.text, font_size, tabular_numbers);
+                    line.wrapped = false;
+                    lines.push(line);
+                    return lines.into();
+                }
+                lines.push(line);
+                if start == paragraph.len() {
+                    break;
+                }
             }
         }
         lines.into()
@@ -6155,19 +6149,19 @@ impl Engine {
         font_size: f32,
         available_width: f32,
         tabular_numbers: bool,
-    ) -> usize {
-        let mut best = start;
-        let rtl = fonts::has_rtl(text);
+        rtl: bool,
+    ) -> (usize, f32) {
+        let mut best = (start, 0.0);
         let mut measure = fonts::TextWidth::new(font_size, tabular_numbers);
         for (offset, grapheme) in text[start..].grapheme_indices(true) {
             let end = start + offset + grapheme.len();
             let width = if rtl {
                 text_width_with_numbers(&text[start..end], font_size, tabular_numbers)
             } else { measure.push(grapheme) };
-            if best > start && width > available_width {
+            if best.0 > start && width > available_width {
                 break;
             }
-            best = end;
+            best = (end, width);
         }
         best
     }
@@ -6392,6 +6386,38 @@ impl From<Vec<WrappedLine>> for WrappedLines {
             Self::Multiple(lines.into())
         }
     }
+}
+
+fn text_breakpoints(
+    paragraph: &str,
+    protected: Vec<std::ops::Range<usize>>,
+) -> impl Iterator<Item = usize> + '_ {
+    let mut boundaries = protected.iter().flat_map(|range| [range.start, range.end]).collect::<Vec<_>>();
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut boundaries = boundaries.into_iter().peekable();
+    let mut protected = protected.into_iter().peekable();
+    let mut protected_end = 0;
+    let mut natural = linebreaks(paragraph).map(|(index, _)| index).peekable();
+    std::iter::from_fn(move || loop {
+        let Some(&index) = natural.peek() else {
+            return boundaries.next();
+        };
+        // A link boundary stays available even if it falls inside another link.
+        if let Some(boundary) = boundaries.next_if(|&boundary| boundary <= index) {
+            if boundary == index {
+                natural.next();
+            }
+            return Some(boundary);
+        }
+        natural.next();
+        while let Some(range) = protected.next_if(|range| range.start < index) {
+            protected_end = protected_end.max(range.end);
+        }
+        if index >= protected_end {
+            return Some(index);
+        }
+    })
 }
 
 fn trim_whitespace_end(text: &str, start: usize, end: usize) -> usize {
