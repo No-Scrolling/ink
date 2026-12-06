@@ -2,6 +2,7 @@
 //!
 //! WebGPU orders queue writes before later submissions, so uploads go straight to the queue
 //! and frames never wait for one another.
+use crate::glyph_atlas::MaskUpload;
 use anyhow::{Result, anyhow};
 use std::{ops::Range, rc::Rc, sync::Arc};
 
@@ -22,6 +23,8 @@ unsafe extern "C" {
     fn texture_clear(id: u32);
     fn release(id: u32);
     fn frame_begin(light: u32) -> u32;
+    fn frame_pause();
+    fn frame_resume();
     fn set_pipeline(kind: u32);
     fn set_bind_group(index: u32, id: u32);
     fn set_vertex_buffer(id: u32);
@@ -236,7 +239,7 @@ impl Surface {
         Ok(())
     }
 
-    pub fn begin(&mut self, light: bool) -> Result<Option<RenderPass<'_>>> {
+    pub fn begin(&mut self, light: bool, _stream: bool) -> Result<Option<RenderPass<'_>>> {
         Ok((unsafe { frame_begin(light as u32) } != 0).then_some(RenderPass { _surface: self }))
     }
 }
@@ -247,6 +250,15 @@ pub struct RenderPass<'a> {
 
 impl RenderPass<'_> {
     pub fn upload(&mut self, _queue: &Queue) {}
+
+    pub fn reload_mask_texture(&mut self, queue: &Queue, texture: &Texture, writes: &[MaskUpload]) {
+        unsafe { frame_pause() };
+        queue.clear_texture(texture);
+        for write in writes {
+            queue.write_texture(texture, write.origin, write.size, &write.pixels);
+        }
+        unsafe { frame_resume() };
+    }
 
     pub fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
         unsafe { set_pipeline(pipeline.0 as u32) }

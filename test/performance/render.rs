@@ -474,7 +474,7 @@ fn first_frame(name: &str, samples: usize, warmup: usize, scene: impl Fn(usize) 
     summary(name, results, json!({}))
 }
 
-/// Two screens of large glyphs that each fit the atlas but not together.
+/// Two screens of large glyphs that alternate to exercise atlas retention.
 fn atlas_scene(size: f32, lower: bool, revision: u64) -> Scene {
     let letters = if lower { 'a'..='z' } else { 'A'..='Z' };
     let letters = letters.collect::<Vec<_>>();
@@ -499,19 +499,33 @@ fn atlas_scene(size: f32, lower: bool, revision: u64) -> Scene {
 
 fn atlas_recovery(name: &str, size: f32, samples: usize, warmup: usize) -> Value {
     let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    let references = [false, true].map(|lower| {
+        let mut fresh = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+        render(&mut fresh, &atlas_scene(size, lower, 1));
+        fresh.pixels().unwrap()
+    });
     render(&mut renderer, &atlas_scene(size, false, 1));
     render(&mut renderer, &atlas_scene(size, true, 2));
-    let atlas_bytes = renderer.memory_metrics().font_texture_bytes;
+    let mut peak_atlas_bytes = renderer.memory_metrics().font_texture_bytes;
     let mut results = Vec::new();
     for step in 0..warmup + samples {
-        let scene = atlas_scene(size, step % 2 == 1, step as u64 + 3);
+        let phase = step % 2;
+        let scene = atlas_scene(size, phase == 1, step as u64 + 3);
         let sample = render(&mut renderer, &scene);
-        // Every switch reclaims the atlas and rasterises the whole screen again.
-        assert!(sample.cache_misses >= 100, "switch must rebuild the atlas: {}", sample.cache_misses);
+        if size <= 280.0 {
+            assert_eq!(sample.cache_misses, 0, "both sets must stay resident after warming");
+        }
+        let pixels = renderer.pixels().unwrap();
+        if pixels != references[phase] {
+            coverage::save_pixels(&format!("atlas-{size}-{phase}-expected"), &references[phase]);
+            coverage::save_pixels(&format!("atlas-{size}-{phase}-actual"), &pixels);
+            panic!("atlas output changed for size {size}, phase {phase} (step {step})");
+        }
+        peak_atlas_bytes = peak_atlas_bytes.max(renderer.memory_metrics().font_texture_bytes);
         if step >= warmup {
             results.push(sample);
         }
     }
-    assert_eq!(renderer.memory_metrics().font_texture_bytes, atlas_bytes, "the atlas must not grow");
-    summary(name, results, json!({"atlas_bytes": atlas_bytes}))
+    assert!(peak_atlas_bytes <= 16 * 1024 * 1024, "the glyph atlas exceeded its budget");
+    summary(name, results, json!({"atlas_bytes": peak_atlas_bytes}))
 }

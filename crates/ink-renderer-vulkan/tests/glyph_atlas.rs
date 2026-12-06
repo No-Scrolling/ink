@@ -1,0 +1,202 @@
+#![cfg(all(feature = "offscreen", feature = "perf", not(target_arch = "wasm32")))]
+
+use std::sync::Arc;
+
+use ink_core::{AssetBytes, Colour, Mask, MaskRun, Rect, Scene, TextAlign, TextRun};
+use ink_renderer_vulkan::{RenderOutcome, Renderer};
+
+const WIDTH: u32 = 1080;
+const HEIGHT: u32 = 1240;
+const ATLAS_CAP: usize = 16 * 1024 * 1024;
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn scene(revision: u64) -> Scene {
+    Scene {
+        revision,
+        width: WIDTH,
+        height: HEIGHT,
+        ..Scene::default()
+    }
+}
+
+fn render(renderer: &mut Renderer, scene: &Scene) -> (u64, Vec<u8>) {
+    assert!(matches!(
+        renderer.render(scene).unwrap(),
+        RenderOutcome::Presented
+    ));
+    assert!(renderer.memory_metrics().font_texture_bytes <= ATLAS_CAP);
+    let misses = renderer.take_perf_metrics().cache_misses;
+    (misses, renderer.pixels().unwrap())
+}
+
+fn pixel(pixels: &[u8], x: usize, y: usize) -> &[u8] {
+    let offset = (y * WIDTH as usize + x) * 4;
+    &pixels[offset..offset + 4]
+}
+
+fn page_mask(id: u64, pixels: &Arc<[u8]>) -> MaskRun {
+    let rect = rect(id as f32 * 100.0, 1000.0, 90.0, 90.0);
+    MaskRun {
+        mask: Mask {
+            id,
+            width: 2046,
+            height: 2046,
+            pixels: AssetBytes::Owned(pixels.clone()),
+            crop: None,
+        },
+        rect,
+        clip: rect,
+        colour: Colour::WHITE,
+        scrolling: false,
+    }
+}
+
+#[test]
+fn recycling_a_cold_page_keeps_recent_text_and_masks() {
+    let opaque = Arc::from(vec![255; 2046 * 2046]);
+    let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    let mut initial = scene(1);
+    initial.text.push(TextRun {
+        text: "Málaga".into(),
+        rect: rect(12.0, 12.0, 600.0, 100.0),
+        clip: rect(12.0, 12.0, 600.0, 100.0),
+        font_size: 64.0,
+        colour: Colour::WHITE,
+        align: TextAlign::Start,
+        scrolling: false,
+        tabular_numbers: false,
+    });
+    initial.masks = (1..=3).map(|id| page_mask(id, &opaque)).collect();
+    render(&mut renderer, &initial);
+    assert_eq!(renderer.memory_metrics().font_texture_bytes, ATLAS_CAP);
+
+    let mut recent = scene(2);
+    recent.text = initial.text.clone();
+    recent.masks.push(initial.masks[1].clone());
+    recent.masks.push(initial.masks[2].clone());
+    assert_eq!(render(&mut renderer, &recent).0, 0);
+
+    let mut next = scene(3);
+    next.text = initial.text.clone();
+    next.masks.push(recent.masks[0].clone());
+    next.masks.push(page_mask(4, &opaque));
+    let (misses, pixels) = render(&mut renderer, &next);
+    assert_eq!(misses, 1, "only the new mask needs an upload");
+    let mut fresh = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    assert!(pixels == render(&mut fresh, &next).1);
+
+    let cold = Scene {
+        revision: 4,
+        masks: vec![initial.masks[0].clone()],
+        ..next.clone()
+    };
+    let (misses, pixels) = render(&mut renderer, &cold);
+    assert_eq!(
+        misses, 1,
+        "the least recently used page must have been recycled"
+    );
+    assert!(pixels == render(&mut fresh, &cold).1);
+}
+
+#[test]
+fn draws_every_visible_mask_when_one_frame_exceeds_the_cap() {
+    let opaque = Arc::from(vec![255; 2046 * 2046]);
+    let clear = Arc::from(vec![0; 2046 * 2046]);
+    let mut overfull = scene(1);
+    for id in 1..=8 {
+        let mut run = page_mask(id, if id % 2 == 0 { &opaque } else { &clear });
+        run.scrolling = id % 3 == 0;
+        overfull.masks.push(run);
+    }
+    let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    for _ in 0..2 {
+        let (_, pixels) = render(&mut renderer, &overfull);
+        for id in 1..=8 {
+            let expected = if id % 2 == 0 { 255 } else { 0 };
+            assert_eq!(
+                pixel(&pixels, id * 100 + 45, 1045),
+                &[expected, expected, expected, 255],
+                "mask {id}"
+            );
+        }
+    }
+
+    // The scratch page must be cleared before it returns to resident use.
+    let mut after = scene(2);
+    after.masks.push(page_mask(9, &clear));
+    let (_, pixels) = render(&mut renderer, &after);
+    assert_eq!(pixel(&pixels, 945, 1045), &[0, 0, 0, 255]);
+}
+
+#[test]
+fn oversized_glyphs_match_independent_frames_when_streamed() {
+    let mut overfull = scene(1);
+    let row_height = 360;
+    for (index, text) in ["W", "M", "H"].into_iter().enumerate() {
+        let y = (index * row_height) as f32;
+        overfull.text.push(TextRun {
+            text: text.into(),
+            rect: rect(-500.0, y - 1500.0, 4000.0, 4000.0),
+            clip: rect(0.0, y, WIDTH as f32, row_height as f32),
+            font_size: 4000.0,
+            colour: Colour::WHITE,
+            align: TextAlign::Start,
+            scrolling: index == 1,
+            tabular_numbers: false,
+        });
+    }
+    let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    let (_, pixels) = render(&mut renderer, &overfull);
+    assert_eq!(renderer.memory_metrics().font_texture_bytes, ATLAS_CAP);
+    for (index, run) in overfull.text.into_iter().enumerate() {
+        let mut fresh = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+        let mut single = scene(1);
+        single.text.push(run);
+        let (_, reference) = render(&mut fresh, &single);
+        let start = index * row_height * WIDTH as usize * 4;
+        let end = start + row_height * WIDTH as usize * 4;
+        assert!(
+            reference[start..end]
+                .chunks_exact(4)
+                .filter(|pixel| pixel[0] > 128)
+                .count()
+                > 1000,
+            "reference glyph {index} must be visible"
+        );
+        assert!(
+            pixels[start..end] == reference[start..end],
+            "streamed glyph {index} must match its fresh reference"
+        );
+    }
+}
+
+#[test]
+fn revisiting_a_prepared_frame_reuploads_its_recycled_page() {
+    let opaque = Arc::from(vec![255; 2046 * 2046]);
+    let clear = Arc::from(vec![0; 2046 * 2046]);
+    let mut first = scene(1);
+    first.masks = (1..=4).map(|id| page_mask(id, &opaque)).collect();
+    let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    let (_, reference) = render(&mut renderer, &first);
+
+    let mut second = scene(2);
+    second.masks.extend_from_slice(&first.masks[1..]);
+    second.masks.push(page_mask(5, &clear));
+    assert_eq!(render(&mut renderer, &second).0, 1);
+
+    first.revision = 3;
+    let (misses, pixels) = render(&mut renderer, &first);
+    assert_eq!(misses, 1, "the previous frame referenced the recycled page");
+    assert!(
+        pixels == reference,
+        "the previous frame must recover its white mask"
+    );
+}
