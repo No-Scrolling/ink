@@ -94,23 +94,10 @@ val inkUsesOverlays = inkUses("overlays")
 val inkUsesApplicationOverlays = inkUses("overlays-application")
 val inkUsesAccessibilityOverlays = inkUses("overlays-accessibility-service")
 // App-local Kotlin may define overlay hooks by convention, like createAppNativeAdapters.
-// Kotlin source without comments; block comments nest.
-fun withoutComments(text: String): String = buildString {
-    var depth = 0
-    var index = 0
-    while (index < text.length) {
-        when {
-            depth == 0 && text.startsWith("//", index) -> while (index < text.length && text[index] != '\n') index++
-            text.startsWith("/*", index) -> { depth++; index += 2 }
-            depth > 0 && text.startsWith("*/", index) -> { depth--; index += 2 }
-            else -> { if (depth == 0) append(text[index]); index++ }
-        }
-    }
-}
-// A commented-out hook keeps Ink's fallback.
+// Only a declaration at the start of a line counts, so a `//` commented-out hook keeps Ink's fallback.
 fun appDefines(function: String): Boolean = rootProject.findProject(":app-native")?.file("kotlin")
     ?.walkTopDown()?.filter { it.extension == "kt" }
-    ?.any { Regex("(?m)^\\s*((internal|public)\\s+)?fun\\s+$function\\s*\\(").containsMatchIn(withoutComments(it.readText())) } == true
+    ?.any { Regex("(?m)^[ \\t]*((internal|public)[ \\t]+)?fun[ \\t]+$function[ \\t]*\\(").containsMatchIn(it.readText()) } == true
 val inkAppAccessibility = appDefines("createAppAccessibility")
 val inkAppOverlayAdapters = appDefines("createAppOverlayAdapters")
 val inkUsesNotificationPermission = inkUses("notification-permission")
