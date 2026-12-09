@@ -145,8 +145,8 @@ enum UploadSource {
     Shared(Arc<[u8]>),
 }
 struct Core {
-    _entry: VulkanEntry,
-    instance: ash::Instance,
+    /// Keeps the device alive; the fields below copy its handles.
+    shared: Arc<SharedDevice>,
     device: ash::Device,
     physical: vk::PhysicalDevice,
     family: u32,
@@ -182,7 +182,7 @@ impl From<Entry> for VulkanEntry {
 impl Drop for Core {
     fn drop(&mut self) {
         unsafe {
-            let _ = self.device.device_wait_idle();
+            let _ = self.wait_idle();
             self.device.destroy_pipeline_cache(self.pipeline_cache, None);
             self.device.destroy_sampler(self.sampler, None);
             self.device
@@ -193,12 +193,159 @@ impl Drop for Core {
             self.device
                 .destroy_descriptor_set_layout(self.uniform_layout, None);
             self.device.destroy_command_pool(self.commands, None);
+        }
+    }
+}
+
+/// The instance, device and queue that every Android renderer in a process shares.
+struct SharedDevice {
+    entry: VulkanEntry,
+    instance: ash::Instance,
+    device: ash::Device,
+    physical: vk::PhysicalDevice,
+    family: u32,
+    queue: vk::Queue,
+    memory: vk::PhysicalDeviceMemoryProperties,
+    /// The queue, and so `vkDeviceWaitIdle`, must not be used from two renderers at once.
+    queue_lock: Mutex<()>,
+    #[cfg(feature = "presentation-timing")]
+    display_timing: bool,
+    #[cfg(feature = "presentation-timing")]
+    pipeline_feedback: bool,
+}
+
+static SHARED_DEVICE: Mutex<std::sync::Weak<SharedDevice>> = Mutex::new(std::sync::Weak::new());
+
+impl SharedDevice {
+    /// The process's presentable device, created on first use.
+    fn get(runtime: VulkanEntry) -> Result<Arc<Self>> {
+        let mut shared = SHARED_DEVICE.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(device) = shared.upgrade() {
+            return Ok(device);
+        }
+        let device = Arc::new(Self::create(runtime, true)?);
+        *shared = Arc::downgrade(&device);
+        Ok(device)
+    }
+
+    fn create(runtime: VulkanEntry, presentable: bool) -> Result<Self> {
+        unsafe {
+            let instance_span = crate::StartupSpan::new("instance");
+            let entry = &runtime.entry;
+            let app = vk::ApplicationInfo::default()
+                .application_name(c"Ink direct Vulkan")
+                .api_version(vk::API_VERSION_1_1);
+            let mut extensions = if presentable {
+                vec![
+                    ash::khr::surface::NAME.as_ptr(),
+                    ash::khr::android_surface::NAME.as_ptr(),
+                ]
+            } else {
+                vec![]
+            };
+            let portability = !presentable
+                && entry
+                    .enumerate_instance_extension_properties(None)?
+                    .iter()
+                    .any(|extension| {
+                        extension.extension_name_as_c_str().ok()
+                            == Some(ash::khr::portability_enumeration::NAME)
+                    });
+            if portability {
+                extensions.push(ash::khr::portability_enumeration::NAME.as_ptr());
+            }
+            let instance = entry.create_instance(
+                &vk::InstanceCreateInfo::default()
+                    .application_info(&app)
+                    .flags(if portability {
+                        vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR
+                    } else {
+                        vk::InstanceCreateFlags::empty()
+                    })
+                    .enabled_extension_names(&extensions),
+                None,
+            )?;
+            drop(instance_span);
+            let device_span = crate::StartupSpan::new("device");
+            let cleanup_instance = Cleanup(Some(|| instance.destroy_instance(None)));
+            let mut choice = None;
+            for physical in instance.enumerate_physical_devices()? {
+                if instance.get_physical_device_properties(physical).api_version < vk::API_VERSION_1_1 {
+                    continue;
+                }
+                // Android presents from any graphics queue; each window checks its own support.
+                if let Some(family) = instance
+                    .get_physical_device_queue_family_properties(physical)
+                    .iter()
+                    .position(|props| props.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+                {
+                    choice = Some((physical, family as u32));
+                    break;
+                }
+            }
+            let (physical, family) = choice.context("no Vulkan presentation queue")?;
+            let supported = instance.enumerate_device_extension_properties(physical)?;
+            let has = |name: &std::ffi::CStr| supported.iter().any(|extension| extension.extension_name_as_c_str().ok() == Some(name));
+            let mut extensions = if presentable {
+                vec![ash::khr::swapchain::NAME.as_ptr()]
+            } else {
+                vec![]
+            };
+            if has(ash::khr::portability_subset::NAME) {
+                extensions.push(ash::khr::portability_subset::NAME.as_ptr());
+            }
+            #[cfg(feature = "presentation-timing")]
+            let display_timing = has(ash::google::display_timing::NAME);
+            #[cfg(feature = "presentation-timing")]
+            if display_timing { extensions.push(ash::google::display_timing::NAME.as_ptr()); }
+            #[cfg(feature = "presentation-timing")]
+            let pipeline_feedback = has(ash::ext::pipeline_creation_feedback::NAME);
+            #[cfg(feature = "presentation-timing")]
+            if pipeline_feedback { extensions.push(ash::ext::pipeline_creation_feedback::NAME.as_ptr()); }
+            let device = instance.create_device(
+                physical,
+                &vk::DeviceCreateInfo::default()
+                    .queue_create_infos(&[vk::DeviceQueueCreateInfo::default()
+                        .queue_family_index(family)
+                        .queue_priorities(&[1.])])
+                    .enabled_extension_names(&extensions),
+                None,
+            )?;
+            drop(device_span);
+            cleanup_instance.disarm();
+            Ok(Self {
+                queue: device.get_device_queue(family, 0),
+                memory: instance.get_physical_device_memory_properties(physical),
+                entry: runtime,
+                instance,
+                device,
+                physical,
+                family,
+                queue_lock: Mutex::new(()),
+                #[cfg(feature = "presentation-timing")]
+                display_timing,
+                #[cfg(feature = "presentation-timing")]
+                pipeline_feedback,
+            })
+        }
+    }
+}
+
+impl Drop for SharedDevice {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.device.device_wait_idle();
             self.device.destroy_device(None);
             self.instance.destroy_instance(None);
         }
     }
 }
 impl Core {
+    /// Waits for the shared queue. Holds the queue lock, as Vulkan requires.
+    fn wait_idle(&self) -> ash::prelude::VkResult<()> {
+        let _queue = self.shared.queue_lock.lock().unwrap_or_else(|error| error.into_inner());
+        unsafe { self.device.device_wait_idle() }
+    }
     fn memory_type(&self, bits: u32, flags: vk::MemoryPropertyFlags) -> u32 {
         (0..self.memory.memory_type_count)
             .find(|i| {
@@ -1069,14 +1216,14 @@ impl GpuTiming {
     fn new(core: Arc<Core>, family: u32) -> Result<Option<Self>> {
         unsafe {
             let bits = core
-                .instance
+                .shared.instance
                 .get_physical_device_queue_family_properties(core.physical)[family as usize]
                 .timestamp_valid_bits;
             if bits == 0 {
                 return Ok(None);
             }
             let period = core
-                .instance
+                .shared.instance
                 .get_physical_device_properties(core.physical)
                 .limits
                 .timestamp_period as f64;
@@ -1240,7 +1387,7 @@ impl Surface {
             return;
         }
         unsafe {
-            let _ = self.core.device.device_wait_idle();
+            let _ = self.core.wait_idle();
             self.clear_chain();
             self.loader.destroy_surface(self.surface, None);
         }
@@ -1265,44 +1412,15 @@ impl Surface {
         };
         let presentable = !matches!(target, Presentation::Offscreen);
         unsafe {
-            let instance_span = crate::StartupSpan::new("instance");
-            let entry = &runtime.entry;
-            let app = vk::ApplicationInfo::default()
-                .application_name(c"Ink direct Vulkan")
-                .api_version(vk::API_VERSION_1_1);
-            let mut extensions = if presentable {
-                vec![
-                    ash::khr::surface::NAME.as_ptr(),
-                    ash::khr::android_surface::NAME.as_ptr(),
-                ]
-            } else {
-                vec![]
-            };
-            let portability = !presentable
-                && entry
-                    .enumerate_instance_extension_properties(None)?
-                    .iter()
-                    .any(|extension| {
-                        extension.extension_name_as_c_str().ok()
-                            == Some(ash::khr::portability_enumeration::NAME)
-                    });
-            if portability {
-                extensions.push(ash::khr::portability_enumeration::NAME.as_ptr());
-            }
-            let instance = entry.create_instance(
-                &vk::InstanceCreateInfo::default()
-                    .application_info(&app)
-                    .flags(if portability {
-                        vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR
-                    } else {
-                        vk::InstanceCreateFlags::empty()
-                    })
-                    .enabled_extension_names(&extensions),
-                None,
-            )?;
-            drop(instance_span);
-            let device_span = crate::StartupSpan::new("device");
-            let cleanup_instance = Cleanup(Some(|| instance.destroy_instance(None)));
+            // Android renderers in one process share a device; several devices in one process
+            // can lose the device on some drivers.
+            let shared = if presentable { SharedDevice::get(runtime)? } else { Arc::new(SharedDevice::create(runtime, false)?) };
+            let entry = &shared.entry.entry;
+            let instance = shared.instance.clone();
+            let device = shared.device.clone();
+            let (physical, family, queue, memory) = (shared.physical, shared.family, shared.queue, shared.memory);
+            #[cfg(feature = "presentation-timing")]
+            let (has_display_timing, pipeline_feedback) = (shared.display_timing, shared.pipeline_feedback);
             let loader = ash::khr::surface::Instance::new(entry, &instance);
             let android = ash::khr::android_surface::Instance::new(entry, &instance);
             let surface = if let Some(window) = window {
@@ -1318,86 +1436,9 @@ impl Surface {
                     loader.destroy_surface(surface, None);
                 }
             }));
-            let mut choice = None;
-            for physical in instance.enumerate_physical_devices()? {
-                if instance
-                    .get_physical_device_properties(physical)
-                    .api_version
-                    < vk::API_VERSION_1_1
-                {
-                    continue;
-                }
-                for (i, props) in instance
-                    .get_physical_device_queue_family_properties(physical)
-                    .iter()
-                    .enumerate()
-                {
-                    if props.queue_flags.contains(vk::QueueFlags::GRAPHICS)
-                        && (surface == vk::SurfaceKHR::null()
-                            || loader
-                                .get_physical_device_surface_support(physical, i as u32, surface)?)
-                    {
-                        choice = Some((physical, i as u32));
-                        break;
-                    }
-                }
-                if choice.is_some() {
-                    break;
-                }
+            if surface != vk::SurfaceKHR::null() {
+                ensure!(loader.get_physical_device_surface_support(physical, family, surface)?, "Vulkan queue cannot present to this window");
             }
-            let (physical, family) = choice.context("no Vulkan presentation queue")?;
-            let mut extensions = if presentable {
-                vec![ash::khr::swapchain::NAME.as_ptr()]
-            } else {
-                vec![]
-            };
-            if instance
-                .enumerate_device_extension_properties(physical)?
-                .iter()
-                .any(|extension| {
-                    extension.extension_name_as_c_str().ok()
-                        == Some(ash::khr::portability_subset::NAME)
-                })
-            {
-                extensions.push(ash::khr::portability_subset::NAME.as_ptr());
-            }
-            #[cfg(feature = "presentation-timing")]
-            let (extensions, has_display_timing) = {
-                let supported = instance
-                    .enumerate_device_extension_properties(physical)?
-                    .iter()
-                    .any(|extension| {
-                        extension.extension_name_as_c_str().ok()
-                            == Some(ash::google::display_timing::NAME)
-                    });
-                let mut extensions = extensions.to_vec();
-                if supported {
-                    extensions.push(ash::google::display_timing::NAME.as_ptr());
-                }
-                (extensions, supported)
-            };
-            #[cfg(feature = "presentation-timing")]
-            let (extensions, pipeline_feedback) = {
-                let supported = instance.enumerate_device_extension_properties(physical)?.iter().any(|extension| {
-                    extension.extension_name_as_c_str().ok() == Some(ash::ext::pipeline_creation_feedback::NAME)
-                });
-                let mut extensions = extensions;
-                if supported { extensions.push(ash::ext::pipeline_creation_feedback::NAME.as_ptr()); }
-                (extensions, supported)
-            };
-            let device = instance.create_device(
-                physical,
-                &vk::DeviceCreateInfo::default()
-                    .queue_create_infos(&[vk::DeviceQueueCreateInfo::default()
-                        .queue_family_index(family)
-                        .queue_priorities(&[1.])])
-                    .enabled_extension_names(&extensions),
-                None,
-            )?;
-            drop(device_span);
-            let cleanup_device = Cleanup(Some(|| device.destroy_device(None)));
-            let queue = device.get_device_queue(family, 0);
-            let memory = instance.get_physical_device_memory_properties(physical);
             let commands = device.create_command_pool(
                 &vk::CommandPoolCreateInfo::default()
                     .queue_family_index(family)
@@ -1530,12 +1571,9 @@ impl Surface {
             cleanup_texture_layout.disarm();
             cleanup_uniform_layout.disarm();
             cleanup_commands.disarm();
-            cleanup_device.disarm();
             cleanup_surface.disarm();
-            cleanup_instance.disarm();
             let core = Arc::new(Core {
-                _entry: runtime,
-                instance,
+                shared: shared.clone(),
                 device,
                 physical,
                 family,
@@ -1649,11 +1687,15 @@ impl Surface {
             anyhow::bail!("Vulkan surface is detached");
         }
         unsafe {
-            self.core.device.device_wait_idle()?;
+            self.core.wait_idle()?;
             let caps = self
                 .loader
                 .get_physical_device_surface_capabilities(self.core.physical, self.surface)?;
-            let extent = if caps.current_extent.width != u32::MAX {
+            // Android reports the window's previous buffer size here until a buffer of the new size
+            // is queued, and accepts any size in range, so use the size from the last resize.
+            let fixed = caps.min_image_extent.width == caps.max_image_extent.width
+                && caps.min_image_extent.height == caps.max_image_extent.height;
+            let extent = if caps.current_extent.width != u32::MAX && fixed {
                 caps.current_extent
             } else {
                 vk::Extent2D {
@@ -1863,7 +1905,7 @@ impl Surface {
 impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
-            let _ = self.core.device.device_wait_idle();
+            let _ = self.core.wait_idle();
             self.clear_chain();
             self.core.device.destroy_render_pass(self.pass, None);
             if let Some(pass) = self.resume_pass {
@@ -2015,6 +2057,7 @@ impl RenderPass<'_> {
             } else {
                 &commands[1..]
             };
+            let _queue = s.core.shared.queue_lock.lock().unwrap_or_else(|error| error.into_inner());
             if s.surface == vk::SurfaceKHR::null() {
                 d.queue_submit(
                     s.core.queue,
