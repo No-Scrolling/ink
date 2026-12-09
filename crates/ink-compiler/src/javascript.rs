@@ -151,7 +151,8 @@ pub(super) fn bundle_entry(project: &Project, development: bool, entry_source: O
     }
     if overlay.is_some() {
         capabilities.insert(Capability::Overlays);
-    } else if capabilities.iter().any(|capability| capability == Capability::Overlays) {
+    } else if capabilities.iter().any(|capability| matches!(capability,
+        Capability::Overlays | Capability::OverlaysApplication | Capability::OverlaysAccessibilityService)) {
         anyhow::bail!("Overlay support requires an [overlays] entry in ink.toml");
     }
     let compiler = project

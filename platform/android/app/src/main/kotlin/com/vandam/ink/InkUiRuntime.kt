@@ -42,6 +42,7 @@ internal class InkUiRuntime(
     createModules: (InkUiRuntime) -> InkUiModules,
     scale: Float = 0f,
     windowSurface: Boolean = false,
+    presentOnFirstDraw: Boolean = false,
     private val onFailure: (String) -> Unit,
 ) : InkJavaScriptHost, AudioProcessing, PlaybackClock, AutoCloseable {
     var handle = InkNative.nativeCreate(context.codeCacheDir.absolutePath, BuildConfig.INK_MEDIA_LIBRARY_ENABLED)
@@ -63,7 +64,7 @@ internal class InkUiRuntime(
         }
         override fun presented() { modules.presentation?.presented() }
         override fun haptic(view: View) = performHaptic()
-    }, scale, windowSurface)
+    }, scale, windowSurface, presentOnFirstDraw)
     val view: InkHost.InkView get() = host.view
     val content: View get() = host.content
     /** Pass to [android.view.Window.takeSurface] when created with a window surface. */
