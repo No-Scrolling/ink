@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ink_accessibility_service_description">Lets this app show its windows over other apps and the lock screen. It does not read your screen or what you type.</string>
+    <string name="ink_accessibility_service_keys_description">Lets this app show its windows over other apps and the lock screen, and respond to the phone\'s buttons. It does not read your screen.</string>
+</resources>

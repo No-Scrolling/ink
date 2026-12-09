@@ -16,7 +16,7 @@ struct AppConfig {
     lightos: Option<LightOsConfig>,
     network: Option<NetworkConfig>,
     background: Option<BackgroundConfig>,
-    overlays: Option<BackgroundConfig>,
+    overlays: Option<OverlaysConfig>,
     auth: Option<AuthConfig>,
     tool_manager: Option<ToolManagerConfig>,
     #[serde(default)]
@@ -49,6 +49,25 @@ struct NetworkConfig {
 #[serde(deny_unknown_fields)]
 struct BackgroundConfig {
     entry: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlaysConfig {
+    entry: PathBuf,
+    #[serde(default)]
+    host: OverlayHost,
+}
+
+/// Where overlay windows attach.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum OverlayHost {
+    /// Android's "Display over other apps" windows, kept by a foreground service.
+    #[default]
+    Application,
+    /// Windows from Ink's accessibility service, which also appear above the lock screen.
+    Accessibility,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,6 +146,12 @@ impl ResolvedConfig {
         let mut capabilities = config.capabilities;
         if config.tool_manager.is_some() {
             capabilities.push(crate::Capability::LightSdkToolManager);
+        }
+        if let Some(overlays) = &config.overlays {
+            capabilities.push(match overlays.host {
+                OverlayHost::Application => crate::Capability::OverlaysApplication,
+                OverlayHost::Accessibility => crate::Capability::OverlaysAccessibilityService,
+            });
         }
         if config.network.as_ref().is_some_and(|network| network.allow_cleartext) {
             capabilities.push(crate::Capability::NetworkCleartext);

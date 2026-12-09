@@ -43,6 +43,8 @@ pub enum Capability {
     NotificationPermission,
     Notifications,
     Overlays,
+    OverlaysAccessibilityService,
+    OverlaysApplication,
     PhotoCapture,
     Store,
     TextInput,
