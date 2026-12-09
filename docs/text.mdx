@@ -3,7 +3,9 @@ title: "Text"
 description: "Display and format text."
 ---
 
-Ink uses Public Sans, with device fonts for missing symbols and Japanese characters. No extra font assets are needed.
+Ink draws text in the device's default sans-serif font, so apps match the rest of the system. On the Light Phone III, that font is Akkurat. Characters the font lacks, such as symbols and Japanese, use the device's other fonts. No extra font assets are needed.
+
+Ink uses the bundled Public Sans instead when the device font is unavailable or variable, such as on the Android emulator, and in `ink web` and `ink export`. Public Sans has different letter widths, so text can wrap or truncate at different points than on the Light Phone III.
 
 ## Example
 
@@ -149,6 +151,44 @@ import { Text } from "ink";
 </div>
 <div className="pattern-preview">
 <img src="/images/patterns/text-numbers.png" alt="340.00 Hz and 350.00 Hz with aligned digits." width="1080" height="1240" />
+</div>
+</div>
+
+## Weight
+
+<div className="pattern-example">
+<div>
+
+<p><code>weight</code> sets the font weight: <code>"regular"</code> (the default) or <code>"light"</code>. Use light for a large reading, such as a clock.</p>
+
+```tsx
+<Text size={93.2} weight="light" tabularNumbers>22:18</Text>
+<Text>Wednesday, December 9</Text>
+```
+
+</div>
+<div className="pattern-preview">
+<img src="/images/patterns/text-weight.png" alt="A large light 22:18 above a regular date." width="1080" height="1240" />
+</div>
+</div>
+
+## Letter spacing
+
+<div className="pattern-example">
+<div>
+
+<p><code>letterSpacing</code> adds space around each character, in ems: a multiple of the font size. <code>0.03</code> adds 3% of the size, and the default is <code>0</code>. The value must be 0 or more.</p>
+
+```tsx
+<Text size={20} letterSpacing={0.03}>Now playing</Text>
+<Text size={20}>Now playing</Text>
+```
+
+<p>Wrapping, truncation and alignment include the spacing, so a truncated line still fits its width.</p>
+
+</div>
+<div className="pattern-preview">
+<img src="/images/patterns/text-letter-spacing.png" alt="Now playing with letter spacing above the same text without it." width="1080" height="1240" />
 </div>
 </div>
 
