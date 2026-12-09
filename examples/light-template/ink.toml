@@ -8,6 +8,7 @@ entry = "./workers.ts"
 
 [overlays]
 entry = "./overlays.tsx"
+host = "accessibility"
 
 [auth]
 redirect_uri = "ink-template://oauth/callback"
