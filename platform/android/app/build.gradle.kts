@@ -91,6 +91,15 @@ val inkUsesNfc = inkUses("nfc")
 val inkUsesBackground = inkUses("background")
 val inkUsesNotifications = inkUses("notifications")
 val inkUsesOverlays = inkUses("overlays")
+val inkUsesApplicationOverlays = inkUses("overlays-application")
+val inkUsesAccessibilityOverlays = inkUses("overlays-accessibility-service")
+// App-local Kotlin may define overlay hooks by convention, like createAppNativeAdapters.
+// Only a declaration at the start of a line counts, so a `//` commented-out hook keeps Ink's fallback.
+fun appDefines(function: String): Boolean = rootProject.findProject(":app-native")?.file("kotlin")
+    ?.walkTopDown()?.filter { it.extension == "kt" }
+    ?.any { Regex("(?m)^[ \\t]*((internal|public)[ \\t]+)?fun[ \\t]+$function[ \\t]*\\(").containsMatchIn(it.readText()) } == true
+val inkAppAccessibility = appDefines("createAppAccessibility")
+val inkAppOverlayAdapters = appDefines("createAppOverlayAdapters")
 val inkUsesNotificationPermission = inkUses("notification-permission")
 val inkLightServerPackage = providers.gradleProperty("inkLightServerPackage").orElse("com.lightos")
 val inkUsesDownloads = inkUses("downloads")
@@ -122,6 +131,7 @@ val generateInkPermissionManifest by tasks.registering {
     inputs.property("permissions", inkPermissions.joinToString())
     inputs.property("features", inkFeatures.joinToString())
     inputs.property("nfc", inkUsesNfc)
+    inputs.property("overlayHost", inkUsesApplicationOverlays.zip(inkUsesAccessibilityOverlays) { application, accessibility -> "$application,$accessibility" })
     inputs.property("background", inkUsesBackground)
     inputs.property(
         "components",
@@ -193,7 +203,13 @@ val generateInkPermissionManifest by tasks.registering {
                 appendLine("            <intent-filter><action android:name=\"androidx.media3.session.MediaSessionService\" /></intent-filter>")
                 appendLine("        </service>")
             }
-            if (inkUsesOverlays.get()) {
+            if (inkUsesAccessibilityOverlays.get()) {
+                appendLine("        <service android:name=\"com.vandam.ink.InkAccessibilityService\" android:exported=\"true\" android:label=\"@string/app_name\" android:permission=\"android.permission.BIND_ACCESSIBILITY_SERVICE\">")
+                appendLine("            <intent-filter><action android:name=\"android.accessibilityservice.AccessibilityService\" /></intent-filter>")
+                appendLine("            <meta-data android:name=\"android.accessibilityservice\" android:resource=\"@xml/ink_accessibility_service\" />")
+                appendLine("        </service>")
+            }
+            if (inkUsesApplicationOverlays.get()) {
                 appendLine("        <service android:name=\".InkOverlayService\" android:exported=\"false\" android:foregroundServiceType=\"specialUse\">")
                 appendLine("            <property android:name=\"android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE\" android:value=\"Display an interactive window over other apps at the user's request\" />")
                 appendLine("        </service>")
@@ -266,6 +282,8 @@ android {
         buildConfigField("boolean", "INK_PRESENTATION_TIMING", (inkBridgeTiming.get() || inkPresentationTiming.get()).toString())
         buildConfigField("boolean", "INK_CLEARTEXT_NETWORK_ENABLED", inkUsesCleartextNetwork.get().toString())
         buildConfigField("boolean", "INK_FILE_IMAGES_ENABLED", inkUses("file-images").get().toString())
+        buildConfigField("boolean", "INK_OVERLAY_APPLICATION", inkUsesApplicationOverlays.get().toString())
+        buildConfigField("boolean", "INK_ACCESSIBILITY_KEYS", inkAppAccessibility.toString())
         applicationId = inkApplicationId.get()
         minSdk = 34
         ndk { abiFilters += "arm64-v8a" }
@@ -313,6 +331,14 @@ android {
         getByName("main").res.srcDir(inkAndroidResources)
         if (inkUsesNfc.get()) getByName("main").res.srcDir("src/nfc/res")
         if (inkUsesFiles.get()) getByName("main").res.srcDir("src/files/res")
+        if (inkUsesAccessibilityOverlays.get()) {
+            getByName("main").res.srcDir("src/overlaysAccessibilityService/res")
+            getByName("main").res.srcDir("src/overlaysAccessibilityService/" + if (inkAppAccessibility) "keys" else "plain")
+        }
+        if (inkUsesOverlays.get()) {
+            if (!inkAppAccessibility) getByName("main").java.srcDir("src/noAppAccessibility/kotlin")
+            if (!inkAppOverlayAdapters) getByName("main").java.srcDir("src/noAppOverlayAdapters/kotlin")
+        }
         getByName("main").assets.srcDir(inkAndroidAssets)
         getByName("debug").manifest.srcFile(inkPermissionManifest)
         getByName("release").manifest.srcFile(inkPermissionManifest)

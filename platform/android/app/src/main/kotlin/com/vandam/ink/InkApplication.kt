@@ -2,6 +2,7 @@ package com.vandam.ink
 
 import android.app.ActivityManager
 import android.app.Application
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -9,6 +10,7 @@ import android.os.Process
 class InkApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        context = this
         // Prepare Vulkan while Android creates the activity. Receivers and services that start
         // the process in the background skip this.
         val state = ActivityManager.RunningAppProcessInfo()
@@ -23,7 +25,11 @@ class InkApplication : Application() {
         Handler(Looper.getMainLooper()).postDelayed(InkNative::nativeDiscardPrewarm, PREWARM_LIFETIME_MS)
     }
 
-    private companion object {
-        const val PREWARM_LIFETIME_MS = 5_000L
+    internal companion object {
+        private const val PREWARM_LIFETIME_MS = 5_000L
+
+        /** The application, for components that run without an activity. */
+        lateinit var context: Context
+            private set
     }
 }

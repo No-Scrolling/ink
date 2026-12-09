@@ -1,6 +1,16 @@
 import { navigate, type CheckedDestination, type Destination } from "./navigation";
 import { openLink } from "./external";
 
+export type SwipeDirection = "left" | "right" | "up" | "down";
+
+/** Gestures that `Stack`, `Text` and Canvas `Rectangle` accept alongside `onPress`. */
+export type GestureProps = {
+  /** Called on a second tap within 300 ms. A first tap still calls `onPress`, if set. */
+  onDoubleTap?: () => void;
+  /** Called when a drag that starts on the element travels at least 40 units, with its main direction. */
+  onSwipe?: (direction: SwipeDirection) => void;
+};
+
 export type PressProps<D extends Destination = Destination> =
   | { href: D & CheckedDestination<D>; url?: never; onPress?: never }
   | { url: string; href?: never; onPress?: never }

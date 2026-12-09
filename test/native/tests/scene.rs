@@ -470,3 +470,94 @@ fn native_editor_rejects_a_cursor_inside_a_surrogate_pair_without_mutating_text(
     assert_eq!(context["text"], "🙂");
     assert_eq!(context["cursor"], 2);
 }
+
+fn gestures() -> SceneApp {
+    let mut app = SceneApp::new("gestures");
+    app.engine.set_viewport_scale(1.0);
+    app.pump_until(|app| app.labels().iter().any(|label| label == "Log:"));
+    app
+}
+
+fn deliver(app: &mut SceneApp, expected: &str) {
+    let request = app.engine.take_native_request().expect("gesture did not dispatch an event");
+    let routed = app.tree.route_native_message(request.payload().to_owned()).unwrap();
+    app.runtime.send(routed).unwrap();
+    let label = format!("Log: {expected}");
+    app.pump_until(|app| app.labels().contains(&label));
+}
+
+fn tap(app: &mut SceneApp, (x, y): (f32, f32)) -> bool {
+    app.engine.pointer_down(1, x, y);
+    app.engine.pointer_up(1, x, y).activated
+}
+
+fn drag(app: &mut SceneApp, (x, y): (f32, f32), (dx, dy): (f32, f32)) -> bool {
+    app.engine.pointer_down(1, x, y);
+    for step in 1..=4 {
+        let fraction = step as f32 / 4.0;
+        app.engine.pointer_move(1, x + dx * fraction, y + dy * fraction);
+    }
+    app.engine.pointer_up(1, x + dx, y + dy).activated
+}
+
+#[test]
+fn a_root_stack_receives_swipes_anywhere_in_the_window_in_their_main_direction() {
+    let mut app = gestures();
+    // Corners are far from the centred content, so this needs the Stack to fill the window.
+    assert!(drag(&mut app, (1000.0, 60.0), (-60.0, 10.0)));
+    deliver(&mut app, "swipe left");
+    assert!(drag(&mut app, (60.0, 1180.0), (8.0, -70.0)));
+    deliver(&mut app, "swipe left, swipe up");
+    assert!(drag(&mut app, (60.0, 60.0), (0.0, 55.0)));
+    deliver(&mut app, "swipe left, swipe up, swipe down");
+    assert!(drag(&mut app, (60.0, 600.0), (45.0, 0.0)));
+    deliver(&mut app, "swipe left, swipe up, swipe down, swipe right");
+    // Movement past the tap slop but short of the swipe distance is neither a swipe nor a press.
+    assert!(!drag(&mut app, (60.0, 600.0), (-25.0, 0.0)));
+    assert!(app.engine.take_native_request().is_none());
+}
+
+#[test]
+fn canvas_rectangles_take_swipes_before_the_stack_around_them() {
+    let mut app = gestures();
+    let rectangle = app.engine.scene().quads.iter()
+        .find(|quad| quad.rect.width == 200.0 && quad.rect.height == 100.0)
+        .map(|quad| (quad.rect.x + 100.0, quad.rect.y + 50.0))
+        .expect("fixture draws the rectangle");
+    assert!(drag(&mut app, rectangle, (0.0, -60.0)));
+    deliver(&mut app, "rectangle up");
+}
+
+#[test]
+fn a_second_tap_calls_on_double_tap_instead_of_on_press() {
+    let mut app = gestures();
+    let corner = (60.0, 60.0);
+    assert!(tap(&mut app, corner));
+    deliver(&mut app, "press");
+    assert!(tap(&mut app, (corner.0 + 10.0, corner.1)));
+    deliver(&mut app, "press, double");
+    // The pair is consumed, so the next tap starts a new one.
+    assert!(tap(&mut app, corner));
+    deliver(&mut app, "press, double, press");
+
+    // Text with only onDoubleTap ignores a single tap and takes it before the Stack.
+    let (_, x, y) = app.visible_label("Double tap text");
+    assert!(!tap(&mut app, (x, y)));
+    assert!(app.engine.take_native_request().is_none());
+    assert!(tap(&mut app, (x, y)));
+    deliver(&mut app, "press, double, press, text double");
+
+    // With both handlers, the second tap on the text is a double tap rather than another press.
+    let (_, x, y) = app.visible_label("Press or double tap");
+    assert!(tap(&mut app, (x, y)));
+    deliver(&mut app, "press, double, press, text double, both press");
+    assert!(tap(&mut app, (x, y)));
+    deliver(&mut app, "press, double, press, text double, both press, both double");
+    let (_, x, y) = app.visible_label("Double tap text");
+
+    // Taps further apart than the double-tap timeout stay single taps.
+    assert!(!tap(&mut app, (x, y)));
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    assert!(!tap(&mut app, (x, y)));
+    assert!(app.engine.take_native_request().is_none());
+}

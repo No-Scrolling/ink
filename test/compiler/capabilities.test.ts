@@ -15,6 +15,7 @@ async function withProject(run: (root: string) => Promise<void>) {
     for (const [name, path] of [
       ["ink", resolve(repository, "packages/ink")],
       ["@ink/network", resolve(repository, "packages/network")],
+      ["@ink/overlays", resolve(repository, "packages/overlays")],
       ["react", dirname(Bun.resolveSync("react/package.json", resolve(repository, "packages/ink")))],
     ] as const) await symlink(path, resolve(root, "node_modules", name));
     await writeFile(resolve(root, "package.json"), '{"name":"compiler-contract","private":true}\n');
@@ -290,5 +291,31 @@ test("app exposes the name, package and version from ink.toml", async () => {
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
     const bundle = await readFile(resolve(root, ".ink/android/assets/app.js"), "utf8");
     for (const value of ["Compiler contract", "dev.ink.compilercontract", "4.5.6"]) expect(bundle).toContain(JSON.stringify(value));
+  });
+}, 60_000);
+
+test.each([
+  ["", ["overlays", "overlays-application"]],
+  ['host = "application"\n', ["overlays", "overlays-application"]],
+  ['host = "accessibility"\n', ["overlays", "overlays-accessibility-service"]],
+])("overlay host %j selects only its own window permissions and services", async (host, capabilities) => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "overlays.tsx"),
+      'import { defineOverlay } from "@ink/overlays";\nexport const empty = defineOverlay({ id: "contract.empty", component: () => null });\n');
+    await writeFile(resolve(root, "ink.toml"),
+      `name = "Compiler contract"\npackage = "dev.ink.compilercontract"\n[overlays]\nentry = "./overlays.tsx"\n${host}`);
+    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    expect((await manifest(root)).capabilities.filter(name => name.startsWith("overlays"))).toEqual(capabilities);
+  });
+}, 60_000);
+
+test("an unknown overlay host is rejected", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "overlays.tsx"), "export {};\n");
+    await writeFile(resolve(root, "ink.toml"),
+      'name = "Compiler contract"\npackage = "dev.ink.compilercontract"\n[overlays]\nentry = "./overlays.tsx"\nhost = "keyguard"\n');
+    const result = await compile(root);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.output).toContain("unknown variant `keyguard`");
   });
 }, 60_000);
