@@ -10,6 +10,7 @@ export default function App() {
       onPress={() => add("press")} onDoubleTap={() => add("double")} onSwipe={direction => add(`swipe ${direction}`)}>
       <Text>{`Log: ${log.join(", ")}`}</Text>
       <Text onDoubleTap={() => add("text double")}>Double tap text</Text>
+      <Text onPress={() => add("both press")} onDoubleTap={() => add("both double")}>Press or double tap</Text>
       <Canvas width={200} height={100}>
         <Rectangle x={0} y={0} width={200} height={100} fill="#404040" onSwipe={direction => add(`rectangle ${direction}`)} />
       </Canvas>

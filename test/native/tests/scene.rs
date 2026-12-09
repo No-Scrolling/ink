@@ -547,6 +547,14 @@ fn a_second_tap_calls_on_double_tap_instead_of_on_press() {
     assert!(tap(&mut app, (x, y)));
     deliver(&mut app, "press, double, press, text double");
 
+    // With both handlers, the second tap on the text is a double tap rather than another press.
+    let (_, x, y) = app.visible_label("Press or double tap");
+    assert!(tap(&mut app, (x, y)));
+    deliver(&mut app, "press, double, press, text double, both press");
+    assert!(tap(&mut app, (x, y)));
+    deliver(&mut app, "press, double, press, text double, both press, both double");
+    let (_, x, y) = app.visible_label("Double tap text");
+
     // Taps further apart than the double-tap timeout stay single taps.
     assert!(!tap(&mut app, (x, y)));
     std::thread::sleep(std::time::Duration::from_millis(350));
