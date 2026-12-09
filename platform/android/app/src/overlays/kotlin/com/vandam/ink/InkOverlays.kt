@@ -46,6 +46,7 @@ object InkOverlays {
     private var application: OverlayHost? = null
     /** An application service that was asked to stop; new shows wait for a fresh one. */
     private var retiring: OverlayHost? = null
+    private var draining = false
     private val waitingForService = mutableListOf<(OverlayHost?) -> Unit>()
     private val watchers = mutableSetOf<(String) -> Unit>()
     private var configuration: ComponentCallbacks? = null
@@ -175,7 +176,9 @@ object InkOverlays {
         application = host
         val pending = waitingForService.toList()
         waitingForService.clear()
-        pending.forEach { it(host) }
+        // A failed show must not retire the service while later shows still need it.
+        draining = true
+        try { pending.forEach { it(host) } } finally { draining = false }
         if (host != null) {
             watchConfiguration(host.context.applicationContext)
             if (window?.host !== host) retire(host)
@@ -207,7 +210,7 @@ object InkOverlays {
         val current = window?.takeIf { host != null && it.host === host } ?: return
         window = null
         current.close()
-        if (host != null && host === application && waitingForService.isEmpty()) retire(host)
+        if (host != null && host === application && waitingForService.isEmpty() && !draining) retire(host)
         publishState()
     }
 
