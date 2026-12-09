@@ -192,4 +192,48 @@ import { Text } from "ink";
 </div>
 </div>
 
+## Line height
+
+<div className="pattern-example">
+<div>
+
+<p><code>lineHeight</code> sets the distance between lines, in ems: a multiple of <code>size</code>. The default is <code>1.25</code>, or 40 units at the default size of 30. Text sits in the middle of each line, with the extra space split evenly above and below it.</p>
+
+```tsx
+<Text size={20} lineHeight={1.5}>
+  Take the coastal path past the harbour and follow the signs to the lighthouse.
+</Text>
+<Text size={20}>
+  Take the coastal path past the harbour and follow the signs to the lighthouse.
+</Text>
+```
+
+</div>
+<div className="pattern-preview">
+<img src="/images/patterns/text-line-height.png" alt="A paragraph with 1.5 line height above the same paragraph with the default." width="1080" height="1240" />
+</div>
+</div>
+
+## Scrolling text
+
+<div className="pattern-example">
+<div>
+
+<p>Set <code>scroll</code> to show one line that scrolls sideways when it does not fit, as the playing screen does, instead of wrapping or truncating. Text that fits stays still and follows <code>align</code>. Scrolling text ignores <code>maxLines</code> and <code>strikethrough</code>, and pressing it runs its first link or <code>onPress</code>.</p>
+
+```tsx
+<Text align="center" scroll>
+  Floating Points, Pharoah Sanders and the London Symphony Orchestra
+</Text>
+<Text align="center" scroll>Promises</Text>
+```
+
+<p>Text scrolls only while it is on screen. Each pass pauses at the start.</p>
+
+</div>
+<div className="pattern-preview">
+<img src="/images/patterns/text-scroll.png" alt="A long artist name cut off at the screen edge while it scrolls, above a centred short title." width="1080" height="1240" />
+</div>
+</div>
+
 Use `width` for fixed columns. In a horizontal `Stack`, text without a fixed width shrinks to leave room for neighbouring controls. Nested `Text` uses the outer text style.
