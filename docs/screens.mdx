@@ -133,7 +133,7 @@ import { Stack, Text } from "ink";
 </Stack>
 ```
 
-Gestures on a `Text` cover its whole block, so use them on a `Text` that is not inside another `Text`. A swipe that starts on an element with `onSwipe` does not scroll the screen.
+Gestures on a `Text` cover its whole block, so use them on a `Text` that is not inside another `Text`. Its `onPress` then covers the block too, and nested `Text` links are ignored. A swipe that starts on an element with `onSwipe` does not scroll the screen.
 
 ## Pinned content
 
