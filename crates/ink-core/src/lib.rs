@@ -164,6 +164,9 @@ const SCROLL_THUMB_TOUCH_MULTIPLIER: f32 = 6.0;
 const MIN_SCROLL_THUMB_FRACTION: f32 = 0.1;
 const MAX_SCROLL_THUMB_FRACTION: f32 = 0.85;
 const TAP_SLOP: f32 = 8.0;
+/// Android's default double-tap timeout and slop, in milliseconds and layout units.
+const DOUBLE_TAP_TIMEOUT: Duration = Duration::from_millis(300);
+const DOUBLE_TAP_SLOP: f32 = 40.0;
 const BACK_SWIPE_EDGE_WIDTH: f32 = 30.0;
 const BACK_SWIPE_ACTIVATION_DISTANCE: f32 = 12.0;
 const BACK_SWIPE_TRIGGER_DISTANCE: f32 = 80.0;
@@ -691,7 +694,7 @@ enum NodeKind {
     ConversationComposer { children: Vec<Node> },
     #[cfg(any(feature = "ui-playing", feature = "video"))]
     PlayingLayout { children: Vec<Node>, centred: bool, hide_controls: bool, bleed: bool },
-    Pressable { children: Vec<Node>, action: Option<Action>, long_action: Option<Action>, selected: bool, haptic: bool },
+    Pressable { children: Vec<Node>, action: Option<Action>, long_action: Option<Action>, selected: bool, haptic: bool, gestures: Gestures },
     #[cfg(feature = "ui-playing")]
     PlayingTransport { children: Vec<Node>, loading: bool },
     #[cfg(feature = "ui-playing")]
@@ -1304,6 +1307,8 @@ struct HitRegion {
     drag_start: Option<Action>,
     #[cfg(feature = "ui-canvas")]
     drag_end: Option<Action>,
+    /// A second tap within the double-tap timeout applies this instead of `action`.
+    double_action: Option<Action>,
     scrolling: bool,
     preserve_input: bool,
     haptic: bool,
@@ -1384,10 +1389,10 @@ enum EdgeBackState {
 
 #[derive(Clone, Copy, Debug)]
 struct SwipePointer {
-    image: NodeIdentity,
+    region: SwipeRegion,
     start_x: f32,
-    next: bool,
-    previous: bool,
+    start_y: f32,
+    vertical: bool,
 }
 
 #[cfg(any(feature = "ui-playing", feature = "video"))]
@@ -1409,12 +1414,34 @@ struct Scrub {
     released: bool,
 }
 
+/// Double-tap and swipe handlers shared by pressable components.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Gestures {
+    pub(crate) double_action: Option<Action>,
+    /// The host node that receives `onSwipe`.
+    pub(crate) swipe: Option<NodeIdentity>,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct SwipeRegion {
-    image: NodeIdentity,
+    node: NodeIdentity,
     rect: Rect,
-    next: bool,
-    previous: bool,
+    directions: SwipeDirections,
+    /// Images name horizontal swipes `next` and `previous`; other targets use the direction.
+    image: bool,
+    haptic: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SwipeDirections {
+    left: bool,
+    right: bool,
+    up: bool,
+    down: bool,
+}
+
+impl SwipeDirections {
+    const ALL: Self = Self { left: true, right: true, up: true, down: true };
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1684,6 +1711,8 @@ pub struct Engine {
     #[cfg(feature = "ui-lists")]
     media_previews: HashMap<String, RemoteImage>,
     swipe_regions: Vec<SwipeRegion>,
+    /// The last tap on a region that accepts double taps: its target, time and position.
+    last_tap: Option<(PressTarget, Instant, f32, f32)>,
     play_masks: HashMap<u16, Mask>,
     #[cfg(any(feature = "ui-playing", feature = "video"))]
     scrub: Option<Scrub>,
@@ -1792,6 +1821,7 @@ impl Engine {
             #[cfg(feature = "ui-lists")]
             media_previews: HashMap::new(),
             swipe_regions: Vec::new(),
+            last_tap: None,
             play_masks: HashMap::new(),
             #[cfg(any(feature = "ui-playing", feature = "video"))]
             scrub: None,
@@ -2436,10 +2466,13 @@ impl Engine {
                 target,
                 ..
             }) => {
-                let region = self.hit_region_at(x, y);
-                if region.map(|region| region.target) != target {
+                if self.hit_region_at(x, y).map(|region| region.target) != target {
                     return PointerOutcome::default();
                 }
+                if let Some(outcome) = self.double_tap(x, y) {
+                    return outcome;
+                }
+                let region = self.hit_region_at(x, y);
                 let revision = self.scene.revision;
                 let haptic = region.is_some_and(|region| region.haptic);
                 let activated = self.tap(x, y);
@@ -2489,12 +2522,18 @@ impl Engine {
             Pointer::TextInput(_) => PointerOutcome::default().captured(),
             #[cfg(any(feature = "ui-playing", feature = "video"))]
             Pointer::Scrub(pointer) => self.move_scrub(id, pointer, x, true).captured(),
-            Pointer::Swipe(pointer) => {
-                let offset = x - pointer.start_x;
-                let forward = offset < 0.0;
-                if offset.abs() > self.scaled(SWIPE_DISTANCE) && (if forward { pointer.next } else { pointer.previous }) {
-                    let direction = if forward { "next" } else { "previous" };
-                    PointerOutcome::activated(self.apply(react::event(pointer.image.0, "onSwipe", vec![direction.into()]))).captured()
+            Pointer::Swipe(SwipePointer { region, start_x, start_y, vertical }) => {
+                let offset = if vertical { y - start_y } else { x - start_x };
+                let directions = region.directions;
+                let (allowed, direction) = match (vertical, offset < 0.0) {
+                    (false, true) => (directions.left, if region.image { "next" } else { "left" }),
+                    (false, false) => (directions.right, if region.image { "previous" } else { "right" }),
+                    (true, true) => (directions.up, "up"),
+                    (true, false) => (directions.down, "down"),
+                };
+                if offset.abs() > self.scaled(SWIPE_DISTANCE) && allowed {
+                    let activated = self.apply(react::event(region.node.0, "onSwipe", vec![direction.into()]));
+                    PointerOutcome { activated, haptic: activated && region.haptic, ..PointerOutcome::default().captured() }
                 } else {
                     PointerOutcome::default().captured()
                 }
@@ -2559,6 +2598,30 @@ impl Engine {
         #[cfg(feature = "ui-canvas")]
         for action in endings { activated |= self.apply(action); }
         PointerOutcome { activated, ..PointerOutcome::default().captured() }
+    }
+
+    /// Handles a tap on a region with a double-tap action. Returns `None` for ordinary taps.
+    fn double_tap(&mut self, x: f32, y: f32) -> Option<PointerOutcome> {
+        let region = self.hit_region_at(x, y)?;
+        let Some(double_action) = region.double_action.clone() else {
+            self.last_tap = None;
+            return None;
+        };
+        let (target, haptic) = (region.target, region.haptic);
+        // A region with only a double-tap action carries it as its press action too.
+        let tap_only = region.action == double_action;
+        let now = Instant::now();
+        let slop = self.scaled(DOUBLE_TAP_SLOP);
+        let second = self.last_tap.take().is_some_and(|(last, at, last_x, last_y)| {
+            last == target && now.duration_since(at) <= DOUBLE_TAP_TIMEOUT
+                && (x - last_x).abs() <= slop && (y - last_y).abs() <= slop
+        });
+        if second {
+            let activated = self.apply(double_action);
+            return Some(PointerOutcome { activated, haptic: activated && haptic, ..PointerOutcome::default() });
+        }
+        self.last_tap = Some((target, now, x, y));
+        tap_only.then(PointerOutcome::default)
     }
 
     fn claim_pointer(&mut self, id: i32) {
@@ -2900,12 +2963,19 @@ impl Engine {
     ) -> PointerOutcome {
         let delta = pointer.start_y - y;
         let horizontal = x - pointer.start_x;
-        if !pointer.dragging && horizontal.abs() > tap_slop && horizontal.abs() > delta.abs()
-            && let Some(region) = self.swipe_regions.iter().rev().find(|region| region.rect.contains(pointer.start_x, pointer.start_y)).copied()
+        let vertical = delta.abs() >= horizontal.abs();
+        if !pointer.dragging && horizontal.abs().max(delta.abs()) > tap_slop
+            && let Some(region) = self.swipe_regions.iter().rev().find(|region| {
+                let SwipeDirections { left, right, up, down } = region.directions;
+                region.rect.contains(pointer.start_x, pointer.start_y) && if vertical { up || down } else { left || right }
+            }).copied()
         {
+            // Image swipes measure from where the movement passed the slop; canvas swipes from the touch.
+            let slop = if region.image { tap_slop } else { 0.0 };
             self.pointers.insert(id, Pointer::Swipe(SwipePointer {
-                image: region.image, start_x: pointer.start_x + horizontal.signum() * tap_slop,
-                next: region.next, previous: region.previous,
+                region, vertical,
+                start_x: if vertical { pointer.start_x } else { pointer.start_x + horizontal.signum() * slop },
+                start_y: if vertical { pointer.start_y - delta.signum() * slop } else { pointer.start_y },
             }));
             self.claim_pointer(id);
             return PointerOutcome::default().captured();
@@ -4184,7 +4254,7 @@ impl Engine {
                     marquee.visible = true;
                 }
             },
-            NodeKind::Pressable { children, action, long_action, selected, haptic } => {
+            NodeKind::Pressable { children, action, long_action, selected, haptic, gestures } => {
                 if *selected {
                     let height = self.control_line_height();
                     self.scene.quads.push(Quad {
@@ -4192,7 +4262,12 @@ impl Engine {
                         clip: self.clip, colour: self.scene.colour(Colour::WHITE), scrolling: self.scrolling,
                     });
                 }
-                if let Some(action) = action {
+                if let Some(node) = gestures.swipe {
+                    self.swipe_regions.push(SwipeRegion {
+                        node, rect: rect.intersection(self.clip), directions: SwipeDirections::ALL, image: false, haptic: *haptic,
+                    });
+                }
+                if let Some(action) = action.as_ref().or(gestures.double_action.as_ref()) {
                     let hit = if children.first().is_some_and(|child| matches!(child.kind, NodeKind::Icon { .. })) {
                         let width = rect.width.max(self.scaled(52.0));
                         let height = rect.height.max(self.scaled(52.0));
@@ -4200,7 +4275,10 @@ impl Engine {
                     } else { rect };
                     let start = self.hit_regions.len();
                     self.push_press_region(hit, action.clone(), long_action.clone());
-                    for region in &mut self.hit_regions[start..] { region.haptic = *haptic; }
+                    for region in &mut self.hit_regions[start..] {
+                        region.haptic = *haptic;
+                        region.double_action = gestures.double_action.clone();
+                    }
                 }
                 if let Some(child) = children.first() { self.layout(child, rect); }
             }
@@ -4481,7 +4559,10 @@ impl Engine {
                 }
                 if let Some(action) = press { self.push_hit_region(rect, action.clone()); }
                 if let Some((next, previous)) = swipe {
-                    self.swipe_regions.push(SwipeRegion { image: node.identity, rect: rect.intersection(self.clip), next: *next, previous: *previous });
+                    self.swipe_regions.push(SwipeRegion {
+                        node: node.identity, rect: rect.intersection(self.clip), image: true, haptic: false,
+                        directions: SwipeDirections { left: *next, right: *previous, ..SwipeDirections::default() },
+                    });
                 }
                 if rotation.unwrap_or(0) == 0 { self.layout_media_placeholder(source, *fit, rotation.is_some(), rect); }
                 self.layout_image(node.identity, source, fallback.as_ref(), *fit, *zoomable, *retain_while_loading, *looping, *avatar, *rotation, *crop, *crop_events, rect);
@@ -6308,6 +6389,7 @@ impl Engine {
                 drag_start: None,
                 #[cfg(feature = "ui-canvas")]
                 drag_end: None,
+                double_action: None,
                 scrolling: self.scrolling,
                 preserve_input: false,
                 haptic: true,

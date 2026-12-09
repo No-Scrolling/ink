@@ -36,7 +36,7 @@ impl ReactTree {
         // Image retention and zoom state use the containing host's stable identity.
         image.identity = NodeIdentity(id);
         if let NodeKind::Image { avatar, .. } = &mut image.kind { *avatar = Some(props.get("unread") == Some(&Json::Bool(true))); }
-        Ok(Node { identity: NodeIdentity(id), kind: NodeKind::Pressable { children: vec![image], selected: false, haptic: true,
+        Ok(Node { identity: NodeIdentity(id), kind: NodeKind::Pressable { children: vec![image], selected: false, haptic: true, gestures: Default::default(),
             action: (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![])),
             long_action: (props.get("onLongPress") == Some(&Json::Bool(true))).then(|| event(id, "onLongPress", vec![])),
         } })

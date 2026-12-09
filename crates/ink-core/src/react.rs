@@ -76,6 +76,9 @@ enum HostProps {
         max_lines: Option<u32>,
         tabular_numbers: bool,
         strikethrough: bool,
+        /// Whether `onDoubleTap` and `onSwipe` are set, which make the whole block pressable.
+        double_tap: bool,
+        swipe: bool,
     },
     #[cfg(feature = "ui-lists")]
     List(Box<ListProps>),
@@ -196,6 +199,8 @@ impl HostProps {
                 max_lines,
                 tabular_numbers: props.get("tabularNumbers") == Some(&Json::Bool(true)),
                 strikethrough: props.get("strikethrough") == Some(&Json::Bool(true)),
+                double_tap: props.get("onDoubleTap") == Some(&Json::Bool(true)),
+                swipe: props.get("onSwipe") == Some(&Json::Bool(true)),
             });
         }
         Ok(props)
@@ -932,6 +937,8 @@ impl ReactTree {
             strikethrough,
             text: content,
             on_press,
+            double_tap,
+            swipe,
         } = &host.props
         {
             let mut text_links = Vec::new();
@@ -952,6 +959,16 @@ impl ReactTree {
                 *node_strikethrough = *strikethrough;
             }
             node.identity = NodeIdentity(id);
+            if *double_tap || *swipe {
+                // Gestures cover the whole text block, like a pressable Stack.
+                return Ok(Some(Node { identity: NodeIdentity(0), kind: NodeKind::Pressable {
+                    children: vec![node], action: None, long_action: None, selected: false, haptic: true,
+                    gestures: super::Gestures {
+                        double_action: double_tap.then(|| event(id, "onDoubleTap", vec![])),
+                        swipe: swipe.then_some(NodeIdentity(id)),
+                    },
+                } }));
+            }
             return Ok(Some(node));
         }
         let props = &host.props;
@@ -1027,6 +1044,9 @@ impl ReactTree {
                                 .then(|| event(child_id, "onDragStart", vec![])),
                             drag_end: (props.get("onDragEnd") == Some(&Json::Bool(true)))
                                 .then(|| event(child_id, "onDragEnd", vec![])),
+                            double_action: (props.get("onDoubleTap") == Some(&Json::Bool(true)))
+                                .then(|| event(child_id, "onDoubleTap", vec![])),
+                            swipe: (props.get("onSwipe") == Some(&Json::Bool(true))).then_some(NodeIdentity(child_id)),
                             haptic: props.get("haptic") != Some(&Json::Bool(false)),
                         },
                         HostKind::CanvasText => super::canvas::Drawing::Text {
@@ -1157,6 +1177,7 @@ impl ReactTree {
                 size: number(&host.props, "size")?.unwrap_or(22.0),
             } },
             HostKind::Pressable => Node { identity: NodeIdentity(id), kind: NodeKind::Pressable {
+                gestures: gestures(id, props),
                 haptic: props.get("haptic") != Some(&Json::Bool(false)),
                 selected: props.get("selected") == Some(&Json::Bool(true)),
                 long_action: (props.get("onLongPress") == Some(&Json::Bool(true))).then(|| event(id, "onLongPress", vec![])),
@@ -1345,13 +1366,15 @@ impl ReactTree {
                     align,
                     justify,
                 );
-                if props.get("onPress") == Some(&Json::Bool(true)) {
+                let gestures = gestures(id, props);
+                if props.get("onPress") == Some(&Json::Bool(true)) || gestures != super::Gestures::default() {
                     Node { identity: NodeIdentity(id), kind: NodeKind::Pressable {
                         haptic: props.get("haptic") != Some(&Json::Bool(false)),
                         selected: false,
                         long_action: None,
                         children: vec![stack],
-                        action: Some(event(id, "onPress", vec![])),
+                        action: (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![])),
+                        gestures,
                     } }
                 } else {
                     stack
@@ -1807,5 +1830,13 @@ fn host_enabled(kind: HostKind) -> bool {
         HostKind::PlayingLayout | HostKind::PlayingProgress => cfg!(any(feature = "ui-playing", feature = "video")),
         HostKind::MessageContent | HostKind::Message | HostKind::MessageQuote | HostKind::ConversationComposer => cfg!(feature = "ui-messages"),
         _ => true,
+    }
+}
+
+/// Double-tap and swipe handlers from a host's `onDoubleTap` and `onSwipe` props.
+fn gestures(id: usize, props: &HostProps) -> super::Gestures {
+    super::Gestures {
+        double_action: (props.get("onDoubleTap") == Some(&Json::Bool(true))).then(|| event(id, "onDoubleTap", vec![])),
+        swipe: (props.get("onSwipe") == Some(&Json::Bool(true))).then_some(NodeIdentity(id)),
     }
 }

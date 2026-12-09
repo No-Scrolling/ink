@@ -21,7 +21,7 @@ impl ReactTree {
         };
         let pressable = |part, child: Node, action, long_action, selected| Node {
             identity: NodeIdentity(ids[part]), kind: NodeKind::Pressable {
-                children: vec![child], action, long_action, selected, haptic: true,
+                children: vec![child], action, long_action, selected, haptic: true, gestures: Default::default(),
             },
         };
         let icon = |name: &str, size, muted| -> Result<Node> {
