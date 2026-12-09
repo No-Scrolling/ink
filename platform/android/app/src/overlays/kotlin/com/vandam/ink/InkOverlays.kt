@@ -47,6 +47,8 @@ object InkOverlays {
     private var accessibility: OverlayHost? = null
     private var accessibilityService: AccessibilityService? = null
     private var application: OverlayHost? = null
+    /** An application service that was asked to stop; new shows wait for a fresh one. */
+    private var retiring: OverlayHost? = null
     private val waitingForService = mutableListOf<(OverlayHost?) -> Unit>()
     private val watchers = mutableSetOf<(String) -> Unit>()
     private var configuration: ComponentCallbacks? = null
@@ -157,7 +159,11 @@ object InkOverlays {
         if (!BuildConfig.INK_OVERLAY_APPLICATION || !Settings.canDrawOverlays(context)) { use(null); return }
         application?.let { use(it); return }
         waitingForService += use
-        if (waitingForService.size > 1) return
+        // A retiring service starts the next one when it is destroyed.
+        if (waitingForService.size == 1 && retiring == null) startService(context)
+    }
+
+    private fun startService(context: Context) {
         try { context.startForegroundService(Intent(context, InkOverlayService::class.java)) }
         catch (error: Exception) {
             Log.e("InkOverlay", "Could not start the overlay service", error)
@@ -175,22 +181,36 @@ object InkOverlays {
         pending.forEach { it(host) }
         if (host != null) {
             watchConfiguration(host.context.applicationContext)
-            if (window?.host !== host) InkOverlayService.stop(host.context)
+            if (window?.host !== host) retire(host)
         }
     }
 
-    internal fun serviceStopped() {
-        val host = application
-        application = null
-        closeWindow(host)
-        serviceStarted(null)
+    /** Asks the application service to stop. It no longer hosts windows from this point. */
+    private fun retire(host: OverlayHost) {
+        if (application === host) application = null
+        retiring = host
+        InkOverlayService.stop(host.context)
+    }
+
+    /** The application service that owned [host] was destroyed. */
+    internal fun serviceStopped(host: OverlayHost) {
+        if (host === application) {
+            // Closed from its notification, or access was revoked.
+            application = null
+            closeWindow(host)
+            serviceStarted(null)
+        }
+        if (host === retiring) {
+            retiring = null
+            if (waitingForService.isNotEmpty()) startService(host.context.applicationContext)
+        }
     }
 
     private fun closeWindow(host: OverlayHost?) {
         val current = window?.takeIf { host != null && it.host === host } ?: return
         window = null
         current.close()
-        if (host === application && waitingForService.isEmpty()) InkOverlayService.stop(host!!.context)
+        if (host != null && host === application && waitingForService.isEmpty()) retire(host)
         publishState()
     }
 

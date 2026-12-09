@@ -20,6 +20,7 @@ import android.view.WindowManager
 /** Keeps application-host overlays running, with the notification Android requires. */
 class InkOverlayService : Service() {
     private val handler = Handler(Looper.getMainLooper())
+    private lateinit var host: OverlayHost
     private val appOps by lazy { getSystemService(AppOpsManager::class.java) }
     private val permissionChanged = AppOpsManager.OnOpChangedListener { _, _ ->
         handler.post { if (!Settings.canDrawOverlays(this)) stopSelf() }
@@ -41,7 +42,8 @@ class InkOverlayService : Service() {
         appOps.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, packageName, permissionChanged)
         val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
         val windowContext = createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
-        InkOverlays.serviceStarted(OverlayHost(windowContext, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY))
+        host = OverlayHost(windowContext, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        InkOverlays.serviceStarted(host)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -54,7 +56,7 @@ class InkOverlayService : Service() {
     override fun onDestroy() {
         appOps.stopWatchingMode(permissionChanged)
         handler.removeCallbacksAndMessages(null)
-        InkOverlays.serviceStopped()
+        InkOverlays.serviceStopped(host)
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
