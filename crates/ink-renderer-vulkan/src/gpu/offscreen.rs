@@ -88,7 +88,7 @@ impl Surface {
             let mut driver = vk::PhysicalDeviceDriverProperties::default();
             let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
             self.core
-                .instance
+                .shared.instance
                 .get_physical_device_properties2(self.core.physical, &mut properties);
             let name = CStr::from_ptr(properties.properties.device_name.as_ptr()).to_string_lossy();
             let version = CStr::from_ptr(driver.driver_info.as_ptr()).to_string_lossy();

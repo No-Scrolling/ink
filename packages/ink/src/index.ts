@@ -6,7 +6,7 @@ import type {} from "react/jsx-dev-runtime";
 import { createElement, useMemo, useState } from "./react";
 import { ScrollToEndContext } from "./scroll";
 import type { Destination } from "./navigation";
-import { pressHandler, type PressProps } from "./press";
+import { pressHandler, type GestureProps, type PressProps } from "./press";
 export { useSnapshot, type Snapshot, type SnapshotSource } from "./snapshot";
 export { resource, type ResourceSnapshot, type ResourceSource } from "./resource";
 export { useAction, type Action } from "./action";
@@ -60,7 +60,7 @@ export function Screen({ header, children, overlay, leftAction, rightAction, act
   ));
 }
 
-export interface StackProps {
+export type StackProps = {
   children?: ReactNode;
   axis?: "vertical" | "horizontal";
   gap?: number;
@@ -68,11 +68,11 @@ export interface StackProps {
   justify?: "start" | "center" | "end" | "space-between";
   onPress?: () => void;
   haptic?: boolean;
-}
+} & GestureProps;
 
 export const Stack = "Stack";
 
-export type TextProps<D extends Destination = Destination> = PressProps<D> & {
+export type TextProps<D extends Destination = Destination> = PressProps<D> & GestureProps & {
   width?: number;
   children?: ReactNode;
   size?: number;
@@ -120,6 +120,7 @@ export function Button<const D extends Destination>(props: PressProps<D> & {
 
 export { Row, Image, Avatar } from "./image";
 export { Canvas, Rectangle, CanvasPath, CanvasRange, CanvasText, CanvasIcon } from "./canvas";
+export type { GestureProps, SwipeDirection } from "./press";
 
 export function Field<const D extends Destination>(props: PressProps<D> & {
   label: string;

@@ -23,7 +23,10 @@ internal class InkHost(
     private val callbacks: Callbacks,
     private val scale: Float = 0f,
     private val windowSurface: Boolean = false,
+    /** Keep a new window hidden until its first frame is presented, as a window surface does. */
+    presentOnFirstDraw: Boolean = false,
 ) : SurfaceHolder.Callback2, AutoCloseable {
+    private val holdDraw = windowSurface || presentOnFirstDraw
     interface Callbacks {
         fun beforeFrame() {}
         fun changed() {}
@@ -112,7 +115,7 @@ internal class InkHost(
     // Present inside the window's draw instead of on a later vsync. A window surface must queue a
     // new buffer for every draw request, or the window manager waits a second for its sync.
     override fun surfaceRedrawNeededAsync(holder: SurfaceHolder, drawingFinished: Runnable) {
-        if (view.presentNow(force = windowSurface) || !windowSurface || handle == 0L) {
+        if (view.presentNow(force = holdDraw) || !holdDraw || handle == 0L) {
             drawingFinished.run()
             if (windowSurface) completeWindowSync()
             return

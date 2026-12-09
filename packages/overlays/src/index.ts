@@ -4,8 +4,21 @@ import { callNative, onNativeMessage } from "ink/native";
 import { overlayComponents } from "./internal";
 
 export type OverlayPosition = "top" | "center" | "bottom";
-export type OverlayOptions = { width?: number; height: number; position?: OverlayPosition; offset?: number };
+/** Window options. Sizes use Ink layout units. */
+export type OverlayOptions =
+  /** Cover the whole display, including the status bar area. */
+  | { fullScreen: true; height?: never; width?: never; position?: never; offset?: never }
+  /** A window of `height`, horizontally centred. Width defaults to the display width. */
+  | { height: number; width?: number; position?: OverlayPosition; offset?: number; fullScreen?: never };
 export type OverlayState = Readonly<{ visible: boolean; id: string | null }>;
+
+export type Overlay<Props extends object> = {
+  /** Show the overlay once its first frame is ready, replacing any visible overlay. */
+  show(props: Props, options: OverlayOptions): Promise<void>;
+  /** Replace the visible overlay's props, its window options, or both. */
+  update(props?: Props, options?: OverlayOptions): Promise<void>;
+  hide(): Promise<void>;
+};
 
 let snapshot: Snapshot<OverlayState> = { status: "loading" };
 const listeners = new Set<() => void>();
@@ -15,7 +28,9 @@ function publish(data: OverlayState) {
 }
 function decode(value: unknown): OverlayState {
   if (!value || typeof value !== "object" || !("visible" in value) || typeof value.visible !== "boolean"
-    || !("id" in value) || (value.id !== null && typeof value.id !== "string")) throw new Error("Invalid overlay state");
+    || !("id" in value) || (value.id !== null && typeof value.id !== "string")) {
+    throw new Error("Invalid overlay state");
+  }
   return { visible: value.visible, id: value.id };
 }
 onNativeMessage("overlays-changed", message => { publish(decode(message.data)); });
@@ -31,25 +46,26 @@ async function read(operation: string): Promise<OverlayState> {
   }
 }
 
-export function defineOverlay<Props extends object>(definition: { id: string; component: ComponentType<Props> }) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(definition.id)) throw new TypeError("Invalid overlay ID");
-  if (overlayComponents.has(definition.id)) throw new Error(`Duplicate overlay: ${definition.id}`);
-  overlayComponents.set(definition.id, props => createElement(definition.component, props as Props));
+export function defineOverlay<Props extends object>(definition: { id: string; component: ComponentType<Props> }): Overlay<Props> {
+  const { id } = definition;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id)) throw new TypeError("Invalid overlay ID");
+  if (overlayComponents.has(id)) throw new Error(`Duplicate overlay: ${id}`);
+  overlayComponents.set(id, props => createElement(definition.component, props as Props));
+  // Showing waits for the first frame, so allow for a runtime that is starting.
+  const send = async (operation: string, props?: Props, options?: object) => {
+    await callNative("overlays", operation, { id, props, options }, { timeoutMs: 10_000 });
+  };
   return {
-    async show(props: Props, options: OverlayOptions): Promise<void> {
-      await callNative("overlays", "show", { id: definition.id, props, options });
-    },
-    async update(props: Props, options?: OverlayOptions): Promise<void> {
-      await callNative("overlays", "update", { id: definition.id, props, options });
-    },
-    async hide(): Promise<void> {
-      await callNative("overlays", "hide", { id: definition.id });
-    },
+    show: (props, options) => send("show", props, options),
+    update: (props, options) => send("update", props, options),
+    hide: () => send("hide"),
   };
 }
 
 export const overlays: SnapshotSource<OverlayState> & {
+  /** Whether overlays can be shown: the accessibility service is on, or display over other apps is allowed. */
   isAllowed(): Promise<boolean>;
+  /** Open the Android settings that allow overlays. Completes when the app returns. */
   requestPermission(): Promise<void>;
   getState(): Promise<OverlayState>;
 } = {

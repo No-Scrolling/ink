@@ -316,17 +316,31 @@
       }
     },
     "overlays": {
-      "cost": "service-owned overlay window",
+      "cost": "overlay windows with their own runtimes",
       "dependencies": [],
-      "permissions": [
-        "android.permission.SYSTEM_ALERT_WINDOW",
-        "android.permission.FOREGROUND_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_SPECIAL_USE"
-      ],
+      "permissions": [],
       "androidSourceGroup": {
         "enabled": "overlays",
         "disabled": "noOverlays"
       }
+    },
+    "overlays-accessibility-service": {
+      "cost": "accessibility service that hosts overlays above the lock screen",
+      "dependencies": [
+        "overlays"
+      ],
+      "permissions": []
+    },
+    "overlays-application": {
+      "cost": "service-owned overlay windows over other apps",
+      "dependencies": [
+        "overlays"
+      ],
+      "permissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_SPECIAL_USE"
+      ]
     },
     "photo-capture": {
       "cost": "camera session and photo capture",

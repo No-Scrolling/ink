@@ -1,79 +1,69 @@
 package com.vandam.ink
 
 import android.content.Context
-import android.provider.Settings
-import android.util.Log
+import android.view.HapticFeedbackConstants
+import android.view.View
 import org.json.JSONObject
 
-internal class OverlayRuntime(context: Context, scale: Float, stop: () -> Unit) : AutoCloseable {
-    private val runtime = InkUiRuntime(context, InkBundle.overlay(context), { InkOverlayModules(context, it) }, scale) { error ->
-        Log.e("InkOverlay", error)
-        stop()
-    }
+internal class OverlayRuntime(
+    context: Context,
+    scale: Float,
+    private val window: OverlayWindow,
+    stop: (String) -> Unit,
+) : AutoCloseable {
+    private val runtime = InkUiRuntime(context, InkBundle.overlay(context), { InkOverlayModules(context, it, window) }, scale,
+        presentOnFirstDraw = true) { error -> stop(error) }
     val view get() = runtime.content
 
     init {
-        try { runtime.start() }
-        catch (error: Exception) { runtime.close(); throw error }
+        try {
+            runtime.start()
+            runtime.send(InkOverlays.appearanceMessage(context))
+        } catch (error: Exception) { runtime.close(); throw error }
     }
 
-    fun setContent(id: String, props: JSONObject) {
-        runtime.send(JSONObject().put("type", "overlay-content").put("id", id).put("props", props).toString())
+    fun setContent(id: String, props: JSONObject, revision: Long) {
+        runtime.send(JSONObject().put("type", "overlay-content").put("id", id).put("props", props)
+            .put("revision", revision).toString())
     }
+
+    fun send(message: String) = runtime.send(message)
 
     override fun close() = runtime.close()
 }
 
-private class InkOverlayModules(private val context: Context, private val runtime: InkUiRuntime) : InkUiModules {
-    private val connectivity = ConnectivityAdapter(context) { message ->
-        runtime.send(message)
-    }
+private class InkOverlayModules(
+    private val context: Context,
+    private val runtime: InkUiRuntime,
+    private val window: OverlayWindow,
+) : InkUiModules {
+    private val connectivity = ConnectivityAdapter(context) { message -> runtime.send(message) }
     private val network = createNetworkAdapter(context)
-    private val auth = AuthAdapter(context) { message ->
-        runtime.send(message)
-    }
+    private val auth = AuthAdapter(context) { message -> runtime.send(message) }
     private val clipboard = ClipboardAdapter(context)
     private val secureStore = SecureStoreAdapter(context)
-    private val overlayCommands = mutableMapOf<Long, Long>()
-    private var unwatchOverlayState: (() -> Unit)? = null
-    private val overlayAdapter = object : NativeAdapter {
-        override fun execute(requestId: Long, operation: String, payload: String, complete: NativeResultHandler) {
-            when (operation) {
-                "permission" -> complete(NativeResult.Success(Settings.canDrawOverlays(context).toString()))
-                "state" -> complete(NativeResult.Success(InkOverlayService.state().toString()))
-                "watch" -> {
-                    if (unwatchOverlayState == null) unwatchOverlayState = InkOverlayService.watch { message ->
-                        runtime.send(message)
-                    }
-                    complete(NativeResult.Success(InkOverlayService.state().toString()))
-                }
-                "unwatch" -> {
-                    unwatchOverlayState?.invoke()
-                    unwatchOverlayState = null
-                    complete(NativeResult.Success("null"))
-                }
-                else -> {
-                    val command = InkOverlayService.command(context, operation, payload) { result ->
-                        overlayCommands.remove(requestId)
-                        complete(result)
-                    }
-                    if (command != null) overlayCommands[requestId] = command
-                }
-            }
-        }
-        override fun cancel(requestId: Long) { overlayCommands.remove(requestId)?.let(InkOverlayService::cancel) }
+    private val app: Map<String, NativeAdapter> = createAppOverlayAdapters(context)
+    private val overlays = InkOverlays.Adapter(context, runtime::send) { operation, payload ->
+        if (operation == "rendered") {
+            window.rendered(JSONObject(payload).getLong("revision"))
+            true
+        } else false
     }
-
     private val assets = AssetsAdapter(runtime.bundle)
 
+    override val presentation = object : InkHost.Callbacks {
+        override fun presented() = window.presented()
+        override fun haptic(view: View) { view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
+    }
+
     override fun adapter(module: String): NativeAdapter? = when (module) {
-        "overlays" -> overlayAdapter
+        "overlays" -> overlays
         "clipboard" -> clipboard
         "secure-store" -> secureStore
         "auth" -> auth
         "connectivity" -> connectivity
         "network" -> network
-        else -> null
+        else -> app[module]
     }
 
     override fun scene(request: InkSceneRequest, complete: NativeResultHandler) {
@@ -92,9 +82,7 @@ private class InkOverlayModules(private val context: Context, private val runtim
         connectivity.close()
         network.stop()
         auth.close()
-        unwatchOverlayState?.invoke()
-        unwatchOverlayState = null
-        overlayCommands.values.forEach(InkOverlayService::cancel)
-        overlayCommands.clear()
+        overlays.stop()
+        app.values.forEach { (it as? AutoCloseable)?.close() }
     }
 }
