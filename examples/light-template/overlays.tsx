@@ -1,31 +1,53 @@
-import { useState } from "react";
-import { Canvas, CanvasText, Rectangle } from "ink";
+import { useEffect, useState } from "react";
+import { Stack, Text } from "ink";
 import { defineOverlay } from "@ink/overlays";
 
-function DemoOverlay({ message }: { message: string }) {
+function MessageOverlay({ message }: { message: string }) {
   const [taps, setTaps] = useState(0);
   return (
-    <Canvas width={360} height={150}>
-      <Rectangle x={0} y={0} width={360} height={150} fill="#ffffff" />
-      <CanvasText x={12} y={8} width={336} height={30} size={24} colour="#000000">
-        Ink overlay
-      </CanvasText>
-      <CanvasText x={12} y={42} width={336} height={24} size={18} colour="#000000">
-        {message}
-      </CanvasText>
-      <CanvasText x={12} y={72} width={336} height={24} size={20} colour="#000000">
-        {`Taps: ${taps}`}
-      </CanvasText>
-      <Rectangle x={12} y={105} width={158} height={33} fill="#000000" onPress={() => setTaps(value => value + 1)} />
-      <CanvasText x={12} y={108} width={158} height={28} size={20} colour="#ffffff" align="center">
-        Tap
-      </CanvasText>
-      <Rectangle x={190} y={105} width={158} height={33} fill="#000000" onPress={() => { void demoOverlay.hide(); }} />
-      <CanvasText x={190} y={108} width={158} height={28} size={20} colour="#ffffff" align="center">
-        Close
-      </CanvasText>
-    </Canvas>
+    <Stack justify="center" align="center" gap={12}>
+      <Text>{message}</Text>
+      <Stack axis="horizontal" gap={32}>
+        <Text onPress={() => setTaps((count) => count + 1)}>{`Tapped ${taps}`}</Text>
+        <Text onPress={() => void messageOverlay.hide()}>Close</Text>
+      </Stack>
+    </Stack>
   );
 }
 
-export const demoOverlay = defineOverlay({ id: "template.demo", component: DemoOverlay });
+export const messageOverlay = defineOverlay({ id: "template.message", component: MessageOverlay });
+
+function clock() {
+  const now = new Date();
+  return `${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`;
+}
+
+// A Stack at the root fills the window, so its gestures work anywhere on the screen.
+function LockOverlay({ title }: { title: string }) {
+  const [time, setTime] = useState(clock);
+  const [gesture, setGesture] = useState("Swipe up to close");
+  useEffect(() => {
+    const timer = setInterval(() => setTime(clock()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <Stack
+      justify="center"
+      align="center"
+      gap={16}
+      onSwipe={(direction) => {
+        if (direction === "up") void lockOverlay.hide();
+        else setGesture(`Swiped ${direction}`);
+      }}
+      onDoubleTap={() => setGesture("Double tapped")}
+    >
+      <Text size={96} tabularNumbers>
+        {time}
+      </Text>
+      <Text>{title}</Text>
+      <Text size={20}>{gesture}</Text>
+    </Stack>
+  );
+}
+
+export const lockOverlay = defineOverlay({ id: "template.lock", component: LockOverlay });
