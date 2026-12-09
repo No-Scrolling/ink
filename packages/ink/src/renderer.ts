@@ -236,7 +236,8 @@ function update(instance: Instance, type: string, _oldProps: Props, props: Props
     if (previous.size !== props.size || previous.width !== props.width
       || previous.align !== props.align || previous.maxLines !== props.maxLines
       || previous.tabularNumbers !== props.tabularNumbers || previous.weight !== props.weight
-      || previous.letterSpacing !== props.letterSpacing
+      || previous.letterSpacing !== props.letterSpacing || previous.lineHeight !== props.lineHeight
+      || previous.scroll !== props.scroll
       || (previous.onPress !== props.onPress && nativeValue(previous.onPress) !== nativeValue(props.onPress))
       || nativeValue(previous.onDoubleTap) !== nativeValue(props.onDoubleTap)
       || nativeValue(previous.onSwipe) !== nativeValue(props.onSwipe)) {
