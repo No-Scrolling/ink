@@ -5,10 +5,12 @@ use rustc_hash::FxHashMap;
 
 use super::{FontWeight, PRIMARY_FACES};
 
+/// Android's font configurations, newest first. A file that reads but does not parse or
+/// select must not hide the next one.
 #[cfg(target_os = "android")]
-fn read_config() -> Option<String> {
+fn configs() -> impl Iterator<Item = String> {
     ["/system/etc/font_fallback.xml", "/system/etc/fonts.xml"].into_iter()
-        .find_map(|path| std::fs::read_to_string(path).ok())
+        .filter_map(|path| std::fs::read_to_string(path).ok())
 }
 
 fn is_ignored(node: &roxmltree::Node) -> bool {
@@ -42,8 +44,16 @@ pub(super) struct SystemFamily {
 
 impl SystemFamily {
     #[cfg(target_os = "android")]
-    pub(super) fn load() -> Option<Self> {
-        Self::from_xml(&read_config()?, Path::new("/system/fonts"))
+    pub(super) fn load() -> Option<&'static Self> {
+        Self::first_usable(configs(), Path::new("/system/fonts"))
+    }
+
+    /// The family from the first configuration whose regular face opens. Faces map into a
+    /// static family, so a rejected candidate is leaked; there are at most two.
+    pub(super) fn first_usable(configs: impl Iterator<Item = String>, directory: &Path) -> Option<&'static Self> {
+        configs.filter_map(|xml| Self::from_xml(&xml, directory))
+            .map(|family| &*Box::leak(Box::new(family)))
+            .find(|family| family.is_usable())
     }
 
     pub(super) fn from_xml(xml: &str, directory: &Path) -> Option<Self> {
@@ -124,9 +134,11 @@ impl SystemFonts {
     /// already draws it as the primary font.
     #[cfg(target_os = "android")]
     pub(super) fn load(primary_is_default: bool) -> Self {
-        read_config()
-            .and_then(|xml| Self::from_xml(&xml, Path::new("/system/fonts"), primary_is_default))
-            .unwrap_or_default()
+        Self::first_parsed(configs(), Path::new("/system/fonts"), primary_is_default)
+    }
+
+    pub(super) fn first_parsed(configs: impl Iterator<Item = String>, directory: &Path, skip_default: bool) -> Self {
+        configs.filter_map(|xml| Self::from_xml(&xml, directory, skip_default)).next().unwrap_or_default()
     }
 
     pub(super) fn from_xml(xml: &str, directory: &Path, skip_default: bool) -> Option<Self> {
@@ -347,6 +359,24 @@ mod tests {
         let without_default = Box::leak(Box::new(SystemFonts::from_xml(xml, &directory, true).unwrap()));
         assert!(without_default.resolve('A').is_none(), "the primary font already had its chance");
         assert_eq!(without_default.resolve('ฅ').unwrap().0, PRIMARY_FACES);
+    }
+
+    #[test]
+    fn an_unusable_first_config_does_not_hide_the_next() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        let unusable = r#"<familyset><family name="sans-serif"><font weight="400">missing.ttf</font></family></familyset>"#;
+        let usable = r#"<familyset><family name="sans-serif"><font weight="400">PublicSans-Regular.ttf</font></family></familyset>"#;
+        let family = SystemFamily::first_usable(["<familyset><family>".to_owned(), unusable.to_owned(), usable.to_owned()].into_iter(), &assets)
+            .expect("fonts.xml supplies the family when font_fallback.xml cannot");
+        assert_eq!(advance(family.face(FontWeight::Regular).1, '0'), 1224.0);
+        assert!(SystemFamily::first_usable([unusable.to_owned()].into_iter(), &assets).is_none());
+
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fonts");
+        let chain = Box::leak(Box::new(SystemFonts::first_parsed(
+            ["<familyset><family>".to_owned(), include_str!("../../tests/fixtures/fonts/fonts.xml").to_owned()].into_iter(),
+            &fixtures, false,
+        )));
+        assert!(chain.resolve('ฅ').is_some(), "a malformed first config keeps the fallback chain");
     }
 
     #[test]
