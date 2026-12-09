@@ -214,17 +214,18 @@ struct SharedDevice {
     pipeline_feedback: bool,
 }
 
-static SHARED_DEVICE: Mutex<std::sync::Weak<SharedDevice>> = Mutex::new(std::sync::Weak::new());
+// Kept for the life of the process: a device that is still dropping must not overlap a new one.
+static SHARED_DEVICE: Mutex<Option<Arc<SharedDevice>>> = Mutex::new(None);
 
 impl SharedDevice {
     /// The process's presentable device, created on first use.
     fn get(runtime: VulkanEntry) -> Result<Arc<Self>> {
         let mut shared = SHARED_DEVICE.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(device) = shared.upgrade() {
-            return Ok(device);
+        if let Some(device) = shared.as_ref() {
+            return Ok(device.clone());
         }
         let device = Arc::new(Self::create(runtime, true)?);
-        *shared = Arc::downgrade(&device);
+        *shared = Some(device.clone());
         Ok(device)
     }
 
