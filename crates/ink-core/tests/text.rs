@@ -342,3 +342,34 @@ fn scrolling_text_keeps_moving_after_an_unrelated_update() {
     assert!(engine.scene().text.iter().any(|run| run.text == "two"));
     assert!(engine.has_scene_animations(), "relayout must not drop a visible marquee");
 }
+
+#[test]
+fn scrolling_text_below_the_screen_animates_only_once_scrolled_into_view() {
+    let mut engine = Engine::new();
+    engine.set_viewport(1080, 1240);
+    engine.set_viewport_scale(1.0);
+    let mut operations = vec![
+        json!({"op":"create","id":1,"type":"Screen","props":{}}),
+        json!({"op":"insert","id":1,"parent":0}),
+    ];
+    // Thirty 40-unit lines with the screen's 47-unit gaps push the label ~2,500 units down:
+    // inside layout's overscan but well below the 1,240-unit screen.
+    for id in 10..40 {
+        operations.push(json!({"op":"create","id":id,"type":"Text","props":{"text":"filler"}}));
+        operations.push(json!({"op":"insert","id":id,"parent":1}));
+    }
+    operations.push(json!({"op":"create","id":3,"type":"Stack","props":{"align":"start"}}));
+    operations.push(json!({"op":"insert","id":3,"parent":1}));
+    operations.push(json!({"op":"create","id":2,"type":"Text","props":{"text":"a long now-playing title that overflows", "width":70, "scroll":true}}));
+    operations.push(json!({"op":"insert","id":2,"parent":3}));
+    ReactTree::default().apply(serde_json::from_value(json!(operations)).unwrap(), &mut engine).unwrap();
+    let label = engine.scene().text.iter().position(|run| run.text.starts_with("a long")).expect("the label is laid out in the overscan");
+    assert!(engine.scene().text[label].rect.y > 1240.0);
+    assert_eq!(engine.scene().text[label + 1].text, engine.scene().text[label].text, "the label overflows into a marquee");
+    assert!(!engine.has_scene_animations(), "an off-screen marquee must not keep frames coming");
+    assert_eq!(engine.next_scene_frame(), None);
+
+    engine.scroll_by(10_000.0);
+    assert!(engine.has_scene_animations(), "the marquee resumes once it is on screen");
+    assert_eq!(engine.next_scene_frame(), Some(std::time::Duration::ZERO));
+}
