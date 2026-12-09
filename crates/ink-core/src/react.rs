@@ -15,8 +15,8 @@ use serde_json::{Map, Value as Json, json};
 
 use super::{
     Action, Alignment, Axis, CaptureKind, ControllerId, Engine, ImageFit, ImageSource,
-    Justification, Mask, NativeOperation, Node, NodeIdentity, NodeKind, Tab,
-    TextAlign, Tone,
+    FontWeight, Justification, Mask, NativeOperation, Node, NodeIdentity, NodeKind, Tab,
+    TextAlign, TextStyle, Tone,
 };
 
 #[cfg(feature = "camera")]
@@ -74,7 +74,7 @@ enum HostProps {
         size: Option<f32>,
         align: TextAlign,
         max_lines: Option<u32>,
-        tabular_numbers: bool,
+        style: TextStyle,
         strikethrough: bool,
         /// Whether `onDoubleTap` and `onSwipe` are set, which make the whole block pressable.
         double_tap: bool,
@@ -181,6 +181,10 @@ impl HostProps {
                 "justify" => TextAlign::Justify,
                 value => bail!("unsupported text alignment {value}"),
             };
+            let weight = match string(&props, "weight") {
+                None => FontWeight::Regular,
+                Some(value) => FontWeight::from_name(value).with_context(|| format!("unsupported text weight {value}"))?,
+            };
             let max_lines = props
                 .get("maxLines")
                 .map(|value| {
@@ -197,7 +201,11 @@ impl HostProps {
                 size: number(&props, "size")?,
                 align,
                 max_lines,
-                tabular_numbers: props.get("tabularNumbers") == Some(&Json::Bool(true)),
+                style: TextStyle {
+                    weight,
+                    tabular_numbers: props.get("tabularNumbers") == Some(&Json::Bool(true)),
+                    letter_spacing: number(&props, "letterSpacing")?.unwrap_or_default(),
+                },
                 strikethrough: props.get("strikethrough") == Some(&Json::Bool(true)),
                 double_tap: props.get("onDoubleTap") == Some(&Json::Bool(true)),
                 swipe: props.get("onSwipe") == Some(&Json::Bool(true)),
@@ -933,7 +941,7 @@ impl ReactTree {
             size,
             align,
             max_lines,
-            tabular_numbers,
+            style,
             strikethrough,
             text: content,
             on_press,
@@ -952,7 +960,7 @@ impl ReactTree {
                 self.append_text(id, host, depth, &mut text, Some(&mut text_links))?;
                 text.into()
             };
-            let mut node = Node::text(text, *size, *align, *max_lines, *tabular_numbers);
+            let mut node = Node::text(text, *size, *align, *max_lines, *style);
             if let NodeKind::Text { width: node_width, links, strikethrough: node_strikethrough, .. } = &mut node.kind {
                 *node_width = *width;
                 *links = text_links;
@@ -1293,7 +1301,7 @@ impl ReactTree {
                 let mut screen = if let Some((state_id, state)) = state {
                     let message = string(&state.props, "message").context("Screen state requires a message")?;
                     let mut screen = Node::screen(
-                        vec![Node::text(message.into(), Some(18.0), TextAlign::Centre, None, false)],
+                        vec![Node::text(message.into(), Some(18.0), TextAlign::Centre, None, TextStyle::default())],
                         props.title,
                         true,
                     );
@@ -1654,13 +1662,13 @@ impl Engine {
         let mut result = Vec::with_capacity(patches.len());
         for patch in patches {
             let node = patch.as_ref()?;
-            let NodeKind::Text { width: Some(width), text, font_size, align, max_lines: Some(1), tabular_numbers, links, strikethrough: false } = &node.kind else { return None; };
+            let NodeKind::Text { width: Some(width), text, font_size, align, max_lines: Some(1), style, links, strikethrough: false } = &node.kind else { return None; };
             let previous = self.fixed_text_runs.get(&node.identity)?;
             if !links.is_empty() || *align == TextAlign::Justify || previous.width != *width || previous.font_size != *font_size
-                || previous.align != *align || previous.tabular_numbers != *tabular_numbers { return None; }
+                || previous.align != *align || previous.style != *style { return None; }
             let run = previous.run;
             let rect = self.scene.text[run].rect;
-            let lines = Self::wrap_lines(text, self.scaled_font(font_size.unwrap_or(super::DEFAULT_TEXT_SIZE)), rect.width, Some(1), *tabular_numbers, &[], 0.0);
+            let lines = Self::wrap_lines(text, self.scaled_font(font_size.unwrap_or(super::DEFAULT_TEXT_SIZE)), rect.width, Some(1), *style, &[], 0.0);
             if lines.len() != 1 { return None; }
             result.push((run, lines[0].text.clone()));
         }

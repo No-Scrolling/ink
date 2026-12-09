@@ -72,7 +72,7 @@ fn recycling_a_cold_page_keeps_recent_text_and_masks() {
         colour: Colour::WHITE,
         align: TextAlign::Start,
         scrolling: false,
-        tabular_numbers: false,
+        style: ink_core::TextStyle::default(),
     });
     initial.masks = (1..=3).map(|id| page_mask(id, &opaque)).collect();
     render(&mut renderer, &initial);
@@ -150,7 +150,7 @@ fn oversized_glyphs_match_independent_frames_when_streamed() {
             colour: Colour::WHITE,
             align: TextAlign::Start,
             scrolling: index == 1,
-            tabular_numbers: false,
+            style: ink_core::TextStyle::default(),
         });
     }
     let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
@@ -199,4 +199,74 @@ fn revisiting_a_prepared_frame_reuploads_its_recycled_page() {
         pixels == reference,
         "the previous frame must recover its white mask"
     );
+}
+
+fn weighted_run(weight: ink_core::FontWeight) -> TextRun {
+    TextRun {
+        text: "0".into(),
+        rect: rect(12.0, 12.0, 300.0, 300.0),
+        clip: rect(12.0, 12.0, 300.0, 300.0),
+        font_size: 280.0,
+        colour: Colour::WHITE,
+        align: TextAlign::Start,
+        scrolling: false,
+        style: ink_core::TextStyle {
+            weight,
+            ..Default::default()
+        },
+    }
+}
+
+fn inked(pixels: &[u8]) -> usize {
+    (0..300)
+        .flat_map(|y| (0..300).map(move |x| (x + 12, y + 12)))
+        .filter(|&(x, y)| pixel(pixels, x, y)[0] > 127)
+        .count()
+}
+
+#[test]
+fn each_weight_draws_its_own_glyphs_from_a_shared_atlas() {
+    use ink_core::FontWeight::{Light, Regular};
+    let frame = |revision, weight| Scene {
+        text: vec![weighted_run(weight)],
+        ..scene(revision)
+    };
+    let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    let (_, regular) = render(&mut renderer, &frame(1, Regular));
+    let (misses, light) = render(&mut renderer, &frame(2, Light));
+    assert_eq!(misses, 1, "the light glyph is not the cached regular glyph");
+    // A light stroke covers less of the same digit.
+    assert!(inked(&light) < inked(&regular) * 95 / 100);
+    let mut fresh = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    assert!(light == render(&mut fresh, &frame(1, Light)).1);
+}
+
+fn inked_columns(pixels: &[u8]) -> (usize, usize) {
+    let columns: Vec<usize> = (12..612)
+        .filter(|&x| (12..312).any(|y| pixel(pixels, x, y)[0] > 127))
+        .collect();
+    (columns[0], *columns.last().unwrap())
+}
+
+#[test]
+fn letter_spacing_surrounds_each_grapheme() {
+    let frame = |letter_spacing| {
+        let mut run = weighted_run(ink_core::FontWeight::Regular);
+        run.text = "11".into();
+        run.rect.width = 600.0;
+        run.clip.width = 600.0;
+        run.style.letter_spacing = letter_spacing;
+        Scene {
+            text: vec![run],
+            ..scene(1)
+        }
+    };
+    let (_, plain) = render(&mut Renderer::offscreen(WIDTH, HEIGHT).unwrap(), &frame(0.0));
+    let (_, spaced) = render(&mut Renderer::offscreen(WIDTH, HEIGHT).unwrap(), &frame(0.1));
+    // 280 px of Public Sans height is 238.3 px per em, so 0.1 em is 23.83 px: half before the
+    // first digit, and a whole space between the digits.
+    let (plain_start, plain_end) = inked_columns(&plain);
+    let (spaced_start, spaced_end) = inked_columns(&spaced);
+    assert!((spaced_start as f32 - plain_start as f32 - 11.9).abs() <= 1.0);
+    assert!((spaced_end as f32 - plain_end as f32 - 35.7).abs() <= 1.0);
 }

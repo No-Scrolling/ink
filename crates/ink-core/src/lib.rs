@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use ab_glyph::{Font, PxScale, ScaleFont};
 use unicode_linebreak::linebreaks;
 use unicode_properties::emoji::{
     EmojiStatus, UnicodeEmoji, is_emoji_presentation_selector, is_regional_indicator,
@@ -24,10 +24,10 @@ pub use capture::CaptureKind;
 #[cfg(target_arch = "wasm32")]
 pub use fonts::fallback_fonts_needed;
 #[cfg(all(target_arch = "wasm32", feature = "external-primary-font"))]
-pub use fonts::{install_primary_font, primary_font_bytes};
+pub use fonts::install_primary_font;
 #[cfg(all(not(target_os = "android"), not(feature = "design-fonts")))]
 pub use fonts::install_fallback_fonts;
-pub use fonts::{font_for_character, tabular_digit_width, text_graphemes, text_width, text_width_with_numbers, visual_text, visual_text_width_with_numbers};
+pub use fonts::{FontWeight, TextStyle, font_for_character, primary_font, primary_font_data, primary_raster_scale, tabular_digit_width, text_graphemes, text_width, styled_text_width, visual_text, visual_styled_text_width};
 
 mod icon_assets;
 #[cfg(feature = "ui-lists")]
@@ -84,14 +84,6 @@ pub fn perf_trace_counter(name: &'static [u8], _value: u64) {
     unsafe {
         ATrace_setCounter(name.as_ptr().cast(), _value.min(i64::MAX as u64) as i64);
     }
-}
-
-#[cfg(not(all(target_arch = "wasm32", feature = "external-primary-font")))]
-pub const PUBLIC_SANS: &[u8] = include_bytes!("../../../assets/fonts/PublicSans-Regular.ttf");
-
-#[cfg(not(all(target_arch = "wasm32", feature = "external-primary-font")))]
-pub fn primary_font_bytes() -> &'static [u8] {
-    PUBLIC_SANS
 }
 
 const DEFAULT_TEXT_SIZE: f32 = 30.0;
@@ -174,7 +166,6 @@ const BACK_SWIPE_VERTICAL_RATIO: f32 = 1.5;
 const IMAGE_MAX_SCALE: f32 = 4.0;
 const LP3_REFERENCE_WIDTH: f32 = 1080.0;
 const LP3_REFERENCE_SCALE: f32 = 2.55;
-const PUBLIC_SANS_RASTER_SCALE: f32 = 7.0 / 6.0;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct StateId(usize);
@@ -735,7 +726,7 @@ enum NodeKind {
         font_size: Option<f32>,
         align: TextAlign,
         max_lines: Option<u32>,
-        tabular_numbers: bool,
+        style: TextStyle,
         strikethrough: bool,
     },
     #[cfg(feature = "text-input")]
@@ -902,7 +893,7 @@ impl Node {
         font_size: Option<f32>,
         align: TextAlign,
         max_lines: Option<u32>,
-        tabular_numbers: bool,
+        style: TextStyle,
     ) -> Self {
         Self {
             identity: NodeIdentity(0),
@@ -913,7 +904,7 @@ impl Node {
                 font_size,
                 align,
                 max_lines,
-                tabular_numbers,
+                style,
                 strikethrough: false,
             },
         }
@@ -1147,7 +1138,7 @@ pub struct TextRun {
     pub font_size: f32,
     pub colour: Colour,
     pub align: TextAlign,
-    pub tabular_numbers: bool,
+    pub style: TextStyle,
     pub scrolling: bool,
 }
 
@@ -1739,7 +1730,7 @@ pub struct Engine {
     next_image_generation: u64,
     back_icon: Option<Mask>,
     navigation_handler: Option<(Mask, NativeOperation)>,
-    font: FontRef<'static>,
+    font: &'static ab_glyph::FontArc,
     wrapped_text: HashMap<TextWrapKey, (WrappedLines, bool), ahash::RandomState>,
     #[cfg(feature = "perf")]
     perf: CorePerfMetrics,
@@ -1753,7 +1744,7 @@ struct FixedTextRun {
     width: f32,
     font_size: Option<f32>,
     align: TextAlign,
-    tabular_numbers: bool,
+    style: TextStyle,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1854,7 +1845,7 @@ impl Engine {
             next_image_generation: 1,
             back_icon: None,
             navigation_handler: None,
-            font: FontRef::try_from_slice(primary_font_bytes()).expect("Public Sans is valid"),
+            font: primary_font(FontWeight::Regular).1,
             wrapped_text: HashMap::default(),
             #[cfg(feature = "perf")]
             perf: CorePerfMetrics::default(),
@@ -3833,7 +3824,7 @@ impl Engine {
                 }
             }
             NodeKind::RowTitle { text, size, max_lines, .. } => {
-                let lines = self.wrap_inset_text(text, self.scaled_font(*size), available.width, *max_lines, false, &[], self.scaled(*size + 6.0));
+                let lines = self.wrap_inset_text(text, self.scaled_font(*size), available.width, *max_lines, TextStyle::default(), &[], self.scaled(*size + 6.0));
                 MeasuredSize { width: available.width, height: (self.text_line_height(*size) * lines.len() as f32).min(available.height) }
             }
             #[cfg(feature = "ui-playing")]
@@ -3847,7 +3838,7 @@ impl Engine {
                 font_size,
                 align,
                 max_lines,
-                tabular_numbers,
+                style,
                 links,
                 ..
             } => {
@@ -3862,7 +3853,7 @@ impl Engine {
                         height: self.text_line_height(size).min(available.height),
                     };
                 }
-                let lines = self.wrap_linked_text(text, font_size, fixed_width.unwrap_or(available.width), *max_lines, *tabular_numbers, links);
+                let lines = self.wrap_linked_text(text, font_size, fixed_width.unwrap_or(available.width), *max_lines, *style, links);
                 let line_height = self.text_line_height(size);
                 MeasuredSize {
                     width: fixed_width.unwrap_or_else(|| {
@@ -3905,7 +3896,7 @@ impl Engine {
             }
             NodeKind::Field { label, value, .. } => {
                 let label_width = self.text_width(label, self.scaled_font(FIELD_LABEL_SIZE));
-                let lines = self.wrap_text(value, self.scaled_font(DEFAULT_TEXT_SIZE), available.width, None, false);
+                let lines = self.wrap_text(value, self.scaled_font(DEFAULT_TEXT_SIZE), available.width, None, TextStyle::default());
                 let value_width = lines.iter().map(|line| line.width).fold(0.0, f32::max);
                 let value_height = self.text_line_height(DEFAULT_TEXT_SIZE) * lines.len() as f32;
                 MeasuredSize {
@@ -3994,7 +3985,7 @@ impl Engine {
                 let width = (available.width
                     - self.scaled(TOGGLE_START + TOGGLE_ICON_SIZE + TOGGLE_LINE_WIDTH + TOGGLE_LABEL_GAP))
                     .max(0.0);
-                let lines = self.wrap_text(label, self.scaled_font(DEFAULT_TEXT_SIZE), width, None, false);
+                let lines = self.wrap_text(label, self.scaled_font(DEFAULT_TEXT_SIZE), width, None, TextStyle::default());
                 MeasuredSize {
                     width: available.width,
                     height: (self.text_line_height(DEFAULT_TEXT_SIZE) * lines.len() as f32
@@ -4197,7 +4188,7 @@ impl Engine {
                             rect: Rect { y: rect.y + (rect.height - font_size) / 2.0, height: font_size, ..rect },
                             clip: rect.intersection(self.clip), font_size,
                             colour: self.scene.colour(Colour::WHITE),
-                            align: TextAlign::Centre, tabular_numbers: false, scrolling: self.scrolling,
+                            align: TextAlign::Centre, style: TextStyle::default(), scrolling: self.scrolling,
                         });
                     } else {
                         self.layout(child, Rect { x, y: rect.y + (rect.height - size.height) / 2.0, width: size.width, height: size.height });
@@ -4207,14 +4198,14 @@ impl Engine {
             NodeKind::RowTitle { children, text, size, max_lines } => {
                 let inset = self.scaled(*size + 6.0);
                 let line_height = self.text_line_height(*size);
-                let lines = self.wrap_inset_text(text, self.scaled_font(*size), rect.width, *max_lines, false, &[], inset);
+                let lines = self.wrap_inset_text(text, self.scaled_font(*size), rect.width, *max_lines, TextStyle::default(), &[], inset);
                 if let Some(icon) = children.first() {
                     let size = self.scaled(*size);
                     self.layout(icon, Rect { y: rect.y + (line_height - size) / 2.0, width: size, height: size, ..rect });
                 }
                 for (index, line) in lines.iter().enumerate() {
                     let inset = if index == 0 { inset } else { 0.0 };
-                    self.layout_text_lines(std::slice::from_ref(line), *size, TextAlign::Start, false, false, Rect {
+                    self.layout_text_lines(std::slice::from_ref(line), *size, TextAlign::Start, TextStyle::default(), false, Rect {
                         x: rect.x + inset, y: rect.y + index as f32 * line_height,
                         width: (rect.width - inset).max(0.0), height: line_height.min((rect.height - index as f32 * line_height).max(0.0)),
                     });
@@ -4233,7 +4224,7 @@ impl Engine {
                     clip: rect.intersection(self.clip), font_size,
                     colour: self.scene.colour(Colour::WHITE),
                     align: if overflow { TextAlign::Start } else { TextAlign::Centre },
-                    tabular_numbers: false, scrolling: self.scrolling,
+                    style: TextStyle::default(), scrolling: self.scrolling,
                 });
                 if overflow {
                     let mut copy = self.scene.text[run].clone();
@@ -4346,14 +4337,14 @@ impl Engine {
                     ProgressStyle::Bar | ProgressStyle::Space => {}
                     ProgressStyle::Times => {
                         let run = self.scene.text.len();
-                        self.layout_text(&playback_time(current), Some(12.0), TextAlign::Start, Some(1), true, label);
+                        self.layout_text(&playback_time(current), Some(12.0), TextAlign::Start, Some(1), TextStyle::tabular(true), label);
                         let elapsed_run = (self.scene.text.len() > run).then_some((run, current));
-                        self.layout_text(&playback_time(duration.max(0.0).floor() as u64), Some(12.0), TextAlign::End, Some(1), true, label);
+                        self.layout_text(&playback_time(duration.max(0.0).floor() as u64), Some(12.0), TextAlign::End, Some(1), TextStyle::tabular(true), label);
                         self.playback_progress.get_mut(&node.identity).unwrap().elapsed_label = elapsed_run;
                     }
                     ProgressStyle::Labels(text) => {
-                        self.layout_text(&text[0], Some(12.0), TextAlign::Start, Some(1), true, label);
-                        self.layout_text(&text[1], Some(12.0), TextAlign::End, Some(1), true, label);
+                        self.layout_text(&text[0], Some(12.0), TextAlign::Start, Some(1), TextStyle::tabular(true), label);
+                        self.layout_text(&text[1], Some(12.0), TextAlign::End, Some(1), TextStyle::tabular(true), label);
                     }
                 }
                 if *seek && *duration > 0.0 {
@@ -4471,13 +4462,13 @@ impl Engine {
                 font_size,
                 align,
                 max_lines,
-                tabular_numbers,
+                style,
                 links, width,
                 strikethrough,
             } => {
                 let size = font_size.unwrap_or(DEFAULT_TEXT_SIZE);
                 let font = self.scaled_font(size);
-                let lines = self.wrap_linked_text(text, font, rect.width, *max_lines, *tabular_numbers, links);
+                let lines = self.wrap_linked_text(text, font, rect.width, *max_lines, *style, links);
                 if !links.is_empty() {
                     let line_height = self.text_line_height(size);
                     let mut offset = 0;
@@ -4490,8 +4481,8 @@ impl Engine {
                             let from = range.start.max(start);
                             let to = range.end.min(end);
                             if from < to {
-                                let x = text_width_with_numbers(&text[start..from], font, *tabular_numbers);
-                                let width = text_width_with_numbers(&text[start..to], font, *tabular_numbers) - x;
+                                let x = styled_text_width(&text[start..from], font, *style);
+                                let width = styled_text_width(&text[start..to], font, *style) - x;
                                 let hit = Rect { x: rect.x + inset + x, y: rect.y + index as f32 * line_height, width, height: line_height };
                                 let long_action = self.hit_regions.iter().rev()
                                     .find(|region| region.rect.contains(hit.x, hit.y))
@@ -4507,10 +4498,10 @@ impl Engine {
                     }
                 }
                 let run = self.scene.text.len();
-                self.layout_text_lines(&lines, size, *align, *tabular_numbers, *strikethrough, rect);
+                self.layout_text_lines(&lines, size, *align, *style, *strikethrough, rect);
                 if node.identity.0 != 0 && *max_lines == Some(1) && links.is_empty() && !strikethrough && self.scene.text.len() == run + 1 {
                     if let Some(width) = width { let fixed = FixedTextRun {
-                        run, width: *width, font_size: *font_size, align: *align, tabular_numbers: *tabular_numbers,
+                        run, width: *width, font_size: *font_size, align: *align, style: *style,
                     };
                     self.fixed_text_runs.insert(node.identity, fixed.clone());
                     self.reuse.fixed.push((node.identity, fixed)); }
@@ -4603,7 +4594,7 @@ impl Engine {
                 self.scene.video_portal = controller.map(|controller| MapPortal { controller, rect, clip: rect });
                 if *loading {
                     let height = self.text_line_height(18.0);
-                    self.layout_text("Loading…", Some(18.0), TextAlign::Centre, Some(1), false,
+                    self.layout_text("Loading…", Some(18.0), TextAlign::Centre, Some(1), TextStyle::default(),
                         Rect { y: rect.y + (rect.height - height) / 2.0, height, ..rect });
                 }
             },
@@ -4743,7 +4734,7 @@ impl Engine {
             let text_width = self.text_width(&text, font_size);
             let left = title_rect.x + (title_rect.width - text_width - icon_space) / 2.0;
             self.scene.text.push(TextRun {
-                tabular_numbers: false,
+                style: TextStyle::default(),
                 text: text.into(),
                 rect: if icon.is_some() { Rect { x: left, width: text_width + 1.0, ..title_rect } } else { title_rect },
                 clip: self.clip,
@@ -4814,7 +4805,7 @@ impl Engine {
             let font_size = self.scaled_font(40.0);
             let inset = self.scaled(CONTENT_INSET_START);
             let available_width = (rect.width - inset * 2.0).max(0.0);
-            let lines = self.wrap_text(label, font_size, available_width, None, false);
+            let lines = self.wrap_text(label, font_size, available_width, None, TextStyle::default());
             let line_height = self.text_line_height(40.0);
             let height = (line_height * lines.len() as f32 + self.scaled(CONTENT_BOTTOM))
                 .min((rect.height - header_height).max(0.0));
@@ -4828,7 +4819,7 @@ impl Engine {
             let baseline = (line_height - scaled.height()) / 2.0 + scaled.ascent();
             let ink_bottom = lines.last().into_iter().flat_map(|line| line.text.chars())
                 .filter_map(|character| {
-                    let (_, font) = font_for_character(character);
+                    let (_, font) = font_for_character(character, FontWeight::Regular);
                     font.outline_glyph(font.glyph_id(character).with_scale(font_size))
                 })
                 .map(|glyph| glyph.px_bounds().max.y)
@@ -4837,7 +4828,7 @@ impl Engine {
             let baseline_shift = line_height - baseline - ink_bottom;
             for (index, line) in lines.iter().enumerate() {
                 self.scene.text.push(TextRun {
-                    tabular_numbers: false,
+                    style: TextStyle::default(),
                     text: line.text.clone(),
                     rect: Rect {
                         y: action_rect.y + index as f32 * line_height + baseline_shift,
@@ -5070,7 +5061,7 @@ impl Engine {
                 let width = (slot.x + slot.width - x).max(0.0);
                 let line = self.scaled(32.0);
                 self.scene.text.push(TextRun {
-                    tabular_numbers: false,
+                    style: TextStyle::default(),
                     text: self.ellipsize(label, font_size, width).into(),
                     rect: Rect { x, y: slot.y + (slot.height - line) / 2.0, width, height: line },
                     clip: self.clip, font_size, colour, align: TextAlign::Start, scrolling: false,
@@ -5340,7 +5331,7 @@ impl Engine {
         let visible_label = self.ellipsize(label, font_size, text_rect.width);
         let text_width = self.text_width(&visible_label, font_size);
         self.scene.text.push(TextRun {
-            tabular_numbers: false,
+            style: TextStyle::default(),
             text: visible_label.into(),
             rect: text_rect,
             clip: self.clip,
@@ -5368,14 +5359,14 @@ impl Engine {
         }
     }
 
-    fn layout_text(&mut self, text: &str, font_size: Option<f32>, align: TextAlign, max_lines: Option<u32>, tabular_numbers: bool, rect: Rect) {
+    fn layout_text(&mut self, text: &str, font_size: Option<f32>, align: TextAlign, max_lines: Option<u32>, style: TextStyle, rect: Rect) {
         let size = font_size.unwrap_or(DEFAULT_TEXT_SIZE);
         let font_size = self.scaled_font(size);
-        let lines = self.wrap_text(text, font_size, rect.width, max_lines, tabular_numbers);
-        self.layout_text_lines(&lines, size, align, tabular_numbers, false, rect);
+        let lines = self.wrap_text(text, font_size, rect.width, max_lines, style);
+        self.layout_text_lines(&lines, size, align, style, false, rect);
     }
 
-    fn layout_text_lines(&mut self, lines: &[WrappedLine], size: f32, align: TextAlign, tabular_numbers: bool, strikethrough: bool, rect: Rect) {
+    fn layout_text_lines(&mut self, lines: &[WrappedLine], size: f32, align: TextAlign, style: TextStyle, strikethrough: bool, rect: Rect) {
         let font_size = self.scaled_font(size);
         let line_height = self.text_line_height(size);
         let midline = strikethrough.then(|| {
@@ -5396,7 +5387,7 @@ impl Engine {
                 line_rect.height = (line_rect.height - self.scaled(1.0)).max(0.0);
             }
             self.scene.text.push(TextRun {
-                tabular_numbers,
+                style,
                 text: line.text.clone(),
                 rect: line_rect,
                 clip: self.clip,
@@ -5438,7 +5429,7 @@ impl Engine {
         let label_height = self.scaled(FIELD_LABEL_HEIGHT).min(rect.height);
         let label_font_size = self.scaled_font(FIELD_LABEL_SIZE);
         self.scene.text.push(TextRun {
-            tabular_numbers: false,
+            style: TextStyle::default(),
             text: self.ellipsize(label, label_font_size, rect.width).into(),
             rect: Rect {
                 height: label_height,
@@ -5455,7 +5446,7 @@ impl Engine {
             None,
             TextAlign::Start,
             None,
-            false,
+            TextStyle::default(),
             Rect {
                 y: rect.y + label_height,
                 height: (rect.height - label_height).max(0.0),
@@ -5486,7 +5477,7 @@ impl Engine {
                     .filter(|end| *end > start)
                     .take_while(|end| self.text_width(&paragraph[start..*end], font_size) <= width)
                     .last()
-                    .unwrap_or_else(|| Self::forced_text_break(paragraph, start, font_size, width, false, fonts::has_rtl(paragraph)).0);
+                    .unwrap_or_else(|| Self::forced_text_break(paragraph, start, font_size, width, TextStyle::default(), fonts::has_rtl(paragraph)).0);
                 lines.push((offset + start, offset + end));
                 start = end;
             }
@@ -5526,7 +5517,7 @@ impl Engine {
         let baseline_offset = (line_height - font_size) / 2.0;
         for (index, (start, end)) in lines.iter().copied().enumerate() {
             self.scene.text.push(TextRun {
-                tabular_numbers: false,
+                style: TextStyle::default(),
                 text: if self.native_editor_state == Some(state) { "" } else if showing_placeholder { placeholder } else { &value[start..end] }.into(),
                 rect: Rect { y: (viewport.y + index as f32 * line_height - scroll_offset + baseline_offset).round(), height: line_height, ..viewport },
                 clip, font_size, colour: self.scene.colour(if showing_placeholder { Colour::MUTED } else { Colour::WHITE }),
@@ -5575,7 +5566,7 @@ impl Engine {
                 height: self.scaled(TEXT_INPUT_HEIGHT - TEXT_INPUT_BOTTOM_PADDING),
             };
             self.scene.text.push(TextRun {
-                tabular_numbers: false,
+                style: TextStyle::default(),
                 text: text.into(),
                 rect: bounds,
                 clip: bounds.intersection(self.clip),
@@ -5636,7 +5627,7 @@ impl Engine {
         };
         let text_run = self.scene.text.len();
         self.scene.text.push(TextRun {
-            tabular_numbers: false,
+            style: TextStyle::default(),
             text: if self.native_editor_state == Some(state) { "" } else { text }.into(),
             rect: Rect {
                 x: text_viewport.x - scroll_offset,
@@ -5783,13 +5774,13 @@ impl Engine {
             height: rect.height,
         };
         let label_font_size = self.scaled_font(DEFAULT_TEXT_SIZE);
-        let lines = self.wrap_text(label, label_font_size, label_rect.width, None, false);
+        let lines = self.wrap_text(label, label_font_size, label_rect.width, None, TextStyle::default());
         let text_height = self.text_line_height(DEFAULT_TEXT_SIZE) * lines.len() as f32;
         let subtitle_height = if subtitle.is_some() { self.text_line_height(16.0) } else { 0.0 };
         let text_y = rect.y + (rect.height - text_height - subtitle_height).max(0.0) / 2.0;
         let start = self.scene.text.len();
         self.layout_text(
-            label, None, TextAlign::Start, None, false,
+            label, None, TextAlign::Start, None, TextStyle::default(),
             Rect {
                 y: text_y,
                 height: text_height.min(rect.height),
@@ -5797,7 +5788,7 @@ impl Engine {
             },
         );
         if let Some(subtitle) = subtitle {
-            self.layout_text(subtitle, Some(16.0), TextAlign::Start, Some(1), true,
+            self.layout_text(subtitle, Some(16.0), TextAlign::Start, Some(1), TextStyle::tabular(true),
                 Rect { y: text_y + text_height, height: subtitle_height, ..label_rect });
         }
         for run in &mut self.scene.text[start..] {
@@ -6068,7 +6059,7 @@ impl Engine {
             let height = self.text_line_height(18.0);
             self.layout_text(
                 if failed { "Could not load photo" } else { "Loading…" },
-                Some(18.0), TextAlign::Centre, Some(1), false,
+                Some(18.0), TextAlign::Centre, Some(1), TextStyle::default(),
                 Rect { y: rect.y + (rect.height - height) / 2.0, height, ..rect },
             );
         }
@@ -6102,9 +6093,9 @@ impl Engine {
         font_size: f32,
         available_width: f32,
         max_lines: Option<u32>,
-        tabular_numbers: bool,
+        style: TextStyle,
     ) -> WrappedLines {
-        self.wrap_linked_text(text, font_size, available_width, max_lines, tabular_numbers, &[])
+        self.wrap_linked_text(text, font_size, available_width, max_lines, style, &[])
     }
 
     fn wrap_linked_text(
@@ -6113,10 +6104,10 @@ impl Engine {
         font_size: f32,
         available_width: f32,
         max_lines: Option<u32>,
-        tabular_numbers: bool,
+        style: TextStyle,
         links: &[(std::ops::Range<usize>, Action)],
     ) -> WrappedLines {
-        self.wrap_inset_text(text, font_size, available_width, max_lines, tabular_numbers, links, 0.0)
+        self.wrap_inset_text(text, font_size, available_width, max_lines, style, links, 0.0)
     }
 
     fn wrap_inset_text(
@@ -6125,7 +6116,7 @@ impl Engine {
         font_size: f32,
         available_width: f32,
         max_lines: Option<u32>,
-        tabular_numbers: bool,
+        style: TextStyle,
         links: &[(std::ops::Range<usize>, Action)],
         first_line_inset: f32,
     ) -> WrappedLines {
@@ -6135,7 +6126,7 @@ impl Engine {
             font_size: font_size.to_bits(),
             width: available_width.to_bits(),
             max_lines,
-            tabular_numbers,
+            style,
             links: links.iter().map(|(range, _)| range.clone()).collect(),
         };
         let entry = match self.wrapped_text.entry(key) {
@@ -6146,7 +6137,7 @@ impl Engine {
             }
             std::collections::hash_map::Entry::Vacant(entry) => entry,
         };
-        let lines = Self::wrap_lines(text, font_size, available_width, max_lines, tabular_numbers, links, first_line_inset);
+        let lines = Self::wrap_lines(text, font_size, available_width, max_lines, style, links, first_line_inset);
         entry.insert((lines.clone(), true));
         lines
     }
@@ -6156,7 +6147,7 @@ impl Engine {
         font_size: f32,
         available_width: f32,
         max_lines: Option<u32>,
-        tabular_numbers: bool,
+        style: TextStyle,
         links: &[(std::ops::Range<usize>, Action)],
         first_line_inset: f32,
     ) -> WrappedLines {
@@ -6167,7 +6158,7 @@ impl Engine {
         // Short labels that fit need no line-break candidates or truncation.
         if text.len() <= 64 && links.is_empty() && !text.contains('\n') {
             let display = text.trim_end();
-            let width = text_width_with_numbers(display, font_size, tabular_numbers);
+            let width = styled_text_width(display, font_size, style);
             if width <= (available_width - first_line_inset).max(0.0) {
                 let lines = WrappedLines::Single(WrappedLine {
                     text: display.into(), width, wrapped: false,
@@ -6188,7 +6179,7 @@ impl Engine {
             let mut protected = Vec::new();
             while let Some(range) = links.next_if(|range| range.start <= paragraph_end) {
                 if range.end <= paragraph_end
-                    && text_width_with_numbers(&text[range.clone()], font_size, tabular_numbers) <= available_width
+                    && styled_text_width(&text[range.clone()], font_size, style) <= available_width
                 {
                     protected.push(range.start - offset..range.end - offset);
                 }
@@ -6199,12 +6190,12 @@ impl Engine {
                 let line_width = (available_width - if lines.is_empty() { first_line_inset } else { 0.0 }).max(0.0);
                 let mut best = None;
                 let mut measured_end = start;
-                let mut measure = fonts::TextWidth::new(font_size, tabular_numbers);
+                let mut measure = fonts::TextWidth::new(font_size, style);
                 while breakpoints.next_if(|&end| end <= start).is_some() {}
                 while let Some(&end) = breakpoints.peek() {
                     let display_end = trim_whitespace_end(paragraph, start, end);
                     let width = if rtl {
-                        text_width_with_numbers(&paragraph[start..display_end], font_size, tabular_numbers)
+                        styled_text_width(&paragraph[start..display_end], font_size, style)
                     } else { measure.push(&paragraph[measured_end..display_end]) };
                     measured_end = display_end;
                     // Keep the first rejected breakpoint for the next line.
@@ -6217,7 +6208,7 @@ impl Engine {
                 }
 
                 let (end, display_end, width) = best.unwrap_or_else(|| {
-                    let (end, width) = Self::forced_text_break(paragraph, start, font_size, line_width, tabular_numbers, rtl);
+                    let (end, width) = Self::forced_text_break(paragraph, start, font_size, line_width, style, rtl);
                     (end, end, width)
                 });
                 let mut line = WrappedLine {
@@ -6227,8 +6218,8 @@ impl Engine {
                 };
                 start = skip_whitespace_start(paragraph, end);
                 if lines.len() + 1 == max_lines && (start < paragraph.len() || paragraph_end < text.len()) {
-                    line.text = Self::ellipsize_forced(&line.text, font_size, line_width, tabular_numbers).into();
-                    line.width = text_width_with_numbers(&line.text, font_size, tabular_numbers);
+                    line.text = Self::ellipsize_forced(&line.text, font_size, line_width, style).into();
+                    line.width = styled_text_width(&line.text, font_size, style);
                     line.wrapped = false;
                     lines.push(line);
                     return lines.into();
@@ -6247,15 +6238,15 @@ impl Engine {
         start: usize,
         font_size: f32,
         available_width: f32,
-        tabular_numbers: bool,
+        style: TextStyle,
         rtl: bool,
     ) -> (usize, f32) {
         let mut best = (start, 0.0);
-        let mut measure = fonts::TextWidth::new(font_size, tabular_numbers);
+        let mut measure = fonts::TextWidth::new(font_size, style);
         for (offset, grapheme) in text[start..].grapheme_indices(true) {
             let end = start + offset + grapheme.len();
             let width = if rtl {
-                text_width_with_numbers(&text[start..end], font_size, tabular_numbers)
+                styled_text_width(&text[start..end], font_size, style)
             } else { measure.push(grapheme) };
             if best.0 > start && width > available_width {
                 break;
@@ -6288,7 +6279,7 @@ impl Engine {
                 previous = None;
             } else {
                 for character in grapheme.chars() {
-                    let (font_index, font) = font_for_character(character);
+                    let (font_index, font) = font_for_character(character, FontWeight::Regular);
                     let scaled = font.as_scaled(PxScale::from(font_size));
                     let glyph = scaled.glyph_id(character);
                     if let Some((previous_index, previous_glyph)) = previous {
@@ -6311,15 +6302,15 @@ impl Engine {
         if self.text_width(text, font_size) <= available_width {
             return text.to_owned();
         }
-        Self::ellipsize_forced(text, font_size, available_width, false)
+        Self::ellipsize_forced(text, font_size, available_width, TextStyle::default())
     }
 
-    fn ellipsize_forced(text: &str, font_size: f32, available_width: f32, tabular_numbers: bool) -> String {
+    fn ellipsize_forced(text: &str, font_size: f32, available_width: f32, style: TextStyle) -> String {
         let ellipsis = '…';
-        let ellipsis_width = text_width("…", font_size);
+        let ellipsis_width = styled_text_width("…", font_size, style);
         let mut visible = text.to_owned();
         while !visible.is_empty()
-            && text_width_with_numbers(&visible, font_size, tabular_numbers) + ellipsis_width > available_width
+            && styled_text_width(&visible, font_size, style) + ellipsis_width > available_width
         {
             let Some((index, _)) = visible.grapheme_indices(true).next_back() else {
                 break;
@@ -6335,7 +6326,7 @@ impl Engine {
     }
 
     fn scaled_font(&self, value: f32) -> f32 {
-        (self.scaled(value) * PUBLIC_SANS_RASTER_SCALE)
+        (self.scaled(value) * primary_raster_scale())
             .round()
             .clamp(1.0, u16::MAX as f32)
     }
@@ -6450,7 +6441,7 @@ struct TextWrapKey {
     font_size: u32,
     width: u32,
     max_lines: Option<u32>,
-    tabular_numbers: bool,
+    style: TextStyle,
     links: Vec<std::ops::Range<usize>>,
 }
 

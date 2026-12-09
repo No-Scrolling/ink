@@ -189,3 +189,62 @@ fn wrapped_inline_link_stays_together_and_tappable() {
     ]);
     assert_wrapped_lines(&inline, &["xxxx", "xxxx"]);
 }
+
+fn weighted_lines(props: serde_json::Value) -> Vec<(String, ink_core::FontWeight)> {
+    let mut engine = Engine::new();
+    engine.set_viewport(1080, 1240);
+    engine.set_viewport_scale(1.0);
+    ReactTree::default().apply(serde_json::from_value(json!([
+        {"op":"create","id":1,"type":"Screen","props":{}},
+        {"op":"insert","id":1,"parent":0},
+        {"op":"create","id":3,"type":"Stack","props":{"align":"start"}},
+        {"op":"insert","id":3,"parent":1},
+        {"op":"create","id":2,"type":"Text","props":props},
+        {"op":"insert","id":2,"parent":3}
+    ])).unwrap(), &mut engine).unwrap();
+    engine.scene().text.iter().map(|run| (run.text.to_string(), run.style.weight)).collect()
+}
+
+#[test]
+fn light_text_is_measured_and_drawn_with_the_light_face() {
+    use ink_core::FontWeight::{Light, Regular};
+    // Size 30 at scale 1 lays out Public Sans at 35 px per 2350 units. "1080" advances 4557
+    // units in Regular (67.87 px) and 4497 in Light (66.98 px).
+    let text = |weight: Option<&str>| {
+        let mut props = json!({"text":"1080", "width":67.5, "maxLines":1});
+        if let Some(weight) = weight { props["weight"] = json!(weight); }
+        weighted_lines(props)
+    };
+    assert_eq!(text(None), [("10…".to_owned(), Regular)]);
+    assert_eq!(text(Some("regular")), [("10…".to_owned(), Regular)]);
+    assert_eq!(text(Some("light")), [("1080".to_owned(), Light)]);
+
+    // Tabular digits take the widest digit of the weight: 1295 units in Regular, 1283 in Light.
+    let tabular = |weight: &str| weighted_lines(json!({"text":"1111", "width":76.8, "maxLines":1, "tabularNumbers":true, "weight":weight}));
+    assert_eq!(tabular("light"), [("1111".to_owned(), Light)]);
+    assert_eq!(tabular("regular")[0].0, "11…");
+}
+
+#[test]
+fn unknown_text_weights_are_rejected() {
+    let mut engine = Engine::new();
+    let result = ReactTree::default().apply(serde_json::from_value(json!([
+        {"op":"create","id":1,"type":"Text","props":{"text":"x", "weight":"bold"}},
+        {"op":"insert","id":1,"parent":0}
+    ])).unwrap(), &mut engine);
+    assert!(result.unwrap_err().to_string().contains("unsupported text weight bold"));
+}
+
+#[test]
+fn letter_spacing_widens_measurement_and_truncation() {
+    // Size 30 at scale 1 lays out Public Sans 35 px high, 29.79 px per em. 0.03 em adds 0.894 px
+    // to each of the four characters of "1080": 67.87 px becomes 71.45 px.
+    let lines = |width: f32, spacing: Option<f32>| {
+        let mut props = json!({"text":"1080", "width":width, "maxLines":1});
+        if let Some(spacing) = spacing { props["letterSpacing"] = json!(spacing); }
+        weighted_lines(props).into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(71.0, None), ["1080"]);
+    assert_eq!(lines(71.0, Some(0.03)), ["10…"]);
+    assert_eq!(lines(71.6, Some(0.03)), ["1080"]);
+}

@@ -163,7 +163,7 @@ pub(super) fn capture(project: &Project, marker: &str, args: &ExportArgs) -> Res
                     .filter(|character| !character.is_whitespace() && !character.is_control())
                 {
                     ensure!(
-                        ink_core::font_for_character(character)
+                        ink_core::font_for_character(character, ink_core::FontWeight::Regular)
                             .1
                             .glyph_id(character)
                             .0

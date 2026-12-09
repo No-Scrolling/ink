@@ -17,8 +17,8 @@ use anyhow::{Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use ink_core::{
     Colour, ImageAssetEncoding, ImageData, ImageFit, ImageRun, Rect, Scene, SmolStr,
-    TextAlign, TextRun, is_emoji_grapheme, tabular_digit_width,
-    visual_text_width_with_numbers as text_width_with_numbers,
+    FontWeight, TextAlign, TextRun, is_emoji_grapheme, primary_font, tabular_digit_width,
+    visual_styled_text_width,
 };
 #[cfg(feature = "perf")]
 use ink_core::{PerfTraceSection, perf_trace_counter};
@@ -1382,7 +1382,7 @@ impl Renderer {
                             || (old.font_size == run.font_size
                                 && old.colour == run.colour
                                 && old.align == run.align
-                                && old.tabular_numbers == run.tabular_numbers
+                                && old.style == run.style
                                 && old.rect.width == run.rect.width
                                 && old.rect.height == run.rect.height
                                 && contains(old.clip, old.rect)
@@ -1413,7 +1413,8 @@ impl Renderer {
     }
 
     fn prepare_text_run(&mut self, scene: &Scene, run: &TextRun) -> Result<PreparedTextRun> {
-        let font = self.glyph_atlas.font.clone();
+        // Every weight shares the family's vertical metrics; the regular face sets the baseline.
+        let font = primary_font(FontWeight::Regular).1;
         let visual_text = ink_core::visual_text(&run.text);
         let mut instances = Vec::new();
         let mut pages = [0; MAX_PAGES];
@@ -1428,7 +1429,7 @@ impl Renderer {
                     .count();
                 (spaces > 0).then(|| {
                     (run.rect.width
-                        - text_width_with_numbers(&visual_text, size as f32, run.tabular_numbers))
+                        - visual_styled_text_width(&visual_text, size as f32, run.style))
                     .max(0.0)
                         / spaces as f32
                 })
@@ -1439,16 +1440,19 @@ impl Renderer {
                 TextAlign::Start | TextAlign::Justify => run.rect.x,
                 TextAlign::Centre => {
                     let width =
-                        text_width_with_numbers(&visual_text, size as f32, run.tabular_numbers);
+                        visual_styled_text_width(&visual_text, size as f32, run.style);
                     run.rect.x + (run.rect.width - width).max(0.0) / 2.0
                 }
                 TextAlign::End => {
                     let width =
-                        text_width_with_numbers(&visual_text, size as f32, run.tabular_numbers);
+                        visual_styled_text_width(&visual_text, size as f32, run.style);
                     run.rect.x + (run.rect.width - width).max(0.0)
                 }
             };
             let baseline = run.rect.y + (run.rect.height - scaled.height()) / 2.0 + scaled.ascent();
+            // Letter spacing surrounds each grapheme, so the first starts half a space in.
+            let spacing = run.style.letter_spacing_pixels(size as f32);
+            pen_x += spacing / 2.0;
             let mut previous = None;
             for grapheme in ink_core::text_graphemes(&visual_text) {
                 if is_emoji_grapheme(grapheme) {
@@ -1467,19 +1471,19 @@ impl Renderer {
                             glyph,
                         );
                     }
-                    pen_x += size as f32;
+                    pen_x += size as f32 + spacing;
                     previous = None;
                     continue;
                 }
                 for character in grapheme.chars() {
-                    let cached = self.glyph_atlas.character(&self.queue, character, size)?;
+                    let cached = self.glyph_atlas.character(&self.queue, character, run.style.weight, size)?;
                     let font_index = cached.font_index;
                     let scaled = cached.font.as_scaled(PxScale::from(size as f32));
                     let id = cached.id;
-                    let tabular = run.tabular_numbers && character.is_ascii_digit();
+                    let tabular = run.style.tabular_numbers && character.is_ascii_digit();
                     let glyph_advance = cached.advance;
                     let advance = if tabular {
-                        tabular_digit_width(size as f32)
+                        tabular_digit_width(size as f32, run.style.weight)
                     } else {
                         glyph_advance
                     };
@@ -1517,6 +1521,7 @@ impl Renderer {
                         Some((font_index, id))
                     };
                 }
+                pen_x += spacing;
                 if grapheme.chars().all(char::is_whitespace) {
                     pen_x += justified_space.unwrap_or_default();
                 }

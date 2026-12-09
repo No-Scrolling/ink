@@ -1,8 +1,8 @@
 use std::{collections::HashMap, sync::Arc};
 
-use ab_glyph::{Font, FontArc, FontRef, GlyphId, PxScale, ScaleFont};
-use anyhow::{Context, Result, anyhow};
-use ink_core::{Mask, font_for_character, primary_font_bytes};
+use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
+use anyhow::{Result, anyhow};
+use ink_core::{FontWeight, Mask, font_for_character};
 
 use crate::gpu;
 
@@ -135,9 +135,8 @@ struct Page {
 
 pub(crate) struct GlyphAtlas {
     pub size: u32,
-    pub font: FontRef<'static>,
     pub rasters: GlyphRasterCache,
-    pub characters: HashMap<(char, u16), CachedCharacter>,
+    pub characters: HashMap<(char, FontWeight, u16), CachedCharacter>,
     pages: Vec<Page>,
     glyphs: HashMap<(usize, GlyphId, u16), CachedGlyph>,
     masks: HashMap<u64, CachedMask>,
@@ -154,8 +153,6 @@ impl GlyphAtlas {
     pub fn new() -> Result<Self> {
         Ok(Self {
             size: PAGE_SIZE,
-            font: FontRef::try_from_slice(primary_font_bytes())
-                .context("Public Sans is invalid")?,
             rasters: GlyphRasterCache::default(),
             characters: HashMap::new(),
             pages: Vec::new(),
@@ -377,15 +374,16 @@ impl GlyphAtlas {
         &mut self,
         queue: &gpu::Queue,
         character: char,
+        weight: FontWeight,
         size: u16,
     ) -> Result<CachedCharacter> {
-        if let Some(&cached) = self.characters.get(&(character, size)) {
+        if let Some(&cached) = self.characters.get(&(character, weight, size)) {
             if let Some(glyph) = cached.bitmap {
                 self.pages[glyph.location.page].last_used = self.frame;
             }
             return Ok(cached);
         }
-        let (font_index, font) = font_for_character(character);
+        let (font_index, font) = font_for_character(character, weight);
         let id = font.glyph_id(character);
         let cached = CachedCharacter {
             font_index,
@@ -397,7 +395,7 @@ impl GlyphAtlas {
         if self.characters.len() == 4096 {
             self.characters.clear();
         }
-        self.characters.insert((character, size), cached);
+        self.characters.insert((character, weight, size), cached);
         Ok(cached)
     }
 

@@ -47,7 +47,7 @@ impl ReactTree {
             children: vec![child], action, long_action, selected: false, haptic, gestures: Default::default(),
         } };
         let stack = |children, gap, axis, align| Node::stack(children, axis, Some(gap), align, Justification::Start);
-        let text = |label: String, size, lines| Node::text(label.into(), Some(size), TextAlign::Start, lines, false);
+        let text = |label: String, size, lines| Node::text(label.into(), Some(size), TextAlign::Start, lines, TextStyle::default());
         let picture = |picture: &Picture, fit| -> Result<Node> {
             ensure!(picture.width.is_finite() && picture.height.is_finite() && picture.width > 0.0
                 && picture.height > 0.0 && picture.width <= 100_000.0 && picture.height <= 100_000.0, "invalid message image dimensions");
