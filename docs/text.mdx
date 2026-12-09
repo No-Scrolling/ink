@@ -197,7 +197,9 @@ import { Text } from "ink";
 <div className="pattern-example">
 <div>
 
-<p><code>lineHeight</code> sets the distance between lines, in ems: a multiple of <code>size</code>. The default is <code>1.25</code>, or 40 units at the default size of 30. Text sits in the middle of each line, with the extra space split evenly above and below it.</p>
+<p><code>lineHeight</code> sets the distance between lines, in ems: a multiple of <code>size</code>. Text sits in the middle of each line, with the extra space split evenly above and below it.</p>
+
+<p>Omit it for Ink's default spacing. That is 1.25 × <code>size</code>, except at the default size of 30, where lines are 40 units apart and the text sits 1 unit lower. An explicit <code>lineHeight</code> always uses its own value, so <code>lineHeight={1.25}</code> at size 30 gives 37.5-unit lines.</p>
 
 ```tsx
 <Text size={20} lineHeight={1.5}>
