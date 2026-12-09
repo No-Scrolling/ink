@@ -248,3 +248,97 @@ fn letter_spacing_widens_measurement_and_truncation() {
     assert_eq!(lines(71.0, Some(0.03)), ["10…"]);
     assert_eq!(lines(71.6, Some(0.03)), ["1080"]);
 }
+
+fn stacked_engine(texts: serde_json::Value) -> Engine {
+    let mut engine = Engine::new();
+    engine.set_viewport(1080, 1240);
+    engine.set_viewport_scale(1.0);
+    let mut operations = vec![
+        json!({"op":"create","id":1,"type":"Screen","props":{}}),
+        json!({"op":"insert","id":1,"parent":0}),
+        json!({"op":"create","id":2,"type":"Stack","props":{"align":"start", "gap":0}}),
+        json!({"op":"insert","id":2,"parent":1}),
+    ];
+    for (index, props) in texts.as_array().unwrap().iter().enumerate() {
+        let id = index + 10;
+        operations.push(json!({"op":"create","id":id,"type":"Text","props":props}));
+        operations.push(json!({"op":"insert","id":id,"parent":2}));
+    }
+    ReactTree::default().apply(serde_json::from_value(json!(operations)).unwrap(), &mut engine).unwrap();
+    engine
+}
+
+#[test]
+fn line_height_sets_line_spacing_and_the_measured_height() {
+    // Size 20 at scale 1: 1.2 em lines are 24 units apart, against Ink's default 25.
+    let engine = stacked_engine(json!([
+        {"text":"xxxx xxxx xxxx", "size":20, "width":60, "lineHeight":1.2},
+        {"text":"after", "size":20}
+    ]));
+    let runs = &engine.scene().text;
+    assert_eq!(runs.iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), ["xxxx", "xxxx", "xxxx", "after"]);
+    let top = runs[0].rect.y;
+    for (index, run) in runs[..3].iter().enumerate() {
+        assert_eq!(run.rect.y - top, 24.0 * index as f32);
+        assert_eq!(run.rect.height, 24.0);
+    }
+    assert_eq!(runs[3].rect.y - top, 72.0, "the next element follows three 24-unit lines");
+    assert_eq!(runs[3].rect.height, 25.0);
+
+    let capped = stacked_engine(json!([
+        {"text":"xxxx xxxx xxxx", "size":20, "width":60, "lineHeight":1.5, "maxLines":2},
+        {"text":"after", "size":20}
+    ]));
+    let runs = &capped.scene().text;
+    assert_eq!(runs.iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), ["xxxx", "xxxx…", "after"]);
+    assert_eq!(runs[1].rect.y - runs[0].rect.y, 30.0);
+    assert_eq!(runs[2].rect.y - runs[0].rect.y, 60.0);
+}
+
+#[test]
+fn scrolling_text_moves_only_when_it_overflows() {
+    // "1080" is 67.87 units wide at size 30; 0.03 em of letter spacing makes it 71.45.
+    let fits = stacked_engine(json!([{"text":"1080", "width":70, "scroll":true, "align":"center"}]));
+    assert_eq!(fits.scene().text.len(), 1);
+    assert_eq!(fits.scene().text[0].text, "1080", "scrolling text is never truncated");
+    assert_eq!(fits.scene().text[0].align, ink_core::TextAlign::Centre);
+    assert!(!fits.has_scene_animations());
+
+    let overflows = stacked_engine(json!([{"text":"1080", "width":70, "scroll":true, "align":"center", "letterSpacing":0.03}]));
+    let runs = &overflows.scene().text;
+    assert_eq!(runs.len(), 2, "a second copy follows the first around the loop");
+    assert_eq!((runs[0].text.as_str(), runs[1].text.as_str()), ("1080", "1080"));
+    assert_eq!(runs[0].align, ink_core::TextAlign::Start);
+    assert!(runs[0].clip.width <= 70.0, "the text is clipped to its box");
+    // The copy starts one text width and the 25-unit gap later.
+    assert!((runs[1].rect.x - runs[0].rect.x - (71.45 + 25.0)).abs() < 0.01);
+    assert!(overflows.has_scene_animations());
+    assert_eq!(overflows.next_scene_frame(), Some(std::time::Duration::ZERO));
+
+    let wrapped = stacked_engine(json!([{"text":"1080", "width":70, "align":"center", "letterSpacing":0.03}]));
+    assert!(!wrapped.has_scene_animations(), "text without scroll wraps instead");
+}
+
+#[test]
+fn scrolling_text_keeps_moving_after_an_unrelated_update() {
+    let mut engine = Engine::new();
+    engine.set_viewport(1080, 1240);
+    engine.set_viewport_scale(1.0);
+    let mut tree = ReactTree::default();
+    tree.apply(serde_json::from_value(json!([
+        {"op":"create","id":1,"type":"Screen","props":{}},
+        {"op":"insert","id":1,"parent":0},
+        {"op":"create","id":2,"type":"Stack","props":{"align":"start"}},
+        {"op":"insert","id":2,"parent":1},
+        {"op":"create","id":3,"type":"Text","props":{"text":"a long now-playing title", "width":70, "scroll":true}},
+        {"op":"insert","id":3,"parent":2},
+        {"op":"create","id":4,"type":"Text","props":{"text":"one"}},
+        {"op":"insert","id":4,"parent":1}
+    ])).unwrap(), &mut engine).unwrap();
+    assert!(engine.has_scene_animations());
+    tree.apply(serde_json::from_value(json!([
+        {"op":"update","id":4,"props":{"text":"two", "size":24}}
+    ])).unwrap(), &mut engine).unwrap();
+    assert!(engine.scene().text.iter().any(|run| run.text == "two"));
+    assert!(engine.has_scene_animations(), "relayout must not drop a visible marquee");
+}

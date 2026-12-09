@@ -728,6 +728,10 @@ enum NodeKind {
         max_lines: Option<u32>,
         style: TextStyle,
         strikethrough: bool,
+        /// Line height in multiples of the font size. `None` keeps Ink's default.
+        line_height: Option<f32>,
+        /// Show one line that scrolls when it does not fit, instead of wrapping.
+        scroll: bool,
     },
     #[cfg(feature = "text-input")]
     TextInput {
@@ -906,6 +910,8 @@ impl Node {
                 max_lines,
                 style,
                 strikethrough: false,
+                line_height: None,
+                scroll: false,
             },
         }
     }
@@ -1573,7 +1579,6 @@ pub struct CorePerfMetrics {
     pub incremental_rebuilds: u32,
 }
 
-#[cfg(feature = "ui-playing")]
 #[derive(Clone)]
 struct Marquee {
     text: String,
@@ -1659,7 +1664,6 @@ const PLAYBACK_CLOCK_JUMP: f32 = 0.25;
 pub struct Engine {
     root: Node,
     reuse: reuse::Reuse,
-    #[cfg(feature = "ui-playing")]
     marquees: HashMap<NodeIdentity, Marquee>,
     #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
     playback_progress: HashMap<NodeIdentity, PlaybackProgress>,
@@ -1745,6 +1749,7 @@ struct FixedTextRun {
     font_size: Option<f32>,
     align: TextAlign,
     style: TextStyle,
+    line_height: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1828,7 +1833,6 @@ impl Engine {
             image_screens: HashMap::new(),
             screen_retained_waits: HashMap::new(),
             visible_image_screens: BTreeSet::new(),
-            #[cfg(feature = "ui-playing")]
             marquees: HashMap::new(),
             #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
             playback_progress: HashMap::new(),
@@ -3141,7 +3145,6 @@ impl Engine {
 
     pub fn has_scene_animations(&self) -> bool {
         if self.scene.scroll_bar_alpha > 0.0 && self.auto_scroll_bar { return true; }
-        #[cfg(feature = "ui-playing")]
         if self.marquees.values().any(|marquee| marquee.visible) { return true; }
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
         if self.playback_progress.values().any(PlaybackProgress::animating) { return true; }
@@ -3156,7 +3159,6 @@ impl Engine {
             Duration::from_secs_f32(SCROLL_BAR_HOLD).saturating_sub(elapsed)
         });
         if scroll_bar == Some(Duration::ZERO) { return scroll_bar; }
-        #[cfg(feature = "ui-playing")]
         if self.marquees.values().any(|marquee| marquee.visible) { return Some(Duration::ZERO); }
         if self.image_animations.keys().any(|key| visible_image(&self.scene, image_id(key)))
         {
@@ -3246,7 +3248,6 @@ impl Engine {
             }
             !animation.finished()
         });
-        #[cfg(feature = "ui-playing")]
         for marquee in self.marquees.values().filter(|marquee| marquee.visible) {
             let cycle = 1.25 + marquee.distance / marquee.speed;
             let elapsed = marquee.started.elapsed().as_secs_f32() % cycle;
@@ -3520,7 +3521,6 @@ impl Engine {
         self.scene.text.clear();
         self.fixed_text_runs.clear();
         self.clear_capture_runs();
-        #[cfg(feature = "ui-playing")]
         for marquee in self.marquees.values_mut() { marquee.visible = false; }
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
         for progress in self.playback_progress.values_mut() { progress.visible = false; }
@@ -3595,7 +3595,6 @@ impl Engine {
         self.finish_reuse();
         self.image_screens.retain(|id, _| self.visible_image_screens.contains(id));
         self.screen_retained_waits.retain(|id, _| self.visible_image_screens.contains(id));
-        #[cfg(feature = "ui-playing")]
         self.marquees.retain(|_, marquee| marquee.visible);
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
         self.playback_progress.retain(|_, progress| progress.visible);
@@ -3840,21 +3839,29 @@ impl Engine {
                 max_lines,
                 style,
                 links,
+                line_height,
+                scroll,
                 ..
             } => {
                 let size = font_size.unwrap_or(DEFAULT_TEXT_SIZE);
                 let font_size = self.scaled_font(size);
                 let fixed_width = width.map(|width| self.scaled(width.max(0.0)).min(available.width));
+                if *scroll {
+                    return MeasuredSize {
+                        width: fixed_width.unwrap_or_else(|| styled_text_width(text, font_size, *style)).min(available.width),
+                        height: self.line_height(size, *line_height).min(available.height),
+                    };
+                }
                 if let Some(width) = fixed_width
                     && *max_lines == Some(1)
                 {
                     return MeasuredSize {
                         width,
-                        height: self.text_line_height(size).min(available.height),
+                        height: self.line_height(size, *line_height).min(available.height),
                     };
                 }
                 let lines = self.wrap_linked_text(text, font_size, fixed_width.unwrap_or(available.width), *max_lines, *style, links);
-                let line_height = self.text_line_height(size);
+                let line_height = self.line_height(size, *line_height);
                 MeasuredSize {
                     width: fixed_width.unwrap_or_else(|| {
                         if *align == TextAlign::Justify && lines.iter().any(|line| line.wrapped) {
@@ -4205,7 +4212,7 @@ impl Engine {
                 }
                 for (index, line) in lines.iter().enumerate() {
                     let inset = if index == 0 { inset } else { 0.0 };
-                    self.layout_text_lines(std::slice::from_ref(line), *size, TextAlign::Start, TextStyle::default(), false, Rect {
+                    self.layout_text_lines(std::slice::from_ref(line), *size, None, TextAlign::Start, TextStyle::default(), false, Rect {
                         x: rect.x + inset, y: rect.y + index as f32 * line_height,
                         width: (rect.width - inset).max(0.0), height: line_height.min((rect.height - index as f32 * line_height).max(0.0)),
                     });
@@ -4214,36 +4221,7 @@ impl Engine {
             #[cfg(feature = "ui-playing")]
             NodeKind::PlayingLabel { text, size } => {
                 let font_size = self.scaled_font(*size);
-                let width = self.text_width(text, font_size);
-                let overflow = width > rect.width;
-                let run = self.scene.text.len();
-                let distance = width + self.scaled(25.0);
-                let speed = self.scaled(24.0);
-                self.scene.text.push(TextRun {
-                    text: text.as_str().into(), rect: Rect { width: width.max(rect.width), ..rect },
-                    clip: rect.intersection(self.clip), font_size,
-                    colour: self.scene.colour(Colour::WHITE),
-                    align: if overflow { TextAlign::Start } else { TextAlign::Centre },
-                    style: TextStyle::default(), scrolling: self.scrolling,
-                });
-                if overflow {
-                    let mut copy = self.scene.text[run].clone();
-                    copy.rect.x += distance;
-                    self.scene.text.push(copy);
-                    let marquee = self.marquees.entry(node.identity).or_insert_with(|| Marquee {
-                        text: text.clone(), started: Instant::now(), run, x: rect.x,
-                        distance, speed, visible: true,
-                    });
-                    if marquee.text != *text || marquee.distance != distance {
-                        marquee.text = text.clone();
-                        marquee.started = Instant::now();
-                    }
-                    marquee.run = run;
-                    marquee.x = rect.x;
-                    marquee.distance = distance;
-                    marquee.speed = speed;
-                    marquee.visible = true;
-                }
+                self.layout_marquee(node.identity, text, font_size, TextStyle::default(), TextAlign::Centre, rect);
             },
             NodeKind::Pressable { children, action, long_action, selected, haptic, gestures } => {
                 if *selected {
@@ -4465,12 +4443,23 @@ impl Engine {
                 style,
                 links, width,
                 strikethrough,
+                line_height,
+                scroll,
             } => {
                 let size = font_size.unwrap_or(DEFAULT_TEXT_SIZE);
                 let font = self.scaled_font(size);
+                if *scroll {
+                    let line = Rect { height: self.line_height(size, *line_height).min(rect.height), ..rect };
+                    self.layout_marquee(node.identity, text, font, *style, *align, line);
+                    // Scrolling text has no inline link positions; a press anywhere takes the first.
+                    if let Some((_, action)) = links.first() {
+                        self.push_press_region(line, action.clone(), None);
+                    }
+                    return;
+                }
                 let lines = self.wrap_linked_text(text, font, rect.width, *max_lines, *style, links);
                 if !links.is_empty() {
-                    let line_height = self.text_line_height(size);
+                    let line_height = self.line_height(size, *line_height);
                     let mut offset = 0;
                     for (index, line) in lines.iter().enumerate() {
                         let Some(relative) = text[offset..].find(line.text.as_str()) else { break; };
@@ -4498,10 +4487,10 @@ impl Engine {
                     }
                 }
                 let run = self.scene.text.len();
-                self.layout_text_lines(&lines, size, *align, *style, *strikethrough, rect);
+                self.layout_text_lines(&lines, size, *line_height, *align, *style, *strikethrough, rect);
                 if node.identity.0 != 0 && *max_lines == Some(1) && links.is_empty() && !strikethrough && self.scene.text.len() == run + 1 {
                     if let Some(width) = width { let fixed = FixedTextRun {
-                        run, width: *width, font_size: *font_size, align: *align, style: *style,
+                        run, width: *width, font_size: *font_size, align: *align, style: *style, line_height: *line_height,
                     };
                     self.fixed_text_runs.insert(node.identity, fixed.clone());
                     self.reuse.fixed.push((node.identity, fixed)); }
@@ -5359,16 +5348,50 @@ impl Engine {
         }
     }
 
+    /// One line of text that scrolls when it is wider than `rect`, as on the playing screen.
+    /// Text that fits stays still at `align`. Scrolling pauses at the start of each pass.
+    fn layout_marquee(&mut self, identity: NodeIdentity, text: &str, font_size: f32, style: TextStyle, align: TextAlign, rect: Rect) {
+        let width = styled_text_width(text, font_size, style);
+        let overflow = width > rect.width;
+        let run = self.scene.text.len();
+        let distance = width + self.scaled(25.0);
+        let speed = self.scaled(24.0);
+        self.scene.text.push(TextRun {
+            text: text.into(), rect: Rect { width: width.max(rect.width), ..rect },
+            clip: rect.intersection(self.clip), font_size,
+            colour: self.scene.colour(Colour::WHITE),
+            align: if overflow || align == TextAlign::Justify { TextAlign::Start } else { align },
+            style, scrolling: self.scrolling,
+        });
+        if !overflow { return; }
+        let mut copy = self.scene.text[run].clone();
+        copy.rect.x += distance;
+        self.scene.text.push(copy);
+        let marquee = self.marquees.entry(identity).or_insert_with(|| Marquee {
+            text: text.to_owned(), started: Instant::now(), run, x: rect.x,
+            distance, speed, visible: true,
+        });
+        if marquee.text != text || marquee.distance != distance {
+            marquee.text = text.to_owned();
+            marquee.started = Instant::now();
+        }
+        marquee.run = run;
+        marquee.x = rect.x;
+        marquee.distance = distance;
+        marquee.speed = speed;
+        marquee.visible = true;
+    }
+
     fn layout_text(&mut self, text: &str, font_size: Option<f32>, align: TextAlign, max_lines: Option<u32>, style: TextStyle, rect: Rect) {
         let size = font_size.unwrap_or(DEFAULT_TEXT_SIZE);
         let font_size = self.scaled_font(size);
         let lines = self.wrap_text(text, font_size, rect.width, max_lines, style);
-        self.layout_text_lines(&lines, size, align, style, false, rect);
+        self.layout_text_lines(&lines, size, None, align, style, false, rect);
     }
 
-    fn layout_text_lines(&mut self, lines: &[WrappedLine], size: f32, align: TextAlign, style: TextStyle, strikethrough: bool, rect: Rect) {
+    fn layout_text_lines(&mut self, lines: &[WrappedLine], size: f32, line_height_em: Option<f32>, align: TextAlign, style: TextStyle, strikethrough: bool, rect: Rect) {
         let font_size = self.scaled_font(size);
-        let line_height = self.text_line_height(size);
+        let line_height = self.line_height(size, line_height_em);
         let midline = strikethrough.then(|| {
             let scaled = self.font.as_scaled(PxScale::from(font_size));
             let bounds = scaled.outline_glyph(scaled.scaled_glyph('x'))
@@ -5382,7 +5405,7 @@ impl Engine {
                     .min((rect.height - line_height * index as f32).max(0.0)),
                 ..rect
             };
-            if size == DEFAULT_TEXT_SIZE {
+            if size == DEFAULT_TEXT_SIZE && line_height_em.is_none() {
                 line_rect.y += self.scaled(1.0);
                 line_rect.height = (line_rect.height - self.scaled(1.0)).max(0.0);
             }
@@ -6254,6 +6277,12 @@ impl Engine {
             best = (end, width);
         }
         best
+    }
+
+    /// The height of each line: `em` times the size when set, otherwise Ink's default. Glyphs
+    /// sit in the middle, so the extra space is split evenly above and below them.
+    fn line_height(&self, size: f32, em: Option<f32>) -> f32 {
+        em.map_or_else(|| self.text_line_height(size), |em| self.scaled(size * em))
     }
 
     fn text_line_height(&self, size: f32) -> f32 {

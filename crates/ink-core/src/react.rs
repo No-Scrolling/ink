@@ -76,6 +76,8 @@ enum HostProps {
         max_lines: Option<u32>,
         style: TextStyle,
         strikethrough: bool,
+        line_height: Option<f32>,
+        scroll: bool,
         /// Whether `onDoubleTap` and `onSwipe` are set, which make the whole block pressable.
         double_tap: bool,
         swipe: bool,
@@ -207,6 +209,8 @@ impl HostProps {
                     letter_spacing: number(&props, "letterSpacing")?.unwrap_or_default(),
                 },
                 strikethrough: props.get("strikethrough") == Some(&Json::Bool(true)),
+                line_height: number(&props, "lineHeight")?,
+                scroll: props.get("scroll") == Some(&Json::Bool(true)),
                 double_tap: props.get("onDoubleTap") == Some(&Json::Bool(true)),
                 swipe: props.get("onSwipe") == Some(&Json::Bool(true)),
             });
@@ -943,6 +947,8 @@ impl ReactTree {
             max_lines,
             style,
             strikethrough,
+            line_height,
+            scroll,
             text: content,
             on_press,
             double_tap,
@@ -961,10 +967,12 @@ impl ReactTree {
                 text.into()
             };
             let mut node = Node::text(text, *size, *align, *max_lines, *style);
-            if let NodeKind::Text { width: node_width, links, strikethrough: node_strikethrough, .. } = &mut node.kind {
+            if let NodeKind::Text { width: node_width, links, strikethrough: node_strikethrough, line_height: node_line_height, scroll: node_scroll, .. } = &mut node.kind {
                 *node_width = *width;
                 *links = text_links;
                 *node_strikethrough = *strikethrough;
+                *node_line_height = *line_height;
+                *node_scroll = *scroll;
             }
             node.identity = NodeIdentity(id);
             if *double_tap || *swipe {
@@ -1662,10 +1670,10 @@ impl Engine {
         let mut result = Vec::with_capacity(patches.len());
         for patch in patches {
             let node = patch.as_ref()?;
-            let NodeKind::Text { width: Some(width), text, font_size, align, max_lines: Some(1), style, links, strikethrough: false } = &node.kind else { return None; };
+            let NodeKind::Text { width: Some(width), text, font_size, align, max_lines: Some(1), style, links, strikethrough: false, line_height, scroll: false } = &node.kind else { return None; };
             let previous = self.fixed_text_runs.get(&node.identity)?;
             if !links.is_empty() || *align == TextAlign::Justify || previous.width != *width || previous.font_size != *font_size
-                || previous.align != *align || previous.style != *style { return None; }
+                || previous.align != *align || previous.style != *style || previous.line_height != *line_height { return None; }
             let run = previous.run;
             let rect = self.scene.text[run].rect;
             let lines = Self::wrap_lines(text, self.scaled_font(font_size.unwrap_or(super::DEFAULT_TEXT_SIZE)), rect.width, Some(1), *style, &[], 0.0);
