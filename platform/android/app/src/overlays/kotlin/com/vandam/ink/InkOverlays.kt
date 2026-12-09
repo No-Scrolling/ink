@@ -13,10 +13,8 @@ import org.json.JSONObject
 
 /** Window options for [InkOverlays.show]. Sizes use Ink layout units. */
 sealed class InkOverlayOptions {
-    abstract val touchable: Boolean
-
     /** Cover the whole display, including the status bar area. */
-    data class FullScreen(override val touchable: Boolean = true) : InkOverlayOptions()
+    data object FullScreen : InkOverlayOptions()
 
     /** A window of [height] at the top, centre or bottom of the display, horizontally centred. */
     data class Window(
@@ -24,14 +22,13 @@ sealed class InkOverlayOptions {
         val width: Double? = null,
         val position: Position = Position.Bottom,
         val offset: Double = 0.0,
-        override val touchable: Boolean = true,
     ) : InkOverlayOptions()
 
     enum class Position { Top, Center, Bottom }
 
     internal fun toWindowOptions(): OverlayWindowOptions = when (this) {
-        is FullScreen -> OverlayWindowOptions.FullScreen(touchable)
-        is Window -> OverlayWindowOptions.Sized(height, width, position.name.lowercase(), offset, touchable)
+        is FullScreen -> OverlayWindowOptions.FullScreen
+        is Window -> OverlayWindowOptions.Sized(height, width, position.name.lowercase(), offset)
     }
 }
 
@@ -57,17 +54,17 @@ object InkOverlays {
     /** Shows [id] with [props] once its first frame is ready, replacing any visible overlay. */
     @JvmStatic
     fun show(id: String, props: JSONObject, options: InkOverlayOptions) =
-        run(id) { command(InkApplication.context, "show", id, props, options.toWindowOptions(), null, it) }
+        run(id) { command(InkApplication.context, "show", id, props, options.toWindowOptions(), it) }
 
-    /** Replaces the visible overlay's props, its window options, or only its touch mode. */
+    /** Replaces the visible overlay's props, its window options, or both. */
     @JvmStatic
     @JvmOverloads
-    fun update(id: String, props: JSONObject? = null, options: InkOverlayOptions? = null, touchable: Boolean? = null) =
-        run(id) { command(InkApplication.context, "update", id, props, options?.toWindowOptions(), touchable, it) }
+    fun update(id: String, props: JSONObject? = null, options: InkOverlayOptions? = null) =
+        run(id) { command(InkApplication.context, "update", id, props, options?.toWindowOptions(), it) }
 
     /** Hides [id] if it is visible. */
     @JvmStatic
-    fun hide(id: String) = run(id) { command(InkApplication.context, "hide", id, null, null, null, it) }
+    fun hide(id: String) = run(id) { command(InkApplication.context, "hide", id, null, null, it) }
 
     @JvmStatic
     fun isVisible(id: String): Boolean = window?.let { it.visible && it.id == id } == true
@@ -103,7 +100,7 @@ object InkOverlays {
 
     internal fun command(
         context: Context, operation: String, id: String, props: JSONObject?, options: OverlayWindowOptions?,
-        touchable: Boolean?, complete: NativeResultHandler,
+        complete: NativeResultHandler,
     ) {
         try {
             require(id.matches(ID)) { "Invalid overlay ID" }
@@ -120,7 +117,7 @@ object InkOverlays {
                 "update" -> {
                     val current = window?.takeIf { it.visible && it.id == id }
                         ?: throw IllegalStateException("This overlay is not visible")
-                    current.update(props, options, touchable)
+                    current.update(props, options)
                     complete(NativeResult.Success("null"))
                 }
                 "show" -> {
@@ -284,9 +281,8 @@ object InkOverlays {
                     try {
                         val input = JSONObject(payload)
                         val options = input.optJSONObject("options")
-                        val touchable = options?.takeIf { operation == "update" }?.let(OverlayWindowOptions::touchOnly)
                         command(context, operation, input.getString("id"), input.optJSONObject("props"),
-                            options?.takeIf { touchable == null }?.let(OverlayWindowOptions::parse), touchable, complete)
+                            options?.let(OverlayWindowOptions::parse), complete)
                     } catch (error: Exception) { complete(failure(error)) }
                 }
             }

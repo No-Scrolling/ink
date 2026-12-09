@@ -84,17 +84,16 @@ import { lockScreen } from "../overlays";
 
 await lockScreen.show({ battery: 80 }, { fullScreen: true });
 await lockScreen.update({ battery: 79 });
-await lockScreen.update(undefined, { touchable: false });
 await lockScreen.hide();
 ```
 
 `show()` completes when the window is visible. Ink renders the overlay before it adds the window, and Android shows the window only with its first frame, so it never appears blank. Showing another ID replaces the visible overlay.
 
-`update()` replaces the visible overlay's props, its window options, or both, and preserves its local React state. Pass `{ touchable }` alone to change only the touch mode. Updating an overlay that is not visible fails; hiding an overlay that is not visible has no effect.
+`update()` replaces the visible overlay's props, its window options, or both, and preserves its local React state. Updating an overlay that is not visible fails; hiding an overlay that is not visible has no effect.
 
 ### Window options
 
-Pass `{ fullScreen: true }` or a sized window. Both accept `touchable`.
+Pass `{ fullScreen: true }` or a sized window. The window takes touches within its bounds; touches outside it reach the app behind.
 
 | Option | Default | Description |
 | --- | --- | --- |
@@ -103,7 +102,6 @@ Pass `{ fullScreen: true }` or a sized window. Both accept `touchable`.
 | `width` | Display width | Width in Ink layout units. |
 | `position` | `bottom` | `top`, `center` or `bottom`. Sized windows are horizontally centred. |
 | `offset` | `0` | Distance from the top or bottom edge, in layout units. |
-| `touchable` | `true` | Set to `false` to let touches pass through the window to what is behind it. |
 
 With the application host, the status bar stays above the window. With the accessibility host, the window can cover it.
 
@@ -140,9 +138,8 @@ import com.vandam.ink.InkOverlayOptions
 import com.vandam.ink.InkOverlays
 import org.json.JSONObject
 
-InkOverlays.show("app.lock", JSONObject().put("battery", 80), InkOverlayOptions.FullScreen())
+InkOverlays.show("app.lock", JSONObject().put("battery", 80), InkOverlayOptions.FullScreen)
 InkOverlays.update("app.lock", JSONObject().put("battery", 79))
-InkOverlays.update("app.lock", touchable = false)
 InkOverlays.hide("app.lock")
 ```
 
@@ -160,7 +157,7 @@ import android.view.KeyEvent
 import org.json.JSONObject
 
 internal fun createAppAccessibility(service: AccessibilityService): AppAccessibility = object : AppAccessibility {
-    override fun onScreenOn() = InkOverlays.show("app.lock", JSONObject().put("battery", 80), InkOverlayOptions.FullScreen())
+    override fun onScreenOn() = InkOverlays.show("app.lock", JSONObject().put("battery", 80), InkOverlayOptions.FullScreen)
     override fun onUserPresent() = InkOverlays.hide("app.lock")
     override fun onKeyEvent(event: KeyEvent): Boolean = false // Return true to consume the key.
 }
@@ -199,6 +196,6 @@ During `ink dev`, the overlay loads the latest compiled overlay code when its ru
 
 ## Try the template
 
-Open **Modules > Overlays** in the template app, which uses the accessibility host. Select **Show lock screen**, then turn the screen off and on: the overlay appears above the locked keyguard. Swipe or double tap to see the gesture, and swipe up to close. **Pass touches through message** lets taps reach the template screen behind the message overlay.
+Open **Modules > Overlays** in the template app, which uses the accessibility host. Select **Show lock screen**, then turn the screen off and on: the overlay appears above the locked keyguard. Swipe or double tap to see the gesture, and swipe up to close. **Show message** displays a smaller overlay whose buttons work while the template stays usable around it.
 
 <img src="/images/patterns/overlay.png" alt="Ink's interactive overlay displayed over Android settings." width="1080" height="1240" />

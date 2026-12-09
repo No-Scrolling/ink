@@ -7,7 +7,7 @@ import org.json.JSONObject
 internal class OverlayWindowContracts {
     fun run(test: (String, () -> Unit) -> Unit) {
         test("full-screen overlays cover the status bar and cutout area", ::fullScreen)
-        test("overlay touch mode changes only the window's touch flag", ::touch)
+        test("overlay windows take touches and leave keyboard focus with the app behind", ::touch)
         test("overlay options reject full screen with a size and other invalid shapes", ::validation)
     }
 
@@ -23,17 +23,11 @@ internal class OverlayWindowContracts {
     }
 
     private fun touch() {
-        val options = OverlayWindowOptions.parse(JSONObject("""{"height":40,"position":"top"}"""))
-        val shown = options.layoutParams(type, 1080, 1240, 2.55f)
-        check(shown.flags and LayoutParams.FLAG_NOT_TOUCHABLE == 0)
-        check(shown.flags and LayoutParams.FLAG_NOT_FOCUSABLE != 0) { "overlays must leave keyboard focus with the app behind" }
-        // update(props, { touchable: false }) changes only the touch mode.
-        val change = OverlayWindowOptions.touchOnly(JSONObject("""{"touchable":false}"""))
-        check(change == false)
-        val passThrough = options.withTouchable(change!!).layoutParams(type, 1080, 1240, 2.55f)
-        check(passThrough.flags xor shown.flags == LayoutParams.FLAG_NOT_TOUCHABLE)
-        check(passThrough.width == shown.width && passThrough.height == shown.height && passThrough.gravity == shown.gravity)
-        check(OverlayWindowOptions.touchOnly(JSONObject("""{"touchable":false,"height":40}""")) == null)
+        val params = OverlayWindowOptions.parse(JSONObject("""{"height":40,"position":"top"}""")).layoutParams(type, 1080, 1240, 2.55f)
+        check(params.flags and LayoutParams.FLAG_NOT_TOUCHABLE == 0)
+        check(params.flags and LayoutParams.FLAG_NOT_FOCUSABLE != 0) { "overlays must leave keyboard focus with the app behind" }
+        check(params.flags and LayoutParams.FLAG_NOT_TOUCH_MODAL != 0) { "touches outside the window must reach the app behind" }
+        check(runCatching { OverlayWindowOptions.parse(JSONObject("""{"height":40,"touchable":false}""")) }.isFailure)
     }
 
     private fun validation() {
@@ -44,7 +38,7 @@ internal class OverlayWindowContracts {
         check(params.gravity == Gravity.CENTER_HORIZONTAL or Gravity.TOP)
         for (invalid in listOf("""{"fullScreen":true,"height":100}""", """{"fullScreen":true,"position":"top"}""",
             """{"fullScreen":false,"height":100}""", """{"width":100}""", """{"height":100,"colour":"red"}""",
-            """{"height":100,"position":"left"}""", """{"height":-1}""", """{"height":100,"touchable":"no"}""")) {
+            """{"height":100,"position":"left"}""", """{"height":-1}""")) {
             check(runCatching { OverlayWindowOptions.parse(JSONObject(invalid)) }.isFailure) { "Accepted $invalid" }
         }
         check(runCatching { OverlayWindowOptions.parse(JSONObject("""{"height":10000}""")).layoutParams(type, 1080, 1240, 2.55f) }.isFailure)
