@@ -160,8 +160,8 @@ fn height_per_em(font: &FontArc) -> f32 {
 /// Android's default sans-serif family, when Ink can draw it. Otherwise Ink uses Public Sans.
 #[cfg(target_os = "android")]
 fn system_family() -> Option<&'static android::SystemFamily> {
-    static FAMILY: OnceLock<Option<android::SystemFamily>> = OnceLock::new();
-    FAMILY.get_or_init(android::SystemFamily::load).as_ref().filter(|family| family.is_usable())
+    static FAMILY: OnceLock<Option<&'static android::SystemFamily>> = OnceLock::new();
+    *FAMILY.get_or_init(android::SystemFamily::load)
 }
 
 /// The primary face for `weight` and its font index. A weight the family lacks uses the
