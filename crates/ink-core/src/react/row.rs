@@ -12,10 +12,10 @@ impl ReactTree {
         let mut content = vec![if let Some(name) = string(props, "titleIcon") {
             Node { identity: NodeIdentity(0), kind: NodeKind::RowTitle { text: title.into(), size: 26.0, max_lines,
                 children: vec![icon(name, 26.0)?] } }
-        } else { Node::text(title.into(), Some(26.0), TextAlign::Start, max_lines, false) }];
+        } else { Node::text(title.into(), Some(26.0), TextAlign::Start, max_lines, TextStyle::default()) }];
         let mut subtitle = Vec::new();
         if let Some(name) = string(props, "subtitleIcon") { subtitle.push(icon(name, 16.0)?); }
-        if let Some(text) = string(props, "subtitle") { subtitle.push(Node::text(text.into(), Some(16.0), TextAlign::Start, Some(1), true)); }
+        if let Some(text) = string(props, "subtitle") { subtitle.push(Node::text(text.into(), Some(16.0), TextAlign::Start, Some(1), TextStyle::tabular(true))); }
         if !subtitle.is_empty() { content.push(Node::stack(subtitle, Axis::Horizontal, Some(6.0), Alignment::Centre, Justification::Start)); }
         let mut children = Vec::new();
         let image = string(props, "image");

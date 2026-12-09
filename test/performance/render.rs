@@ -451,7 +451,7 @@ fn dense_text_scene(_: usize) -> Scene {
                 font_size: size,
                 colour: Colour::WHITE,
                 align: TextAlign::Start,
-                tabular_numbers: false,
+                style: ink_core::TextStyle::default(),
                 scrolling: false,
             });
         }
@@ -489,7 +489,7 @@ fn atlas_scene(size: f32, lower: bool, revision: u64) -> Scene {
                 font_size: size,
                 colour: Colour::WHITE,
                 align: TextAlign::Start,
-                tabular_numbers: false,
+                style: ink_core::TextStyle::default(),
                 scrolling: false,
             })
         })

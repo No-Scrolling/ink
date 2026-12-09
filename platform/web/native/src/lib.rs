@@ -166,12 +166,17 @@ pub extern "C" fn ink_free(pointer: *mut u8, length: usize) {
     drop(unsafe { Vec::from_raw_parts(pointer, 0, length.max(1)) });
 }
 
-/// Install the exported primary font before starting the engine. Takes ownership of the buffer.
+/// Install an exported Public Sans weight before starting the engine. `weight` is the CSS
+/// weight (400 regular, 300 light). Takes ownership of the buffer.
 #[cfg(all(target_arch = "wasm32", feature = "external-primary-font"))]
 #[unsafe(no_mangle)]
-pub extern "C" fn ink_install_primary_font(pointer: *mut u8, length: usize) -> bool {
+pub extern "C" fn ink_install_primary_font(weight: u32, pointer: *mut u8, length: usize) -> bool {
     let font = unsafe { Vec::from_raw_parts(pointer, length, length.max(1)) };
-    match ink_core::install_primary_font(font) {
+    let Some(weight) = ink_core::FontWeight::ALL.into_iter().find(|known| u32::from(known.value()) == weight) else {
+        push_error(&anyhow::anyhow!("unsupported font weight {weight}"));
+        return false;
+    };
+    match ink_core::install_primary_font(weight, font) {
         Ok(()) => true,
         Err(error) => {
             push_error(&error);

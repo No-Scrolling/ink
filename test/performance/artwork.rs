@@ -134,7 +134,7 @@ pub(super) fn scroll_arrivals(samples: usize, warmup: usize) -> Value {
                     font_size: 28.0,
                     colour: Colour::WHITE,
                     align: TextAlign::Start,
-                    tabular_numbers: true,
+                    style: ink_core::TextStyle::tabular(true),
                     scrolling: true,
                 });
                 // The centre is safely within the scroll clip even for the partially clipped top row.

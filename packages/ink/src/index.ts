@@ -79,6 +79,10 @@ export type TextProps<D extends Destination = Destination> = PressProps<D> & Ges
   align?: "start" | "center" | "end" | "justify";
   maxLines?: number;
   tabularNumbers?: boolean;
+  /** The font weight. Defaults to `"regular"`. */
+  weight?: "light" | "regular";
+  /** Extra space around each character, in ems: `0.03` adds 3 % of the font size. Must be 0 or more. */
+  letterSpacing?: number;
   strikethrough?: boolean;
 }
 

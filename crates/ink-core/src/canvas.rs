@@ -1,6 +1,6 @@
 use super::{
     Action, Colour, Engine, Line, Mask, MaskRun, NodeIdentity, Pointer, PointerOutcome,
-    PlaybackProgress, PressTarget, Quad, Rect, TextAlign, TextRun,
+    PlaybackProgress, PressTarget, Quad, Rect, TextAlign, TextRun, TextStyle,
 };
 use std::{sync::Arc, time::Instant};
 
@@ -234,7 +234,7 @@ impl Engine {
                         text: text.as_str().into(), rect: area, clip: area.intersection(self.clip),
                         font_size: self.scaled_font(size * scale / self.viewport.scale),
                         colour: self.canvas_colour(*colour), align: *align,
-                        tabular_numbers: *tabular_numbers, scrolling: self.scrolling,
+                        style: TextStyle::tabular(*tabular_numbers), scrolling: self.scrolling,
                     });
                 }
             }

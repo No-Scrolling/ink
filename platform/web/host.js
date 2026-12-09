@@ -94,12 +94,13 @@ async function start() {
   const app = await (await fetch("app/ink-web.json")).json();
   document.title = app.name;
   let memory;
-  const [module, icons, shader, appModules, primaryFont] = await Promise.all([
+  const [module, icons, shader, appModules, primaryFonts] = await Promise.all([
     WebAssembly.compileStreaming(fetch("ink.wasm")),
     loadIcons(app.development),
     fetch("shader.wgsl").then(response => response.text()),
     app.native ? import("./app-native.js").then(module => module.default) : null,
-    app.development ? null : loadFont("PublicSans-Regular.ttf"),
+    // Public Sans weights by CSS weight. Development engines embed them.
+    app.development ? [] : Promise.all([[400, "Regular"], [300, "Light"]].map(async ([weight, name]) => [weight, await loadFont(`PublicSans-${name}.ttf`)])),
   ]);
   const gpu = await createGpu(canvas, shader, () => memory);
   const instance = await WebAssembly.instantiate(module, {
@@ -116,8 +117,10 @@ async function start() {
     return pointer;
   }
 
-  if (primaryFont && !ink.ink_install_primary_font(copyBytes(primaryFont), primaryFont.length)) {
-    throw new Error("Could not install Public Sans");
+  for (const [weight, font] of primaryFonts) {
+    if (!ink.ink_install_primary_font(weight, copyBytes(font), font.length)) {
+      throw new Error("Could not install Public Sans");
+    }
   }
 
   /** Copy `data` into wasm memory for the duration of `use`. */
