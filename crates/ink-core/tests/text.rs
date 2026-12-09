@@ -373,3 +373,14 @@ fn scrolling_text_below_the_screen_animates_only_once_scrolled_into_view() {
     assert!(engine.has_scene_animations(), "the marquee resumes once it is on screen");
     assert_eq!(engine.next_scene_frame(), Some(std::time::Duration::ZERO));
 }
+
+#[test]
+fn truncation_measures_the_ellipsis_with_letter_spacing_and_omits_it_when_it_cannot_fit() {
+    // 1 em of spacing at size 30 adds 29.79 units around every character, so "…" alone needs
+    // more than 40 units, and each digit more than 46.
+    let lines = |width: f32| weighted_lines(json!({"text":"1080", "width":width, "maxLines":1, "letterSpacing":1.0}))
+        .into_iter().map(|(text, _)| text).collect::<Vec<_>>();
+    assert!(lines(40.0).iter().all(|line| line.is_empty()), "no ellipsis wider than the line: {:?}", lines(40.0));
+    // "1…" needs 2 × 29.79 + 12.12 + the ellipsis advance; 120 units fits it but not "10…".
+    assert_eq!(lines(120.0), ["1…"]);
+}
