@@ -22,6 +22,8 @@ pub(super) enum Drawing {
         drag_action: Option<Action>,
         drag_start: Option<Action>,
         drag_end: Option<Action>,
+        double_action: Option<Action>,
+        swipe: Option<NodeIdentity>,
         haptic: bool,
     },
     Text { bounds: Rect, text: String, size: f32, colour: Colour, align: TextAlign, tabular_numbers: bool },
@@ -190,7 +192,7 @@ impl Engine {
                         colour: self.canvas_colour(*colour), scrolling: self.scrolling,
                     });
                 }
-                Drawing::Rectangle { bounds: area, fill, stroke, stroke_width, action, long_action, drag_action, drag_start, drag_end, haptic } => {
+                Drawing::Rectangle { bounds: area, fill, stroke, stroke_width, action, long_action, drag_action, drag_start, drag_end, double_action, swipe, haptic } => {
                     let area = bounds(*area);
                     if let Some(colour) = fill { self.canvas_quad(area, *colour); }
                     if let Some(colour) = stroke {
@@ -205,11 +207,18 @@ impl Engine {
                         self.canvas_quad(Rect { x: area.x + area.width - half, y: area.y + half,
                             width: thickness, height: (area.height - thickness).max(0.0) }, *colour);
                     }
-                    if let Some(action) = action {
+                    if let Some(node) = swipe {
+                        self.swipe_regions.push(super::SwipeRegion {
+                            node: *node, rect: area.intersection(self.clip),
+                            directions: super::SwipeDirections::ALL, image: false, haptic: *haptic,
+                        });
+                    }
+                    if let Some(action) = action.as_ref().or(double_action.as_ref()) {
                         let start = self.hit_regions.len();
                         self.push_press_region(area, action.clone(), long_action.clone());
                         if let Some(region) = self.hit_regions.get_mut(start) {
                             region.haptic = *haptic;
+                            region.double_action = double_action.clone();
                             if drag_action.is_some() {
                                 region.drag_group = Some(group);
                                 region.drag_action = drag_action.clone();

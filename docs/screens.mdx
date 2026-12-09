@@ -118,6 +118,23 @@ import { Screen, Stack, Text } from "ink";
 </div>
 </div>
 
+## Swipe and double tap
+
+`Stack`, `Text` and Canvas `Rectangle` accept `onSwipe` and `onDoubleTap` alongside `onPress`.
+
+- `onSwipe` receives `left`, `right`, `up` or `down` when a drag that starts on the element travels at least 40 layout units. The direction is the drag's main axis.
+- `onDoubleTap` runs on a second tap within 300 ms. The first tap still calls `onPress`, if set. An element with only `onDoubleTap` ignores single taps.
+
+```tsx
+import { Stack, Text } from "ink";
+
+<Stack align="center" onSwipe={direction => move(direction)} onDoubleTap={reset}>
+  <Text>Swipe or double tap</Text>
+</Stack>
+```
+
+Gestures on a `Text` cover its whole block, so use them on a `Text` that is not inside another `Text`. A swipe that starts on an element with `onSwipe` does not scroll the screen.
+
 ## Pinned content
 
 <div className="pattern-example">

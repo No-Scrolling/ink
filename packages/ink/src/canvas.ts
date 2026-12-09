@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import type { IconAsset } from "./assets";
 import { createElement, useRef } from "./react";
 
+import type { GestureProps } from "./press";
+
 type Bounds = { x: number; y: number; width: number; height: number };
 
 export function Canvas(props: { width: number; height: number; children?: ReactNode }) {
@@ -18,7 +20,7 @@ export function Rectangle(props: Bounds & {
   onDragStart?: () => void;
   onDragEnd?: () => void;
   haptic?: boolean;
-}) {
+} & GestureProps) {
   return createElement("CanvasRectangle", props);
 }
 

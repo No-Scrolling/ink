@@ -44,7 +44,7 @@ impl ReactTree {
         };
         let action = |part, name: &'static str| (props.get(name) == Some(&Json::Bool(true))).then(|| target(part, name, vec![]));
         let press = |child, action, long_action, haptic| Node { identity: NodeIdentity(0), kind: NodeKind::Pressable {
-            children: vec![child], action, long_action, selected: false, haptic,
+            children: vec![child], action, long_action, selected: false, haptic, gestures: Default::default(),
         } };
         let stack = |children, gap, axis, align| Node::stack(children, axis, Some(gap), align, Justification::Start);
         let text = |label: String, size, lines| Node::text(label.into(), Some(size), TextAlign::Start, lines, false);
