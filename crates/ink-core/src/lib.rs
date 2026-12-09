@@ -6350,20 +6350,19 @@ impl Engine {
         Self::ellipsize_forced(text, font_size, available_width, TextStyle::default())
     }
 
+    /// The longest grapheme prefix that fits with "…" appended, measured as rendering measures
+    /// the whole line. Empty when even the ellipsis does not fit.
     fn ellipsize_forced(text: &str, font_size: f32, available_width: f32, style: TextStyle) -> String {
-        let ellipsis = '…';
-        let ellipsis_width = styled_text_width("…", font_size, style);
-        let mut visible = text.to_owned();
-        while !visible.is_empty()
-            && styled_text_width(&visible, font_size, style) + ellipsis_width > available_width
-        {
-            let Some((index, _)) = visible.grapheme_indices(true).next_back() else {
-                break;
+        let mut line = text.to_owned();
+        line.push('…');
+        while styled_text_width(&line, font_size, style) > available_width {
+            let prefix = &line[..line.len() - '…'.len_utf8()];
+            let Some((index, _)) = prefix.grapheme_indices(true).next_back() else {
+                return String::new();
             };
-            visible.truncate(index);
+            line.replace_range(index..prefix.len(), "");
         }
-        visible.push(ellipsis);
-        visible
+        line
     }
 
     fn scaled(&self, value: f32) -> f32 {
