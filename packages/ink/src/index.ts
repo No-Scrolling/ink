@@ -83,7 +83,7 @@ export type TextProps<D extends Destination = Destination> = PressProps<D> & Ges
   weight?: "light" | "regular";
   /** Extra space around each character, in ems: `0.03` adds 3 % of the font size. Must be 0 or more. */
   letterSpacing?: number;
-  /** The distance between lines, in ems: a multiple of `size`. Defaults to `1.25` (40 at the default size). */
+  /** The distance between lines, in ems: a multiple of `size`. Omit it for Ink's default spacing: 1.25 em, or 40 units at the default size of 30. */
   lineHeight?: number;
   /** Show one line that scrolls when it does not fit, instead of wrapping. */
   scroll?: boolean;
