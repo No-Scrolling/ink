@@ -557,6 +557,17 @@ impl ImageData {
     }
 }
 
+// Layout overscans scrolling content, so a laid-out marquee can still be off screen.
+fn marquee_on_screen(scene: &Scene, marquee: &Marquee) -> bool {
+    let Some(run) = scene.text.get(marquee.run) else { return false; };
+    let mut rect = run.clip;
+    if run.scrolling { rect.y += scene.scroll_origin - scene.scroll_offset; }
+    let screen = Rect { x: 0.0, y: 0.0, width: scene.width as f32, height: scene.height as f32 };
+    let mut visible = rect.intersection(screen);
+    if let (true, Some(clip)) = (run.scrolling, scene.scroll_clip) { visible = visible.intersection(clip); }
+    visible.width > 0.0 && visible.height > 0.0
+}
+
 fn visible_image(scene: &Scene, id: u64) -> bool {
     scene.images.iter().any(|run| {
         if run.image.id() != id { return false; }
@@ -3143,9 +3154,13 @@ impl Engine {
         true
     }
 
+    fn marquee_on_screen(&self, marquee: &Marquee) -> bool {
+        marquee.visible && marquee_on_screen(&self.scene, marquee)
+    }
+
     pub fn has_scene_animations(&self) -> bool {
         if self.scene.scroll_bar_alpha > 0.0 && self.auto_scroll_bar { return true; }
-        if self.marquees.values().any(|marquee| marquee.visible) { return true; }
+        if self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return true; }
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
         if self.playback_progress.values().any(PlaybackProgress::animating) { return true; }
         self.image_animations.keys().any(|key| visible_image(&self.scene, image_id(key)))
@@ -3159,7 +3174,7 @@ impl Engine {
             Duration::from_secs_f32(SCROLL_BAR_HOLD).saturating_sub(elapsed)
         });
         if scroll_bar == Some(Duration::ZERO) { return scroll_bar; }
-        if self.marquees.values().any(|marquee| marquee.visible) { return Some(Duration::ZERO); }
+        if self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return Some(Duration::ZERO); }
         if self.image_animations.keys().any(|key| visible_image(&self.scene, image_id(key)))
         {
             return Some(Duration::ZERO);
@@ -3248,7 +3263,8 @@ impl Engine {
             }
             !animation.finished()
         });
-        for marquee in self.marquees.values().filter(|marquee| marquee.visible) {
+        for marquee in self.marquees.values() {
+            if !marquee.visible || !marquee_on_screen(&self.scene, marquee) { continue; }
             let cycle = 1.25 + marquee.distance / marquee.speed;
             let elapsed = marquee.started.elapsed().as_secs_f32() % cycle;
             let offset = (elapsed - 1.25).max(0.0) * marquee.speed;
