@@ -7,19 +7,16 @@ export type OverlayPosition = "top" | "center" | "bottom";
 /** Window options. Sizes use Ink layout units. */
 export type OverlayOptions =
   /** Cover the whole display, including the status bar area. */
-  | { fullScreen: true; touchable?: boolean; height?: never; width?: never; position?: never; offset?: never }
+  | { fullScreen: true; height?: never; width?: never; position?: never; offset?: never }
   /** A window of `height`, horizontally centred. Width defaults to the display width. */
-  | { height: number; width?: number; position?: OverlayPosition; offset?: number; touchable?: boolean; fullScreen?: never };
+  | { height: number; width?: number; position?: OverlayPosition; offset?: number; fullScreen?: never };
 export type OverlayState = Readonly<{ visible: boolean; id: string | null }>;
 
 export type Overlay<Props extends object> = {
   /** Show the overlay once its first frame is ready, replacing any visible overlay. */
   show(props: Props, options: OverlayOptions): Promise<void>;
-  /**
-   * Replace the visible overlay's props, its window options, or both.
-   * Pass `{ touchable }` alone to change only whether touches pass through.
-   */
-  update(props?: Props, options?: OverlayOptions | { touchable: boolean }): Promise<void>;
+  /** Replace the visible overlay's props, its window options, or both. */
+  update(props?: Props, options?: OverlayOptions): Promise<void>;
   hide(): Promise<void>;
 };
 

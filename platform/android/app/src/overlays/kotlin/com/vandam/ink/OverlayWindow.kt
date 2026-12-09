@@ -57,12 +57,11 @@ internal class OverlayWindow(val host: OverlayHost, private val failed: () -> Un
         }
     }
 
-    /** Changes the visible overlay's props, its options, or only its touch mode. */
-    fun update(props: JSONObject?, options: OverlayWindowOptions?, touchable: Boolean?) {
-        val next = options ?: touchable?.let { this.options?.withTouchable(it) }
-        if (next != null) {
-            host.windows.updateViewLayout(runtime!!.view, layout(next))
-            this.options = next
+    /** Changes the visible overlay's props, its options, or both. */
+    fun update(props: JSONObject?, options: OverlayWindowOptions?) {
+        if (options != null) {
+            host.windows.updateViewLayout(runtime!!.view, layout(options))
+            this.options = options
         }
         if (props != null) setContent(id!!, props)
     }

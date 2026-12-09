@@ -12,13 +12,11 @@ async function allow() {
 export default function Overlays() {
   const state = useSnapshot(overlays);
   const [position, setPosition] = useState<OverlayPosition>("bottom");
-  const [passThrough, setPassThrough] = useState(false);
-  const [presses, setPresses] = useState(0);
   const message = useAction(async () => {
     await allow();
     await messageOverlay.show(
       { message: "Open another app to try it." },
-      { height: 100, position, offset: 12, touchable: !passThrough },
+      { height: 100, position, offset: 12 },
     );
   });
   const move = useAction(async () => {
@@ -27,13 +25,8 @@ export default function Overlays() {
       height: 100,
       position: next,
       offset: 12,
-      touchable: !passThrough,
     });
     setPosition(next);
-  });
-  const touches = useAction(async () => {
-    await messageOverlay.update(undefined, { touchable: passThrough });
-    setPassThrough((previous) => !previous);
   });
   const lock = useAction(async () => {
     await allow();
@@ -42,7 +35,7 @@ export default function Overlays() {
   const hide = useAction(async () => {
     await Promise.all([messageOverlay.hide(), lockOverlay.hide()]);
   });
-  const error = [message, move, touches, lock, hide].find((action) => action.status === "error");
+  const error = [message, move, lock, hide].find((action) => action.status === "error");
 
   return (
     <Screen title="Overlays">
@@ -51,10 +44,6 @@ export default function Overlays() {
       </Field>
       <Button onPress={message.run}>Show message</Button>
       <Button onPress={move.run}>Move message to {position === "bottom" ? "top" : "bottom"}</Button>
-      <Button onPress={touches.run}>
-        {passThrough ? "Catch touches on message" : "Pass touches through message"}
-      </Button>
-      <Button onPress={() => setPresses((count) => count + 1)}>Pressed {presses} times</Button>
       <Button onPress={lock.run}>Show lock screen</Button>
       <Button onPress={hide.run}>Hide overlay</Button>
       {error?.status === "error" && <Text>{error.error.message}</Text>}
