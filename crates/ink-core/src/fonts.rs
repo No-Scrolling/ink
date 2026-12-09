@@ -249,7 +249,7 @@ fn glyph_for_character(character: char, weight: FontWeight) -> (usize, &'static 
     #[cfg(target_os = "android")]
     {
         static FONTS: OnceLock<android::SystemFonts> = OnceLock::new();
-        let fonts = FONTS.get_or_init(|| android::SystemFonts::load(system_family().is_some()));
+        let fonts = FONTS.get_or_init(|| android::SystemFonts::load(system_family()));
         if let Some(resolved) = fonts.resolve(character) {
             return resolved;
         }
