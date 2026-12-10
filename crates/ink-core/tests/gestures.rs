@@ -50,3 +50,41 @@ fn a_long_press_on_a_stack_does_not_also_press() {
     engine.pointer_up(1, x, y);
     assert!(engine.take_native_request().is_none(), "a long press does not also press");
 }
+
+#[test]
+fn gesture_handlers_never_change_layout() {
+    let cases = [
+        // A Screen's only child that pins its last item to the bottom.
+        json!(["Screen", {}, [["Stack", {"id":"target", "justify":"space-between"}, [text("top"), text("bottom")]]]]),
+        // A stack stretched across its parent, centring its content.
+        json!(["Stack", {"align":"stretch"}, [["Stack", {"id":"target", "align":"center"}, [text("centred")]]]]),
+        // A vertical stack sharing a row with other text.
+        json!(["Screen", {}, [["Stack", {"axis":"horizontal"}, [
+            ["Stack", {"id":"target"}, [text("a label long enough that the row must shrink it to fit")]],
+            text("beside"),
+        ]]]]),
+        // A root stack, as overlays use.
+        json!(["Stack", {"id":"target", "justify":"center", "align":"center"}, [text("middle")]]),
+    ];
+    for case in cases {
+        let (_, plain) = layout(case.clone());
+        let (_, gestures) = layout(with_gestures(&case, "target"));
+        assert_eq!(gestures, plain, "{case}");
+    }
+}
+
+#[test]
+fn a_stretched_stack_takes_swipes_and_long_presses_across_its_whole_width() {
+    let case = json!(["Screen", {}, [["Stack", {"id":"target", "justify":"space-between"}, [text("top"), text("bottom")]]]]);
+    let (mut engine, runs) = layout(with_gestures(&case, "target"));
+    let bottom = runs.iter().find(|(text, _)| text == "bottom").unwrap().1;
+    assert!(bottom[1] > 1000.0, "space-between reaches the bottom of the screen");
+    // Empty space far from both labels belongs to the stack.
+    let (x, y) = (900.0, 600.0);
+    engine.pointer_down(1, x, y);
+    assert!(engine.pointer_long_press(1, x, y).activated, "a hold in empty space is a long press");
+    let request = engine.take_native_request().unwrap();
+    assert!(request.payload().contains("\"onLongPress\""), "{}", request.payload());
+    engine.pointer_up(1, x, y);
+    assert!(engine.take_native_request().is_none(), "a long press does not also press");
+}
