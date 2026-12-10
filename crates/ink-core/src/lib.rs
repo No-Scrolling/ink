@@ -2560,7 +2560,9 @@ impl Engine {
             }
             return PointerOutcome::default();
         }
-        let Some(Pointer::Content(ContentPointer { dragging: false, cancelled: false, target: Some(target), .. })) = self.pointers.get(&id) else {
+        // A hold in the back-swipe edge is still a press until it moves, as for taps.
+        let (Some(Pointer::Content(ContentPointer { dragging: false, cancelled: false, target: Some(target), .. }))
+            | Some(Pointer::EdgeBack(EdgeBackPointer { state: EdgeBackState::Pending, target: Some(target), .. }))) = self.pointers.get(&id) else {
             return PointerOutcome::default();
         };
         let region = self.hit_region_at(x, y).filter(|region| region.target == *target).cloned();

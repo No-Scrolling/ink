@@ -1,4 +1,4 @@
-use ink_core::{Engine, ReactTree};
+use ink_core::{Engine, ReactIcon, ReactTree};
 use serde_json::{Value, json};
 
 /// Lays out `tree` (nested [type, props, children] triples under a root) and returns the text
@@ -49,6 +49,29 @@ fn a_long_press_on_a_stack_does_not_also_press() {
     assert!(request.payload().contains("\"onLongPress\""), "{}", request.payload());
     engine.pointer_up(1, x, y);
     assert!(engine.take_native_request().is_none(), "a long press does not also press");
+}
+
+#[test]
+fn a_long_press_in_the_back_swipe_edge_reaches_the_stack() {
+    let mut engine = Engine::new();
+    engine.set_viewport(1080, 1240);
+    engine.set_viewport_scale(1.0);
+    // A navigator that can go back claims the left edge for its back swipe.
+    let back = ReactIcon { name: "arrow_back_ios".into(), filled: false, id: 1, width: 1, height: 1, pixels: vec![255] };
+    let mut tree = ReactTree::with_icons(&ReactIcon::encode(&[back]).unwrap()).unwrap();
+    tree.apply(serde_json::from_value(json!([
+        {"op":"create","id":1,"type":"Navigator","props":{"onBack":true}},
+        {"op":"insert","id":1,"parent":0},
+        {"op":"create","id":2,"type":"Stack","props":{"onLongPress":true}},
+        {"op":"insert","id":2,"parent":1},
+        {"op":"create","id":3,"type":"Text","props":{"text":"page"}},
+        {"op":"insert","id":3,"parent":2},
+    ])).unwrap(), &mut engine).unwrap();
+    let (x, y) = (10.0, 600.0);
+    engine.pointer_down(1, x, y);
+    assert!(engine.pointer_long_press(1, x, y).activated, "a hold at the left edge is a long press");
+    let request = engine.take_native_request().unwrap();
+    assert!(request.payload().contains("\"onLongPress\""), "{}", request.payload());
 }
 
 #[test]
