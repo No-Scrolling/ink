@@ -281,6 +281,12 @@ pub extern "C" fn ink_pointer(action: i32, id: i32, x: f32, y: f32) -> i32 {
     })
 }
 
+/// What the mouse is over, for the page's cursor: 0 nothing, 1 a control, 2 a text field.
+#[unsafe(no_mangle)]
+pub extern "C" fn ink_cursor(x: f32, y: f32) -> i32 {
+    HOST.with_borrow(|host| host.as_ref().map_or(0, |host| i32::from(host.engine.cursor_at(x, y))))
+}
+
 /// Pinch-to-zoom on images. Begin returns whether an image took the gesture.
 #[unsafe(no_mangle)]
 pub extern "C" fn ink_image_pinch_begin(x: f32, y: f32) -> bool {
@@ -463,7 +469,12 @@ pub extern "C" fn ink_text_input_state() -> i32 {
                 TextInputAction::Search => 1,
                 TextInputAction::Done => 2,
             };
-            i32::from(engine.text_input_active()) | i32::from(engine.text_input_numeric()) << 1 | action << 2
+            // Bit 4: the field has onSubmit, so a hardware Enter submits even where Return adds lines.
+            let submits = host.tree.submit_event(engine).is_some();
+            i32::from(engine.text_input_active())
+                | i32::from(engine.text_input_numeric()) << 1
+                | action << 2
+                | i32::from(submits) << 4
         })
     })
 }

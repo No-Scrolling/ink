@@ -115,6 +115,7 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
     for name in [
         "PublicSans-Regular.ttf",
         "PublicSans-Light.ttf",
+        "PublicSans-ExtraLight.ttf",
         "NotoSansSymbols-Regular-Subsetted.ttf",
         "NotoSansSymbols-Regular-Subsetted2.ttf",
         "NotoSansSymbols-LICENCE.txt",

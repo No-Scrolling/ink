@@ -17,11 +17,12 @@ pub enum FontWeight {
     #[default]
     Regular,
     Light,
+    ExtraLight,
 }
 
 impl FontWeight {
     /// Primary faces in font-index order. The regular face is always font index zero.
-    pub const ALL: [Self; 2] = [Self::Regular, Self::Light];
+    pub const ALL: [Self; 3] = [Self::Regular, Self::Light, Self::ExtraLight];
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|weight| weight.name() == name)
@@ -31,6 +32,7 @@ impl FontWeight {
         match self {
             Self::Regular => "regular",
             Self::Light => "light",
+            Self::ExtraLight => "extraLight",
         }
     }
 
@@ -39,6 +41,7 @@ impl FontWeight {
         match self {
             Self::Regular => 400,
             Self::Light => 300,
+            Self::ExtraLight => 200,
         }
     }
 
@@ -100,6 +103,7 @@ fn bundled_font_bytes(weight: FontWeight) -> Option<&'static [u8]> {
     Some(match weight {
         FontWeight::Regular => include_bytes!("../../../assets/fonts/PublicSans-Regular.ttf"),
         FontWeight::Light => include_bytes!("../../../assets/fonts/PublicSans-Light.ttf"),
+        FontWeight::ExtraLight => include_bytes!("../../../assets/fonts/PublicSans-ExtraLight.ttf"),
     })
 }
 

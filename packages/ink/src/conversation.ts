@@ -56,7 +56,7 @@ const messageTemplate = /* @__PURE__ */ nativeListTemplate((node, field) => node
 ].map(name => [name, field(name)]))));
 
 function messageFields({ text, links = [], onLinkPress = openLink, linkPreview, filePreview, onFilePress, timestamp, outgoing = false, author, image, reply,
-  reactions, status, onRetry, onLongPress }: MessageProps, onPress: () => void) {
+  reactions, status, onRetry, onLongPress }: MessageProps, onPress?: () => void) {
   const displayText = text && linkPreview && !filePreview
     ? textLinks(text).filter(link => link.url === linkPreview.url).reverse()
       .reduce((value, link) => value.slice(0, link.start) + value.slice(link.end), text).trim()
@@ -105,7 +105,7 @@ function doubleTap(previous: { current: number }, callback?: () => void) {
 
 export function Message(props: MessageProps) {
   const lastTap = useRef(0);
-  return createElement("MessageContent", messageFields(props, () => doubleTap(lastTap, props.onDoubleTap)));
+  return createElement("MessageContent", messageFields(props, props.onDoubleTap && (() => doubleTap(lastTap, props.onDoubleTap))));
 }
 
 export type MessageAction = { label: string; onPress: () => void };
@@ -197,11 +197,12 @@ export function ConversationScreen<T extends ConversationMessage>({ title, right
   }
   const messageItem = nativeListRow((message: T) => renderMessage(message, () => openMessage(message)), message => {
     const props = messageProps(message, () => openMessage(message));
-    return [messageFields(props, () => {
+    // Without a double tap, a message only long-presses, so a single tap has nothing to do.
+    return [messageFields(props, props.onDoubleTap && (() => {
       let previous = taps.current.get(message.id);
       if (!previous) { previous = { current: 0 }; taps.current.set(message.id, previous); }
       doubleTap(previous, props.onDoubleTap);
-    })];
+    }))];
   }, messageTemplate, { identity: "ink/conversation", usesIndex: false, values: () => [group, !!onRetry, !!onFilePress, new Date().toDateString()] });
   const iconButton = (name: string, onPress?: () => void) => createElement("Pressable", { onPress },
     createElement("Icon", { name, size: 28, tone: onPress ? "primary" : "muted" }));
@@ -214,7 +215,7 @@ export function ConversationScreen<T extends ConversationMessage>({ title, right
         createElement(Reply, replyPreview(reply)), iconButton(closeFilled, () => setReply(undefined))),
       createElement("ConversationComposer", null,
         onAttach ? iconButton(addFilled, onAttach) : createElement(Stack),
-        createElement(TextInput, { value: draft, onChange: onDraftChange, placeholder: "Message…", action: "return" }),
+        createElement(TextInput, { value: draft, onChange: onDraftChange, placeholder: "Message…", action: "return", onSubmit: send }),
         iconButton(sendFilled, text && !sending ? send : undefined)),
     ));
 }
