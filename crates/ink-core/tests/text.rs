@@ -207,7 +207,7 @@ fn weighted_lines(props: serde_json::Value) -> Vec<(String, ink_core::FontWeight
 
 #[test]
 fn light_text_is_measured_and_drawn_with_the_light_face() {
-    use ink_core::FontWeight::{Light, Regular};
+    use ink_core::FontWeight::{ExtraLight, Light, Regular};
     // Size 30 at scale 1 lays out Public Sans at 35 px per 2350 units. "1080" advances 4557
     // units in Regular (67.87 px) and 4497 in Light (66.98 px).
     let text = |weight: Option<&str>| {
@@ -218,6 +218,7 @@ fn light_text_is_measured_and_drawn_with_the_light_face() {
     assert_eq!(text(None), [("10…".to_owned(), Regular)]);
     assert_eq!(text(Some("regular")), [("10…".to_owned(), Regular)]);
     assert_eq!(text(Some("light")), [("1080".to_owned(), Light)]);
+    assert_eq!(text(Some("extraLight")), [("1080".to_owned(), ExtraLight)]);
 
     // Tabular digits take the widest digit of the weight: 1295 units in Regular, 1283 in Light.
     let tabular = |weight: &str| weighted_lines(json!({"text":"1111", "width":76.8, "maxLines":1, "tabularNumbers":true, "weight":weight}));

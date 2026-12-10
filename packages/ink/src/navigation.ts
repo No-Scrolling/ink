@@ -10,7 +10,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Params = Record<string, Json>;
 export type Destination = string | { path: string; params?: Params };
 export type Entry = { key: number; path: string; params: Params; tabGroup?: object; unavailable?: boolean; page?: ReactElement };
-type NavigationAction = { type: "back" } | { type: "home" } | { type: "push" | "replace" | "open"; destination: Destination } | { type: "present"; page: ReactElement };
+type NavigationAction = { type: "back" } | { type: "push" | "replace" | "open" | "switch"; destination: Destination } | { type: "present"; page: ReactElement };
 let dispatch: ((action: NavigationAction) => void) | undefined;
 let beforeBack: ((proceed: () => void) => void) | undefined;
 // Counts navigation requests, so a `proceed` from before a later navigation cannot pop its page.
@@ -19,10 +19,20 @@ let openNativeRoute: ((destination: Destination) => void) | undefined;
 let pendingNativeRoute: Destination | undefined;
 // A device's Home button, such as the one drawn around an app in the browser.
 onNativeMessage("home", () => {
-  if (!dispatch) return;
-  navigations++;
-  dispatch({ type: "home" });
+  if (dispatch) home();
 });
+
+/**
+ * The task a path belongs to: its first segment, so `/reverb/album/1` is part of `reverb` and `/` is
+ * the home screen's. Pages presented over an entry, and unavailable ones, belong to the entry before.
+ */
+function tasks(entries: readonly Entry[]) {
+  const result: string[] = [];
+  for (const entry of entries) {
+    result.push(entry.page || entry.unavailable ? result.at(-1) ?? "" : entry.path.split("/")[1] ?? "");
+  }
+  return result;
+}
 onNativeMessage("navigate", message => {
   if (typeof message.path !== "string" || !message.path.startsWith("/")) return;
   const params = message.params;
@@ -49,6 +59,14 @@ export type CheckedDestination<D extends Destination> = D extends string
 
 export function navigate<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "push", destination }); }
 export function replace<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "replace", destination }); }
+/**
+ * Shows a task as it was left, as a phone switches between open apps: the pages whose paths share the
+ * destination's first segment move to the top, or the destination opens if there are none. Back stays
+ * within a task, so its first page has none.
+ */
+export function switchTo<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "switch", destination }); }
+/** Shows the home screen, `/`, as a phone's Home button does, leaving other tasks as they are. */
+export function home() { switchTo("/"); }
 export function back() {
   const handler = beforeBack;
   const at = navigations;
@@ -152,16 +170,6 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
         setEntries(current => current.length > 1 ? current.slice(0, -1) : current);
         return;
       }
-      if (action.type === "home") {
-        // Like a phone's Home button: back to `/`, keeping the pages below it, or `/` over everything.
-        const key = nextKey.current++;
-        setEntries(current => {
-          let index = current.length - 1;
-          while (index >= 0 && (current[index].path !== "/" || current[index].page || current[index].unavailable)) index--;
-          return index >= 0 ? current.slice(0, index + 1) : [...current, { key, path: "/", params: {} }];
-        });
-        return;
-      }
       if (action.type === "present") {
         const key = nextKey.current++;
         setEntries(current => [...current, { key, path: "", params: {}, page: action.page }]);
@@ -171,6 +179,14 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
       const entry = { key: nextKey.current++, ...target };
       setEntries(current => {
         const group = [...tabGroups].find(([, paths]) => paths.includes(target.path))?.[0];
+        if (action.type === "switch") {
+          const task = target.path.split("/")[1] ?? "";
+          const owners = tasks(current);
+          const kept = current.filter((_, index) => owners[index] !== task);
+          return kept.length === current.length
+            ? [...current, { ...entry, tabGroup: group }]
+            : [...kept, ...current.filter((_, index) => owners[index] === task)];
+        }
         const index = group ? current.findIndex(entry => entry.tabGroup === group) : -1;
         if (index >= 0) return [...current.slice(0, index), { ...current[index], path: entry.path, params: entry.params }];
         const next = { ...entry, tabGroup: group };
@@ -195,10 +211,9 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
     }
     return () => { dispatch = undefined; openNativeRoute = undefined; };
   }, [routes, tabGroups, resolve]);
-  // The home screen, `/`, has no Back even with pages beneath it, as a phone's home screen has none.
-  const top = entries[entries.length - 1];
-  const atHome = top.path === "/" && !top.page && !top.unavailable;
-  const nativeProps = { onBack: entries.length > 1 && !atHome ? back : undefined };
+  // Back stays within the task on top, so each task's first page has none.
+  const owners = tasks(entries);
+  const nativeProps = { onBack: entries.length > 1 && owners.at(-1) === owners.at(-2) ? back : undefined };
   return createElement(TabRoutesContext.Provider, { value: registerTabs }, createElement("Navigator", nativeProps,
     renderEntries(entries, navigate),
   ));

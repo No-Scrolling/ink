@@ -1322,6 +1322,8 @@ struct HitRegion {
     haptic: bool,
     /// Kept apart from `haptic`, which a long-press-only node clears for its synthetic tap.
     long_haptic: bool,
+    /// False for a long-press-only node, whose tap does nothing; a mouse cursor ignores it.
+    taps: bool,
     target: PressTarget,
 }
 
@@ -4274,6 +4276,7 @@ impl Engine {
                     for region in &mut self.hit_regions[start..] {
                         region.haptic = *haptic && taps;
                         region.long_haptic = *haptic;
+                        region.taps = taps;
                         region.double_action = gestures.double_action.clone();
                     }
                 }
@@ -6406,6 +6409,20 @@ impl Engine {
         PressTarget { node, role }
     }
 
+    /// What a mouse over this point would press, for hosts with a cursor: 0 nothing, 1 a control,
+    /// 2 a text field.
+    pub fn cursor_at(&self, x: f32, y: f32) -> u8 {
+        #[cfg(feature = "text-input")]
+        if self.text_input_at(x, y).is_some() {
+            return 2;
+        }
+        match self.hit_region_at(x, y) {
+            Some(HitRegion { action: Action::FocusTextInput { .. }, .. }) => 2,
+            Some(region) if region.taps => 1,
+            _ => 0,
+        }
+    }
+
     fn hit_region_at(&self, x: f32, y: f32) -> Option<&HitRegion> {
         self.hit_regions.iter().rev().find(|region| {
             if region.scrolling && !self.scene.scroll_clip.is_some_and(|clip| clip.contains(x, y)) {
@@ -6441,6 +6458,7 @@ impl Engine {
                 preserve_input: false,
                 haptic: true,
                 long_haptic: true,
+                taps: true,
                 target,
             });
         }

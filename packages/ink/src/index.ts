@@ -12,7 +12,7 @@ export { resource, type ResourceSnapshot, type ResourceSource } from "./resource
 export { useAction, type Action } from "./action";
 export { NativeError } from "./native";
 export { app } from "./app";
-export { Tabs, Slot, navigate, replace, back, useBeforeBack, useRouteParams, type Destination } from "./navigation";
+export { Tabs, Slot, navigate, replace, back, home, switchTo, useBeforeBack, useRouteParams, type Destination } from "./navigation";
 
 export type ActionBarItem = { icon?: IconAsset; label?: string; onPress: () => void; disabled?: boolean } | null;
 
@@ -80,7 +80,7 @@ export type TextProps<D extends Destination = Destination> = PressProps<D> & Ges
   maxLines?: number;
   tabularNumbers?: boolean;
   /** The font weight. Defaults to `"regular"`. */
-  weight?: "light" | "regular";
+  weight?: "extraLight" | "light" | "regular";
   /** Extra space around each character, in ems: `0.03` adds 3 % of the font size. Must be 0 or more. */
   letterSpacing?: number;
   /** The distance between lines, in ems: a multiple of `size`. Omit it for Ink's default spacing: 1.25 em, or 40 units at the default size of 30. */

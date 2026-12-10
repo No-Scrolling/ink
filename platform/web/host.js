@@ -110,7 +110,7 @@ async function start() {
     fetch("shader.wgsl").then(response => response.text()),
     app.native ? import("./app-native.js").then(module => module.default) : null,
     // Public Sans weights by CSS weight. Development engines embed them.
-    app.development ? [] : Promise.all([[400, "Regular"], [300, "Light"]].map(async ([weight, name]) => [weight, await loadFont(`PublicSans-${name}.ttf`)])),
+    app.development ? [] : Promise.all([[400, "Regular"], [300, "Light"], [200, "ExtraLight"]].map(async ([weight, name]) => [weight, await loadFont(`PublicSans-${name}.ttf`)])),
   ]);
   const gpu = await createGpu(canvas, shader, () => memory);
   const instance = await WebAssembly.instantiate(module, {
@@ -375,7 +375,11 @@ async function start() {
     const wait = ink.ink_image_wait();
     if (wait > 0) revealTimer = setTimeout(requestFrame, wait);
     for (let attempt = 0; attempt < 8; attempt++) {
-      if (call("ink_render") !== 3) return announceReady();
+      if (call("ink_render") !== 3) {
+        // Content that moved under a still mouse changes what it is over.
+        showCursor();
+        return announceReady();
+      }
       for (const { id, grapheme, size } of glyphs.splice(0)) {
         const pixels = rasteriseGlyph(grapheme, size) ?? new Uint8ClampedArray();
         withBytes(new Uint8Array(pixels.buffer), (pointer, length) => call("ink_install_glyph", id, pointer, length));
@@ -491,7 +495,20 @@ async function start() {
     if (pointerResult(call("ink_pointer", 0, 0, x, y))) requestFrame();
     postFrame();
   });
+  // A mouse shows what it is over: a hand over controls, a text cursor over fields.
+  const CURSORS = ["", "pointer", "text"];
+  let hover = null;
+  const showCursor = () => {
+    if (!hover) return;
+    const cursor = CURSORS[ink.ink_cursor(...hover)] ?? "";
+    if (canvas.style.cursor !== cursor) canvas.style.cursor = cursor;
+  };
+  canvas.addEventListener("pointerleave", () => { hover = null; canvas.style.cursor = ""; });
   canvas.addEventListener("pointermove", event => {
+    if (event.pointerType === "mouse") {
+      hover = position(event);
+      showCursor();
+    }
     if (fingers.has(event.pointerId)) fingers.set(event.pointerId, position(event));
     if (pinch && fingers.has(event.pointerId)) {
       if (!pinch.ids.includes(event.pointerId)) return;
@@ -562,7 +579,15 @@ async function start() {
     const scale = event.deltaMode === 1 ? 40 * height / HEIGHT : event.deltaMode === 2 ? height : height / bounds.height;
     const delta = event.deltaY * scale;
     stopFling();
-    if (!wheelFrame && Math.abs(delta) < WHEEL_STEP * height / HEIGHT) {
+    // Wheels report lines or pages, or notches of 120 in the legacy wheelDeltaY; trackpads report
+    // pixels. Browsers without wheelDeltaY fall back to the step's size.
+    const notch = event.wheelDeltaY === undefined
+      ? Math.abs(delta) >= WHEEL_STEP * height / HEIGHT
+      : event.wheelDeltaY !== 0 && event.wheelDeltaY % 120 === 0;
+    if (event.deltaMode === 0 && !notch) {
+      cancelAnimationFrame(wheelFrame);
+      wheelFrame = 0;
+      wheelPending = 0;
       if (call("ink_scroll_by", delta) === SCROLL_CHANGED) requestFrame();
       return;
     }
@@ -658,7 +683,7 @@ async function start() {
     call("ink_text_input_context");
     // Single-line fields take pasted line breaks as spaces, and numeric fields drop them.
     const state = ink.ink_text_input_state();
-    if (state >> 2 !== 0 && /[\r\n]/.test(keyboard.value)) {
+    if ((state >> 2 & 3) !== 0 && /[\r\n]/.test(keyboard.value)) {
       const single = text => text.replace(/\r\n?|\n/g, state & 2 ? "" : " ");
       const cursor = single(keyboard.value.slice(0, keyboard.selectionEnd)).length;
       keyboard.value = single(keyboard.value);
@@ -673,8 +698,10 @@ async function start() {
   document.addEventListener("selectionchange", () => { if (document.activeElement === keyboard) update(); });
   keyboard.addEventListener("keydown", event => {
     if (event.isComposing) return;
-    // Fields with the Return action take new lines, as Android's keyboard gives them.
-    if (event.key === "Enter" && ink.ink_text_input_state() >> 2 !== 0) edit(2);
+    // Fields with the Return action take new lines, as Android's keyboard gives them, unless they
+    // submit: then Enter submits and Shift+Enter adds the line, as in desktop chat apps.
+    const state = ink.ink_text_input_state();
+    if (event.key === "Enter" && ((state >> 2 & 3) !== 0 || (state & 16 && !event.shiftKey))) edit(2);
     else if (event.key === "Escape") edit(3);
     else return;
     event.preventDefault();

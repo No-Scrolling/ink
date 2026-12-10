@@ -313,7 +313,7 @@ mod tests {
         let (light_index, light) = family.face(FontWeight::Light);
         assert_eq!(light_index, 1);
         assert_eq!(advance(light, '0'), 1206.0);
-        assert_eq!(family.fonts.len(), 2, "unused weights are never opened");
+        assert_eq!(family.fonts.len(), FontWeight::ALL.len(), "one face per weight; faces no weight picks are never opened");
         let (data, index) = family.regular_data();
         assert_eq!((data.len(), index), (60_816, 0), "text fields receive the regular file");
     }
