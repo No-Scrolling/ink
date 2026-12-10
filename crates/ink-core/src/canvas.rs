@@ -210,7 +210,7 @@ impl Engine {
                     if let Some(node) = swipe {
                         self.swipe_regions.push(super::SwipeRegion {
                             node: *node, rect: area.intersection(self.clip),
-                            directions: super::SwipeDirections::ALL, image: false, haptic: *haptic,
+                            directions: super::SwipeDirections::ALL, image: false,
                         });
                     }
                     // A long press alone still needs a press region; see Pressable layout.

@@ -88,3 +88,19 @@ fn a_stretched_stack_takes_swipes_and_long_presses_across_its_whole_width() {
     engine.pointer_up(1, x, y);
     assert!(engine.take_native_request().is_none(), "a long press does not also press");
 }
+
+#[test]
+fn swipes_never_vibrate_but_presses_still_do() {
+    let case = json!(["Stack", {"id":"target"}, [text("page")]]);
+    let (mut engine, _) = layout(with_gestures(&case, "target"));
+    engine.pointer_down(1, 800.0, 600.0);
+    engine.pointer_move(1, 600.0, 600.0);
+    let swipe = engine.pointer_up(1, 500.0, 600.0);
+    assert!(swipe.activated, "the swipe reaches onSwipe");
+    assert!(!swipe.haptic, "a page swipe gives no haptic");
+    while engine.take_native_request().is_some() {}
+
+    engine.pointer_down(2, 800.0, 600.0);
+    let tap = engine.pointer_up(2, 800.0, 600.0);
+    assert!(tap.activated && tap.haptic, "a press keeps its haptic");
+}

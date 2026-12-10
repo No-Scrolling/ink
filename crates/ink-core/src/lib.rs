@@ -1437,7 +1437,6 @@ struct SwipeRegion {
     directions: SwipeDirections,
     /// Images name horizontal swipes `next` and `previous`; other targets use the direction.
     image: bool,
-    haptic: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2538,8 +2537,9 @@ impl Engine {
                     (true, false) => (directions.down, "down"),
                 };
                 if offset.abs() > self.scaled(SWIPE_DISTANCE) && allowed {
+                    // Swipes page or dismiss; like LightOS, they never vibrate.
                     let activated = self.apply(react::event(region.node.0, "onSwipe", vec![direction.into()]));
-                    PointerOutcome { activated, haptic: activated && region.haptic, ..PointerOutcome::default().captured() }
+                    PointerOutcome { activated, ..PointerOutcome::default().captured() }
                 } else {
                     PointerOutcome::default().captured()
                 }
@@ -4249,7 +4249,7 @@ impl Engine {
                 }
                 if let Some(node) = gestures.swipe {
                     self.swipe_regions.push(SwipeRegion {
-                        node, rect: rect.intersection(self.clip), directions: SwipeDirections::ALL, image: false, haptic: *haptic,
+                        node, rect: rect.intersection(self.clip), directions: SwipeDirections::ALL, image: false,
                     });
                 }
                 // The long press rides on a press region. Without a tap handler, a tap sends an
@@ -4563,7 +4563,7 @@ impl Engine {
                 if let Some(action) = press { self.push_hit_region(rect, action.clone()); }
                 if let Some((next, previous)) = swipe {
                     self.swipe_regions.push(SwipeRegion {
-                        node: node.identity, rect: rect.intersection(self.clip), image: true, haptic: false,
+                        node: node.identity, rect: rect.intersection(self.clip), image: true,
                         directions: SwipeDirections { left: *next, right: *previous, ..SwipeDirections::default() },
                     });
                 }
