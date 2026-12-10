@@ -10,7 +10,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Params = Record<string, Json>;
 export type Destination = string | { path: string; params?: Params };
 export type Entry = { key: number; path: string; params: Params; tabGroup?: object; unavailable?: boolean; page?: ReactElement };
-type NavigationAction = { type: "back" } | { type: "push" | "replace" | "open" | "switch"; destination: Destination } | { type: "present"; page: ReactElement };
+type NavigationAction = { type: "back" } | { type: "push" | "replace" | "open"; destination: Destination } | { type: "switch"; destination: Destination; restart?: boolean } | { type: "present"; page: ReactElement };
 let dispatch: ((action: NavigationAction) => void) | undefined;
 let beforeBack: ((proceed: () => void) => void) | undefined;
 // Counts navigation requests, so a `proceed` from before a later navigation cannot pop its page.
@@ -62,9 +62,12 @@ export function replace<const D extends Destination>(destination: D & CheckedDes
 /**
  * Shows a task as it was left, as a phone switches between open apps: the pages whose paths share the
  * destination's first segment move to the top, or the destination opens if there are none. Back stays
- * within a task, so its first page has none.
+ * within a task, so its first page has none. With `restart`, the task's pages close and the destination
+ * opens fresh, as an app that always starts on its first page does.
  */
-export function switchTo<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "switch", destination }); }
+export function switchTo<const D extends Destination>(destination: D & CheckedDestination<D>, options?: { restart?: boolean }) {
+  send({ type: "switch", destination, restart: options?.restart });
+}
 /** Shows the home screen, `/`, as a phone's Home button does, leaving other tasks as they are. */
 export function home() { switchTo("/"); }
 export function back() {
@@ -183,8 +186,8 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
           const task = target.path.split("/")[1] ?? "";
           const owners = tasks(current);
           const kept = current.filter((_, index) => owners[index] !== task);
-          return kept.length === current.length
-            ? [...current, { ...entry, tabGroup: group }]
+          return kept.length === current.length || action.restart
+            ? [...kept, { ...entry, tabGroup: group }]
             : [...kept, ...current.filter((_, index) => owners[index] === task)];
         }
         const index = group ? current.findIndex(entry => entry.tabGroup === group) : -1;

@@ -38,6 +38,10 @@ export function Screen({ header, children, overlay, leftAction, rightAction, act
   rightAction?: { icon: IconAsset; onPress: () => void };
   /** Up to three actions in equal slots along the bottom; `null` leaves a slot empty. */
   actionBar?: readonly ActionBarItem[];
+  /** The space between the screen's children, in units. Defaults to Ink's content gap of 47. */
+  gap?: number;
+  /** The space between `header` and the scrolling content, in units. Defaults to the content gap. */
+  headerGap?: number;
   /** `"auto"` hides the scrollbar until the page scrolls. */
   scrollBar?: "auto";
   /** Hides the header and action bar while keeping their space, so content stays in place. */

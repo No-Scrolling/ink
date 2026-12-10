@@ -387,6 +387,11 @@ impl ListMetrics {
     }
 
     pub fn window(&self, offset: f32, height: f32) -> (usize, usize) {
+        // A short list keeps every row, so a fast scroll never reaches a row whose images have not
+        // started loading.
+        if self.total() <= height * super::SHORT_LIST_SCREENS {
+            return (0, self.rows.len());
+        }
         let start = self.index_at((offset - height * super::SCROLL_OVERSCAN).max(0.0));
         let end = (self.index_at(offset + height * (1.0 + super::SCROLL_OVERSCAN)) + 1)
             .min(self.rows.len());

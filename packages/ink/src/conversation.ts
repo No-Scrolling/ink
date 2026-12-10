@@ -127,7 +127,8 @@ export type ConversationScreenProps<T extends ConversationMessage = Conversation
   onSend: (message: { text: string; replyTo?: T }) => void;
   onAttach?: () => void;
   onRetry?: (message: T) => void;
-  onImagePress?: (message: T) => void;
+  /** Replaces opening a tapped image full screen; `null` leaves images untappable. */
+  onImagePress?: ((message: T) => void) | null;
   onFilePress?: (message: T) => void;
   onLinkPress?: (url: string) => void;
   onDoubleTap?: (message: T) => void;
@@ -171,7 +172,7 @@ export function ConversationScreen<T extends ConversationMessage>({ title, right
       filePreview: message.filePreview, onFilePress: onFilePress && (() => onFilePress(message)),
       author: group ? message.author : undefined, reply: message.reply,
       reactions: message.reactions, status: message.status,
-      image: image && { ...image, onPress: () => {
+      image: image && { ...image, onPress: onImagePress === null ? undefined : () => {
         if (onImagePress) onImagePress(message);
         else presentPage(createElement(Screen, { title: "Photo", centered: true },
           createElement(Image, { ...image, fit: "contain", bleed: true, zoomable: true })));
