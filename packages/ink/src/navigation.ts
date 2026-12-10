@@ -12,6 +12,7 @@ export type Destination = string | { path: string; params?: Params };
 export type Entry = { key: number; path: string; params: Params; tabGroup?: object; unavailable?: boolean; page?: ReactElement };
 type NavigationAction = { type: "back" } | { type: "push" | "replace" | "open"; destination: Destination } | { type: "present"; page: ReactElement };
 let dispatch: ((action: NavigationAction) => void) | undefined;
+let beforeBack: ((proceed: () => void) => void) | undefined;
 let openNativeRoute: ((destination: Destination) => void) | undefined;
 let pendingNativeRoute: Destination | undefined;
 onNativeMessage("navigate", message => {
@@ -38,7 +39,28 @@ export type CheckedDestination<D extends Destination> = D extends string
 
 export function navigate<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "push", destination }); }
 export function replace<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "replace", destination }); }
-export function back() { send({ type: "back" }); }
+export function back() {
+  const handler = beforeBack;
+  let used = false;
+  const proceed = () => {
+    if (used || handler && beforeBack !== handler) return;
+    used = true;
+    send({ type: "back" });
+  };
+  if (handler) handler(proceed);
+  else proceed();
+}
+
+/** Intercepts Back while this page is visible, for example to save before leaving. */
+export function useBeforeBack(handler: (proceed: () => void) => void) {
+  const current = useRef(handler);
+  useLayoutEffect(() => { current.current = handler; });
+  useLayoutEffect(() => {
+    const intercept = (proceed: () => void) => current.current(proceed);
+    beforeBack = intercept;
+    return () => { if (beforeBack === intercept) beforeBack = undefined; };
+  }, []);
+}
 
 export function presentPage(page: ReactElement) { send({ type: "present", page }); }
 
