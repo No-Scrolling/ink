@@ -37,6 +37,24 @@ replace("/");
 
 The header Back button and left-edge swipe leave the page, including when the keyboard is open. Hardware Back dismisses the keyboard first.
 
+### Save before leaving
+
+`useBeforeBack` intercepts Back while its page is visible. Call the supplied `proceed` function after saving. It covers the header button, back gesture, hardware Back and `back()`.
+
+Inside your page component, with an async `saveDraft` function:
+
+```tsx
+import { useAction, useBeforeBack } from "ink";
+
+const leave = useAction(async (proceed: () => void) => {
+  await saveDraft();
+  proceed();
+});
+useBeforeBack(leave.run);
+```
+
+If saving fails, the page stays open. Show `leave.error` in an `ErrorState` when `leave.status` is `"error"`; call `back()` to retry. `useAction` ignores repeated Back requests while saving. A saved `proceed` function has no effect after the page is hidden, and can close the page only once.
+
 ## Page paths
 
 | File | Path |

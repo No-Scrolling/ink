@@ -552,6 +552,86 @@ export default function App() {
   });
 });
 
+test("useBeforeBack waits for saving, survives rerenders and applies only to its visible page", async () => {
+  await project(async (_root, build) => {
+    const app = runtime();
+    app.evaluate(await build(`
+import { useEffect, useState } from "react";
+import { Text, back, navigate, useBeforeBack } from "ink";
+import { FileNavigator } from "ink/file-router";
+import { onNativeMessage } from "ink/native";
+let finish;
+function Editor() {
+  const [attempts, setAttempts] = useState(0);
+  useBeforeBack(proceed => { setAttempts(value => value + 1); finish = proceed; });
+  return <Text>{"Save attempts: " + attempts}</Text>;
+}
+const tree = { name: "", children: [], pages: [
+  { name: "index", path: "/", component: () => <Text>Home</Text> },
+  { name: "editor", path: "/editor", component: Editor },
+  { name: "nested", path: "/nested", component: () => <Text>Nested</Text> },
+] };
+export default function App() {
+  useEffect(() => onNativeMessage("contract", message => {
+    if (message.command === "back") back();
+    if (message.command === "nested") navigate("/nested");
+    if (message.command === "saved") { finish(); finish(); }
+  }), []);
+  return <FileNavigator tree={tree} initialDestination="/editor" />;
+}
+`));
+    await app.settle();
+    app.batches.splice(0);
+    app.send("back"); await app.settle();
+    const pending = app.batches.splice(0).flat();
+    expect(pending.some(op => op.changes?.includes("Save attempts: 1"))).toBe(true);
+    expect(pending.some(op => op.op === "remove")).toBe(false);
+    app.send("nested"); await app.settle();
+    app.batches.splice(0);
+    app.send("saved"); await app.settle();
+    expect(app.batches.splice(0).flat().some(op => op.op === "remove")).toBe(false);
+    app.send("back"); await app.settle();
+    expect(app.batches.splice(0).flat().some(op => op.op === "remove")).toBe(true);
+    app.send("back"); await app.settle();
+    expect(app.batches.splice(0).flat().some(op => op.changes?.includes("Save attempts: 2"))).toBe(true);
+    app.send("saved"); await app.settle();
+    expect(app.batches.splice(0).flat().some(op => op.op === "remove")).toBe(true);
+    app.send("back"); await app.settle();
+    expect(app.batches.splice(0).flat().some(op => op.changes?.some(value => typeof value === "string" && value.startsWith("Save attempts:")))).toBe(false);
+  });
+});
+
+test("useBeforeBack's proceed does not pop a page opened while saving", async () => {
+  await project(async (_root, build) => {
+    const app = runtime();
+    app.evaluate(await build(`
+import { useEffect } from "react";
+import { Text, back, navigate, useBeforeBack } from "ink";
+import { FileNavigator } from "ink/file-router";
+import { onNativeMessage } from "ink/native";
+function Editor() {
+  useBeforeBack(proceed => { navigate("/nested"); proceed(); });
+  return <Text>Editor</Text>;
+}
+const tree = { name: "", children: [], pages: [
+  { name: "index", path: "/", component: () => <Text>Home</Text> },
+  { name: "editor", path: "/editor", component: Editor },
+  { name: "nested", path: "/nested", component: () => <Text>Nested</Text> },
+] };
+export default function App() {
+  useEffect(() => onNativeMessage("contract", message => { if (message.command === "back") back(); }), []);
+  return <FileNavigator tree={tree} initialDestination="/editor" />;
+}
+`));
+    await app.settle();
+    app.batches.splice(0);
+    app.send("back"); await app.settle();
+    const ops = app.batches.splice(0).flat();
+    expect(ops.some(op => op.changes?.includes("Nested") || op.props?.text === "Nested")).toBe(true);
+    expect(ops.some(op => op.op === "remove")).toBe(false);
+  });
+});
+
 test("notification navigation releases the push inbox before attaching its replacement", async () => {
   await project(async (root, build) => {
     await mkdir(resolve(root, "node_modules/@ink"));

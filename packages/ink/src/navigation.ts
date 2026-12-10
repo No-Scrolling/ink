@@ -12,6 +12,9 @@ export type Destination = string | { path: string; params?: Params };
 export type Entry = { key: number; path: string; params: Params; tabGroup?: object; unavailable?: boolean; page?: ReactElement };
 type NavigationAction = { type: "back" } | { type: "push" | "replace" | "open"; destination: Destination } | { type: "present"; page: ReactElement };
 let dispatch: ((action: NavigationAction) => void) | undefined;
+let beforeBack: ((proceed: () => void) => void) | undefined;
+// Counts navigation requests, so a `proceed` from before a later navigation cannot pop its page.
+let navigations = 0;
 let openNativeRoute: ((destination: Destination) => void) | undefined;
 let pendingNativeRoute: Destination | undefined;
 onNativeMessage("navigate", message => {
@@ -19,6 +22,7 @@ onNativeMessage("navigate", message => {
   const params = message.params;
   if (params !== undefined && (typeof params !== "object" || params === null || Array.isArray(params))) return;
   const destination: Destination = { path: message.path, params: params as Params | undefined };
+  navigations++;
   if (openNativeRoute) openNativeRoute(destination);
   else pendingNativeRoute = destination;
 });
@@ -27,6 +31,7 @@ const TabRoutesContext = /* @__PURE__ */ createContext<((group: object, paths: r
 
 function send(action: NavigationAction) {
   if (!dispatch) throw new Error("Navigation is unavailable before the app mounts");
+  navigations++;
   dispatch(action);
 }
 
@@ -38,7 +43,29 @@ export type CheckedDestination<D extends Destination> = D extends string
 
 export function navigate<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "push", destination }); }
 export function replace<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "replace", destination }); }
-export function back() { send({ type: "back" }); }
+export function back() {
+  const handler = beforeBack;
+  const at = navigations;
+  let used = false;
+  const proceed = () => {
+    if (used || navigations !== at || handler && beforeBack !== handler) return;
+    used = true;
+    send({ type: "back" });
+  };
+  if (handler) handler(proceed);
+  else proceed();
+}
+
+/** Intercepts Back while this page is visible, for example to save before leaving. */
+export function useBeforeBack(handler: (proceed: () => void) => void) {
+  const current = useRef(handler);
+  useLayoutEffect(() => { current.current = handler; });
+  useLayoutEffect(() => {
+    const intercept = (proceed: () => void) => current.current(proceed);
+    beforeBack = intercept;
+    return () => { if (beforeBack === intercept) beforeBack = undefined; };
+  }, []);
+}
 
 export function presentPage(page: ReactElement) { send({ type: "present", page }); }
 
