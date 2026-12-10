@@ -1,7 +1,10 @@
 // Serves an Ink app to the browser host on localhost.
 //
 //   bun serve.ts --app <assets directory> --wasm <ink_web.wasm> --name <app name> --package <id>
-//     [--icon <launcher icon PNG>] [--native <app web/native.js>] [--port 4173] [--open]
+//     [--icon <launcher icon PNG>] [--native <app web/native.js>] [--page <app web directory>]
+//     [--port 4173] [--open]
+//
+// An app's web directory supplies its own index.html and the files it uses, such as images.
 //
 // It listens on the loopback interface only, so its open fetch proxy stays on this machine.
 
@@ -19,6 +22,7 @@ const { values } = parseArgs({
     port: { type: "string", default: "4173" },
     icon: { type: "string" },
     native: { type: "string" },
+    page: { type: "string" },
     open: { type: "boolean", default: false },
   },
 });
@@ -35,6 +39,14 @@ const hostScript = (pathname: string) => {
   return resolve(host, pathname.slice(1));
 };
 const fresh = { "cache-control": "no-cache" };
+const page = values.page ? resolve(values.page) : null;
+// A file from the app's web directory, other than native.js, which is served as app-native.js.
+async function pageFile(pathname: string) {
+  if (!page || pathname === "/native.js") return null;
+  const path = resolve(page, decodeURIComponent(pathname.slice(1)));
+  const file = Bun.file(path);
+  return path.startsWith(page + sep) && await file.exists() ? file : null;
+}
 
 // After a rebuild, pages refresh the app in place when its framework modules and icons are
 // unchanged, as `ink dev` does on Android. Anything else reloads the page.
@@ -67,7 +79,8 @@ const reload = () => {
   reloadTimer = setTimeout(() => broadcast("reload"), 150);
 };
 watch(host, { recursive: true }, (_event, name) => { if (name && /\.(js|html)$/.test(name)) reload(); });
-if (values.native) watch(resolve(values.native), reload);
+if (page) watch(page, { recursive: true }, reload);
+else if (values.native) watch(resolve(values.native), reload);
 
 function events(request: Request) {
   let client: ReadableStreamDefaultController;
@@ -103,9 +116,11 @@ const server = Bun.serve({
       if (path.startsWith(assets + sep) && await file.exists()) return new Response(file, { headers: fresh });
       return new Response("Not found", { status: 404 });
     }
-    if (url.pathname === "/") return new Response(Bun.file(resolve(host, "index.html")), { headers: fresh });
+    if (url.pathname === "/") return new Response(await pageFile("/index.html") ?? Bun.file(resolve(host, "index.html")), { headers: fresh });
     const script = hostScript(url.pathname);
     if (script && await Bun.file(script).exists()) return new Response(Bun.file(script), { headers: { "content-type": "text/javascript", ...fresh } });
+    const file = await pageFile(url.pathname);
+    if (file) return new Response(file, { headers: fresh });
     return new Response("Not found", { status: 404 });
   },
 });

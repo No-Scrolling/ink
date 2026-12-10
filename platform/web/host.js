@@ -70,27 +70,37 @@ class SplineFling {
 async function start() {
   // Place the screen's frame before downloading the app, so it shows while the app loads.
   let width = WIDTH, height = HEIGHT;
+  // An app's page can mark an element with data-ink-screen, such as a device's screen in a
+  // picture of the device. The canvas then fills that element instead of the window.
+  const screen = document.querySelector("[data-ink-screen]");
   function fit() {
     const ratio = devicePixelRatio;
+    const area = screen ? screen.getBoundingClientRect() : { left: MARGIN, top: MARGIN, width: innerWidth - MARGIN * 2, height: innerHeight - MARGIN * 2 };
     const step = Math.max(1, Math.min(STEPS,
-      Math.floor((innerWidth - MARGIN * 2) * ratio / (WIDTH / STEPS)),
-      Math.floor((innerHeight - MARGIN * 2) * ratio / (HEIGHT / STEPS))));
+      Math.floor(area.width * ratio / (WIDTH / STEPS)),
+      Math.floor(area.height * ratio / (HEIGHT / STEPS))));
     width = WIDTH / STEPS * step;
     height = HEIGHT / STEPS * step;
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
     Object.assign(canvas.style, {
       width: `${width / ratio}px`, height: `${height / ratio}px`,
-      left: `${Math.round((innerWidth * ratio - width) / 2) / ratio}px`,
-      top: `${Math.round((innerHeight * ratio - height) / 2) / ratio}px`,
+      left: `${Math.round(area.left * ratio + (area.width * ratio - width) / 2) / ratio}px`,
+      top: `${Math.round(area.top * ratio + (area.height * ratio - height) / 2) / ratio}px`,
       visibility: "visible",
     });
   }
+  const refits = new Set();
+  const refit = () => {
+    fit();
+    for (const listener of refits) listener();
+  };
   // Safari shows nothing on a WebGPU canvas resized before its context exists until it is
   // resized again, so create the context before fit() sizes it.
   canvas.getContext("webgpu");
   fit();
-  addEventListener("resize", fit);
+  addEventListener("resize", refit);
+  if (screen) new ResizeObserver(refit).observe(screen);
   const app = await (await fetch("app/ink-web.json")).json();
   document.title = app.name;
   let memory;
@@ -134,6 +144,8 @@ async function start() {
   const glyphs = [];
   let loadingFallbackFonts = false;
   let field = null;
+  // Whether the app has committed a scene, and whether a frame of it has been shown.
+  let committed = false, ready = false;
   const worker = new Worker(`worker.js?app=${encodeURIComponent(new URL("app/app.js", location.href))}&web=${encodeURIComponent(new URL("app/ink-assets/ink-web.js", location.href))}`);
   const deliver = (source, bytes) => worker.postMessage({ type: "receive", source, bytes }, bytes ? [bytes.buffer] : []);
   const requests = new Map();
@@ -282,6 +294,7 @@ async function start() {
     switch (data.type) {
       case "commit":
         withBytes(data.batch, (pointer, length) => call("ink_commit", pointer, length));
+        committed = true;
         requestCommitFrame();
         break;
       case "post": {
@@ -349,13 +362,20 @@ async function start() {
   }
 
   let revealTimer = 0;
+  // The first frame with the app's content tells the page, which can show a loading state until then.
+  function announceReady() {
+    if (ready || !committed) return;
+    ready = true;
+    document.documentElement.dataset.ink = "ready";
+    dispatchEvent(new Event("ink:ready"));
+  }
   function present() {
     if (loadingFallbackFonts) return;
     clearTimeout(revealTimer);
     const wait = ink.ink_image_wait();
     if (wait > 0) revealTimer = setTimeout(requestFrame, wait);
     for (let attempt = 0; attempt < 8; attempt++) {
-      if (call("ink_render") !== 3) return;
+      if (call("ink_render") !== 3) return announceReady();
       for (const { id, grapheme, size } of glyphs.splice(0)) {
         const pixels = rasteriseGlyph(grapheme, size) ?? new Uint8ClampedArray();
         withBytes(new Uint8Array(pixels.buffer), (pointer, length) => call("ink_install_glyph", id, pointer, length));
@@ -437,6 +457,10 @@ async function start() {
     requestFrame();
   }
   canvas.addEventListener("pointerdown", event => {
+    // A touch stops a wheel glide, as it stops a fling.
+    cancelAnimationFrame(wheelFrame);
+    wheelFrame = 0;
+    wheelPending = 0;
     if (event.pointerType === "touch") fingers.set(event.pointerId, position(event));
     if (fingers.size === 2 && !pinch) {
       const ids = [...fingers.keys()];
@@ -516,12 +540,37 @@ async function start() {
   };
   canvas.addEventListener("pointerup", finish(false));
   canvas.addEventListener("pointercancel", finish(true));
+  // A mouse wheel moves in large steps, so each step glides over a few frames, as pages do in the
+  // browser. Trackpads send small steps every frame and scroll at once.
+  const WHEEL_GLIDE_MS = 80, WHEEL_STEP = HEIGHT / 25;
+  let wheelPending = 0, wheelFrame = 0, wheelTime = 0;
+  function glide(time) {
+    const elapsed = Math.max(1, time - wheelTime);
+    wheelTime = time;
+    let delta = wheelPending * (1 - Math.exp(-elapsed / WHEEL_GLIDE_MS));
+    if (Math.abs(wheelPending - delta) < 0.5) delta = wheelPending;
+    wheelPending -= delta;
+    const result = call("ink_scroll_by", delta);
+    if (result === SCROLL_CHANGED) requestFrame();
+    // At either end the rest of the step has nowhere to go.
+    else if (result !== SCROLL_PENDING) wheelPending = 0;
+    wheelFrame = wheelPending ? requestAnimationFrame(glide) : 0;
+  }
   canvas.addEventListener("wheel", event => {
     event.preventDefault();
     const bounds = canvas.getBoundingClientRect();
     const scale = event.deltaMode === 1 ? 40 * height / HEIGHT : event.deltaMode === 2 ? height : height / bounds.height;
+    const delta = event.deltaY * scale;
     stopFling();
-    if (call("ink_scroll_by", event.deltaY * scale) === SCROLL_CHANGED) requestFrame();
+    if (!wheelFrame && Math.abs(delta) < WHEEL_STEP * height / HEIGHT) {
+      if (call("ink_scroll_by", delta) === SCROLL_CHANGED) requestFrame();
+      return;
+    }
+    wheelPending += delta;
+    if (!wheelFrame) {
+      wheelTime = performance.now();
+      wheelFrame = requestAnimationFrame(glide);
+    }
   }, { passive: false });
   // Typing goes through a hidden field, so the browser's own editing, IME and paste work.
   // Like Android's EditText overlay, the page draws the caret over Ink's text.
@@ -569,8 +618,8 @@ async function start() {
     caret.getAnimations().forEach(animation => { animation.currentTime = 0; });
   }
   // Zoom and moving to another display change the pixel ratio, which also fires resize.
-  // The resize listener added before loading has already refitted the canvas.
-  addEventListener("resize", () => {
+  // refit() has already sized the canvas.
+  refits.add(() => {
     call("ink_set_viewport", width, height);
     placed = "";
     videoPlaced = cameraPlaced = null;
