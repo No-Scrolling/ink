@@ -1348,6 +1348,8 @@ impl ReactTree {
                     screen.wide = props.wide;
                     screen.bottom_inset = props.bottom_inset.unwrap_or(true);
                     screen.pinned_header = state.is_none() && props.pinned_header;
+                    screen.header_gap = props.header_gap.filter(|gap| gap.is_finite() && *gap >= 0.0);
+                    screen.gap = props.gap.filter(|gap| gap.is_finite() && *gap >= 0.0);
                     screen.pinned_footer = state.is_none() && props.pinned_footer;
                     screen.left_action = left_action;
                     screen.right_action = right_action;
@@ -1701,6 +1703,10 @@ struct ScreenProps {
     centered: bool,
     #[serde(default, rename = "pinnedHeader")]
     pinned_header: bool,
+    #[serde(default, rename = "headerGap")]
+    header_gap: Option<f32>,
+    #[serde(default)]
+    gap: Option<f32>,
     #[serde(default, rename = "pinnedFooter")]
     pinned_footer: bool,
     #[serde(default, rename = "scrollBar")]
