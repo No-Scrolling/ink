@@ -147,7 +147,8 @@ impl SystemFonts {
         match primary {
             Some(family) => configs.nth(family.config)
                 .and_then(|(_, xml)| Self::from_xml(&xml, directory, true)),
-            None => configs.find_map(|(_, xml)| Self::from_xml(&xml, directory, false)),
+            // A config with no usable face must not hide the next one's chain.
+            None => configs.find_map(|(_, xml)| Self::from_xml(&xml, directory, false).filter(|chain| !chain.fonts.is_empty())),
         }.unwrap_or_default()
     }
 
@@ -387,6 +388,11 @@ mod tests {
             &fixtures, None,
         )));
         assert!(chain.resolve('ฅ').is_some(), "a malformed first config keeps the fallback chain");
+        let chain = Box::leak(Box::new(SystemFonts::for_primary(
+            ["<familyset/>".to_owned(), include_str!("../../tests/fixtures/fonts/fonts.xml").to_owned()].into_iter(),
+            &fixtures, None,
+        )));
+        assert!(chain.resolve('ฅ').is_some(), "an empty first config keeps the fallback chain");
     }
 
     #[test]
