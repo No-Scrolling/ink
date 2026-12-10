@@ -81,6 +81,7 @@ enum HostProps {
         /// Whether `onDoubleTap` and `onSwipe` are set, which make the whole block pressable.
         double_tap: bool,
         swipe: bool,
+        long_press: bool,
     },
     #[cfg(feature = "ui-lists")]
     List(Box<ListProps>),
@@ -213,6 +214,7 @@ impl HostProps {
                 scroll: props.get("scroll") == Some(&Json::Bool(true)),
                 double_tap: props.get("onDoubleTap") == Some(&Json::Bool(true)),
                 swipe: props.get("onSwipe") == Some(&Json::Bool(true)),
+                long_press: props.get("onLongPress") == Some(&Json::Bool(true)),
             });
         }
         Ok(props)
@@ -953,6 +955,7 @@ impl ReactTree {
             on_press,
             double_tap,
             swipe,
+            long_press,
         } = &host.props
         {
             let mut text_links = Vec::new();
@@ -975,12 +978,13 @@ impl ReactTree {
                 *node_scroll = *scroll;
             }
             node.identity = NodeIdentity(id);
-            if *double_tap || *swipe {
+            if *double_tap || *swipe || *long_press {
                 // Gestures cover the whole text block, like a pressable Stack, so the block also
                 // takes onPress. Link regions would sit above it without the gestures.
                 if let NodeKind::Text { links, .. } = &mut node.kind { links.clear(); }
                 return Ok(Some(Node { identity: NodeIdentity(0), kind: NodeKind::Pressable {
-                    children: vec![node], long_action: None, selected: false, haptic: true,
+                    children: vec![node], selected: false, haptic: true,
+                    long_action: long_press.then(|| event(id, "onLongPress", vec![])),
                     action: on_press.then(|| event(id, "onPress", vec![])),
                     gestures: super::Gestures {
                         double_action: double_tap.then(|| event(id, "onDoubleTap", vec![])),
@@ -1386,13 +1390,15 @@ impl ReactTree {
                     justify,
                 );
                 let gestures = gestures(id, props);
-                if props.get("onPress") == Some(&Json::Bool(true)) || gestures != super::Gestures::default() {
+                let on_press = props.get("onPress") == Some(&Json::Bool(true));
+                let long_action = long_press(id, props);
+                if on_press || gestures != super::Gestures::default() || long_action.is_some() {
                     Node { identity: NodeIdentity(id), kind: NodeKind::Pressable {
                         haptic: props.get("haptic") != Some(&Json::Bool(false)),
                         selected: false,
-                        long_action: None,
+                        action: on_press.then(|| event(id, "onPress", vec![])),
+                        long_action,
                         children: vec![stack],
-                        action: (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![])),
                         gestures,
                     } }
                 } else {
@@ -1850,6 +1856,11 @@ fn host_enabled(kind: HostKind) -> bool {
         HostKind::MessageContent | HostKind::Message | HostKind::MessageQuote | HostKind::ConversationComposer => cfg!(feature = "ui-messages"),
         _ => true,
     }
+}
+
+/// The long-press handler from a host's `onLongPress` prop.
+fn long_press(id: usize, props: &HostProps) -> Option<super::Action> {
+    (props.get("onLongPress") == Some(&Json::Bool(true))).then(|| event(id, "onLongPress", vec![]))
 }
 
 /// Double-tap and swipe handlers from a host's `onDoubleTap` and `onSwipe` props.

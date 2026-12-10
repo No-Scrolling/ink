@@ -240,7 +240,8 @@ function update(instance: Instance, type: string, _oldProps: Props, props: Props
       || previous.scroll !== props.scroll
       || (previous.onPress !== props.onPress && nativeValue(previous.onPress) !== nativeValue(props.onPress))
       || nativeValue(previous.onDoubleTap) !== nativeValue(props.onDoubleTap)
-      || nativeValue(previous.onSwipe) !== nativeValue(props.onSwipe)) {
+      || nativeValue(previous.onSwipe) !== nativeValue(props.onSwipe)
+      || nativeValue(previous.onLongPress) !== nativeValue(props.onLongPress)) {
       queue({ op: "update", id: instance.id, props: nativeProps(props, type) });
       return;
     }

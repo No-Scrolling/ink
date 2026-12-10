@@ -4252,7 +4252,14 @@ impl Engine {
                         node, rect: rect.intersection(self.clip), directions: SwipeDirections::ALL, image: false, haptic: *haptic,
                     });
                 }
-                if let Some(action) = action.as_ref().or(gestures.double_action.as_ref()) {
+                // The long press rides on a press region. Without a tap handler, a tap sends an
+                // onPress that JavaScript ignores and gives no haptic.
+                let taps = action.is_some() || gestures.double_action.is_some();
+                let tap = action.as_ref().or(gestures.double_action.as_ref()).cloned().or_else(|| match long_action {
+                    Some(Action::Native { operation }) => operation.event_target.map(|(id, _)| react::event(id, "onPress", Vec::new())),
+                    _ => None,
+                });
+                if let Some(action) = tap.as_ref() {
                     let hit = if children.first().is_some_and(|child| matches!(child.kind, NodeKind::Icon { .. })) {
                         let width = rect.width.max(self.scaled(52.0));
                         let height = rect.height.max(self.scaled(52.0));
@@ -4261,7 +4268,7 @@ impl Engine {
                     let start = self.hit_regions.len();
                     self.push_press_region(hit, action.clone(), long_action.clone());
                     for region in &mut self.hit_regions[start..] {
-                        region.haptic = *haptic;
+                        region.haptic = *haptic && taps;
                         region.double_action = gestures.double_action.clone();
                     }
                 }

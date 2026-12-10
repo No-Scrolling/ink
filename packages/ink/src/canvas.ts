@@ -15,7 +15,6 @@ export function Rectangle(props: Bounds & {
   stroke?: string;
   strokeWidth?: number;
   onPress?: () => void;
-  onLongPress?: () => void;
   onDragEnter?: () => void;
   onDragStart?: () => void;
   onDragEnd?: () => void;
