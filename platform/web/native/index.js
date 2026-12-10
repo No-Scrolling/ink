@@ -101,7 +101,7 @@ export function createModules({ namespace, emit, send, storeMediaPreview, playba
       async haptic() { return "null"; },
     },
     external: {
-      async open({ url }) {
+      async "open-url"({ url }) {
         window.open(url, "_blank", "noopener");
         return "null";
       },

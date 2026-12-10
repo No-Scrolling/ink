@@ -180,6 +180,10 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
     fs::remove_file(icons)?;
     let app = json!({ "name": project.name(), "package": project.package(), "native": native.is_file(), "development": false });
     fs::write(public.join("app/ink-web.json"), serde_json::to_vec(&app)?)?;
+    let page = project.root().join("web");
+    if page.is_dir() {
+        copy_page(&page, &public, true)?;
+    }
     let worker = output_directory.join("src");
     fs::create_dir_all(&worker)?;
     fs::copy(host.join("proxy.js"), worker.join("proxy.js"))?;
@@ -274,6 +278,33 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Copies an app's own page from `web/`: its `index.html` replaces Ink's, and its other files sit
+/// beside the host's. `native.js` is bundled separately, and no other file may replace Ink's.
+fn copy_page(source: &Path, destination: &Path, top: bool) -> Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in
+        fs::read_dir(source).with_context(|| format!("could not read {}", source.display()))?
+    {
+        let path = entry?.path();
+        let name = path.file_name().expect("directory entries have names");
+        if top && name == "native.js" {
+            continue;
+        }
+        let target = destination.join(name);
+        if path.is_dir() {
+            copy_page(&path, &target, false)?;
+            continue;
+        }
+        ensure!(
+            !target.exists() || (top && name == "index.html"),
+            "{} has the same path as a file Ink publishes; rename it",
+            path.display()
+        );
+        fs::copy(&path, &target)?;
+    }
+    Ok(())
+}
+
 fn engine(sdk: &Path, capabilities: Option<&Capabilities>, verbose: bool) -> Result<PathBuf> {
     let progress = output::tree_spinner("Engine", false);
     let wasm = build_engine(sdk, capabilities, verbose);
@@ -363,6 +394,10 @@ fn serve(sdk: &Path, project: &Project, wasm: &Path, port: u16, open: bool) -> R
     let native = project.root().join("web/native.js");
     if native.is_file() {
         command.arg("--native").arg(native);
+    }
+    let page = project.root().join("web");
+    if page.is_dir() {
+        command.arg("--page").arg(page);
     }
     if open {
         command.arg("--open");

@@ -14,6 +14,8 @@ import { nativeListRow, nativeListTemplate } from "./native-list";
 export type ReplyPreview = { author: string; text: string; onPress?: () => void };
 export type MessageProps = {
   text?: string;
+  /** Words in `text` to underline as links, such as a name that opens a profile. URLs are linked already. */
+  links?: readonly { text: string; url: string }[];
   onLinkPress?: (url: string) => void;
   linkPreview?: LinkPreviewData;
   filePreview?: { title: string; label: string; artwork?: string };
@@ -53,7 +55,7 @@ const messageTemplate = /* @__PURE__ */ nativeListTemplate((node, field) => node
   "onPress", "onLongPress", "onRetry", "onImagePress", "onReplyPress", "onLinkPress", "onPreviewPress",
 ].map(name => [name, field(name)]))));
 
-function messageFields({ text, onLinkPress = openLink, linkPreview, filePreview, onFilePress, timestamp, outgoing = false, author, image, reply,
+function messageFields({ text, links = [], onLinkPress = openLink, linkPreview, filePreview, onFilePress, timestamp, outgoing = false, author, image, reply,
   reactions, status, onRetry, onLongPress }: MessageProps, onPress: () => void) {
   const displayText = text && linkPreview && !filePreview
     ? textLinks(text).filter(link => link.url === linkPreview.url).reverse()
@@ -62,7 +64,18 @@ function messageFields({ text, onLinkPress = openLink, linkPreview, filePreview,
   const parts: { text: string; url?: string }[] = [];
   let offset = 0;
   if (displayText) {
-    for (const link of textLinks(displayText)) {
+    // Each named link marks its first occurrence that no other link covers.
+    const ranges = textLinks(displayText);
+    for (const link of links) {
+      for (let start = displayText.indexOf(link.text); start >= 0 && link.text; start = displayText.indexOf(link.text, start + 1)) {
+        const end = start + link.text.length;
+        if (ranges.some(range => start < range.end && range.start < end)) continue;
+        ranges.push({ start, end, url: link.url });
+        break;
+      }
+    }
+    ranges.sort((a, b) => a.start - b.start);
+    for (const link of ranges) {
       parts.push({ text: displayText.slice(offset, link.start) });
       parts.push({ text: displayText.slice(link.start, link.end), url: link.url });
       offset = link.end;
@@ -97,7 +110,7 @@ export function Message(props: MessageProps) {
 
 export type MessageAction = { label: string; onPress: () => void };
 
-export type ConversationMessage = Pick<MessageProps, "text" | "timestamp" | "outgoing" | "author" | "reactions" | "status" | "linkPreview" | "filePreview"> & {
+export type ConversationMessage = Pick<MessageProps, "text" | "links" | "timestamp" | "outgoing" | "author" | "reactions" | "status" | "linkPreview" | "filePreview"> & {
   id: string;
   image?: { src: string; width: number; height: number };
   reply?: { author: string; text: string };
@@ -121,11 +134,13 @@ export type ConversationScreenProps<T extends ConversationMessage = Conversation
   actions?: (message: T) => readonly MessageAction[];
   onLoadOlder?: () => Promise<void>;
   hasOlder?: boolean;
+  /** Where the conversation opens: at its newest message (the default) or its first. */
+  initialPosition?: "start" | "end";
   loading?: boolean;
   sending?: boolean;
 };
 
-export function ConversationScreen<T extends ConversationMessage>({ title, rightAction, group = false, messages, draft, onDraftChange, onSend, onAttach, onRetry, onImagePress, onFilePress, onLinkPress, onDoubleTap, actions, onLoadOlder, hasOlder = false, loading = false, sending = false }: ConversationScreenProps<T>) {
+export function ConversationScreen<T extends ConversationMessage>({ title, rightAction, group = false, messages, draft, onDraftChange, onSend, onAttach, onRetry, onImagePress, onFilePress, onLinkPress, onDoubleTap, actions, onLoadOlder, hasOlder = false, initialPosition = "end", loading = false, sending = false }: ConversationScreenProps<T>) {
   const [reply, setReply] = useState<T>();
   const [scrollToEnd, setScrollToEnd] = useState(0);
   const taps = useRef(new Map<string, { current: number }>());
@@ -151,7 +166,7 @@ export function ConversationScreen<T extends ConversationMessage>({ title, right
   function messageProps(message: T, onLongPress?: () => void): MessageProps {
     const image = message.image;
     return {
-      text: message.text, timestamp: message.timestamp, outgoing: message.outgoing,
+      text: message.text, links: message.links, timestamp: message.timestamp, outgoing: message.outgoing,
       onLinkPress, linkPreview: message.linkPreview,
       filePreview: message.filePreview, onFilePress: onFilePress && (() => onFilePress(message)),
       author: group ? message.author : undefined, reply: message.reply,
@@ -190,9 +205,9 @@ export function ConversationScreen<T extends ConversationMessage>({ title, right
   }, messageTemplate, { identity: "ink/conversation", usesIndex: false, values: () => [group, !!onRetry, !!onFilePress, new Date().toDateString()] });
   const iconButton = (name: string, onPress?: () => void) => createElement("Pressable", { onPress },
     createElement("Icon", { name, size: 28, tone: onPress ? "primary" : "muted" }));
-  return createElement("Screen", { title, rightIcon: rightAction?.icon, onRightPress: rightAction?.onPress, pinnedFooter: true, initialEnd: true, scrollToEnd },
+  return createElement("Screen", { title, rightIcon: rightAction?.icon, onRightPress: rightAction?.onPress, pinnedFooter: true, initialEnd: initialPosition === "end", scrollToEnd },
     loading ? createElement(Text, { size: 18, align: "center" }, "Loading…")
-      : createElement(List<T>, { items: messages, keyExtractor: messageKey, renderItem: messageItem, gap: 28, followEnd: true, initialPosition: "end", onLoadOlder, hasOlder }),
+      : createElement(List<T>, { items: messages, keyExtractor: messageKey, renderItem: messageItem, gap: 28, followEnd: true, initialPosition, onLoadOlder, hasOlder }),
     !loading && messages.length === 0 && createElement(Text, { size: 18, align: "center" }, "No messages yet"),
     createElement(Stack, { gap: 8, align: "stretch" },
       reply && createElement("ConversationComposer", null,

@@ -10,13 +10,19 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Params = Record<string, Json>;
 export type Destination = string | { path: string; params?: Params };
 export type Entry = { key: number; path: string; params: Params; tabGroup?: object; unavailable?: boolean; page?: ReactElement };
-type NavigationAction = { type: "back" } | { type: "push" | "replace" | "open"; destination: Destination } | { type: "present"; page: ReactElement };
+type NavigationAction = { type: "back" } | { type: "home" } | { type: "push" | "replace" | "open"; destination: Destination } | { type: "present"; page: ReactElement };
 let dispatch: ((action: NavigationAction) => void) | undefined;
 let beforeBack: ((proceed: () => void) => void) | undefined;
 // Counts navigation requests, so a `proceed` from before a later navigation cannot pop its page.
 let navigations = 0;
 let openNativeRoute: ((destination: Destination) => void) | undefined;
 let pendingNativeRoute: Destination | undefined;
+// A device's Home button, such as the one drawn around an app in the browser.
+onNativeMessage("home", () => {
+  if (!dispatch) return;
+  navigations++;
+  dispatch({ type: "home" });
+});
 onNativeMessage("navigate", message => {
   if (typeof message.path !== "string" || !message.path.startsWith("/")) return;
   const params = message.params;
@@ -146,6 +152,16 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
         setEntries(current => current.length > 1 ? current.slice(0, -1) : current);
         return;
       }
+      if (action.type === "home") {
+        // Like a phone's Home button: back to `/`, keeping the pages below it, or `/` over everything.
+        const key = nextKey.current++;
+        setEntries(current => {
+          let index = current.length - 1;
+          while (index >= 0 && (current[index].path !== "/" || current[index].page || current[index].unavailable)) index--;
+          return index >= 0 ? current.slice(0, index + 1) : [...current, { key, path: "/", params: {} }];
+        });
+        return;
+      }
       if (action.type === "present") {
         const key = nextKey.current++;
         setEntries(current => [...current, { key, path: "", params: {}, page: action.page }]);
@@ -179,7 +195,10 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
     }
     return () => { dispatch = undefined; openNativeRoute = undefined; };
   }, [routes, tabGroups, resolve]);
-  const nativeProps = { onBack: entries.length > 1 ? back : undefined };
+  // The home screen, `/`, has no Back even with pages beneath it, as a phone's home screen has none.
+  const top = entries[entries.length - 1];
+  const atHome = top.path === "/" && !top.page && !top.unavailable;
+  const nativeProps = { onBack: entries.length > 1 && !atHome ? back : undefined };
   return createElement(TabRoutesContext.Provider, { value: registerTabs }, createElement("Navigator", nativeProps,
     renderEntries(entries, navigate),
   ));
