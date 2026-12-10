@@ -22,6 +22,7 @@ onNativeMessage("navigate", message => {
   const params = message.params;
   if (params !== undefined && (typeof params !== "object" || params === null || Array.isArray(params))) return;
   const destination: Destination = { path: message.path, params: params as Params | undefined };
+  navigations++;
   if (openNativeRoute) openNativeRoute(destination);
   else pendingNativeRoute = destination;
 });
