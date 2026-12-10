@@ -9,7 +9,7 @@ import { comparePaths, matchPath, parameterNames, type PathParams } from "./rout
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Params = Record<string, Json>;
 export type Destination = string | { path: string; params?: Params };
-export type Entry = { key: number; path: string; params: Params; tabGroup?: object; unavailable?: boolean; page?: ReactElement };
+export type Entry = { key: number; path: string; params: Params; tabGroup?: object; unavailable?: boolean; page?: ReactElement; task?: string };
 type NavigationAction = { type: "back" } | { type: "push" | "replace" | "open"; destination: Destination } | { type: "switch"; destination: Destination; restart?: boolean } | { type: "present"; page: ReactElement };
 let dispatch: ((action: NavigationAction) => void) | undefined;
 let beforeBack: ((proceed: () => void) => void) | undefined;
@@ -22,15 +22,16 @@ onNativeMessage("home", () => {
   if (dispatch) home();
 });
 
+/** The task `switchTo` gives a destination: its path's first segment, so `/` is the home screen's. */
+const taskOf = (path: string) => path.split("/")[1] ?? "";
+
 /**
- * The task a path belongs to: its first segment, so `/reverb/album/1` is part of `reverb` and `/` is
- * the home screen's. Pages presented over an entry, and unavailable ones, belong to the entry before.
+ * The task each entry belongs to. `switchTo` starts one; every other page joins the task of the page
+ * it opened over, so an app that only pushes pages is one task.
  */
 function tasks(entries: readonly Entry[]) {
   const result: string[] = [];
-  for (const entry of entries) {
-    result.push(entry.page || entry.unavailable ? result.at(-1) ?? "" : entry.path.split("/")[1] ?? "");
-  }
+  for (const entry of entries) result.push(entry.task ?? result.at(-1) ?? "");
   return result;
 }
 onNativeMessage("navigate", message => {
@@ -60,9 +61,9 @@ export type CheckedDestination<D extends Destination> = D extends string
 export function navigate<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "push", destination }); }
 export function replace<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "replace", destination }); }
 /**
- * Shows a task as it was left, as a phone switches between open apps: the pages whose paths share the
- * destination's first segment move to the top, or the destination opens if there are none. Back stays
- * within a task, so its first page has none. With `restart`, the task's pages close and the destination
+ * Shows a task as it was left, as a phone switches between open apps: the task named by the
+ * destination's first segment, with the pages opened within it, moves to the top, or the destination
+ * opens as a new task if there is none. Back stays within a task, so its first page has none. With `restart`, the task's pages close and the destination
  * opens fresh, as an app that always starts on its first page does.
  */
 export function switchTo<const D extends Destination>(destination: D & CheckedDestination<D>, options?: { restart?: boolean }) {
@@ -183,18 +184,20 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
       setEntries(current => {
         const group = [...tabGroups].find(([, paths]) => paths.includes(target.path))?.[0];
         if (action.type === "switch") {
-          const task = target.path.split("/")[1] ?? "";
+          const task = taskOf(target.path);
+          // Reordering would change what each page inherits its task from, so each keeps its own.
           const owners = tasks(current);
-          const kept = current.filter((_, index) => owners[index] !== task);
+          const placed = current.map((entry, index) => ({ ...entry, task: owners[index] }));
+          const kept = placed.filter(entry => entry.task !== task);
           return kept.length === current.length || action.restart
-            ? [...kept, { ...entry, tabGroup: group }]
-            : [...kept, ...current.filter((_, index) => owners[index] === task)];
+            ? [...kept, { ...entry, tabGroup: group, task }]
+            : [...kept, ...placed.filter(entry => entry.task === task)];
         }
         const index = group ? current.findIndex(entry => entry.tabGroup === group) : -1;
         if (index >= 0) return [...current.slice(0, index), { ...current[index], path: entry.path, params: entry.params }];
         const next = { ...entry, tabGroup: group };
         if (action.type === "open") return current[0].path === next.path ? [next] : [current[0], next];
-        return action.type === "replace" ? [...current.slice(0, -1), next] : [...current, next];
+        return action.type === "replace" ? [...current.slice(0, -1), { ...next, task: current.at(-1)?.task }] : [...current, next];
       });
     };
     openNativeRoute = destination => {
