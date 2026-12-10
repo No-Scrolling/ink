@@ -96,7 +96,7 @@ impl ReactTree {
             for (index, item) in items.iter().enumerate() {
                 let part = 9 + artists.len() + index;
                 let child = if let Some(label) = item.get("label").and_then(Json::as_str) {
-                    Node::text(label.into(), Some(22.0), TextAlign::Start, None, true)
+                    Node::text(label.into(), Some(22.0), TextAlign::Start, None, TextStyle::tabular(true))
                 } else { icon(item.get("icon").and_then(Json::as_str).context("action requires a label or icon")?, 44.0, false)? };
                 actions.push(pressable(part, child, (item.get("disabled") != Some(&Json::Bool(true))).then(|| action(part, "onActionPress", vec![json!(index)])), None,
                     item.get("selected") == Some(&Json::Bool(true))));

@@ -189,3 +189,198 @@ fn wrapped_inline_link_stays_together_and_tappable() {
     ]);
     assert_wrapped_lines(&inline, &["xxxx", "xxxx"]);
 }
+
+fn weighted_lines(props: serde_json::Value) -> Vec<(String, ink_core::FontWeight)> {
+    let mut engine = Engine::new();
+    engine.set_viewport(1080, 1240);
+    engine.set_viewport_scale(1.0);
+    ReactTree::default().apply(serde_json::from_value(json!([
+        {"op":"create","id":1,"type":"Screen","props":{}},
+        {"op":"insert","id":1,"parent":0},
+        {"op":"create","id":3,"type":"Stack","props":{"align":"start"}},
+        {"op":"insert","id":3,"parent":1},
+        {"op":"create","id":2,"type":"Text","props":props},
+        {"op":"insert","id":2,"parent":3}
+    ])).unwrap(), &mut engine).unwrap();
+    engine.scene().text.iter().map(|run| (run.text.to_string(), run.style.weight)).collect()
+}
+
+#[test]
+fn light_text_is_measured_and_drawn_with_the_light_face() {
+    use ink_core::FontWeight::{Light, Regular};
+    // Size 30 at scale 1 lays out Public Sans at 35 px per 2350 units. "1080" advances 4557
+    // units in Regular (67.87 px) and 4497 in Light (66.98 px).
+    let text = |weight: Option<&str>| {
+        let mut props = json!({"text":"1080", "width":67.5, "maxLines":1});
+        if let Some(weight) = weight { props["weight"] = json!(weight); }
+        weighted_lines(props)
+    };
+    assert_eq!(text(None), [("10…".to_owned(), Regular)]);
+    assert_eq!(text(Some("regular")), [("10…".to_owned(), Regular)]);
+    assert_eq!(text(Some("light")), [("1080".to_owned(), Light)]);
+
+    // Tabular digits take the widest digit of the weight: 1295 units in Regular, 1283 in Light.
+    let tabular = |weight: &str| weighted_lines(json!({"text":"1111", "width":76.8, "maxLines":1, "tabularNumbers":true, "weight":weight}));
+    assert_eq!(tabular("light"), [("1111".to_owned(), Light)]);
+    assert_eq!(tabular("regular")[0].0, "11…");
+}
+
+#[test]
+fn unknown_text_weights_are_rejected() {
+    let mut engine = Engine::new();
+    let result = ReactTree::default().apply(serde_json::from_value(json!([
+        {"op":"create","id":1,"type":"Text","props":{"text":"x", "weight":"bold"}},
+        {"op":"insert","id":1,"parent":0}
+    ])).unwrap(), &mut engine);
+    assert!(result.unwrap_err().to_string().contains("unsupported text weight bold"));
+}
+
+#[test]
+fn letter_spacing_widens_measurement_and_truncation() {
+    // Size 30 at scale 1 lays out Public Sans 35 px high, 29.79 px per em. 0.03 em adds 0.894 px
+    // to each of the four characters of "1080": 67.87 px becomes 71.45 px.
+    let lines = |width: f32, spacing: Option<f32>| {
+        let mut props = json!({"text":"1080", "width":width, "maxLines":1});
+        if let Some(spacing) = spacing { props["letterSpacing"] = json!(spacing); }
+        weighted_lines(props).into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(71.0, None), ["1080"]);
+    assert_eq!(lines(71.0, Some(0.03)), ["10…"]);
+    assert_eq!(lines(71.6, Some(0.03)), ["1080"]);
+}
+
+fn stacked_engine(texts: serde_json::Value) -> Engine {
+    let mut engine = Engine::new();
+    engine.set_viewport(1080, 1240);
+    engine.set_viewport_scale(1.0);
+    let mut operations = vec![
+        json!({"op":"create","id":1,"type":"Screen","props":{}}),
+        json!({"op":"insert","id":1,"parent":0}),
+        json!({"op":"create","id":2,"type":"Stack","props":{"align":"start", "gap":0}}),
+        json!({"op":"insert","id":2,"parent":1}),
+    ];
+    for (index, props) in texts.as_array().unwrap().iter().enumerate() {
+        let id = index + 10;
+        operations.push(json!({"op":"create","id":id,"type":"Text","props":props}));
+        operations.push(json!({"op":"insert","id":id,"parent":2}));
+    }
+    ReactTree::default().apply(serde_json::from_value(json!(operations)).unwrap(), &mut engine).unwrap();
+    engine
+}
+
+#[test]
+fn line_height_sets_line_spacing_and_the_measured_height() {
+    // Size 20 at scale 1: 1.2 em lines are 24 units apart, against Ink's default 25.
+    let engine = stacked_engine(json!([
+        {"text":"xxxx xxxx xxxx", "size":20, "width":60, "lineHeight":1.2},
+        {"text":"after", "size":20}
+    ]));
+    let runs = &engine.scene().text;
+    assert_eq!(runs.iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), ["xxxx", "xxxx", "xxxx", "after"]);
+    let top = runs[0].rect.y;
+    for (index, run) in runs[..3].iter().enumerate() {
+        assert_eq!(run.rect.y - top, 24.0 * index as f32);
+        assert_eq!(run.rect.height, 24.0);
+    }
+    assert_eq!(runs[3].rect.y - top, 72.0, "the next element follows three 24-unit lines");
+    assert_eq!(runs[3].rect.height, 25.0);
+
+    let capped = stacked_engine(json!([
+        {"text":"xxxx xxxx xxxx", "size":20, "width":60, "lineHeight":1.5, "maxLines":2},
+        {"text":"after", "size":20}
+    ]));
+    let runs = &capped.scene().text;
+    assert_eq!(runs.iter().map(|run| run.text.as_str()).collect::<Vec<_>>(), ["xxxx", "xxxx…", "after"]);
+    assert_eq!(runs[1].rect.y - runs[0].rect.y, 30.0);
+    assert_eq!(runs[2].rect.y - runs[0].rect.y, 60.0);
+}
+
+#[test]
+fn scrolling_text_moves_only_when_it_overflows() {
+    // "1080" is 67.87 units wide at size 30; 0.03 em of letter spacing makes it 71.45.
+    let fits = stacked_engine(json!([{"text":"1080", "width":70, "scroll":true, "align":"center"}]));
+    assert_eq!(fits.scene().text.len(), 1);
+    assert_eq!(fits.scene().text[0].text, "1080", "scrolling text is never truncated");
+    assert_eq!(fits.scene().text[0].align, ink_core::TextAlign::Centre);
+    assert!(!fits.has_scene_animations());
+
+    let overflows = stacked_engine(json!([{"text":"1080", "width":70, "scroll":true, "align":"center", "letterSpacing":0.03}]));
+    let runs = &overflows.scene().text;
+    assert_eq!(runs.len(), 2, "a second copy follows the first around the loop");
+    assert_eq!((runs[0].text.as_str(), runs[1].text.as_str()), ("1080", "1080"));
+    assert_eq!(runs[0].align, ink_core::TextAlign::Start);
+    assert!(runs[0].clip.width <= 70.0, "the text is clipped to its box");
+    // The copy starts one text width and the 25-unit gap later.
+    assert!((runs[1].rect.x - runs[0].rect.x - (71.45 + 25.0)).abs() < 0.01);
+    assert!(overflows.has_scene_animations());
+    assert_eq!(overflows.next_scene_frame(), Some(std::time::Duration::ZERO));
+
+    let wrapped = stacked_engine(json!([{"text":"1080", "width":70, "align":"center", "letterSpacing":0.03}]));
+    assert!(!wrapped.has_scene_animations(), "text without scroll wraps instead");
+}
+
+#[test]
+fn scrolling_text_keeps_moving_after_an_unrelated_update() {
+    let mut engine = Engine::new();
+    engine.set_viewport(1080, 1240);
+    engine.set_viewport_scale(1.0);
+    let mut tree = ReactTree::default();
+    tree.apply(serde_json::from_value(json!([
+        {"op":"create","id":1,"type":"Screen","props":{}},
+        {"op":"insert","id":1,"parent":0},
+        {"op":"create","id":2,"type":"Stack","props":{"align":"start"}},
+        {"op":"insert","id":2,"parent":1},
+        {"op":"create","id":3,"type":"Text","props":{"text":"a long now-playing title", "width":70, "scroll":true}},
+        {"op":"insert","id":3,"parent":2},
+        {"op":"create","id":4,"type":"Text","props":{"text":"one"}},
+        {"op":"insert","id":4,"parent":1}
+    ])).unwrap(), &mut engine).unwrap();
+    assert!(engine.has_scene_animations());
+    tree.apply(serde_json::from_value(json!([
+        {"op":"update","id":4,"props":{"text":"two", "size":24}}
+    ])).unwrap(), &mut engine).unwrap();
+    assert!(engine.scene().text.iter().any(|run| run.text == "two"));
+    assert!(engine.has_scene_animations(), "relayout must not drop a visible marquee");
+}
+
+#[test]
+fn scrolling_text_below_the_screen_animates_only_once_scrolled_into_view() {
+    let mut engine = Engine::new();
+    engine.set_viewport(1080, 1240);
+    engine.set_viewport_scale(1.0);
+    let mut operations = vec![
+        json!({"op":"create","id":1,"type":"Screen","props":{}}),
+        json!({"op":"insert","id":1,"parent":0}),
+    ];
+    // Thirty 40-unit lines with the screen's 47-unit gaps push the label ~2,500 units down:
+    // inside layout's overscan but well below the 1,240-unit screen.
+    for id in 10..40 {
+        operations.push(json!({"op":"create","id":id,"type":"Text","props":{"text":"filler"}}));
+        operations.push(json!({"op":"insert","id":id,"parent":1}));
+    }
+    operations.push(json!({"op":"create","id":3,"type":"Stack","props":{"align":"start"}}));
+    operations.push(json!({"op":"insert","id":3,"parent":1}));
+    operations.push(json!({"op":"create","id":2,"type":"Text","props":{"text":"a long now-playing title that overflows", "width":70, "scroll":true}}));
+    operations.push(json!({"op":"insert","id":2,"parent":3}));
+    ReactTree::default().apply(serde_json::from_value(json!(operations)).unwrap(), &mut engine).unwrap();
+    let label = engine.scene().text.iter().position(|run| run.text.starts_with("a long")).expect("the label is laid out in the overscan");
+    assert!(engine.scene().text[label].rect.y > 1240.0);
+    assert_eq!(engine.scene().text[label + 1].text, engine.scene().text[label].text, "the label overflows into a marquee");
+    assert!(!engine.has_scene_animations(), "an off-screen marquee must not keep frames coming");
+    assert_eq!(engine.next_scene_frame(), None);
+
+    engine.scroll_by(10_000.0);
+    assert!(engine.has_scene_animations(), "the marquee resumes once it is on screen");
+    assert_eq!(engine.next_scene_frame(), Some(std::time::Duration::ZERO));
+}
+
+#[test]
+fn truncation_measures_the_ellipsis_with_letter_spacing_and_omits_it_when_it_cannot_fit() {
+    // 1 em of spacing at size 30 adds 29.79 units around every character, so "…" alone needs
+    // more than 40 units, and each digit more than 46.
+    let lines = |width: f32| weighted_lines(json!({"text":"1080", "width":width, "maxLines":1, "letterSpacing":1.0}))
+        .into_iter().map(|(text, _)| text).collect::<Vec<_>>();
+    assert!(lines(40.0).iter().all(|line| line.is_empty()), "no ellipsis wider than the line: {:?}", lines(40.0));
+    // "1…" needs 2 × 29.79 + 12.12 + the ellipsis advance; 120 units fits it but not "10…".
+    assert_eq!(lines(120.0), ["1…"]);
+}

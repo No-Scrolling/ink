@@ -17,8 +17,10 @@ internal class InkActivityBindings(
     private val runtime: InkUiRuntime,
     createAppAdapters: () -> Map<String, NativeAdapter>,
 ) : InkUiModules {
-    private val publicSansTypeface by lazy(LazyThreadSafetyMode.NONE) {
-        Typeface.CustomFallbackBuilder(FontFamily.Builder(Font.Builder(InkNative.nativePublicSans()).build()).build()).build()
+    // Text fields draw with Ink's own primary font, so editing matches the text around them.
+    private val primaryTypeface by lazy(LazyThreadSafetyMode.NONE) {
+        val font = Font.Builder(InkNative.nativePrimaryFont()).setTtcIndex(InkNative.nativePrimaryFontIndex()).build()
+        Typeface.CustomFallbackBuilder(FontFamily.Builder(font).build()).build()
     }
     private val engineHandle get() = runtime.handle
     private val inkView get() = runtime.view
@@ -73,7 +75,7 @@ internal class InkActivityBindings(
     }
 
     init {
-        textInputAdapter = createTextInputAdapter(activity, root, ::handleTextEdit, { publicSansTypeface }, ::setKeyboardInset)
+        textInputAdapter = createTextInputAdapter(activity, root, ::handleTextEdit, { primaryTypeface }, ::setKeyboardInset)
         lightSdkAdapter = createLightSdkAdapter(activity, runtime::updateController)
         networkAdapter = createNetworkAdapter(activity)
         mapsAdapter = createMapsAdapter(activity, root, runtime::updateController)
