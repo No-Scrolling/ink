@@ -43,9 +43,14 @@ const page = values.page ? resolve(values.page) : null;
 // A file from the app's web directory, other than native.js, which is served as app-native.js.
 async function pageFile(pathname: string) {
   if (!page || pathname === "/native.js") return null;
-  const path = resolve(page, decodeURIComponent(pathname.slice(1)));
-  const file = Bun.file(path);
-  return path.startsWith(page + sep) && await file.exists() ? file : null;
+  // A folder serves its index.html, and a page its .html file, as Cloudflare's static assets do.
+  const path = resolve(page, decodeURIComponent(pathname.slice(1)) + (pathname.endsWith("/") ? "index.html" : ""));
+  if (!path.startsWith(page + sep)) return null;
+  for (const candidate of [path, `${path}.html`]) {
+    const file = Bun.file(candidate);
+    if (await file.exists()) return file;
+  }
+  return null;
 }
 
 // After a rebuild, pages refresh the app in place when its framework modules and icons are
