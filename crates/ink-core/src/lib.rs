@@ -1320,6 +1320,8 @@ struct HitRegion {
     scrolling: bool,
     preserve_input: bool,
     haptic: bool,
+    /// Kept apart from `haptic`, which a long-press-only node clears for its synthetic tap.
+    long_haptic: bool,
     target: PressTarget,
 }
 
@@ -2577,7 +2579,7 @@ impl Engine {
         let changes_layout = action.changes_layout();
         let activated = self.apply(action);
         if changes_layout { self.relayout_scene(); }
-        PointerOutcome { changed: changes_layout && activated, activated, haptic: activated, captured: true }
+        PointerOutcome { changed: changes_layout && activated, activated, haptic: activated && region.long_haptic, captured: true }
     }
 
     pub fn pointer_cancel(&mut self) -> PointerOutcome {
@@ -4271,6 +4273,7 @@ impl Engine {
                     self.push_press_region(hit, action.clone(), long_action.clone());
                     for region in &mut self.hit_regions[start..] {
                         region.haptic = *haptic && taps;
+                        region.long_haptic = *haptic;
                         region.double_action = gestures.double_action.clone();
                     }
                 }
@@ -6437,6 +6440,7 @@ impl Engine {
                 scrolling: self.scrolling,
                 preserve_input: false,
                 haptic: true,
+                long_haptic: true,
                 target,
             });
         }

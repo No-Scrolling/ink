@@ -75,6 +75,17 @@ fn a_long_press_in_the_back_swipe_edge_reaches_the_stack() {
 }
 
 #[test]
+fn a_long_press_follows_the_stacks_haptic_setting() {
+    for haptic in [true, false] {
+        let (mut engine, _) = layout(json!(["Stack", {"haptic":haptic, "onLongPress":true}, [text("page")]]));
+        engine.pointer_down(1, 900.0, 100.0);
+        let outcome = engine.pointer_long_press(1, 900.0, 100.0);
+        assert!(outcome.activated);
+        assert_eq!(outcome.haptic, haptic, "haptic={haptic}");
+    }
+}
+
+#[test]
 fn gesture_handlers_never_change_layout() {
     let cases = [
         // A Screen's only child that pins its last item to the bottom.
