@@ -9,6 +9,8 @@ export type GestureProps = {
   onDoubleTap?: () => void;
   /** Called when a drag that starts on the element travels at least 40 units, with its main direction. */
   onSwipe?: (direction: SwipeDirection) => void;
+  /** Called when the element is held without moving. A long press does not also call `onPress`. */
+  onLongPress?: () => void;
 };
 
 export type PressProps<D extends Destination = Destination> =

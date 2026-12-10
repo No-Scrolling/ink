@@ -55,8 +55,8 @@ impl Engine {
     pub(super) fn clear_capture_runs(&mut self) { self.capture_readings.runs.clear(); }
 
     fn capture_text(text: &str, size: f32, width: f32) -> String {
-        if text_width_with_numbers(text, size, true) <= width { text.to_owned() }
-        else { Self::ellipsize_forced(text, size, width, true) }
+        if styled_text_width(text, size, TextStyle::tabular(true)) <= width { text.to_owned() }
+        else { Self::ellipsize_forced(text, size, width, TextStyle::tabular(true)) }
     }
 
     pub(super) fn layout_capture(&mut self, controller: u64, kind: CaptureKind, rect: Rect) {
@@ -65,7 +65,7 @@ impl Engine {
         let size = self.scaled_font(kind.size());
         self.scene.text.push(TextRun { text: Self::capture_text(text, size, rect.width).into(),
             rect, clip: self.clip, font_size: size, colour: self.scene.colour(Colour::WHITE),
-            align: TextAlign::Start, tabular_numbers: true, scrolling: self.scrolling });
+            align: TextAlign::Start, style: TextStyle::tabular(true), scrolling: self.scrolling });
         if rect.intersection(self.clip).height > 0.0 { self.capture_readings.runs.push((controller, kind, run)); }
     }
 }

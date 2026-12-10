@@ -64,7 +64,10 @@ internal object InkNative {
     external fun nativeJavaScriptReceive(handle: Long, message: String)
 
     @JvmStatic
-    external fun nativePublicSans(): ByteBuffer
+    external fun nativePrimaryFont(): ByteBuffer
+
+    @JvmStatic
+    external fun nativePrimaryFontIndex(): Int
 
     @JvmStatic
     // 0: failed, 1: attached, 2: renderer preparation pending.

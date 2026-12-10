@@ -114,6 +114,7 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
     fs::create_dir_all(public.join("fonts"))?;
     for name in [
         "PublicSans-Regular.ttf",
+        "PublicSans-Light.ttf",
         "NotoSansSymbols-Regular-Subsetted.ttf",
         "NotoSansSymbols-Regular-Subsetted2.ttf",
         "NotoSansSymbols-LICENCE.txt",

@@ -111,7 +111,8 @@ fn children(node: &Node) -> &[Node] {
 // nodes register live resources, so they and their ancestors use normal layout.
 fn reusable(node: &Node) -> bool {
     match &node.kind {
-        NodeKind::Text { links, .. } => links.is_empty(),
+        // Scrolling text registers a live marquee.
+        NodeKind::Text { links, scroll, .. } => links.is_empty() && !scroll,
         NodeKind::Button { .. }
         | NodeKind::Field { .. }
         | NodeKind::Icon { .. }

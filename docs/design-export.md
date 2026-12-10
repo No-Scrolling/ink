@@ -3,7 +3,7 @@ title: "Design exports"
 description: "Export Ink screens as images for chat and tldraw."
 ---
 
-Use `ink export` to render pages and standalone TSX components as PNG images. Each image is 1080 × 1240 pixels, the Light Phone III screen size. Exports run independently of the emulator.
+Use `ink export` to render pages and standalone TSX components as PNG images. Each image is 1080 × 1240 pixels, the Light Phone III screen size. Exports run independently of the emulator. Exports draw text in the bundled Public Sans rather than the Light Phone III font, so text widths differ slightly from the device.
 
 ## Generate an app header
 

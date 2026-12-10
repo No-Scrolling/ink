@@ -7,7 +7,7 @@ use std::time::Instant;
 #[cfg(feature = "benchmark")]
 use ink_core::PerfTraceSection;
 use ink_core::{
-    CameraPortal, CameraPreviewKind, ControllerId, Engine, ImageUpdate, MapPortal, NativeRequestKind, PUBLIC_SANS,
+    CameraPortal, CameraPreviewKind, ControllerId, Engine, ImageUpdate, MapPortal, NativeRequestKind, primary_font_data,
     PointerOutcome, Rect, ResourceError, ResourceErrorKind, TextEdit, TextInputAction,
 };
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
@@ -646,15 +646,26 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDiscardPrewarm(_env: 
     }
 }
 
+/// Ink's regular primary face: the system sans-serif when Ink draws it, otherwise Public Sans.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativePublicSans<'local>(
+pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrimaryFont<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
 ) -> JByteBuffer<'local> {
+    let (data, _) = primary_font_data();
     env.with_env(|env| unsafe {
-        env.new_direct_byte_buffer(PUBLIC_SANS.as_ptr().cast_mut(), PUBLIC_SANS.len())
+        // The font data is static and read-only; Android only reads through this buffer.
+        env.new_direct_byte_buffer(data.as_ptr().cast_mut(), data.len())
     })
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrimaryFontIndex(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+) -> jint {
+    primary_font_data().1 as jint
 }
 
 #[unsafe(no_mangle)]

@@ -79,6 +79,14 @@ export type TextProps<D extends Destination = Destination> = PressProps<D> & Ges
   align?: "start" | "center" | "end" | "justify";
   maxLines?: number;
   tabularNumbers?: boolean;
+  /** The font weight. Defaults to `"regular"`. */
+  weight?: "light" | "regular";
+  /** Extra space around each character, in ems: `0.03` adds 3 % of the font size. Must be 0 or more. */
+  letterSpacing?: number;
+  /** The distance between lines, in ems: a multiple of `size`. Omit it for Ink's default spacing: 1.25 em, or 40 units at the default size of 30. */
+  lineHeight?: number;
+  /** Show one line that scrolls when it does not fit, instead of wrapping. */
+  scroll?: boolean;
   strikethrough?: boolean;
 }
 

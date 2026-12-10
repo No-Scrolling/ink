@@ -15,8 +15,8 @@ use serde_json::{Map, Value as Json, json};
 
 use super::{
     Action, Alignment, Axis, CaptureKind, ControllerId, Engine, ImageFit, ImageSource,
-    Justification, Mask, NativeOperation, Node, NodeIdentity, NodeKind, Tab,
-    TextAlign, Tone,
+    FontWeight, Justification, Mask, NativeOperation, Node, NodeIdentity, NodeKind, Tab,
+    TextAlign, TextStyle, Tone,
 };
 
 #[cfg(feature = "camera")]
@@ -74,11 +74,14 @@ enum HostProps {
         size: Option<f32>,
         align: TextAlign,
         max_lines: Option<u32>,
-        tabular_numbers: bool,
+        style: TextStyle,
         strikethrough: bool,
+        line_height: Option<f32>,
+        scroll: bool,
         /// Whether `onDoubleTap` and `onSwipe` are set, which make the whole block pressable.
         double_tap: bool,
         swipe: bool,
+        long_press: bool,
     },
     #[cfg(feature = "ui-lists")]
     List(Box<ListProps>),
@@ -181,6 +184,10 @@ impl HostProps {
                 "justify" => TextAlign::Justify,
                 value => bail!("unsupported text alignment {value}"),
             };
+            let weight = match string(&props, "weight") {
+                None => FontWeight::Regular,
+                Some(value) => FontWeight::from_name(value).with_context(|| format!("unsupported text weight {value}"))?,
+            };
             let max_lines = props
                 .get("maxLines")
                 .map(|value| {
@@ -197,10 +204,17 @@ impl HostProps {
                 size: number(&props, "size")?,
                 align,
                 max_lines,
-                tabular_numbers: props.get("tabularNumbers") == Some(&Json::Bool(true)),
+                style: TextStyle {
+                    weight,
+                    tabular_numbers: props.get("tabularNumbers") == Some(&Json::Bool(true)),
+                    letter_spacing: number(&props, "letterSpacing")?.unwrap_or_default(),
+                },
                 strikethrough: props.get("strikethrough") == Some(&Json::Bool(true)),
+                line_height: number(&props, "lineHeight")?,
+                scroll: props.get("scroll") == Some(&Json::Bool(true)),
                 double_tap: props.get("onDoubleTap") == Some(&Json::Bool(true)),
                 swipe: props.get("onSwipe") == Some(&Json::Bool(true)),
+                long_press: props.get("onLongPress") == Some(&Json::Bool(true)),
             });
         }
         Ok(props)
@@ -933,12 +947,15 @@ impl ReactTree {
             size,
             align,
             max_lines,
-            tabular_numbers,
+            style,
             strikethrough,
+            line_height,
+            scroll,
             text: content,
             on_press,
             double_tap,
             swipe,
+            long_press,
         } = &host.props
         {
             let mut text_links = Vec::new();
@@ -952,19 +969,22 @@ impl ReactTree {
                 self.append_text(id, host, depth, &mut text, Some(&mut text_links))?;
                 text.into()
             };
-            let mut node = Node::text(text, *size, *align, *max_lines, *tabular_numbers);
-            if let NodeKind::Text { width: node_width, links, strikethrough: node_strikethrough, .. } = &mut node.kind {
+            let mut node = Node::text(text, *size, *align, *max_lines, *style);
+            if let NodeKind::Text { width: node_width, links, strikethrough: node_strikethrough, line_height: node_line_height, scroll: node_scroll, .. } = &mut node.kind {
                 *node_width = *width;
                 *links = text_links;
                 *node_strikethrough = *strikethrough;
+                *node_line_height = *line_height;
+                *node_scroll = *scroll;
             }
             node.identity = NodeIdentity(id);
-            if *double_tap || *swipe {
+            if *double_tap || *swipe || *long_press {
                 // Gestures cover the whole text block, like a pressable Stack, so the block also
                 // takes onPress. Link regions would sit above it without the gestures.
                 if let NodeKind::Text { links, .. } = &mut node.kind { links.clear(); }
                 return Ok(Some(Node { identity: NodeIdentity(0), kind: NodeKind::Pressable {
-                    children: vec![node], long_action: None, selected: false, haptic: true,
+                    children: vec![node], selected: false, haptic: true,
+                    long_action: long_press.then(|| event(id, "onLongPress", vec![])),
                     action: on_press.then(|| event(id, "onPress", vec![])),
                     gestures: super::Gestures {
                         double_action: double_tap.then(|| event(id, "onDoubleTap", vec![])),
@@ -1293,7 +1313,7 @@ impl ReactTree {
                 let mut screen = if let Some((state_id, state)) = state {
                     let message = string(&state.props, "message").context("Screen state requires a message")?;
                     let mut screen = Node::screen(
-                        vec![Node::text(message.into(), Some(18.0), TextAlign::Centre, None, false)],
+                        vec![Node::text(message.into(), Some(18.0), TextAlign::Centre, None, TextStyle::default())],
                         props.title,
                         true,
                     );
@@ -1370,13 +1390,15 @@ impl ReactTree {
                     justify,
                 );
                 let gestures = gestures(id, props);
-                if props.get("onPress") == Some(&Json::Bool(true)) || gestures != super::Gestures::default() {
+                let on_press = props.get("onPress") == Some(&Json::Bool(true));
+                let long_action = long_press(id, props);
+                if on_press || gestures != super::Gestures::default() || long_action.is_some() {
                     Node { identity: NodeIdentity(id), kind: NodeKind::Pressable {
                         haptic: props.get("haptic") != Some(&Json::Bool(false)),
                         selected: false,
-                        long_action: None,
+                        action: on_press.then(|| event(id, "onPress", vec![])),
+                        long_action,
                         children: vec![stack],
-                        action: (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![])),
                         gestures,
                     } }
                 } else {
@@ -1654,13 +1676,13 @@ impl Engine {
         let mut result = Vec::with_capacity(patches.len());
         for patch in patches {
             let node = patch.as_ref()?;
-            let NodeKind::Text { width: Some(width), text, font_size, align, max_lines: Some(1), tabular_numbers, links, strikethrough: false } = &node.kind else { return None; };
+            let NodeKind::Text { width: Some(width), text, font_size, align, max_lines: Some(1), style, links, strikethrough: false, line_height, scroll: false } = &node.kind else { return None; };
             let previous = self.fixed_text_runs.get(&node.identity)?;
             if !links.is_empty() || *align == TextAlign::Justify || previous.width != *width || previous.font_size != *font_size
-                || previous.align != *align || previous.tabular_numbers != *tabular_numbers { return None; }
+                || previous.align != *align || previous.style != *style || previous.line_height != *line_height { return None; }
             let run = previous.run;
             let rect = self.scene.text[run].rect;
-            let lines = Self::wrap_lines(text, self.scaled_font(font_size.unwrap_or(super::DEFAULT_TEXT_SIZE)), rect.width, Some(1), *tabular_numbers, &[], 0.0);
+            let lines = Self::wrap_lines(text, self.scaled_font(font_size.unwrap_or(super::DEFAULT_TEXT_SIZE)), rect.width, Some(1), *style, &[], 0.0);
             if lines.len() != 1 { return None; }
             result.push((run, lines[0].text.clone()));
         }
@@ -1834,6 +1856,11 @@ fn host_enabled(kind: HostKind) -> bool {
         HostKind::MessageContent | HostKind::Message | HostKind::MessageQuote | HostKind::ConversationComposer => cfg!(feature = "ui-messages"),
         _ => true,
     }
+}
+
+/// The long-press handler from a host's `onLongPress` prop.
+fn long_press(id: usize, props: &HostProps) -> Option<super::Action> {
+    (props.get("onLongPress") == Some(&Json::Bool(true))).then(|| event(id, "onLongPress", vec![]))
 }
 
 /// Double-tap and swipe handlers from a host's `onDoubleTap` and `onSwipe` props.

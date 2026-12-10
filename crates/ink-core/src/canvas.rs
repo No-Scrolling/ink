@@ -1,6 +1,6 @@
 use super::{
     Action, Colour, Engine, Line, Mask, MaskRun, NodeIdentity, Pointer, PointerOutcome,
-    PlaybackProgress, PressTarget, Quad, Rect, TextAlign, TextRun,
+    PlaybackProgress, PressTarget, Quad, Rect, TextAlign, TextRun, TextStyle,
 };
 use std::{sync::Arc, time::Instant};
 
@@ -210,14 +210,20 @@ impl Engine {
                     if let Some(node) = swipe {
                         self.swipe_regions.push(super::SwipeRegion {
                             node: *node, rect: area.intersection(self.clip),
-                            directions: super::SwipeDirections::ALL, image: false, haptic: *haptic,
+                            directions: super::SwipeDirections::ALL, image: false,
                         });
                     }
-                    if let Some(action) = action.as_ref().or(double_action.as_ref()) {
+                    // A long press alone still needs a press region; see Pressable layout.
+                    let taps = action.is_some() || double_action.is_some();
+                    let tap = action.as_ref().or(double_action.as_ref()).cloned().or_else(|| match long_action {
+                        Some(Action::Native { operation }) => operation.event_target.map(|(id, _)| super::react::event(id, "onPress", Vec::new())),
+                        _ => None,
+                    });
+                    if let Some(action) = tap.as_ref() {
                         let start = self.hit_regions.len();
                         self.push_press_region(area, action.clone(), long_action.clone());
                         if let Some(region) = self.hit_regions.get_mut(start) {
-                            region.haptic = *haptic;
+                            region.haptic = *haptic && taps;
                             region.double_action = double_action.clone();
                             if drag_action.is_some() {
                                 region.drag_group = Some(group);
@@ -234,7 +240,7 @@ impl Engine {
                         text: text.as_str().into(), rect: area, clip: area.intersection(self.clip),
                         font_size: self.scaled_font(size * scale / self.viewport.scale),
                         colour: self.canvas_colour(*colour), align: *align,
-                        tabular_numbers: *tabular_numbers, scrolling: self.scrolling,
+                        style: TextStyle::tabular(*tabular_numbers), scrolling: self.scrolling,
                     });
                 }
             }
