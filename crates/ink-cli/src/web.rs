@@ -90,6 +90,8 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
     for name in ["index.html", "worker.js", "audio-input.js"] {
         fs::copy(host.join(name), public.join(name))?;
     }
+    let native = project.root().join("web/native.js");
+    let app = json!({ "name": project.name(), "package": project.package(), "native": native.is_file(), "development": false });
     let mut bundle = Command::new("bun");
     bundle
         .args([
@@ -101,6 +103,8 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
             "--external=*barcode.js",
             "--external=*camera.js",
         ])
+        .arg("--define")
+        .arg(format!("INK_WEB_APP={app}"))
         .arg(host.join("host.js"))
         .arg("--outfile")
         .arg(public.join("host.js"));
@@ -163,7 +167,6 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
             public.join("fonts/DroidSansMono.woff2"),
         )?;
     }
-    let native = project.root().join("web/native.js");
     if native.is_file() {
         let mut command = Command::new("bun");
         command
@@ -179,7 +182,6 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
     let packed = pack_icons(&fs::read(&icons)?);
     fs::write(icons.with_extension("rle.deflate"), packed)?;
     fs::remove_file(icons)?;
-    let app = json!({ "name": project.name(), "package": project.package(), "native": native.is_file(), "development": false });
     fs::write(public.join("app/ink-web.json"), serde_json::to_vec(&app)?)?;
     let page = project.root().join("web");
     if page.is_dir() {

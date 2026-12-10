@@ -6032,13 +6032,13 @@ impl Engine {
     ) {
         let visible = rect.intersection(self.clip);
         if visible.width <= 0.0 || visible.height <= 0.0 {
+            // Loaded images start a further window ahead, so a fast scroll finds them decoded.
             let nearby = rect.intersection(Rect {
                 y: self.clip.y - self.clip.height,
                 height: self.clip.height * 3.0,
                 ..self.clip
             });
-            if !matches!(source, ImageSource::Native(module, url) if module == "files" && url.starts_with("ink-media://"))
-                || nearby.width <= 0.0 || nearby.height <= 0.0 {
+            if !matches!(source, ImageSource::Native(..)) || nearby.width <= 0.0 || nearby.height <= 0.0 {
                 return;
             }
         }
