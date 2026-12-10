@@ -601,6 +601,37 @@ export default function App() {
   });
 });
 
+test("useBeforeBack's proceed does not pop a page opened while saving", async () => {
+  await project(async (_root, build) => {
+    const app = runtime();
+    app.evaluate(await build(`
+import { useEffect } from "react";
+import { Text, back, navigate, useBeforeBack } from "ink";
+import { FileNavigator } from "ink/file-router";
+import { onNativeMessage } from "ink/native";
+function Editor() {
+  useBeforeBack(proceed => { navigate("/nested"); proceed(); });
+  return <Text>Editor</Text>;
+}
+const tree = { name: "", children: [], pages: [
+  { name: "index", path: "/", component: () => <Text>Home</Text> },
+  { name: "editor", path: "/editor", component: Editor },
+  { name: "nested", path: "/nested", component: () => <Text>Nested</Text> },
+] };
+export default function App() {
+  useEffect(() => onNativeMessage("contract", message => { if (message.command === "back") back(); }), []);
+  return <FileNavigator tree={tree} initialDestination="/editor" />;
+}
+`));
+    await app.settle();
+    app.batches.splice(0);
+    app.send("back"); await app.settle();
+    const ops = app.batches.splice(0).flat();
+    expect(ops.some(op => op.changes?.includes("Nested") || op.props?.text === "Nested")).toBe(true);
+    expect(ops.some(op => op.op === "remove")).toBe(false);
+  });
+});
+
 test("notification navigation releases the push inbox before attaching its replacement", async () => {
   await project(async (root, build) => {
     await mkdir(resolve(root, "node_modules/@ink"));

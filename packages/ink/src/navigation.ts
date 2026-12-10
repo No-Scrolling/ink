@@ -13,6 +13,8 @@ export type Entry = { key: number; path: string; params: Params; tabGroup?: obje
 type NavigationAction = { type: "back" } | { type: "push" | "replace" | "open"; destination: Destination } | { type: "present"; page: ReactElement };
 let dispatch: ((action: NavigationAction) => void) | undefined;
 let beforeBack: ((proceed: () => void) => void) | undefined;
+// Counts navigation requests, so a `proceed` from before a later navigation cannot pop its page.
+let navigations = 0;
 let openNativeRoute: ((destination: Destination) => void) | undefined;
 let pendingNativeRoute: Destination | undefined;
 onNativeMessage("navigate", message => {
@@ -28,6 +30,7 @@ const TabRoutesContext = /* @__PURE__ */ createContext<((group: object, paths: r
 
 function send(action: NavigationAction) {
   if (!dispatch) throw new Error("Navigation is unavailable before the app mounts");
+  navigations++;
   dispatch(action);
 }
 
@@ -41,9 +44,10 @@ export function navigate<const D extends Destination>(destination: D & CheckedDe
 export function replace<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "replace", destination }); }
 export function back() {
   const handler = beforeBack;
+  const at = navigations;
   let used = false;
   const proceed = () => {
-    if (used || handler && beforeBack !== handler) return;
+    if (used || navigations !== at || handler && beforeBack !== handler) return;
     used = true;
     send({ type: "back" });
   };
