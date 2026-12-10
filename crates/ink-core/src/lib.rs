@@ -4953,7 +4953,7 @@ impl Engine {
             };
         }
         if children.len() == 1
-            && matches!(children[0].kind, NodeKind::Stack {
+            && matches!(laid_out(&children[0]).kind, NodeKind::Stack {
                 axis: Axis::Vertical, justify: Justification::SpaceBetween, ..
             })
         {
@@ -5217,7 +5217,7 @@ impl Engine {
             };
             let page_centred_child = (matches!(child.kind, NodeKind::Image { .. })
                 && matches!(align, Alignment::Centre | Alignment::Stretch)
-                || matches!(child.kind, NodeKind::Stack { axis: Axis::Vertical, align: Alignment::Centre, .. }))
+                || matches!(laid_out(child).kind, NodeKind::Stack { axis: Axis::Vertical, align: Alignment::Centre, .. }))
                 && self.scroll_max > 0.0
                 && (rect.x - self.scaled(CONTENT_INSET_START)).abs() < 1.0
                 && (rect.width
@@ -5248,7 +5248,7 @@ impl Engine {
 
     fn measure_horizontal_children(&mut self, children: &[Node], gap: f32, rect: Rect) -> Vec<MeasuredSize> {
         let mut sizes: Vec<_> = children.iter().map(|child| self.measure(child, rect)).collect();
-        let shrinkable = |child: &Node| matches!(child.kind,
+        let shrinkable = |child: &Node| matches!(laid_out(child).kind,
             NodeKind::Text { width: None, .. } | NodeKind::Stack { axis: Axis::Vertical, .. } | NodeKind::Row { .. });
         let label_width: f32 = children.iter().zip(&sizes)
             .filter(|(child, _)| shrinkable(child)).map(|(_, size)| size.width).sum();
@@ -6636,8 +6636,17 @@ fn image_id(key: &RemoteImageKey) -> u64 {
     hasher.finish()
 }
 
-fn stretchable(node: &Node) -> bool {
+/// The node whose kind decides how it is sized: gesture handlers wrap a node in a Pressable,
+/// which must not change its layout.
+fn laid_out(node: &Node) -> &Node {
     match &node.kind {
+        NodeKind::Pressable { children, .. } if children.len() == 1 => laid_out(&children[0]),
+        _ => node,
+    }
+}
+
+fn stretchable(node: &Node) -> bool {
+    match &laid_out(node).kind {
         NodeKind::Stack { .. }
         | NodeKind::RowTitle { .. }
         | NodeKind::Row { .. }
