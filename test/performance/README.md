@@ -91,7 +91,11 @@ bun run bench:renderer --samples 20 --warmup 4
 
 The options select measured samples and discarded warm-ups. The output identifies the Vulkan device. CPU timings stop at render submission; GPU completion and pixel readback happen outside that interval.
 
-`artwork-revisit` alternates a six-image library with a scan of 42 other covers. The 48 decoded RGBA images occupy 12 MiB, exceeding the 8 MiB cache retention target. Each sample contains 66 draws; this workload caps samples at 12 and warm-ups at two. It checks source colours and reports cache misses, uploaded bytes and the peak image-texture byte count. Decoding, network access and whole-process memory are excluded.
+`artwork-revisit` alternates a six-image library with a scan of 42 other covers. The 48 decoded RGBA images occupy 12 MiB and fit within the default texture cache. Each sample contains 66 draws; this workload caps samples at 12 and warm-ups at two. It checks source colours and reports cache misses, uploaded bytes and the peak image-texture byte count. Decoding, network access and whole-process memory are excluded.
+
+`artwork-arrival-scroll-turnover` scrolls past 72 distinct 1 MiB images and back. It checks full texture uploads on the return trip and verifies the pixels after reducing the texture budget to 32 MiB outside the timed samples.
+
+`journey-collection-load-10000` measures the cost of loading an existing array into a native collection. `journey-collection-search-page-10000` measures the first search and descending sort from a text edit until the scene displays results. It checks the first 64 keys and the total of 5,000 matches.
 
 `distant-text-edits` changes the first and last of 24 text runs while keeping the intervening text fixed. It reports uploaded bytes, preparation time and a hash of the final RGBA pixels for baseline comparison. The existing animation, atlas and disjoint-screen workloads remain regression comparisons.
 

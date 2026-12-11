@@ -791,6 +791,41 @@ fn local_search(assets: &Assets, count: usize, samples: usize, warmup: usize) ->
     ]
 }
 
+fn collection_search(assets: &Assets, samples: usize, warmup: usize) -> Vec<Value> {
+    let mut loads = Vec::new();
+    let mut searches = Vec::new();
+    let expected: Vec<_> = (0..64).map(|i| format!("l{:05}", 9999 - 2 * i)).collect();
+    for step in 0..samples + warmup {
+        let directory = Directory::new();
+        let mut app = App::start(assets, &directory.0, json!({"mode":"collection","count":10000}));
+        app.wait(|app| app.label("J lseed0"));
+        app.reset_metrics();
+        let start = Instant::now();
+        app.send(json!({"command":"load"}));
+        app.wait(|app| app.messages.iter().any(|m| m["type"] == "loaded"));
+        let load = app.sample(start);
+
+        let before = app.serial;
+        app.reset_metrics();
+        let start = Instant::now();
+        app.edit("Harbour");
+        app.wait(|app| app.published(&expected, "Harbour 5000", before));
+        let search = app.sample(start);
+        app.verify(&expected, "Harbour 5000", before);
+        if step >= warmup {
+            loads.push(load);
+            searches.push(search);
+        }
+    }
+    vec![
+        json!({"name":"journey-collection-load-10000","raw_samples":loads,
+            "contracts":{"timed":"transfer and index an existing array through createCollection, excluding fixture generation","rows":10000}}),
+        json!({"name":"journey-collection-search-page-10000","raw_samples":searches,
+            "contracts":{"timed":"native TextEdit through first uncached search, descending sort and NativeList scene, excluding load",
+                "verified_page_size":64,"verified_total":5000,"descending_odd_keys":true}}),
+    ]
+}
+
 fn sqlite_search(assets: &Assets, samples: usize, warmup: usize) -> Value {
     const INPUTS: [&str; 6] = ["h", "ha", "har", "harb", "harbo", "harbour"];
     const ARRIVALS: usize = 16;
@@ -1198,6 +1233,8 @@ fn main() {
         eprintln!("journey local search {count}");
         workloads.extend(local_search(&assets, count, samples, warmup));
     }
+    eprintln!("journey paged collection");
+    workloads.extend(collection_search(&assets, samples, warmup));
     eprintln!("journey SQLite search");
     workloads.push(sqlite_search(&assets, samples, warmup));
     eprintln!("journey routes");

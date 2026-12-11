@@ -3,7 +3,7 @@ import { resource } from "ink";
 
 export type Item = { id: string; title: string; subtitle: string; titleSize: number };
 export type Saved = { schema: 3; rows: readonly Item[] };
-export type Boot = { mode?: "seed" | "persisted" | "local"; count?: number; value?: Saved };
+export type Boot = { mode?: "seed" | "persisted" | "local" | "collection"; count?: number; value?: Saved };
 export const boot = (Reflect.get(globalThis, "__inkJourneyBoot") ?? {}) as Boot;
 declare const __inkPost: (message: string) => void;
 export const post = (value: object) => __inkPost(JSON.stringify(value));

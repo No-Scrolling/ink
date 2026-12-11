@@ -39,6 +39,7 @@ export const suites = {
         ...["insert", "delete", "reorder", "resize"].map(command => `journey-list-${command}-${count}`),
         `journey-local-search-unprepared-${count}`, `journey-local-search-cache-ready-${count}`,
       ]),
+      "journey-collection-load-10000", "journey-collection-search-page-10000",
       "journey-sqlite-search-continuous-cancelled", "journey-route-loading-error-retry-back",
       "journey-persisted-startup-fresh-process",
     ],

@@ -3,7 +3,7 @@ import { Button, LoadingState, Screen, Stack, Text, TextInput, navigate, useSnap
 import { onNativeMessage } from "ink/native";
 import { boot, closeDatabase, database, post, row, saved, type Item } from "../data";
 import { JourneyRows } from "../ui";
-import { Local } from "../local";
+import { Local, PagedSearch } from "../local";
 
 function Persisted() {
   const snapshot = useSnapshot(saved);
@@ -91,4 +91,4 @@ function Bench() {
   </Screen>;
 }
 
-export default function App() { return boot.mode === "local" ? <Local /> : boot.mode ? <Persisted /> : <Bench />; }
+export default function App() { return boot.mode === "collection" ? <PagedSearch /> : boot.mode === "local" ? <Local /> : boot.mode ? <Persisted /> : <Bench />; }
