@@ -32,7 +32,7 @@ pub(super) fn run(samples: usize, warmup: usize) -> Vec<Value> {
             samples.max(120),
             warmup,
         ),
-        artwork::scroll_arrivals(samples.max(120), warmup),
+        artwork::scroll_arrivals(samples.max(136), warmup),
     ]
 }
 

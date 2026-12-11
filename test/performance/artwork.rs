@@ -62,10 +62,11 @@ pub(super) fn run(samples: usize, warmup: usize) -> Vec<Value> {
 
 /// Renderer-only decoded artwork arrival, scroll transforms and cache revisits.
 pub(super) fn scroll_arrivals(samples: usize, warmup: usize) -> Value {
-    let images = (0..24)
+    // 72 distinct 1 MiB textures exceed the 64 MiB retention target.
+    let images = (0..72)
         .map(|index| image(index, 512, false))
         .collect::<Vec<_>>();
-    let row_path = (0..10).chain((0..10).rev()).collect::<Vec<_>>();
+    let row_path = (0..34).chain((0..34).rev()).collect::<Vec<_>>();
     let clip = Rect {
         x: 0.0,
         y: 64.0,
@@ -147,8 +148,10 @@ pub(super) fn scroll_arrivals(samples: usize, warmup: usize) -> Value {
             }
         }
         let sample = render(&mut renderer, &scene);
-        if tick >= 10 {
-            revisit_misses += sample.cache_misses;
+        // Only count full texture uploads on the first return trip. Glyph misses
+        // and first visits on subsequent sweeps cannot satisfy this check.
+        if (34..68).contains(&tick) {
+            revisit_misses += sample.uploaded_bytes / (512 * 512 * 4);
         }
         let pixels = renderer.pixels().unwrap();
         let validate = |pixels: &[u8]| {
@@ -181,8 +184,8 @@ pub(super) fn scroll_arrivals(samples: usize, warmup: usize) -> Value {
     }
     assert_eq!(
         unique.len(),
-        24,
-        "trace must exceed the eight-cover cache working set"
+        72,
+        "trace must exceed the 64-cover cache working set"
     );
     assert!(
         revisit_misses > 0,
@@ -192,8 +195,8 @@ pub(super) fn scroll_arrivals(samples: usize, warmup: usize) -> Value {
         "artwork-arrival-scroll-turnover",
         results,
         json!({
-            "frames":samples,"warmup_frames":warmup,"minimum_sustained_frames":120,
-            "unique_images":24,"image":[512,512],"source_image_bytes":24*512*512*4,
+            "frames":samples,"warmup_frames":warmup,"minimum_sustained_frames":136,
+            "unique_images":72,"image":[512,512],"source_image_bytes":72*512*512*4,
             "maximum_images_per_scene":6,"scrolling":true,"scroll_clip":[0,64,1080,1136],
             "revisit_cache_misses_including_warmup":revisit_misses,"frames_detail":frames,
             "correctness":endpoints,

@@ -36,7 +36,7 @@ export function compileNativeLists(ts, path, contents) {
   }
   function compile(callback) {
     callback = unwrap(callback);
-    if (!ts.isArrowFunction(callback) || callback.modifiers?.length || ts.isBlock(callback.body)
+    if (!ts.isArrowFunction(callback) || callback.parameters.length > 2 || callback.modifiers?.length || ts.isBlock(callback.body)
       || callback.parameters.some(p => !ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken)) return;
     const identity = `${path}:${callback.getStart(source)}`;
     const fields = [], captures = new Set(), preludes = [];
@@ -138,23 +138,34 @@ export function compileNativeLists(ts, path, contents) {
       }
       if (!["Text", "Stack", "Row", "Image", "Icon", "Avatar", "Toggle", "Button", "Field"].includes(kind)) throw Error("component needs React");
       if (kind === "Row") {
-        const props = [];
+        const props = [], names = new Set();
         for (const attribute of opening.attributes.properties) {
           if (!ts.isJsxAttribute(attribute) || !["image","title","titleMaxLines","titleIcon","subtitle","subtitleIcon","selected","href","url","onPress","onLongPress"].includes(attribute.name.text)) throw Error("unsupported Row property");
           const name = attribute.name.text, value = attribute.initializer;
+          names.add(name);
           if (value && ts.isStringLiteral(value) && !value.text.includes("&")) { props.push(`${name}:${JSON.stringify(value.text)}`); }
           else if (value && ts.isJsxExpression(value) && value.expression && pure(value.expression, name.startsWith("on"))) {
             if (wrappers.size && ts.isArrowFunction(unwrap(value.expression))) throw Error("wrapper actions need React");
-            props.push(`${name}:${text(value.expression)}`); capture(value.expression);
+            const code = text(value.expression);
+            // The event dispatcher projects the live callback when the row is tapped.
+            const projected = name.startsWith("on") && ts.isArrowFunction(unwrap(value.expression))
+              ? `${prefix}Display ? true : (${code})` : code;
+            props.push(`${name}:${projected}`); capture(value.expression);
           }
           else throw Error("Row property needs React");
         }
         if (ts.isJsxElement(element) && element.children.some(child => !ts.isJsxText(child) || child.text.trim())) throw Error("Row children need React");
-        const slot = fields.push(`${prefix}Fields({${props.join(",")}})`) - 1;
+        // Links and long presses can synthesise an onPress, even when one wasn't authored.
+        const resolvePress = names.has("href") || names.has("url") || names.has("onLongPress");
+        names.delete("href");
+        names.delete("url");
+        if (resolvePress) names.add("onPress");
+        const record = `{${props.join(",")}}`;
+        const slot = fields.push(resolvePress ? `${prefix}Fields(${record})` : record) - 1;
         const field = name => ({ $value: 0, path: ["values", slot, name] });
         const host = (type, props, children = []) => ({ id: next++, type, props, children });
         return host("RowContent", Object.fromEntries(
-          ["image", "title", "titleMaxLines", "titleIcon", "subtitle", "subtitleIcon", "selected", "onPress", "onLongPress"].map(name => [name, field(name)])));
+          [...names].map(name => [name, field(name)])));
       }
       const result = { id: next++, type: kind, props: {}, children: [] };
       for (const attribute of opening.attributes.properties) {
@@ -195,7 +206,9 @@ export function compileNativeLists(ts, path, contents) {
     }
     try {
       const template = { id: 0, type: "Stack", props: { gap: 0 }, children: [node(callback.body)] };
-      const params = callback.parameters.map(text).join(",");
+      const parameters = callback.parameters.map(text);
+      while (parameters.length < 2) parameters.push(`${prefix}Unused${parameters.length}`);
+      const params = [...parameters, `${prefix}Display`].join(",");
       let projection = `[${fields.join(",")}]`;
       if (preludes.length) {
         const values = fields.map((_, index) => `${prefix}Value${index}`);

@@ -119,3 +119,19 @@ test("inline text lowering preserves the ordinary JSX callback text", async () =
   expect(regularChildren).toEqual(["A\tB", "C"]);
   expect(plan.project({ name: "C" }, 0)).toEqual(["A\tBC"]);
 });
+
+test("compiled rows send only authored fields and still dispatch the latest action", async () => {
+  const { module } = await load(`
+    import { List, Row } from "ink";
+    export const make = open => <List renderItem={(row, i) =>
+      <Row title={row.name} onPress={() => open(row.id, i)} />} />;
+  `);
+  const calls: unknown[] = [];
+  const plan = nativeListPlan(module.make((...args: unknown[]) => calls.push(args)).props.renderItem)!;
+  expect(Object.keys(JSON.parse(plan.template).children[0].props).sort()).toEqual(["onPress", "title"]);
+  expect(plan.project({ id: "a", name: "One" }, 0, true)).toEqual([{ title: "One", onPress: true }]);
+  expect(calls).toEqual([]);
+  const row = plan.project({ id: "b", name: "Two" }, 7)[0] as { onPress(): void };
+  row.onPress();
+  expect(calls).toEqual([["b", 7]]);
+});

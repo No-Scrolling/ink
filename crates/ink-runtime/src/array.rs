@@ -1,6 +1,8 @@
 use rquickjs::{Ctx, Error, Function, Result, Value, atom::PredefinedAtom, qjs};
 
 pub(crate) fn install(ctx: &Ctx<'_>) -> Result<()> {
+    ctx.globals()
+        .prop("__inkFlatRecord", Function::new(ctx.clone(), flat_record)?)?;
     ctx.globals().set(
         "__inkIsDenseArray",
         Function::new(ctx.clone(), is_dense_array)?,
@@ -101,14 +103,26 @@ unsafe fn own_item(
         if atom == qjs::JS_ATOM_NULL {
             return Err(Error::Exception);
         }
+        let result = own_data(ctx, array, atom);
+        qjs::JS_FreeAtom(ctx, atom);
+        result
+    }
+}
+
+// The caller holds the atom and the non-proxy object until this returns.
+unsafe fn own_data(
+    ctx: *mut qjs::JSContext,
+    object: qjs::JSValue,
+    atom: qjs::JSAtom,
+) -> Result<Option<qjs::JSValue>> {
+    unsafe {
         let mut descriptor = qjs::JSPropertyDescriptor {
             flags: 0,
             value: qjs::JS_UNDEFINED,
             getter: qjs::JS_UNDEFINED,
             setter: qjs::JS_UNDEFINED,
         };
-        let found = qjs::JS_GetOwnProperty(ctx, &mut descriptor, array, atom);
-        qjs::JS_FreeAtom(ctx, atom);
+        let found = qjs::JS_GetOwnProperty(ctx, &mut descriptor, object, atom);
         // Data descriptors have no getter or setter to release.
         if found > 0 && descriptor.flags & qjs::JS_PROP_GETSET as i32 == 0 {
             return Ok(Some(descriptor.value));
@@ -121,5 +135,39 @@ unsafe fn own_item(
         } else {
             Ok(None)
         }
+    }
+}
+
+// The SDK checks the prototype. Only accept own primitive data, including
+// non-enumerable and symbol slots. Nested records take the recursive JS path.
+fn flat_record(value: Value<'_>) -> Result<bool> {
+    let ctx = value.ctx().as_raw().as_ptr();
+    let object = value.as_raw();
+    unsafe {
+        if !value.is_object() || qjs::JS_IsProxy(object) || qjs::JS_IsFunction(ctx, object) {
+            return Ok(false);
+        }
+        let mut names = std::ptr::null_mut();
+        let mut count = 0;
+        let flags = (qjs::JS_GPN_STRING_MASK | qjs::JS_GPN_SYMBOL_MASK) as i32;
+        if qjs::JS_GetOwnPropertyNames(ctx, &mut names, &mut count, object, flags) < 0 {
+            return Err(Error::Exception);
+        }
+        let result = (|| {
+            for index in 0..count {
+                let atom = (*names.add(index as usize)).atom;
+                let Some(field) = own_data(ctx, object, atom)? else {
+                    return Ok(false);
+                };
+                let primitive = !qjs::JS_IsObject(field);
+                qjs::JS_FreeValue(ctx, field);
+                if !primitive {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })();
+        qjs::JS_FreePropertyEnum(ctx, names, count);
+        result
     }
 }

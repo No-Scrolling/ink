@@ -95,7 +95,8 @@ export function primaryMetric(suite: Suite, workload: Workload): string {
 function sampleCount(name: string, requested: number): number {
   if (name === "cold-multilingual-glyphs") return Math.min(requested, 16);
   if (name === "multilingual-atlas-turnover") return Math.max(requested, 12);
-  if (name.startsWith("sustained-") || name === "artwork-arrival-scroll-turnover") return Math.max(requested, 120);
+  if (name === "artwork-arrival-scroll-turnover") return Math.max(requested, 136);
+  if (name.startsWith("sustained-")) return Math.max(requested, 120);
   if (name.startsWith("first-frame-")) return Math.min(requested, 30);
   if (name.startsWith("atlas-recovery-")) return Math.min(requested, 40);
   if (name === "artwork-revisit") return Math.min(requested, 12);

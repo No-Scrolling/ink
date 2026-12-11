@@ -450,3 +450,19 @@ fn deferred_loaders_supply_bytecode_for_the_app_and_web_runtime() {
     ).unwrap();
     assert_eq!(first_message_or_error(&events).unwrap(), "web ready");
 }
+
+#[test]
+fn flat_row_validation_never_executes_accessors_or_proxy_traps() {
+    let (_runtime, events) = AppRuntime::spawn(r#"
+        const fail = () => { throw Error("validation executed user code") };
+        const hidden = Object.defineProperty({id: 1}, Symbol(), {get: fail});
+        const proxy = new Proxy({}, { ownKeys: fail, getOwnPropertyDescriptor: fail });
+        const values = [{}, {id: "x", title: null, value: 3, enabled: false}, hidden,
+                        {get id() { fail() }}, proxy, {child: hidden}, {action: fail}];
+        __inkPost(JSON.stringify({results: values.map(v => __inkFlatRecord(v))}));
+    "#.into()).unwrap();
+    assert_eq!(
+        message(&events, |v| v["results"].is_array())["results"],
+        json!([true, true, false, false, false, false, false])
+    );
+}

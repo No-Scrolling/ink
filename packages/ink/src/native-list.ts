@@ -9,11 +9,13 @@ export { fixedListRow } from "./fixed-list-row";
 type Captured = { value: unknown; prototype?: object | null; fields?: [PropertyKey, boolean, Captured][] };
 type Scope = { identity: string; values: readonly Captured[] };
 type Capture = { identity: string; values: () => readonly unknown[]; usesIndex?: boolean };
-type Plan<T> = { project: (item: T, index: number) => unknown[]; template: string; scope?: Capture };
+type Plan<T> = { project: (item: T, index: number, display?: boolean) => unknown[]; template: string; scope?: Capture };
 const needsReact = /* @__PURE__ */ Symbol("list needs React");
 const plans = /* @__PURE__ */ new WeakMap<Function, Plan<unknown>>();
 const keys = /* @__PURE__ */ new WeakMap<Function, string>();
 const plainRecords = /* @__PURE__ */ new WeakSet<object>();
+declare const __inkFlatRecord: (value: object) => boolean;
+const flatRecord = typeof __inkFlatRecord === "function" ? __inkFlatRecord : undefined;
 declare const __inkIsProxy: (value: unknown) => boolean;
 const isProxy = typeof __inkIsProxy === "function" ? __inkIsProxy : undefined;
 declare const __inkIsDenseArray: (value: unknown) => boolean;
@@ -37,6 +39,10 @@ function plainData(value: unknown, cache = plainRecords, visiting = new Set<obje
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== null && prototype !== Object.prototype && prototype !== Array.prototype
     && !(typeof value === "function" && prototype === Function.prototype)) return false;
+  if (prototype === Object.prototype && flatRecord?.(value)) {
+    cache.add(value);
+    return true;
+  }
   visiting.add(value);
   const properties: Record<PropertyKey, PropertyDescriptor> = Object.getOwnPropertyDescriptors(value);
   const plain = Reflect.ownKeys(properties).every(key => {
@@ -75,10 +81,8 @@ export function listText(parts: unknown[]): string {
 
 /** @internal The same presentation fields as Ink's stateless Row component. */
 export function listRowFields(props: ComponentProps<typeof Row>) {
-  return { image: props.image, title: props.title, titleMaxLines: props.titleMaxLines,
-    titleIcon: props.titleIcon, subtitle: props.subtitle, subtitleIcon: props.subtitleIcon,
-    selected: props.selected, onLongPress: props.onLongPress,
-    onPress: pressHandler(props) ?? (props.onLongPress ? () => {} : undefined) };
+  const { href, url, ...fields } = props;
+  return { ...fields, onPress: pressHandler(props) ?? (props.onLongPress ? () => {} : undefined) };
 }
 
 function nativeValue(value: unknown, previous?: unknown): unknown {
@@ -127,6 +131,7 @@ function listItem<T>(items: readonly T[], index: number): T {
 function* replaceInPlace<T>(previous: Records<T>, items: readonly T[], plan: Plan<T>,
   keyExtractor: ListProps<T>["keyExtractor"], dense: boolean): Generator<void, Records<T> | undefined> {
   let data = previous.data;
+  let rebuilt: NativeItem[] | undefined;
   const changes: NativeItem[] = [];
   const indices: number[] = [];
   for (let index = 0; index < items.length; index++) {
@@ -136,15 +141,19 @@ function* replaceInPlace<T>(previous: Records<T>, items: readonly T[], plan: Pla
     const before = previous.data.at(index)!;
     if (!plainData(item)) throw needsReact;
     if (keyExtractor(item, index) !== before.key) return undefined;
-    const projected = nativeValue(plan.project(item, index), before.values);
+    const projected = nativeValue(plan.project(item, index, true), before.values);
     if (projected !== before.values) {
       const record = { key: before.key, values: projected, measurementKey: before.measurementKey };
-      data = data.replace(index, record);
+      // Avoid copying the same persistent tree branches thousands of times on refresh.
+      if (!rebuilt && changes.length >= Math.max(32, items.length / 16)) rebuilt = data.toArray();
+      if (rebuilt) rebuilt[index] = record;
+      else data = data.replace(index, record);
       changes.push(record);
       indices.push(index);
     }
     yield;
   }
+  if (rebuilt) data = ListData.from(rebuilt);
   if (data !== previous.data) rememberListPatch(data, { previous: previous.data, changes, indices });
   return { ...previous, keyChanges: undefined, data, items, dense };
 }
@@ -231,7 +240,7 @@ function* projectSplices<T>(previous: Records<T>, items: readonly T[], plan: Pla
       if (removed.has(key)) return undefined;
       if (typeof key !== "string" || added.has(key) || previous.keys.has(key)) throw new Error("List keys must be unique strings");
       added.add(key);
-      inserted.push({ key, values: nativeValue(plan.project(item, row)), measurementKey: previous.measurementKey ?? null });
+      inserted.push({ key, values: nativeValue(plan.project(item, row, true)), measurementKey: previous.measurementKey ?? null });
       yield;
     }
     const splice = { index: edit.at ?? edit.index, remove: edit.remove, items: inserted };
@@ -349,7 +358,7 @@ function* prepareRecords<T>(previous: Records<T> | null, items: readonly T[], pl
       const before = beforeIndex === undefined ? undefined : beforeData![beforeIndex];
       const projected = previous && beforeIndex !== undefined && unchangedScope && Object.is(previous.items[beforeIndex], item)
         && (beforeIndex === index || plan.scope?.usesIndex === false)
-        ? before!.values : nativeValue(plan.project(item, index), before?.values);
+        ? before!.values : nativeValue(plan.project(item, index, true), before?.values);
       const measurement = measurementKey ?? null;
       const record = before && before.values === projected && before.measurementKey === measurement
         ? before : { key, values: projected, measurementKey: measurement };
