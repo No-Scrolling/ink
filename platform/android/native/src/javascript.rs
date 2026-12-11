@@ -256,11 +256,17 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
     let result = env
         .with_env(|env| -> jni::errors::Result<_> {
             let assets = super::assets::BundleAssets::new(env, &assets)?;
+            // Installed apps load worker bytecode. Development sessions follow
+            // the same active generation as Android's scheduled workers.
+            let development = (!source.is_null())
+                .then(|| files_path.try_to_string(env)).transpose()?
+                .map(|files| std::path::Path::new(&files).join("ink-dev"));
             #[cfg(any(feature = "store", feature = "crypto"))]
             let host = Some(super::data::host(env, &assets, store_path.try_to_string(env)?, files_path.try_to_string(env)?)?);
             #[cfg(not(any(feature = "store", feature = "crypto")))]
             let host = { let _ = (store_path, files_path); None };
             Ok(Some((
+                development,
                 (!source.is_null()).then(|| source.try_to_string(env)).transpose()?,
                 (!icons.is_null()).then(|| env.convert_byte_array(&icons)).transpose()?,
                 assets,
@@ -270,7 +276,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
             )))
         })
         .resolve::<jni::errors::LogErrorAndDefault>();
-    let Some((source, icons, assets, host, vm, activity)) = result else {
+    let Some((development, source, icons, assets, host, vm, activity)) = result else {
         return false as jboolean;
     };
     let icon_assets = assets.clone();
@@ -284,7 +290,8 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
             Script::Load(Box::new(move || assets.script(&bundle)))
         }
     };
-    let runtime = AppRuntime::spawn_script(
+    let workers = assets.clone();
+    let runtime = AppRuntime::spawn_with_worker(
         script,
         move || {
             ink_renderer_vulkan::startup_marker("javascript_wake");
@@ -297,8 +304,20 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
                 android_log(ANDROID_LOG_ERROR, &error.to_string());
             }
         },
-        Some(move || assets.script("ink-assets/ink-web")),
+        move || assets.script("ink-assets/ink-web"),
         host,
+        std::sync::Arc::new(move || {
+            if let Some(directory) = &development
+                && let Ok(generation) = std::fs::read_to_string(directory.join("active-worker"))
+                && !generation.is_empty() && generation.bytes().all(|b| b.is_ascii_digit())
+            {
+                let path = directory.join(generation).join("worker.js");
+                if path.is_file() {
+                    return Ok(Script::Source(std::fs::read_to_string(path)?));
+                }
+            }
+            workers.script("worker")
+        }),
     );
     match runtime {
         Ok((runtime, events)) => {

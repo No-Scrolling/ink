@@ -1,0 +1,9 @@
+{
+  "name": "foreground-fixture",
+  "private": true,
+  "dependencies": {
+    "@ink/background": "workspace:*",
+    "ink": "workspace:*",
+    "react": "19.2.8"
+  }
+}

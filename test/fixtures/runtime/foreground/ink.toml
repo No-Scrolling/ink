@@ -1,0 +1,5 @@
+name = "Foreground jobs"
+package = "dev.ink.foreground"
+
+[background]
+entry = "workers.ts"

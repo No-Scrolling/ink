@@ -131,3 +131,37 @@ Task history survives app restarts. Save your app’s progress and results in [S
 ## Continuous work
 
 Use [Audio](/audio) for playback and [Downloads](/downloads) for file transfers. A JavaScript loop cannot keep an app running in the background. [LightOS push](/light-sdk#background-push-tasks) can schedule a task; validate its payload and handle duplicate deliveries.
+
+## Run a calculation while the app is open
+
+Use `defineCompute` for a calculation that would interrupt typing or scrolling. Ink runs the calculation on a separate worker and cancels it when the app runtime closes. Use a scheduled task for work that must continue after the app closes.
+
+Register the worker file in the `[background]` section of `ink.toml` as described in [Define a task](#define-a-task). Export the calculation from that file.
+
+```ts
+// workers.ts
+import { defineCompute } from "@ink/background";
+
+export const median = defineCompute("readings.median", (values: number[]) => {
+  if (!values.length) throw new Error("Provide at least one reading");
+  values.sort((a, b) => a - b);
+  const middle = Math.floor(values.length / 2);
+  return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
+});
+```
+
+Import the calculation in your app. The following call returns `12`. Call `controller.abort()` to cancel a pending calculation.
+
+```ts
+import { median } from "./workers";
+
+const controller = new AbortController();
+const result = await median.run([12, 8, 31], {
+  signal: controller.signal,
+  timeoutMs: 5000,
+});
+```
+
+Each call starts a fresh JavaScript runtime. Pass JSON data as input and return JSON data. Keep each message under 1 MiB. Calculations cannot render screens or call Android services.
+
+Ink runs one calculation at a time and queues up to four more. A full queue rejects the call with a retryable `busy` error. The default timeout is 30 seconds, including time in the queue.

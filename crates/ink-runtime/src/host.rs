@@ -89,6 +89,10 @@ impl Responder {
         !self.stopped.load(Ordering::Acquire)
     }
 
+    pub(crate) fn is_pending(&self, id: u64) -> bool {
+        self.is_open() && self.pending.lock().unwrap().get(&id).is_some_and(|deadline| *deadline > Instant::now())
+    }
+
     /// Queue a message for `__inkReceive`. Returns false when the runtime can no longer receive it.
     pub fn send(&self, message: String) -> bool {
         let bytes = message.len();

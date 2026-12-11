@@ -1,0 +1,51 @@
+import { callNative } from "./native";
+
+declare const __inkNextId: () => number;
+type Field<T> = Extract<keyof T, string>;
+export type CollectionQuery<T> = {
+  search?: string;
+  sort?: Field<T>;
+  descending?: boolean;
+  offset?: number;
+  limit?: number;
+  signal?: AbortSignal;
+};
+
+export interface Collection<T> {
+  /** Returns one page, defaulting to 64 rows. Equal sort values keep insertion order. */
+  query(options?: CollectionQuery<T>): Promise<{ items: readonly T[]; total: number }>;
+  /** Replace existing keys in place and append new keys in the same atomic patch. */
+  upsert(rows: readonly T[]): Promise<void>;
+  remove(keys: readonly string[]): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** Copy JSON records into a foreground worker. Search matches lowercased text
+ * across the selected fields. Call close when the catalogue is no longer needed. */
+export async function createCollection<T extends object>(
+  items: readonly T[],
+  options: { key: Field<T>; searchFields?: readonly Field<T>[]; signal?: AbortSignal },
+): Promise<Collection<T>> {
+  if (options.signal?.aborted) throw options.signal.reason;
+  const id = __inkNextId();
+  const request = (operation: string, params: object, signal?: AbortSignal) =>
+    callNative("ink.collection", operation, { id, ...params }, { signal });
+  try {
+    await request("open", { key: options.key, fields: options.searchFields ?? [] }, options.signal);
+    // Await each page so input and cancellation can run between transfers.
+    for (let start = 0; start < items.length; start += 128) {
+      await request("write", { insert: true, rows: items.slice(start, start + 128) }, options.signal);
+    }
+  } catch (error) {
+    await request("close", {}).catch(() => {});
+    throw error;
+  }
+  return {
+    async query({ search = "", sort, descending = false, offset = 0, limit = 64, signal } = {}) {
+      return JSON.parse(await request("query", { search, sort, descending, offset, limit }, signal));
+    },
+    async upsert(rows) { await request("write", { rows }); },
+    async remove(keys) { await request("remove", { keys }); },
+    async close() { await request("close", {}); },
+  };
+}

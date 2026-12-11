@@ -124,3 +124,35 @@ Hidden screens stop using their resources. Periodic refreshes stop when no subsc
 The cache clears when the app restarts. Use [Store](/store) for data that must persist.
 
 Putting the app in the background does not unsubscribe its screen. Use [Background work](/background) for scheduled jobs; resource refreshes do not guarantee background execution.
+
+## Search a large catalogue on Android
+
+Use `createCollection` to search and sort JSON records on a native worker. Load the catalogue once and reuse it across searches. Only the requested page returns to JavaScript.
+
+Each record needs a unique string key. This example searches track titles and artists, then sorts the matching tracks by year.
+
+```ts
+import { createCollection } from "ink";
+
+const tracks = await createCollection([
+  { id: "t1", title: "Harbour", artist: "Lea", year: 2023 },
+  { id: "t2", title: "Sea glass", artist: "Lea", year: 2025 },
+], { key: "id", searchFields: ["title", "artist"] });
+
+try {
+  const page = await tracks.query({
+    search: "lea", sort: "year", descending: true, offset: 0, limit: 20,
+  });
+  console.log(page.total, page.items[0].title);
+} finally {
+  await tracks.close();
+}
+```
+
+The search matches text within the selected fields and ignores case. A sort field must contain either strings throughout or numbers throughout. Equal values keep their insertion order. The example returns two matches, with `Sea glass` first.
+
+A page contains up to 64 records by default. Set `limit` from 1 to 512 and increase `offset` to request another page. Pass an `AbortSignal` as `signal` when loading or querying to cancel a request.
+
+Use `upsert` to replace existing records by key or append new ones. Pass an array of keys to `remove`. Either change clears the previous search result. Call `close` when you finish using the collection.
+
+A runtime supports up to 32 collections with an estimated data budget of 16 MiB across them. Each collection holds up to 100,000 records. The 1 MiB native message limit applies to each load batch of 128 records, each update and each result page. Use smaller pages for large records.

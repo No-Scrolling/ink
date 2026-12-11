@@ -2,6 +2,8 @@
 pub mod cpu_affinity;
 mod bytecode;
 mod host;
+mod foreground;
+pub use foreground::WorkerLoader;
 mod encoding;
 #[cfg(feature = "network")]
 mod idna;
@@ -102,7 +104,7 @@ impl AppRuntime {
         source: String,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<(Self, EventReceiver)> {
-        Self::spawn_with_options(source.into(), wake, None, None)
+        Self::spawn_with_options(source.into(), wake, None, None, None)
     }
 
     pub fn spawn_with_web_loader(
@@ -121,7 +123,18 @@ impl AppRuntime {
         load_web: Option<L>,
         host: Option<Arc<dyn NativeHost>>,
     ) -> Result<(Self, EventReceiver)> {
-        Self::spawn_with_options(script, wake, load_web.map(|load| Box::new(load) as WebLoader), host)
+        Self::spawn_with_options(script, wake, load_web.map(|load| Box::new(load) as WebLoader), host, None)
+    }
+
+    /// Start the UI runtime with a lazy loader for the packaged worker entry.
+    pub fn spawn_with_worker(
+        script: Script,
+        wake: impl Fn() + Send + Sync + 'static,
+        load_web: impl Fn() -> Result<Script> + Send + 'static,
+        host: Option<Arc<dyn NativeHost>>,
+        loader: WorkerLoader,
+    ) -> Result<(Self, EventReceiver)> {
+        Self::spawn_with_options(script, wake, Some(Box::new(load_web)), host, Some(loader))
     }
 
     fn spawn_with_options(
@@ -129,7 +142,9 @@ impl AppRuntime {
         wake: impl Fn() + Send + Sync + 'static,
         load_web: Option<WebLoader>,
         host: Option<Arc<dyn NativeHost>>,
+        loader: Option<WorkerLoader>,
     ) -> Result<(Self, EventReceiver)> {
+        let host: Arc<dyn NativeHost> = Arc::new(foreground::Host { native: host, loader });
         let budget = Arc::new(queue::Budget::default());
         let (commands, incoming) = queue::channel(CHANNEL_CAPACITY, budget.clone());
         let (outgoing, events) = queue::channel(CHANNEL_CAPACITY, budget.clone());
@@ -149,7 +164,7 @@ impl AppRuntime {
         let pending_messages = latest_messages.clone();
         let binary = binary::Buffers::default();
         let binary_runtime = binary.clone();
-        let responder = host.map(|host| (host, Responder::new(commands.clone(), stopped.clone(), delivery_failed.clone())));
+        let responder = Some((host, Responder::new(commands.clone(), stopped.clone(), delivery_failed.clone())));
         let thread = thread::Builder::new()
             .name("ink-js".into())
             .stack_size(2 * 1024 * 1024)

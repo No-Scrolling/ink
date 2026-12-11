@@ -115,3 +115,27 @@ export const jobs: SnapshotSource<readonly JobState[]> & { get: typeof getJobs }
     };
   },
 };
+
+const computations = new Map<string, (input: unknown) => unknown>();
+
+/** Register in the configured worker entry. Each run uses a fresh foreground
+ * runtime with JSON input and output. It cannot call Android adapters. */
+export function defineCompute<Input, Output>(id: string, compute: (input: Input) => Output | Promise<Output>) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id)) throw new TypeError("Invalid computation ID");
+  if (computations.has(id)) throw new Error(`Duplicate computation: ${id}`);
+  computations.set(id, input => compute(input as Input));
+  return {
+    async run(input: Input, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<Output> {
+      return JSON.parse(await callNative("ink.compute", id, input, options));
+    },
+  };
+}
+
+/** @internal */
+export async function runComputation(id: string, input: unknown) {
+  const compute = computations.get(id);
+  if (!compute) throw new Error(`Unknown computation: ${id}`);
+  const value = await compute(input);
+  if (value === undefined) throw new TypeError("A computation must return JSON data");
+  return value;
+}

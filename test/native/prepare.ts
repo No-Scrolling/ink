@@ -12,7 +12,7 @@ if (suites.some((suite) => !["runtime", "scene", "performance"].includes(suite))
   throw new Error("Expected runtime, scene or performance");
 const root = resolve(import.meta.dir, "../..");
 const fixtures = {
-  runtime: ["bridge", "split-web"],
+  runtime: ["bridge", "split-web", "foreground"],
   scene: ["lists", "input", "navigation", "images", "canvas", "gestures"],
   performance: ["react", "list", "rows", "navigation", "conversation", "playback", "automatic", "journeys"],
 };
@@ -25,6 +25,10 @@ for (const suite of suites) {
       ["ink", resolve(root, "packages/ink")],
       ["react", dirname(Bun.resolveSync("react/package.json", resolve(root, "packages/ink")))],
     ];
+    if (fixture === "foreground") {
+      await mkdir(resolve(modules, "@ink"), { recursive: true });
+      dependencies.push(["@ink/background", resolve(root, "packages/background")]);
+    }
     if (fixture === "split-web") {
       await mkdir(resolve(modules, "@ink"), { recursive: true });
       dependencies.push(["@ink/network", resolve(root, "packages/network")]);

@@ -1,11 +1,18 @@
 import { onNativeMessage } from "ink/native";
-import { runRegisteredTask } from "./index";
+import { runComputation, runRegisteredTask } from "./index";
 
 declare const __inkPost: (message: string) => void;
 export function startWorker() {
   const controller = new AbortController();
   let started = false;
   onNativeMessage("cancel-task", () => controller.abort());
+  onNativeMessage("run-compute", message => {
+    if (started || typeof message.task !== "string") throw new Error("Invalid worker invocation");
+    started = true;
+    void runComputation(message.task, message.input)
+      .then(value => __inkPost(JSON.stringify({ type: "compute-result", value })))
+      .catch(error => __inkPost(JSON.stringify({ type: "compute-error", message: String(error) })));
+  });
   onNativeMessage("run-task", message => {
     if (started || typeof message.task !== "string") throw new Error("Invalid worker invocation");
     started = true;

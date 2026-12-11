@@ -467,6 +467,9 @@ fn flat_row_validation_never_executes_accessors_or_proxy_traps() {
     );
 }
 
+#[path = "support/foreground.rs"]
+mod foreground;
+
 #[test]
 fn a_bad_second_page_cannot_publish_a_partial_list() {
     let (_runtime, events) = AppRuntime::spawn(r#"
