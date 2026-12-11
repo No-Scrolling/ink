@@ -399,16 +399,17 @@ async function run() {
     }
     const cacheProof: Awaited<ReturnType<typeof settle>>[] = [];
     result.cacheTurnoverProof = cacheProof;
-    for (let index = 0; index < 16; index++) cacheProof.push(await settle(await open("network", index, "cache-proof"), `cache-proof-${index}`, index));
+    const traversal = 40;
+    for (let index = 0; index < traversal; index++) cacheProof.push(await settle(await open("network", index, "cache-proof"), `cache-proof-${index}`, index));
     const revisitProof = await settle(await open("network", 0, "cache-proof"), "cache-proof-revisit-0", 0);
-    if (!revisitProof.imageCompletion || revisitProof.imageCompletion.accepted_ns <= cacheProof[15]!.endpoint.ns) throw Error("Cache revisit did not trigger a fresh accepted native decode after the >8 MiB traversal");
+    if (!revisitProof.imageCompletion || revisitProof.imageCompletion.accepted_ns <= cacheProof[traversal - 1]!.endpoint.ns) throw Error("Cache revisit did not trigger a fresh accepted native decode after the 40 MiB traversal");
     const revisitUploadedBytes = revisitProof.rendererPerf.reduce((sum, metrics) => sum + Number(metrics.uploaded_bytes ?? 0), 0);
     const revisitCacheMisses = revisitProof.rendererPerf.reduce((sum, metrics) => sum + Number(metrics.cache_misses ?? 0), 0);
     if (revisitUploadedBytes < revisitProof.imageCompletion.decoded_bytes || revisitCacheMisses < 1) throw Error("Cache revisit has no matching renderer upload/cache-miss evidence");
     cacheProof.push(revisitProof);
-    result.cacheTurnoverBoundary = { distinctPixelVerifiedArtworks: 16, measuredDecodedWorkingSetBytes: cacheProof.slice(0, 16).reduce((sum, observation) => sum + observation.imageCompletion!.decoded_bytes, 0),
-      retentionTargetBytes: 8 * 1024 * 1024, revisitCompletion: revisitProof.imageCompletion, revisitUploadedBytes, revisitCacheMisses,
-      boundary: "Controlled sequential network traversal: every distinct artwork has request provenance, accepted native decoded dimensions/bytes, a corresponding submitted image revision and a saved pixel-verified identity. The revisit requires a new accepted decode of the original URI after 16 MiB. This is separate from sustained swipe observations; server response readiness is not counted as decoded work." };
+    result.cacheTurnoverBoundary = { distinctPixelVerifiedArtworks: traversal, measuredDecodedWorkingSetBytes: cacheProof.slice(0, traversal).reduce((sum, observation) => sum + observation.imageCompletion!.decoded_bytes, 0),
+      retentionTargetBytes: 32 * 1024 * 1024, combinedRetentionTargetBytes: 64 * 1024 * 1024, revisitCompletion: revisitProof.imageCompletion, revisitUploadedBytes, revisitCacheMisses,
+      boundary: "Controlled sequential network traversal: every distinct artwork has request provenance, accepted native decoded dimensions/bytes, a corresponding submitted image revision and a saved pixel-verified identity. The revisit requires a new accepted decode of the original URI after 40 MiB. This is separate from sustained swipe observations; server response readiness is not counted as decoded work." };
     const gallery = await open("gallery", 0, "gallery-sustained");
     await settle(gallery, "gallery-start", 0);
     const processSamples: ProcessSample[] = [];
@@ -476,8 +477,8 @@ async function run() {
     if (distinctSubmitted.length < 9) throw Error(`Scrolling verified only ${distinctSubmitted.length} distinct submitted artwork identities`);
     const measuredDistinctDecodedBytes = distinctCompleted.reduce((sum, completed) => sum + completed.decoded_bytes, 0);
     const pixelVerifiedSubmittedDecodedBytes = distinctSubmitted.reduce((sum, capture) => sum + capture.imageCompletion.decoded_bytes, 0);
-    const decodedAndTextureCacheTargetBytes = 8 * 1024 * 1024;
-    if (measuredDistinctDecodedBytes <= decodedAndTextureCacheTargetBytes || pixelVerifiedSubmittedDecodedBytes <= decodedAndTextureCacheTargetBytes) throw Error("The measured decoded and pixel-verified working sets must each exceed the 8 MiB cache target");
+    const minimumObservedWorkingSetBytes = 8 * 1024 * 1024;
+    if (measuredDistinctDecodedBytes <= minimumObservedWorkingSetBytes || pixelVerifiedSubmittedDecodedBytes <= minimumObservedWorkingSetBytes) throw Error("The measured decoded and pixel-verified working sets must each exceed the 8 MiB observation threshold");
     const inputWindows = workRecords.map(record => record.message.match(/^InputUp ns=(\d+)$/)).filter(match => match !== null).map(match => Number(match![1]));
     if (inputWindows.length < 2 || !completedImages.some(completed => completed.accepted_ns > inputWindows[0]! && completed.accepted_ns < inputWindows.at(-1)!)) throw Error("No accepted native image arrivals occurred during the native-input workload interval");
     const responseReadinessInAdbWindows = requests.filter(request => request.path.startsWith("/images/gallery-sustained/") && request.respondedHostMs !== undefined
@@ -494,9 +495,9 @@ async function run() {
     await sampleProcess("after-idle");
     const revisit = await settle(await open("network", 0, "gallery-sustained"), "cache-revisit", 0);
     result.sustained = { requestedSeconds: durationSeconds, elapsedSeconds: workSeconds, swipes, scrollingPixels, skippedCaptures, completedImages, distinctCompletedNativeSources: distinctCompleted.length, distinctPixelVerifiedSubmittedArtworks: distinctSubmitted.length, nativeInputUpNs: inputWindows, responseReadinessInAdbWindows,
-      measuredDistinctDecodedBytes, pixelVerifiedSubmittedDecodedBytes, decodedAndTextureCacheTargetBytes,
+      measuredDistinctDecodedBytes, pixelVerifiedSubmittedDecodedBytes, minimumObservedWorkingSetBytes,
       frames: frames(workRecords), rendererPerf: perf(workRecords), rendererMemory: memory(workRecords), revisit,
-      cacheBoundary: "Only accepted native completions contribute decoded bytes; cancelled/host-ready responses do not. At least nine distinct pixel-verified artwork identities and their native decodes must exceed 8 MiB. Each counted screenshot has an independent complete artwork pixel match and a matching native completion included in a submission observed before capture. Before/after submissions bound observations; moving screenshots are not assigned to an exact submitted frame or scroll offset. Native completion timestamps overlap the interval between actual InputUp markers; per-swipe host bounds remain ADB command windows, not touch/arrival timing. Controlled 16 MiB traversal/revisit separately proves redecoding after retention turnover. Perf cache_misses also contains glyph misses." };
+      cacheBoundary: "Only accepted native completions contribute decoded bytes; cancelled/host-ready responses do not. At least nine distinct pixel-verified artwork identities and their native decodes must exceed 8 MiB. Each counted screenshot has an independent complete artwork pixel match and a matching native completion included in a submission observed before capture. Before/after submissions bound observations; moving screenshots are not assigned to an exact submitted frame or scroll offset. Native completion timestamps overlap the interval between actual InputUp markers; per-swipe host bounds remain ADB command windows, not touch/arrival timing. Controlled 40 MiB traversal/revisit separately proves redecoding after retention turnover. Perf cache_misses also contains glyph misses." };
     result.processSamples = processSamples; result.cpuIntervals = cpuIntervals(processSamples); result.energyIntervals = energyIntervals(processSamples);
     result.energy = { status: emulator ? "unavailable" : processSamples.some(sample => sample.energy.status === "available") ? "available" : "unavailable",
       reason: emulator ? "No physical phone supplied; emulator energy/battery readings are excluded" : "See raw per-sample physical counters and charging state; no app-attributed energy is inferred", scope: "whole-device", physicalDeviceRequired: true };

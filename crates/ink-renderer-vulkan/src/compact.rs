@@ -13,6 +13,8 @@ use std::{
 use ab_glyph::{Font, PxScale, ScaleFont};
 #[cfg(any(feature = "image", not(target_os = "android")))]
 use anyhow::Context;
+#[cfg(any(feature = "image", not(target_os = "android")))]
+use ink_core::IMAGE_CACHE_BYTES;
 use anyhow::{Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use ink_core::{
@@ -29,7 +31,6 @@ use crate::system_glyph::{
 
 const MAX_QUADS: usize = 64;
 const MAX_GLYPHS: usize = 512;
-const IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
@@ -604,9 +605,23 @@ impl Renderer {
         Ok(())
     }
 
-    /// Release the window while retaining the device and cached resources.
+    /// Adjust retention without touching any textures in use by a submitted frame.
+    /// The next image preparation retires evictions after waiting for its fence.
+    #[cfg(any(feature = "image", not(target_os = "android")))]
+    pub fn set_image_cache_budget(&mut self, bytes: usize) {
+        self.image_cache.policy_changed |= self.image_cache.policy.resize(bytes.min(IMAGE_CACHE_BYTES));
+    }
+
+    /// Release the window while retaining the device and current draws.
     pub fn detach(&mut self) {
         self.surface.detach();
+        #[cfg(any(feature = "image", not(target_os = "android")))]
+        if !self.surface.attached() {
+            self.set_image_cache_budget(8 * 1024 * 1024);
+            let pinned = self.prepared.image_draws.iter().map(|draw| draw.id)
+                .chain(self.prepared.preloaded_images.iter().map(|&(id, _)| id)).collect();
+            self.image_cache.trim(&pinned);
+        }
     }
 
     pub fn attached(&self) -> bool {

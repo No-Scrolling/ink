@@ -50,6 +50,16 @@ impl Merlin {
         }
     }
 
+    pub(super) fn resize(&mut self, capacity: usize) -> bool {
+        let old = std::mem::replace(&mut self.capacity, capacity);
+        if capacity >= old { return false; }
+        let before = self.entries.len();
+        while self.entries.values().map(|entry| entry.bytes).sum::<usize>() > capacity {
+            self.evict(0);
+        }
+        before != self.entries.len()
+    }
+
     pub(super) fn contains(&self, id: u64) -> bool {
         self.entries.contains_key(&id)
     }

@@ -209,6 +209,7 @@ impl AndroidEngine {
         }
         if let Some(surface) = self.surface.take() {
             self.idle_renderer = Some(surface.detach());
+            self.engine.trim_idle_images();
         }
     }
 
@@ -431,6 +432,8 @@ impl AndroidEngine {
         let mut surface_lost = false;
         let mut presented = false;
         let mut deferred = false;
+        #[cfg(feature = "image")]
+        surface.renderer.set_image_cache_budget(self.engine.image_texture_budget());
         match surface.renderer.render(self.engine.scene()) {
             Ok(RenderOutcome::Presented) => {
                 presented = true;

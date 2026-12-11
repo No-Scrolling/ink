@@ -1,5 +1,5 @@
 use ink_core::{ImageUpdate, NativeRequestKind};
-use ink_test::SceneApp;
+use ink_test::{SceneApp, command};
 use std::collections::HashMap;
 
 #[test]
@@ -35,4 +35,28 @@ fn screen_reveal_waits_only_for_visible_images_while_overscan_images_keep_loadin
         );
     }
     assert_eq!(app.engine.scene().images.len(), 4, "offscreen images must be ready for scrolling");
+}
+
+#[test]
+fn idle_trim_frees_hidden_pixels_and_preserves_active_draws() {
+    let mut app = SceneApp::new("images");
+    app.pump_until(|app| app.labels().contains(&"Images".into()));
+    let requests: Vec<_> = std::iter::from_fn(|| app.engine.take_native_request()).collect();
+    assert_eq!(requests.len(), 4);
+    for request in requests {
+        app.engine.complete_native_image(request.id(), 512, 512, vec![0; 1024 * 1024], None);
+    }
+    app.engine.trim_idle_images();
+    assert!(app.engine.screen_images_ready());
+    assert_eq!(app.engine.image_texture_budget(), 60 * 1024 * 1024);
+    command(&app.runtime, "hide");
+    app.pump_until(|app| app.labels().contains(&"Hidden".into()));
+    assert_eq!(app.engine.image_texture_budget(), 60 * 1024 * 1024);
+    app.engine.trim_idle_images();
+    assert_eq!(app.engine.image_texture_budget(), 64 * 1024 * 1024);
+    command(&app.runtime, "show");
+    app.pump_until(|app| app.labels().contains(&"Images".into()));
+    let reloads: Vec<_> = std::iter::from_fn(|| app.engine.take_native_request()).collect();
+    assert_eq!(reloads.len(), 4);
+    assert!(reloads.iter().any(|r| r.payload().contains("visible.png")));
 }

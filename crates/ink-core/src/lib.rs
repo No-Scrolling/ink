@@ -128,7 +128,10 @@ const MEDIA_DIMMED_ALPHA: f32 = 0.96;
 // Automatic scrollbars stay for a moment after scrolling stops, then fade out.
 const SCROLL_BAR_HOLD: f32 = 0.9;
 const SCROLL_BAR_FADE: f32 = 0.35;
-const DECODED_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+// Decoded pixels and GPU textures share this retention target. Active draws
+// and preloads stay pinned even when they alone exceed the target.
+pub const IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const DECODED_IMAGE_CACHE_BYTES: usize = IMAGE_CACHE_BYTES / 2;
 const DECODED_IMAGE_CACHE_ENTRIES: usize = 512;
 const HEADER_HEIGHT: f32 = 50.0;
 const HEADER_TEXT_SIZE: f32 = 20.0;
@@ -1715,6 +1718,7 @@ pub struct Engine {
     queued_requests: VecDeque<QueuedRequest>,
     in_flight_requests: HashMap<u64, PendingRequest>,
     remote_images: HashMap<RemoteImageKey, RemoteImageState>,
+    decoded_image_bytes: usize,
     #[cfg(feature = "ui-lists")]
     media_previews: HashMap<String, RemoteImage>,
     swipe_regions: Vec<SwipeRegion>,
@@ -1826,6 +1830,7 @@ impl Engine {
             queued_requests: VecDeque::new(),
             in_flight_requests: HashMap::new(),
             remote_images: HashMap::new(),
+            decoded_image_bytes: 0,
             #[cfg(feature = "ui-lists")]
             media_previews: HashMap::new(),
             swipe_regions: Vec::new(),
@@ -1955,6 +1960,7 @@ impl Engine {
         {
             return ImageUpdate::Unchanged;
         }
+        self.decoded_image_bytes += pixels.len() * if animation.is_some() { 3 } else { 1 };
         if let Some(animation) = animation { self.image_animations.insert(key.clone(), animation); }
         let id = image_id(&key);
         let generation = self.next_image_generation;
@@ -1967,6 +1973,9 @@ impl Engine {
                 last_used: self.scene.revision,
             },
         );
+        if self.decoded_image_bytes > DECODED_IMAGE_CACHE_BYTES {
+            self.sync_visible_images();
+        }
         if self.preloaded_images.contains(&key) {
             self.scene.preloaded_images.push(ImageData::Remote(image.clone()));
         }
@@ -2118,7 +2127,21 @@ impl Engine {
             }));
     }
 
+    /// Texture retention can grow into unused decoded-image space.
+    pub fn image_texture_budget(&self) -> usize {
+        IMAGE_CACHE_BYTES.saturating_sub(self.decoded_image_bytes).max(8 * 1024 * 1024)
+    }
+
+    /// Drop cold image data on surface loss without invalidating the current scene.
+    pub fn trim_idle_images(&mut self) {
+        self.retain_images(0);
+    }
+
     fn sync_visible_images(&mut self) {
+        self.retain_images(DECODED_IMAGE_CACHE_BYTES);
+    }
+
+    fn retain_images(&mut self, target: usize) {
         let mut cancelled = Vec::new();
         let mut bytes = 0;
         let mut ready_count = 0;
@@ -2147,12 +2170,13 @@ impl Engine {
         for request_id in cancelled {
             self.cancel_request(request_id);
         }
-        if bytes <= DECODED_IMAGE_CACHE_BYTES && ready_count <= DECODED_IMAGE_CACHE_ENTRIES {
+        self.decoded_image_bytes = bytes;
+        if bytes <= target && ready_count <= DECODED_IMAGE_CACHE_ENTRIES {
             return;
         }
         unused.sort_unstable_by_key(|(_, last_used, _)| *last_used);
         for (key, _, size) in unused {
-            if bytes <= DECODED_IMAGE_CACHE_BYTES && ready_count <= DECODED_IMAGE_CACHE_ENTRIES {
+            if bytes <= target && ready_count <= DECODED_IMAGE_CACHE_ENTRIES {
                 break;
             }
             self.remote_images.remove(&key);
@@ -2160,6 +2184,7 @@ impl Engine {
             bytes -= size;
             ready_count -= 1;
         }
+        self.decoded_image_bytes = bytes;
     }
 
     pub fn set_viewport(&mut self, width: u32, height: u32) -> bool {

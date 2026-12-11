@@ -79,6 +79,7 @@ pub(super) fn scroll_arrivals(samples: usize, warmup: usize) -> Value {
     let mut endpoints = Vec::new();
     let mut unique = std::collections::BTreeSet::new();
     let mut revisit_misses = 0;
+    let mut pressure = Value::Null;
     for step in 0..warmup + samples {
         let tick = step / 2;
         let top_row = row_path[tick % row_path.len()];
@@ -181,6 +182,20 @@ pub(super) fn scroll_arrivals(samples: usize, warmup: usize) -> Value {
                     "pending_regions_black":!arrived,"labels_visible":true,"scroll_clip_verified":true}));
             }
         }
+        if step + 1 == warmup + samples {
+            // Outside the timed samples, simulate 32 MiB of newly decoded images.
+            let before = renderer.memory_metrics().image_texture_bytes;
+            assert!(before > 38 * 1024 * 1024, "trace must populate the texture cache");
+            renderer.set_image_cache_budget(32 * 1024 * 1024);
+            scene.image_revision += 1;
+            scene.revision += 1;
+            render(&mut renderer, &scene);
+            validate(&renderer.pixels().unwrap());
+            let after = renderer.memory_metrics().image_texture_bytes;
+            pressure = json!({"before_bytes":before,"after_bytes":after,"target_bytes":32*1024*1024});
+            assert!(after <= 38 * 1024 * 1024,
+                "only the six active draws may exceed the reduced texture budget");
+        }
     }
     assert_eq!(
         unique.len(),
@@ -198,6 +213,7 @@ pub(super) fn scroll_arrivals(samples: usize, warmup: usize) -> Value {
             "frames":samples,"warmup_frames":warmup,"minimum_sustained_frames":136,
             "unique_images":72,"image":[512,512],"source_image_bytes":72*512*512*4,
             "maximum_images_per_scene":6,"scrolling":true,"scroll_clip":[0,64,1080,1136],
+            "texture_pressure_after_samples":pressure,
             "revisit_cache_misses_including_warmup":revisit_misses,"frames_detail":frames,
             "correctness":endpoints,
             "oracle":"independent cover ID-to-greyscale values, pending cover regions black, visible labels and fixed black clipping bands checked every frame; saved endpoints reloaded and checked",
