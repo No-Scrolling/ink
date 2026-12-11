@@ -18,6 +18,41 @@ fn list() -> SceneApp {
 }
 
 #[test]
+fn bulk_append_preserves_the_original_rows_and_new_indices() {
+    let mut app = list();
+    command(&app.runtime, "append-bulk");
+    app.pump_until(|app| app.native_list_update.is_some());
+    let patch = app.native_list_update.as_ref().unwrap();
+    assert_eq!(patch["itemSplice"]["index"], 2000);
+    assert_eq!(patch["itemSplice"]["items"].as_array().unwrap().len(), 2000);
+    assert!(app.labels().contains(&"A: Item 0".into()));
+    assert!(app.engine.scroll_by(10_000_000.0));
+    app.refresh();
+    let (_, x, y) = app.visible_label("A: Extra 1999");
+    assert_eq!(app.tap(x, y), json!({"type":"selected","index":3999,"key":"extra-1999",
+            "prefix":"A","label":"Extra 1999"}));
+}
+
+#[test]
+fn bulk_refresh_over_one_mib_publishes_one_consistent_list_and_live_actions() {
+    let mut app = list();
+    command(&app.runtime, "bulk");
+    app.pump_until(|app| app.labels().iter().any(|label| label == "A: Bulk 0"));
+    let patch = app.native_list_update.as_ref().unwrap();
+    assert_eq!(patch["itemChanges"].as_array().unwrap().len(), 2000);
+    assert_eq!(patch["itemIndices"][1999], 1999);
+    assert_eq!(patch["itemChanges"][1999]["key"], "1999");
+    assert!(app.engine.scroll_by(10_000_000.0));
+    app.refresh();
+    let (_, x, y) = app.visible_label("A: Bulk 1999");
+    assert_eq!(
+        app.tap(x, y),
+        json!({"type":"selected","index":1999,"key":"1999","prefix":"A",
+               "label":"Bulk 1999"})
+    );
+}
+
+#[test]
 fn compiled_list_scrolls_thousands_of_rows_with_bounded_scene_and_no_js_window_events() {
     let mut app = list();
     for _ in 0..50 {

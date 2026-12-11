@@ -27,6 +27,16 @@ export default function App() {
   useEffect(
     () =>
       onNativeMessage("test", (message) => {
+        if (message.command === "append-bulk") {
+          const suffix = "x".repeat(600);
+          setItems([...rows, ...rows.map(item => ({
+            id: "extra-" + item.id, label: Number(item.id) >= 1900 ? "Extra " + item.id : suffix,
+          }))]);
+        }
+        if (message.command === "bulk") {
+          const suffix = "x".repeat(550);
+          setItems(rows.map(item => ({ ...item, label: "Bulk " + item.id + (item.id === "0" || item.id === "1999" ? "" : " " + suffix) })));
+        }
         if (message.command === "prefix") setPrefix(String(message.value));
         if (message.command === "prepend")
           setItems((previous) => [{ id: "new", label: "New item" }, ...previous]);

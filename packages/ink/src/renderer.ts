@@ -5,8 +5,9 @@ import { Activity, activityChanged, isComponentVisible } from "./visibility";
 import { onNativeMessage } from "./native";
 import { pressHandler } from "./press";
 import type { Destination } from "./navigation";
-import { ListData, listPatch, type NativeListItem } from "./list-patch";
+import { ListData, listPatch, type ListSplice, type NativeListItem } from "./list-patch";
 
+declare const __inkListPages: boolean;
 declare const __inkCommit: (operations: Operation[]) => void;
 declare const __inkPost: (message: string) => void;
 
@@ -82,6 +83,8 @@ type Instance = HostNode;
 type Operation =
   | { op: "create"; id: number; type: string; props: Props }
   | { op: "update"; id: number; props: Props }
+  | { op: "list"; id: number; create: boolean; props: Props; measurement: NativeListItem["measurementKey"];
+      pages: { keys: string[]; values: unknown[] }[]; indices?: Uint32Array }
   | { op: "canvaspath"; id: number; create?: true; points?: Float32Array; props: Props }
   | { op: "text"; changes: (number | string)[] }
   | { op: "insert"; id: number; parent: number; before: number | null }
@@ -139,6 +142,33 @@ function nativeProps(props: Props, type: string): Props {
   return result;
 }
 
+// Keep sparse edits and web runtimes on the original protocol. Bulk changes
+// share one measurement key and never repeat the record envelope per row.
+function publishList(id: number, props: Props, create: boolean) {
+  const field = create ? "items" : "itemChanges";
+  const splice = props.itemSplice as ListSplice | undefined;
+  const rows = splice?.items ?? props[field] as NativeListItem[];
+  if (typeof __inkListPages === "undefined" || !rows || rows.length < 128) {
+    queue(create ? { op: "create", id, type: "NativeList", props } : { op: "update", id, props }, !create);
+    return;
+  }
+  const pages = [];
+  for (let start = 0; start < rows.length; start += 256) {
+    const keys: string[] = [], values: unknown[] = [];
+    const end = Math.min(start + 256, rows.length);
+    for (let i = start; i < end; i++) {
+      keys.push(rows[i].key);
+      values.push(rows[i].values);
+    }
+    pages.push({ keys, values });
+  }
+  const indices = props.itemIndices ? new Uint32Array(props.itemIndices as number[]) : undefined;
+  if (splice) props.itemSplice = { index: splice.index, remove: splice.remove };
+  else delete props[field];
+  delete props.itemIndices;
+  queue({ op: "list", id, create, props, pages, indices, measurement: rows[0].measurementKey }, !create);
+}
+
 function publish(instance: Instance) {
   if (instance.mounted) return;
   instance.mounted = true;
@@ -146,6 +176,8 @@ function publish(instance: Instance) {
   if (instance.type === "CanvasPath" && instance.props.points instanceof Float32Array) {
     const { points, stroke, strokeWidth } = instance.props;
     queue({ op: "canvaspath", id: instance.id, create: true, points, props: { stroke, strokeWidth } });
+  } else if (instance.type === "NativeList" && instance.props.items instanceof ListData) {
+    publishList(instance.id, nativeProps(instance.props, instance.type), true);
   } else {
     queue({ op: "create", id: instance.id, type: instance.type, props: nativeProps(instance.props, instance.type) });
   }
@@ -205,9 +237,9 @@ function updateCompiledList(id: number, previous: Props, props: Props) {
   if (reordered) next.itemKeys = patch?.keys ?? afterRows!.map(item => item.key);
   else if (indices.length) next.itemIndices = indices;
   if (patch?.splices) {
-    for (const itemSplice of patch.splices) queue({ op: "update", id, props: { ...next, itemSplice } }, true);
+    for (const itemSplice of patch.splices) publishList(id, { ...next, itemSplice }, false);
   } else {
-    queue({ op: "update", id, props: next }, true);
+    publishList(id, next, false);
   }
 }
 

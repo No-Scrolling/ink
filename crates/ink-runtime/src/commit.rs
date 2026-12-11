@@ -1,3 +1,5 @@
+mod list;
+
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -14,6 +16,7 @@ pub(crate) fn install(
     events: EventSink,
     failed: Rc<RefCell<bool>>,
 ) -> Result<()> {
+    ctx.globals().prop("__inkListPages", true)?;
     ctx.globals().set(
         "__inkCommit",
         Function::new(ctx.clone(), move |ctx: Ctx<'_>, batch: Array<'_>| {
@@ -78,6 +81,7 @@ fn read(batch: Array<'_>) -> Result<(ReactCommit, usize)> {
                 id: item.get::<_, Id>("id")?.0,
                 props: json(ctx, &item, "props", &mut bytes)?,
             },
+            "list" => list::read_pages(ctx, &item, &mut bytes, &mut extra_queue_bytes)?,
             "canvaspath" => {
                 let id = item.get::<_, Id>("id")?.0;
                 let create = item.get::<_, Option<bool>>("create")?.unwrap_or(false);

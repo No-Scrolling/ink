@@ -466,3 +466,31 @@ fn flat_row_validation_never_executes_accessors_or_proxy_traps() {
         json!([true, true, false, false, false, false, false])
     );
 }
+
+#[test]
+fn a_bad_second_page_cannot_publish_a_partial_list() {
+    let (_runtime, events) = AppRuntime::spawn(r#"
+        const good = {keys:["first"], values:[["First"]]};
+        const bad = {keys:["second"], values:[]};
+        try {
+            __inkCommit([{op:"list", create:true, id:1, measurement:null,
+                props:{}, pages:[good, bad]}]);
+            __inkPost("accepted");
+        } catch (error) {
+            __inkPost(error.message);
+        }
+    "#.into()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match next_event(&events, deadline) {
+            Event::Ready => continue,
+            Event::Message(error) => {
+                assert_eq!(error, "List page keys and values differ");
+                break;
+            }
+            Event::Commit(_) => panic!("partial list reached the host"),
+            Event::Error(error) => panic!("{error}"),
+            Event::Stopped => panic!("runtime stopped without rejecting the list"),
+        }
+    }
+}

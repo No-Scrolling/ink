@@ -31,11 +31,11 @@ function bareFunctionPrototype(value: unknown, owner: Function): value is object
   return !!constructor && "value" in constructor && constructor.value === owner;
 }
 
-function plainData(value: unknown, cache = plainRecords, visiting = new Set<object>()): boolean {
+function plainData(value: unknown, cache = plainRecords, visiting?: Set<object>): boolean {
   if (value === null || typeof value !== "object" && typeof value !== "function") return true;
   if (cache.has(value)) return true;
   if (isProxy?.(value)) return false;
-  if (visiting.has(value) || visiting.size >= 64) return false;
+  if (visiting && (visiting.has(value) || visiting.size >= 64)) return false;
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== null && prototype !== Object.prototype && prototype !== Array.prototype
     && !(typeof value === "function" && prototype === Function.prototype)) return false;
@@ -43,6 +43,7 @@ function plainData(value: unknown, cache = plainRecords, visiting = new Set<obje
     cache.add(value);
     return true;
   }
+  visiting ??= new Set<object>();
   visiting.add(value);
   const properties: Record<PropertyKey, PropertyDescriptor> = Object.getOwnPropertyDescriptors(value);
   const plain = Reflect.ownKeys(properties).every(key => {
@@ -309,6 +310,32 @@ function capturesMatch<T>(request: Request<T>, latestPlan: Plan<T> | null): bool
     && (latestPlan === request.plan || sameScope(request.scope, captureScope(latestPlan, request.items)));
 }
 
+// A permutation of the same objects needs only a new key order. Removing
+// each match also proves that no identity occurs twice in the new order.
+function* reorderObjects<T>(previous: Records<T>, items: readonly T[]): Generator<void, Records<T> | undefined> {
+  const rows = previous.data.toArray();
+  const byItem = new Map<T, NativeItem>();
+  for (let i = 0; i < items.length; i++) {
+    const item = previous.items[i];
+    if (!item || typeof item !== "object") return;
+    byItem.set(item, rows[i]);
+    if ((i + 1) % maximumPreparationRows === 0) yield;
+  }
+  const keys: string[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const row = byItem.get(item);
+    if (!row) return;
+    byItem.delete(item);
+    rows[i] = row;
+    keys.push(row.key);
+    yield;
+  }
+  const data = ListData.from(rows);
+  rememberListPatch(data, { previous: previous.data, changes: [], keys });
+  return { ...previous, keyChanges: undefined, data, items };
+}
+
 function* prepareRecords<T>(previous: Records<T> | null, items: readonly T[], plan: Plan<T>,
   keyExtractor: ListProps<T>["keyExtractor"], keyIdentity: string | Function,
   measurementKey: string | number | undefined, scope: Scope | undefined): Generator<void, Records<T> | null> {
@@ -333,6 +360,10 @@ function* prepareRecords<T>(previous: Records<T> | null, items: readonly T[], pl
       if (previous.items.length === length) {
         const patched = yield* replaceInPlace(previous, items, plan, keyExtractor, dense);
         if (patched !== undefined) return { ...patched, scope };
+        if (dense && previous.dense && length >= cooperativeListSize && plan.scope?.usesIndex === false) {
+          const reordered = yield* reorderObjects(previous, items);
+          if (reordered) return { ...reordered, scope };
+        }
       }
       if (dense && previous.dense) {
         const patched = yield* spliceInPlace(previous, items, plan, keyExtractor);
@@ -341,7 +372,13 @@ function* prepareRecords<T>(previous: Records<T> | null, items: readonly T[], pl
     }
     const beforeData = previous?.data.toArray();
     const positions = previous?.template === plan.template && beforeData ? new Map<string, number>() : undefined;
-    beforeData?.forEach((row, index) => positions?.set(row.key, index));
+    // Large reorders can be superseded while indexing the previous rows.
+    if (positions && beforeData) {
+      for (let index = 0; index < beforeData.length; index++) {
+        positions.set(beforeData[index].key, index);
+        if ((index + 1) % maximumPreparationRows === 0) yield;
+      }
+    }
     const seen = new Set<string>();
     let unchanged = length === beforeData?.length;
     let reordered = !unchanged;
