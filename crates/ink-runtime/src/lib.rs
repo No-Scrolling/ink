@@ -3,7 +3,6 @@ pub mod cpu_affinity;
 mod bytecode;
 mod host;
 mod foreground;
-pub use foreground::WorkerLoader;
 mod encoding;
 #[cfg(feature = "network")]
 mod idna;
@@ -43,6 +42,7 @@ impl EventReceiver {
     }
 }
 pub use bytecode::{Script, compile};
+pub use foreground::WorkerLoader;
 pub use host::{NativeCall, NativeHost, NativeSession, Responder};
 
 use std::{
@@ -144,7 +144,7 @@ impl AppRuntime {
         host: Option<Arc<dyn NativeHost>>,
         loader: Option<WorkerLoader>,
     ) -> Result<(Self, EventReceiver)> {
-        let host: Arc<dyn NativeHost> = Arc::new(foreground::Host { native: host, loader });
+        let host = foreground::Host { native: host, loader };
         let budget = Arc::new(queue::Budget::default());
         let (commands, incoming) = queue::channel(CHANNEL_CAPACITY, budget.clone());
         let (outgoing, events) = queue::channel(CHANNEL_CAPACITY, budget.clone());
@@ -164,7 +164,7 @@ impl AppRuntime {
         let pending_messages = latest_messages.clone();
         let binary = binary::Buffers::default();
         let binary_runtime = binary.clone();
-        let responder = Some((host, Responder::new(commands.clone(), stopped.clone(), delivery_failed.clone())));
+        let responder = Responder::new(commands.clone(), stopped.clone(), delivery_failed.clone());
         let thread = thread::Builder::new()
             .name("ink-js".into())
             .stack_size(2 * 1024 * 1024)
@@ -178,7 +178,7 @@ impl AppRuntime {
                     pending_messages.clone(),
                     load_web,
                     binary_runtime,
-                    responder,
+                    (host, responder),
                 );
                 pending_messages.lock().unwrap().clear();
                 if let Err(error) = result {
@@ -379,7 +379,7 @@ fn run(
     latest_messages: Arc<Mutex<HashMap<u64, queue::Retained<String>>>>,
     load_web: Option<WebLoader>,
     binary: binary::Buffers,
-    host: Option<(Arc<dyn NativeHost>, Responder)>,
+    (host, responder): (foreground::Host, Responder),
 ) -> Result<()> {
     #[cfg(target_os = "android")]
     let mut work_affinity = cpu_affinity::prefer_performance();
@@ -411,7 +411,7 @@ fn run(
     )));
     let transport_failed = Rc::new(RefCell::new(false));
     let timers = Timers::default();
-    let requests = host.map(|(host, responder)| Rc::new(host::Requests::new(host, responder)));
+    let requests = Rc::new(host::Requests::new(host, responder));
     install(
         &context,
         events.clone(),
@@ -440,7 +440,7 @@ fn run(
     // Reclaim temporary startup allocations once the initial render has settled.
     let mut startup_collection = Some(Instant::now() + Duration::from_secs(1));
     while !stopped.load(Ordering::Acquire) {
-        if let Some(requests) = &requests { requests.expire(); }
+        requests.expire();
         if let Ok(mut failure) = delivery_failed.lock()
             && let Some(message) = failure.take()
         {
@@ -507,7 +507,7 @@ fn run(
             }
             None => wait,
         };
-        let wait = match requests.as_ref().and_then(|requests| requests.next_deadline()) {
+        let wait = match requests.next_deadline() {
             Some(deadline) => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 Some(wait.map_or(remaining, |wait| wait.min(remaining)))
@@ -593,7 +593,7 @@ fn install(
     timers: Timers,
     transport_failed: Rc<RefCell<bool>>,
     binary: binary::Buffers,
-    requests: Option<Rc<host::Requests>>,
+    requests: Rc<host::Requests>,
 ) -> Result<()> {
     let start = Instant::now();
     context
@@ -630,9 +630,7 @@ fn install(
                     if message.len() > MAX_MESSAGE_BYTES {
                         return Err(Exception::throw_range(&ctx, "native message is too large"));
                     }
-                    if let Some(requests) = &requests
-                        && host::intercept(requests, &message)
-                    {
+                    if host::intercept(&requests, &message) {
                         return Ok(());
                     }
                     events.try_send(Event::Message(message)).map_err(|error| {

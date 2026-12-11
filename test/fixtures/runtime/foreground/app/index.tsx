@@ -6,17 +6,17 @@ declare const __inkPost: (message: string) => void;
 const report = (name: string, value: unknown) => __inkPost(JSON.stringify({ name, value }));
 const abort = new AbortController();
 async function catalogue() {
-  const items = Array.from({length: 5000}, (_, i) => ({
+  const items = Array.from({ length: 5000 }, (_, i) => ({
     id: String(i), artist: i % 2 ? "Zürich" : "Paris", year: 2000 + (i % 5),
   }));
   const data = await createCollection(items, { key: "id", searchFields: ["artist"] });
   const query = { search: "ZÜRICH", sort: "year", descending: true, limit: 2 } as const;
   report("first", await data.query(query));
   report("second", await data.query({ ...query, offset: 2 }));
-  await data.upsert([{id: "7", artist: "Zürich", year: 2030}, {id: "new", artist: "Zürich", year: 2040}]);
+  await data.upsert([{ id: "7", artist: "Zürich", year: 2030 }, { id: "new", artist: "Zürich", year: 2040 }]);
   await data.remove(["9"]);
   try {
-    await data.upsert([{id: "7", artist: "Paris", year: 1990}, {id: "7", artist: "Paris", year: 1991}]);
+    await data.upsert([{ id: "7", artist: "Paris", year: 1990 }, { id: "7", artist: "Paris", year: 1991 }]);
   } catch {
     report("after", await data.query(query));
   }
@@ -26,7 +26,7 @@ async function catalogue() {
 onNativeMessage("test", message => {
   if (message.command === "catalogue") void catalogue();
   if (message.command === "busy") {
-    void busy.run(null, {signal: abort.signal}).catch(error => report("cancelled", error));
+    void busy.run(null, { signal: abort.signal }).catch(error => report("cancelled", error));
     report("started", true);
   }
   if (message.command === "timeout") {

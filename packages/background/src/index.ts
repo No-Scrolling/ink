@@ -7,13 +7,14 @@ export interface EnqueueOptions {
   intervalMinutes?: number;
   constraints?: { network?: "connected"; charging?: boolean };
 }
+const taskId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const tasks = new Map<string, (input: unknown, signal: AbortSignal) => Promise<TaskResult>>();
 export function defineTask<Input>(definition: {
   id: string;
   decode: (input: unknown) => Input;
   run: (context: { input: Input; signal: AbortSignal }) => TaskResult | Promise<TaskResult>;
 }) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(definition.id)) throw new TypeError("Invalid background task ID");
+  if (!taskId.test(definition.id)) throw new TypeError("Invalid background task ID");
   if (tasks.has(definition.id)) throw new Error(`Duplicate background task: ${definition.id}`);
   tasks.set(definition.id, async (input, signal) => definition.run({ input: definition.decode(input), signal }));
   return {
@@ -121,7 +122,7 @@ const computations = new Map<string, (input: unknown) => unknown>();
 /** Register in the configured worker entry. Each run uses a fresh foreground
  * runtime with JSON input and output. It cannot call Android adapters. */
 export function defineCompute<Input, Output>(id: string, compute: (input: Input) => Output | Promise<Output>) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id)) throw new TypeError("Invalid computation ID");
+  if (!taskId.test(id)) throw new TypeError("Invalid computation ID");
   if (computations.has(id)) throw new Error(`Duplicate computation: ${id}`);
   computations.set(id, input => compute(input as Input));
   return {

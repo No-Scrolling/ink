@@ -91,4 +91,8 @@ function Bench() {
   </Screen>;
 }
 
-export default function App() { return boot.mode === "collection" ? <PagedSearch /> : boot.mode === "local" ? <Local /> : boot.mode ? <Persisted /> : <Bench />; }
+export default function App() {
+  if (boot.mode === "collection") return <PagedSearch />;
+  if (boot.mode === "local") return <Local />;
+  return boot.mode ? <Persisted /> : <Bench />;
+}

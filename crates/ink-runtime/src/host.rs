@@ -154,7 +154,7 @@ pub(crate) struct Requests {
 }
 
 impl Requests {
-    pub(crate) fn new(host: Arc<dyn NativeHost>, responder: Responder) -> Self {
+    pub(crate) fn new(host: impl NativeHost, responder: Responder) -> Self {
         Self { session: RefCell::new(host.connect(responder.clone())), responder }
     }
 

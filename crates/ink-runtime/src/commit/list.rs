@@ -59,8 +59,8 @@ pub(super) fn read_pages<'js>(
         }
     }
     if let Some(indices) = item.get::<_, Option<TypedArray<u32>>>("indices")? {
-        let raw = indices
-            .as_raw()
+        // The slice is valid until the next call into JavaScript.
+        let raw = unsafe { indices.as_bytes() }
             .ok_or_else(|| Exception::throw_type(ctx, "Detached list indices"))?;
         if create || props.contains_key("itemSplice") || raw.len() != records.len() * 4 {
             return Err(Exception::throw_type(ctx, "Invalid list indices"));
@@ -69,9 +69,7 @@ pub(super) fn read_pages<'js>(
         if *extra > MAX_LIST_BYTES {
             return Err(Exception::throw_range(ctx, "List batch is too large"));
         }
-        // Copy while the view cannot be detached by JS.
-        let data = unsafe { raw.as_ref() };
-        let positions = data
+        let positions = raw
             .as_chunks::<4>()
             .0
             .iter()

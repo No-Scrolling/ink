@@ -2,8 +2,8 @@
 //! returns to the UI runtime. The last ordered result is reused while paging.
 use crate::{NativeCall, Responder};
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 const MAX_ROWS: usize = 100_000;
@@ -39,6 +39,12 @@ struct Query {
     search: String,
     sort: Option<String>,
     descending: bool,
+}
+
+#[derive(Serialize)]
+struct Page<'a> {
+    items: Vec<&'a Value>,
+    total: usize,
 }
 
 impl Store {
@@ -223,12 +229,15 @@ impl Table {
             self.selection = Some((query, order));
         }
         let order = &self.selection.as_ref().unwrap().1;
-        let items: Vec<_> = order
+        let items = order
             .iter()
             .skip(offset)
             .take(limit)
             .map(|&i| &self.rows[i].value)
             .collect();
-        Ok(json!({"total": order.len(), "items": items}).to_string())
+        Ok(serde_json::to_string(&Page {
+            items,
+            total: order.len(),
+        })?)
     }
 }

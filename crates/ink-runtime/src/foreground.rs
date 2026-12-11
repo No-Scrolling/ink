@@ -1,5 +1,5 @@
-//! Per-runtime, lazy foreground jobs. Keep CPU work out of both the JS event
-//! loop and Android's UI thread. Each lane has bounded, FIFO admission.
+//! Collections and calculations use separate bounded queues so a busy
+//! calculation cannot hold up a search.
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::{
@@ -70,7 +70,7 @@ fn start(
 impl NativeSession for Session {
     fn call(&mut self, call: NativeCall) -> bool {
         let id = call.id;
-        let lane = match call.module.as_str() {
+        let queue = match call.module.as_str() {
             "ink.collection" => {
                 if self.collections.is_none() {
                     let mut store = collection::Store::default();
@@ -84,12 +84,16 @@ impl NativeSession for Session {
                 &self.collections
             }
             "ink.compute" => {
-                let Some(loader) = self.loader.clone() else {
-                    self.responder
-                        .reject(id, "unavailable", "No foreground worker bundle", false);
-                    return true;
-                };
                 if self.compute.is_none() {
+                    let Some(loader) = self.loader.clone() else {
+                        self.responder.reject(
+                            id,
+                            "unavailable",
+                            "No foreground worker bundle",
+                            false,
+                        );
+                        return true;
+                    };
                     self.compute = start(
                         "ink-compute",
                         self.responder.clone(),
@@ -101,10 +105,7 @@ impl NativeSession for Session {
             }
             _ => return self.native.as_mut().is_some_and(|native| native.call(call)),
         };
-        if !lane
-            .as_ref()
-            .is_some_and(|lane| lane.try_send(call).is_ok())
-        {
+        if !queue.as_ref().is_some_and(|tx| tx.try_send(call).is_ok()) {
             self.responder
                 .reject(id, "busy", "Foreground worker unavailable or full", true);
         }
@@ -118,8 +119,7 @@ impl NativeSession for Session {
     }
 }
 
-// Load only trusted, packaged code. A fresh context isolates each task's
-// globals and permits interrupting synchronous JS on cancellation or shutdown.
+// Dropping the task runtime interrupts synchronous JavaScript on cancellation.
 fn compute(loader: &WorkerLoader, job: NativeCall, responder: &Responder) -> Result<String> {
     let (runtime, events) =
         AppRuntime::spawn_script(loader()?, || {}, None::<fn() -> Result<Script>>, None)?;

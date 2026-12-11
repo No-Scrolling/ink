@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { createCollection, Screen, TextInput } from "ink";
+import { createCollection, Screen, TextInput, type Collection } from "ink";
 import { onNativeMessage } from "ink/native";
 import { boot, post, row } from "./data";
 import { JourneyRows } from "./ui";
@@ -32,18 +32,20 @@ export function PagedSearch() {
   const [catalogue] = useState(makeCatalogue);
   const [items, setItems] = useState([row("lseed0", "Initial")]);
   const [query, setQuery] = useState("");
-  const search = useRef<((value: string) => Promise<void>) | undefined>(undefined);
+  const data = useRef<Collection<LocalItem> | undefined>(undefined);
   useEffect(() => onNativeMessage("benchmark", async message => {
     if (message.command !== "load") return;
-    const data = await createCollection(catalogue, { key: "id", searchFields: ["place", "artist"] });
-    search.current = async (value: string) => {
-      const result = await data.query({ search: value, sort: "id", descending: true, limit: 64 });
-      setItems(result.items.map(item => ({ ...item, subtitle: value + " " + result.total })));
-    };
+    data.current = await createCollection(catalogue, { key: "id", searchFields: ["place", "artist"] });
     post({ type: "loaded" });
   }), [catalogue]);
+  async function search(value: string) {
+    setQuery(value);
+    if (!data.current) return;
+    const { items, total } = await data.current.query({ search: value, sort: "id", descending: true, limit: 64 });
+    setItems(items.map(item => ({ ...item, subtitle: `${value} ${total}` })));
+  }
   return <Screen title="Paged catalogue" wide>
-    <TextInput value={query} onChange={value => { setQuery(value); void search.current?.(value); }} autoFocus placeholder="Search" />
+    <TextInput value={query} onChange={search} autoFocus placeholder="Search" />
     <JourneyRows items={items} />
   </Screen>;
 }
