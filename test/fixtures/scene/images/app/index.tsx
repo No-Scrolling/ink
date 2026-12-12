@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import { onNativeMessage } from "ink/native";
-import { Image, List, Row, Screen, Text } from "ink";
+import { Image, List, Row, Screen, Text, navigate } from "ink";
 
 // The first image fills the viewport; the rest sit below it, inside the scroll overscan.
 export default function App() {
   const [mode, setMode] = useState("show");
-  useEffect(() => onNativeMessage("test", message => setMode(String(message.command))), []);
+  useEffect(() => onNativeMessage("test", message => {
+    if (message.command === "tabs") navigate("/saved");
+    else setMode(String(message.command));
+  }), []);
   if (mode === "gallery") {
     const items = Array.from({ length: 48 }, (_, id) => ({ id: String(id), src: `https://example.com/cover-${id}.png` }));
     return <Screen title="Gallery">

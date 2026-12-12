@@ -238,3 +238,52 @@ fn active_gallery_draws_count_towards_the_texture_budget() {
         assert!(renderer.memory_metrics().image_texture_bytes <= budget);
     });
 }
+
+fn open_saved_tab() -> SceneApp {
+    let mut app = SceneApp::new("images");
+    app.pump_until(|app| app.labels().contains(&"Images".into()));
+    command(&app.runtime, "tabs");
+    app.pump_until(|app| app.labels().contains(&"Saved tracks".into()));
+    app
+}
+
+fn switch_to_albums(app: &mut SceneApp) {
+    assert!(app.engine.tap(900.0, 1200.0));
+    let event = app.engine.take_native_request().unwrap();
+    app.runtime.send(app.tree.route_native_message(event.payload().to_owned()).unwrap()).unwrap();
+    app.pump_until(|app| app.labels().contains(&"Other albums".into()));
+}
+
+#[test]
+fn neighbouring_tab_covers_are_ready_without_painting_the_hidden_list() {
+    let mut app = open_saved_tab();
+    for expected in [&[0, 1, 2][..], &[3, 4, 5], &[6]] {
+        let requests = album_requests(&mut app);
+        assert_eq!(album_rows(&requests), expected);
+        assert!(app.engine.screen_images_ready());
+        for (_, id) in requests {
+            assert_eq!(app.engine.complete_native_image(id, 1, 1, vec![255; 4], None), ImageUpdate::Unchanged);
+        }
+    }
+    assert!(album_requests(&mut app).is_empty());
+    assert!(app.engine.scene().images.is_empty());
+    switch_to_albums(&mut app);
+    assert_eq!(app.engine.scene().images.len(), 7);
+    assert!(app.engine.screen_images_ready());
+    assert!(album_requests(&mut app).iter().all(|&(row, _)| row >= 7));
+}
+
+#[test]
+fn a_failed_speculative_cover_can_retry_when_visible() {
+    use ink_core::{ResourceError, ResourceErrorKind};
+    let mut app = open_saved_tab();
+    let requests = album_requests(&mut app);
+    assert_eq!(album_rows(&requests), [0, 1, 2]);
+    let error = ResourceError::new(ResourceErrorKind::Timeout, "Timeout", true);
+    assert!(!app.engine.fail_native(requests[0].1, error));
+    assert_eq!(album_rows(&album_requests(&mut app)), [3]);
+    switch_to_albums(&mut app);
+    let visible = album_rows(&album_requests(&mut app));
+    assert!(visible.contains(&0));
+    assert!(!visible.contains(&1), "an in-flight cover should be reused");
+}

@@ -119,6 +119,7 @@ const CONTENT_BOTTOM: f32 = 20.0;
 const CONTENT_GAP: f32 = 47.0;
 const SCROLL_OVERSCAN: f32 = 2.0;
 const IMAGE_PREFETCH_LIMIT: usize = 3;
+const ROW_IMAGE_SIZE: f32 = 50.0;
 const ACTION_BAR_HEIGHT: f32 = 56.0;
 const HEADER_TITLE_ICON_SIZE: f32 = 24.0;
 const SWIPE_DISTANCE: f32 = 40.0;
@@ -1075,6 +1076,7 @@ pub struct Tab {
     icon: Mask,
     action: Action,
     screen: Node,
+    covers: Vec<String>,
 }
 
 impl Tab {
@@ -1083,6 +1085,7 @@ impl Tab {
             icon,
             action,
             screen,
+            covers: Vec::new(),
         }
     }
 }
@@ -1754,6 +1757,7 @@ pub struct Engine {
     image_animations: HashMap<RemoteImageKey, Box<dyn ImageAnimation>>,
     pending_images: Vec<PendingImage>,
     deferred_images: bool,
+    tab_covers: Vec<RemoteImageKey>,
     preloaded_images: BTreeSet<RemoteImageKey>,
     retained_images: HashMap<NodeIdentity, ImageData>,
     visible_retained_images: BTreeSet<NodeIdentity>,
@@ -1856,6 +1860,7 @@ impl Engine {
             image_animations: HashMap::new(),
             pending_images: Vec::new(),
             deferred_images: false,
+            tab_covers: Vec::new(),
             preloaded_images: BTreeSet::new(),
             retained_images: HashMap::new(),
             visible_retained_images: BTreeSet::new(),
@@ -1956,6 +1961,14 @@ impl Engine {
         Some((key.width, key.height, key.fit, key.looping))
     }
 
+    // A neighbour gets one attempt per layout. Eviction or a failed download
+    // must not start an immediate retry loop while the tab is hidden.
+    fn finish_tab_cover(&mut self, key: &RemoteImageKey) -> bool {
+        let Some(index) = self.tab_covers.iter().position(|cover| cover == key) else { return false; };
+        self.tab_covers.remove(index);
+        !self.visible_images.contains(key)
+    }
+
     pub fn complete_native_image(
         &mut self,
         request_id: u64,
@@ -1994,6 +2007,9 @@ impl Engine {
         );
         if self.decoded_image_bytes > DECODED_IMAGE_CACHE_BYTES {
             self.sync_visible_images();
+        }
+        if self.finish_tab_cover(&key) {
+            return ImageUpdate::Unchanged;
         }
         if self.preloaded_images.contains(&key) {
             self.scene.preloaded_images.push(ImageData::Remote(image.clone()));
@@ -2042,6 +2058,10 @@ impl Engine {
         match owner {
             RequestOwner::Image(key) => {
                 self.in_flight_requests.remove(&request_id);
+                if self.finish_tab_cover(&key) {
+                    self.remote_images.remove(&key);
+                    return false;
+                }
                 self.remote_images.insert(key, RemoteImageState::Failed);
                 self.rebuild_scene();
                 true
@@ -2103,11 +2123,11 @@ impl Engine {
     // A drag can bring overscan rows on screen without another layout. Choose at
     // dispatch time so they skip the prefetch limit and stale rows never queue.
     fn queue_next_prefetch(&mut self) {
-        let Some(clip) = self.scene.scroll_clip else { return; };
         let mut active = 0;
         let mut nearest = None;
         let mut distance = f32::INFINITY;
         for image in &self.pending_images {
+            let Some(clip) = self.scene.scroll_clip else { break; };
             if !image.scrolling || image.key.module != "network" { continue; }
             let y = image.rect.y + self.scene.scroll_origin - self.scene.scroll_offset;
             let gap = (clip.y - (y + image.rect.height)).max(y - (clip.y + clip.height));
@@ -2118,6 +2138,13 @@ impl Engine {
                     distance = gap;
                     if gap < 0.0 { break; }
                 }
+                _ => {}
+            }
+        }
+        for key in &self.tab_covers {
+            match self.remote_images.get(key) {
+                Some(RemoteImageState::Loading { .. }) => active += 1,
+                None if nearest.is_none() => nearest = Some(key),
                 _ => {}
             }
         }
@@ -2216,8 +2243,9 @@ impl Engine {
                     true
                 }
                 RemoteImageState::Loading { request_id } => {
-                    if !visible { cancelled.push(*request_id); }
-                    visible
+                    if visible || self.tab_covers.contains(key) { return true; }
+                    cancelled.push(*request_id);
+                    false
                 }
                 RemoteImageState::Failed => visible,
             }
@@ -3658,6 +3686,7 @@ impl Engine {
         self.visible_retained_images.clear();
         self.pending_images.clear();
         self.deferred_images = false;
+        self.tab_covers.clear();
         self.scene.camera_portal = None;
         self.scene.map_portal = None;
         self.scene.video_portal = None;
@@ -3896,7 +3925,7 @@ impl Engine {
             NodeKind::Row { children, has_image, .. } => {
                 let image_width = if *has_image { self.scaled(65.0).min(available.width) } else { 0.0 };
                 let text = children.last().map(|child| self.measure(child, Rect { width: (available.width - image_width).max(0.0), ..available })).unwrap_or_default();
-                MeasuredSize { width: available.width, height: text.height.max(self.scaled(50.0)).min(available.height) }
+                MeasuredSize { width: available.width, height: text.height.max(self.scaled(ROW_IMAGE_SIZE)).min(available.height) }
             }
             #[cfg(any(feature = "ui-playing", feature = "video"))]
             NodeKind::PlayingLayout { .. } => MeasuredSize {
@@ -4469,7 +4498,7 @@ impl Engine {
                 let image_width = if *has_image { self.scaled(65.0).min(rect.width) } else { 0.0 };
                 if *has_image {
                     if let Some(image) = children.first() {
-                        let size = self.scaled(50.0).min(rect.width);
+                        let size = self.scaled(ROW_IMAGE_SIZE).min(rect.width);
                         self.layout(image, Rect { width: size, height: size, y: rect.y + (rect.height - size) / 2.0, ..rect });
                     }
                 }
@@ -5994,6 +6023,17 @@ impl Engine {
         let active = self.active_tab_index(value, tabs.len()).unwrap_or(0);
         if let Some(tab) = tabs.get(active) {
             self.layout_node(&tab.screen, content, false);
+        }
+        let side = self.scaled(ROW_IMAGE_SIZE).min(content.width);
+        let bounds = Rect { width: side, height: side, ..content };
+        for url in tabs.iter().flat_map(|tab| &tab.covers) {
+            let key = remote_image_key("network", url, bounds, ImageFit::Cover, false, false);
+            if !self.visible_images.contains(&key) && !self.tab_covers.contains(&key)
+                && !matches!(self.remote_images.get(&key), Some(RemoteImageState::Ready { .. }))
+            {
+                self.tab_covers.push(key);
+                self.deferred_images = true;
+            }
         }
 
         if keyboard_visible || tabs.is_empty() {

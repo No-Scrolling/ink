@@ -1048,6 +1048,25 @@ impl ReactTree {
         Ok(())
     }
 
+    // A hidden tab keeps its host rows, but does not run effects or participate in layout.
+    // Read only an already mounted list at the start of the page.
+    fn tab_covers(&self, tab: &HostNode) -> Vec<String> {
+        // Seven standard album rows intersect the LP3 viewport, including the partial row.
+        const COVER_ROWS: usize = 7;
+        let Some((_, screen)) = self.child_nodes(tab).next() else { return Vec::new(); };
+        if screen.kind != HostKind::Screen { return Vec::new(); }
+        let Some((_, list)) = self.child_nodes(screen).take(4).find(|(_, child)| {
+            !child.hidden && matches!(child.kind, HostKind::List | HostKind::NativeList)
+        }) else { return Vec::new(); };
+        self.child_nodes(list).take(COVER_ROWS).filter_map(|(_, mut row)| {
+            while row.kind == HostKind::Stack && row.children.len == 1 && !row.hidden {
+                row = self.child_nodes(row).next()?.1;
+            }
+            if row.hidden || row.kind != HostKind::RowContent { return None; }
+            string(&row.props, "image").filter(|url| url.starts_with("https://")).map(str::to_owned)
+        }).collect()
+    }
+
     fn render_node(&self, id: usize, host: &HostNode, depth: usize) -> Result<Option<Node>> {
         ensure!(depth < 256, "React tree is too deep");
         if host.hidden {
@@ -1252,12 +1271,16 @@ impl ReactTree {
                 let mut tabs = Vec::with_capacity(host.children.len);
                 for (id, tab) in self.child_nodes(host) {
                     ensure!(tab.kind == HostKind::Tab, "Tabs requires Tab children");
-                    tabs.push(Tab::new(
+                    let mut page = Tab::new(
                         self.icon(string(&tab.props, "icon").context("Tab requires an icon")?)?,
                         event(id, "onPress", vec![]),
                         self.render_node(id, tab, depth + 1)?
                             .unwrap_or_else(empty_screen),
-                    ));
+                    );
+                    if tabs.len().abs_diff(active as usize) == 1 {
+                        page.covers = self.tab_covers(tab);
+                    }
+                    tabs.push(page);
                 }
                 Node::tabs_with_value(active as usize, tabs)
             }
