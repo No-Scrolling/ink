@@ -1,8 +1,12 @@
 package com.vandam.ink
 
+import android.app.Instrumentation
 import android.graphics.BitmapFactory
+import android.os.Bundle
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.view.MotionEvent
 import java.io.File
 import java.security.MessageDigest
 import org.json.JSONArray
@@ -11,7 +15,60 @@ import org.json.JSONObject
 internal fun createAppNativeAdapters(activity: MainActivity): Map<String, NativeAdapter> =
     mapOf("device-benchmark" to DeviceBenchmark(activity))
 
-// Fixture preparation only. Image requests still pass through the production assets/files/network adapters.
+class MotionBenchmark : Instrumentation() {
+    override fun onCreate(arguments: Bundle) {
+        super.onCreate(arguments)
+        val count = requireNotNull(arguments.getString("count")).toInt()
+        val hz = requireNotNull(arguments.getString("hz")).toInt()
+        onGallery = {
+            onGallery = null
+            Thread({
+                try {
+                    // Give the host time to verify two stable gallery captures.
+                    SystemClock.sleep(3000)
+                    swipe(count, hz)
+                } catch (error: Exception) {
+                    Log.e("Ink", "INK_DEVICE_ERROR $error")
+                }
+            }, "Ink input fixture").start()
+        }
+    }
+
+    companion object {
+        var onGallery: (() -> Unit)? = null
+            private set
+    }
+
+    // Send through Android's input dispatcher, including normal batching. The
+    // caller and target share a process, so CPU time includes the injector.
+    private fun swipe(count: Int, hz: Int) {
+        require(count in 1..48 && (hz == 60 || hz == 120))
+        val start = SystemClock.uptimeMillis()
+        val cpu = Process.getElapsedCpuTime()
+        val steps = hz * 3 / 10
+        repeat(count) { index ->
+            val down = SystemClock.uptimeMillis()
+            val up = index / 8 % 2 == 0
+            for (step in 0..steps) {
+                val target = down + step * 1000 / hz
+                val delay = target - SystemClock.uptimeMillis()
+                if (delay > 0) SystemClock.sleep(delay)
+                val action = when (step) {
+                    0 -> MotionEvent.ACTION_DOWN
+                    steps -> MotionEvent.ACTION_UP
+                    else -> MotionEvent.ACTION_MOVE
+                }
+                val y = 372f + 682f * (if (up) steps - step else step) / steps
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 540f, y, 0)
+                try { sendPointerSync(event) } finally { event.recycle() }
+            }
+            SystemClock.sleep(150)
+        }
+        Log.i("Ink", "PacedInput elapsed_ms=${SystemClock.uptimeMillis() - start} cpu_ms=${Process.getElapsedCpuTime() - cpu}")
+    }
+}
+
+// Image requests still pass through the production assets, files and network adapters.
 private class DeviceBenchmark(private val activity: MainActivity) : NativeAdapter {
     override fun execute(requestId: Long, operation: String, payload: String, complete: NativeResultHandler) {
         try {
@@ -50,7 +107,10 @@ private class DeviceBenchmark(private val activity: MainActivity) : NativeAdapte
                 }
                 "mark" -> input.put("bootBeforeNs", SystemClock.elapsedRealtimeNanos())
                     .put("ns", System.nanoTime()).put("bootAfterNs", SystemClock.elapsedRealtimeNanos())
-                    .also { Log.i("Ink", "InkDeviceMark $it") }
+                    .also {
+                        Log.i("Ink", "InkDeviceMark $it")
+                        if (it.optString("mode") == "gallery") MotionBenchmark.onGallery?.invoke()
+                    }
                 else -> error("Unknown device benchmark operation")
             }
             complete(NativeResult.Success(result.toString()))
