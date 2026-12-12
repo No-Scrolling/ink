@@ -3,7 +3,7 @@ use std::{
     ffi::{CString, c_char, c_int, c_void},
     os::fd::AsRawFd,
     ptr::NonNull,
-    sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}, mpsc::{SyncSender, sync_channel}},
+    sync::{Arc, Mutex, OnceLock, Weak, mpsc::{SyncSender, TrySendError, sync_channel}},
     time::{Duration, Instant},
 };
 
@@ -265,14 +265,10 @@ struct DecoderAnimation {
     finished: bool,
 }
 
-// Decoder state moves between workers and is only accessed under its mutex.
+// The decoder has one owner, either the animation or a worker.
 unsafe impl Send for DecoderAnimation {}
 
-impl ImageAnimation for DecoderAnimation {
-    fn finished(&self) -> bool {
-        self.finished
-    }
-
+impl DecoderAnimation {
     fn advance(&mut self) -> Option<Arc<[u8]>> {
         if self.finished || Instant::now() < self.next {
             return None;
@@ -332,62 +328,71 @@ impl Drop for ImageDecoder {
     }
 }
 
-struct AnimationState {
-    decoder: Mutex<DecoderAnimation>,
-    pixels: Mutex<Option<Arc<[u8]>>>,
-    queued: AtomicBool,
-    finished: AtomicBool,
-    stopped: AtomicBool,
+struct DecodedFrame {
+    decoder: Box<DecoderAnimation>,
+    pixels: Option<Arc<[u8]>>,
 }
-struct Animation(Arc<AnimationState>);
+
+struct AnimationJob {
+    decoder: Box<DecoderAnimation>,
+    output: Weak<Mutex<Option<DecodedFrame>>>,
+}
+
+struct Animation {
+    // While a frame is in flight, the worker owns the decoder. The UI never waits for decoding.
+    decoder: Option<Box<DecoderAnimation>>,
+    output: Arc<Mutex<Option<DecodedFrame>>>,
+}
+
 impl Animation {
     fn new(decoder: DecoderAnimation) -> Self {
         animation_jobs();
-        Self(Arc::new(AnimationState {
-            decoder: Mutex::new(decoder), pixels: Mutex::new(None),
-            queued: AtomicBool::new(false),
-            finished: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
-        }))
+        Self { decoder: Some(Box::new(decoder)), output: Arc::default() }
     }
 }
-fn animation_jobs() -> &'static SyncSender<Arc<AnimationState>> {
-    static JOBS: OnceLock<SyncSender<Arc<AnimationState>>> = OnceLock::new();
+
+fn animation_jobs() -> &'static SyncSender<AnimationJob> {
+    static JOBS: OnceLock<SyncSender<AnimationJob>> = OnceLock::new();
     JOBS.get_or_init(|| {
-        let (send, receive) = sync_channel::<Arc<AnimationState>>(32);
+        let (send, receive) = sync_channel::<AnimationJob>(32);
         let receive = Arc::new(Mutex::new(receive));
         for index in 0..2 {
             let receive = receive.clone();
             std::thread::Builder::new().name(format!("ink-animation-{index}")).spawn(move || {
                 loop {
                     let job = receive.lock().unwrap().recv();
-                    let Ok(state) = job else { break; };
-                    if !state.stopped.load(Ordering::Acquire) {
-                        let mut decoder = state.decoder.lock().unwrap();
-                        if let Some(pixels) = decoder.advance() { *state.pixels.lock().unwrap() = Some(pixels); }
-                        state.finished.store(decoder.finished(), Ordering::Release);
-                    }
-                    state.queued.store(false, Ordering::Release);
+                    let Ok(AnimationJob { mut decoder, output }) = job else { break; };
+                    let Some(output) = output.upgrade() else { continue; };
+                    let pixels = decoder.advance();
+                    *output.lock().unwrap() = Some(DecodedFrame { decoder, pixels });
                 }
             }).expect("could not start image animation worker");
         }
         send
     })
 }
+
 impl ImageAnimation for Animation {
-    fn finished(&self) -> bool {
-        self.0.finished.load(Ordering::Acquire) && self.0.pixels.lock().unwrap().is_none()
+    fn next_change(&self) -> Duration {
+        self.decoder.as_ref().map_or(Duration::ZERO, |decoder| decoder.next.saturating_duration_since(Instant::now()))
     }
+
+    fn finished(&self) -> bool {
+        self.decoder.as_ref().is_some_and(|decoder| decoder.finished)
+    }
+
     fn advance(&mut self) -> Option<Arc<[u8]>> {
-        let pixels = self.0.pixels.lock().unwrap().take();
-        if !self.0.finished.load(Ordering::Acquire)
-            && !self.0.queued.swap(true, Ordering::AcqRel)
-            && animation_jobs().try_send(self.0.clone()).is_err() {
-            self.0.queued.store(false, Ordering::Release);
+        let pixels = if self.decoder.is_none() {
+            let frame = self.output.lock().unwrap().take()?;
+            self.decoder = Some(frame.decoder);
+            frame.pixels
+        } else { None };
+        if self.decoder.as_ref().is_some_and(|decoder| !decoder.finished && Instant::now() >= decoder.next) {
+            let job = AnimationJob { decoder: self.decoder.take().unwrap(), output: Arc::downgrade(&self.output) };
+            if let Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) = animation_jobs().try_send(job) {
+                self.decoder = Some(job.decoder);
+            }
         }
         pixels
     }
-}
-impl Drop for Animation {
-    fn drop(&mut self) { self.0.stopped.store(true, Ordering::Release); }
 }

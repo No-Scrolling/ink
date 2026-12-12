@@ -511,6 +511,8 @@ impl AsRef<[u8]> for AssetBytes {
 }
 
 pub trait ImageAnimation: Send {
+    /// Time until the next decode or delivery. Zero requests the next refresh.
+    fn next_change(&self) -> Duration { Duration::ZERO }
     /// Returns the next frame once it is due. Frames are shared with the renderer without copying.
     fn advance(&mut self) -> Option<Arc<[u8]>>;
     fn finished(&self) -> bool;
@@ -3220,17 +3222,18 @@ impl Engine {
         });
         if scroll_bar == Some(Duration::ZERO) { return scroll_bar; }
         if self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return Some(Duration::ZERO); }
-        if self.image_animations.keys().any(|key| visible_image(&self.scene, image_id(key)))
-        {
-            return Some(Duration::ZERO);
-        }
+        let next = self.image_animations.iter()
+            .filter(|(key, _)| visible_image(&self.scene, image_id(key)))
+            .map(|(_, animation)| animation.next_change())
+            .chain(scroll_bar)
+            .min();
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
         return self.playback_progress.values().filter(|progress| progress.animating())
             .map(|progress| progress.next_change(self.scene.quads[progress.quad].rect.x))
-            .chain(scroll_bar)
+            .chain(next)
             .min();
         #[cfg(not(any(feature = "ui-playing", feature = "video", feature = "ui-canvas")))]
-        scroll_bar
+        next
     }
 
     #[cfg(any(feature = "ui-playing", feature = "video"))]

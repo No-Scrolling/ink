@@ -84,6 +84,7 @@ async function sourceHashes() {
     "platform/android/app/src/main/kotlin/com/vandam/ink/InkApplication.kt",
     "platform/android/app/src/main/kotlin/com/vandam/ink/InkUiRuntime.kt",
     "platform/android/app/src/main/kotlin/com/vandam/ink/InkHost.kt",
+    "crates/ink-core/src/lib.rs", "platform/android/native/src/image.rs",
     "platform/android/native/src/android.rs", "platform/android/native/src/javascript.rs",
     "crates/ink-renderer-vulkan/src/compact.rs", "crates/ink-renderer-vulkan/src/gpu.rs",
   ]) sources[file] = await hashFile(resolve(root, file));
@@ -421,7 +422,9 @@ async function run() {
       }).length;
       const intervals = shown.slice(1).map((f, i) => (f.ns - shown[i]!.ns) / 1e6);
       result.animation = { first, captures, callbacks, intervals, shown };
-      if (!callbacks || captures[0] === captures[1] || captures[0] !== captures[2]
+      if (!callbacks || callbacks > 40) throw Error("Expected at most four frame callbacks per GIF change");
+      if (shown.some((frame, i) => frame.image_revision !== shown[0]!.image_revision + i)
+        || captures[0] === captures[1] || captures[0] !== captures[2]
         || intervals.some(ms => ms < 400 || ms > 700)) throw Error("Expected alternating frames at 500 ms intervals");
       result.status = "passed";
       return;
