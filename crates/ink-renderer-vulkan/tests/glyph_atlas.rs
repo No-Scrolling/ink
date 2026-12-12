@@ -354,3 +354,43 @@ fn a_moving_clock_redraws_only_the_old_and_new_digits() {
     assert_eq!(renderer.take_perf_metrics().render_area_pixels, full);
     assert!(renderer.pixels().unwrap() == expected);
 }
+
+#[test]
+fn scrolling_retains_fixed_pixels_and_erases_the_fading_thumb() {
+    let mut frame = scene(1);
+    let clip = rect(0., 140.5, 1080., 898.);
+    frame.scroll_clip = Some(clip);
+    frame.scroll_max = 2000.;
+    frame.scroll_bar = Some(ink_core::ScrollBar {
+        track: rect(1051., 150., 2., 876.),
+        thumb_width: 13.,
+    });
+    frame.quads.push(ink_core::Quad {
+        rect: rect(0., 15., 1080., 54.), clip: rect(0., 0., 1080., 1240.),
+        colour: Colour::WHITE, scrolling: false,
+    });
+    for y in [160., 340., 710., 1090.] {
+        let area = rect(42., y, 1038., 72.);
+        frame.text.push(TextRun {
+            rect: area, clip: area, font_size: 48., text: "A fractional scroll".into(),
+            scrolling: true, ..weighted_run(ink_core::FontWeight::Regular)
+        });
+        frame.quads.push(ink_core::Quad {
+            rect: rect(980., y, 100., 45.), clip: area, colour: Colour::WHITE, scrolling: true,
+        });
+    }
+    let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    let (_, mut previous) = render(&mut renderer, &frame);
+    for (offset, alpha) in [(230.25, 1.), (68.75, 1.), (68.75, 0.4), (68.75, 0.)] {
+        let moving = frame.scroll_offset != offset;
+        frame.scroll_offset = offset;
+        frame.scroll_bar_alpha = alpha;
+        let (_, expected) = render(&mut Renderer::offscreen(WIDTH, HEIGHT).unwrap(), &frame);
+        assert!(previous != expected);
+        assert!(matches!(renderer.render(&frame).unwrap(), RenderOutcome::Presented));
+        let area = renderer.take_perf_metrics().render_area_pixels;
+        assert!(renderer.pixels().unwrap() == expected, "stale pixels at {offset}, opacity {alpha}");
+        assert!(area > 0 && area <= if moving { 1080 * 900 } else { 20 * 900 }, "redrew {area} pixels");
+        previous = expected;
+    }
+}

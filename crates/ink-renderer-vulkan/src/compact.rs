@@ -165,7 +165,37 @@ impl<T: Pod + PartialEq> InstanceBuffer<T> {
     }
 }
 
-// Pixel bounds of the old and new glyphs, including a rasterisation margin.
+#[derive(Clone, Copy, PartialEq)]
+struct View {
+    light: bool,
+    clip: Option<Rect>,
+    offset: f32,
+    bar: Option<ink_core::ScrollBar>,
+}
+
+impl View {
+    // Called only when the prepared scene and all image generations are unchanged.
+    fn scroll_damage(self, previous: Self, scene: &Scene) -> Option<Damage> {
+        if self.light != previous.light || self.clip != previous.clip || self.bar != previous.bar {
+            return None;
+        }
+        if self.offset != previous.offset {
+            return Damage::bounds(scene, self.clip?);
+        }
+        // The thumb can be wider than its track. Include the whole lane even on
+        // the last fade frame, when there are no overlay instances left to draw.
+        let bar = self.bar?;
+        let width = bar.thumb_width.max(bar.track.width);
+        Damage::bounds(scene, Rect {
+            x: bar.track.x - (width - bar.track.width) * 0.5 - 1.,
+            y: bar.track.y - 1.,
+            width: width + 2.,
+            height: bar.track.height + 2.,
+        })
+    }
+}
+
+// Pixel bounds of the region to clear and redraw.
 #[derive(Clone, Copy)]
 pub(crate) struct Damage {
     pub left: u32,
@@ -176,6 +206,14 @@ pub(crate) struct Damage {
 
 impl Damage {
     pub const EMPTY: Self = Self { left: u32::MAX, top: u32::MAX, right: 0, bottom: 0 };
+
+    fn bounds(scene: &Scene, rect: Rect) -> Option<Self> {
+        let left = rect.x.floor() as u32;
+        let top = rect.y.floor() as u32;
+        let right = ((rect.x + rect.width).ceil() as u32).min(scene.width);
+        let bottom = ((rect.y + rect.height).ceil() as u32).min(scene.height);
+        (left < right && top < bottom).then_some(Self { left, top, right, bottom })
+    }
 
     pub fn include(&mut self, other: Self) {
         self.left = self.left.min(other.left);
@@ -669,7 +707,7 @@ pub struct Renderer {
     system_glyph_atlas: SystemGlyphAtlas,
     glyph_atlas: GlyphAtlas,
     prepared: PreparedScene,
-    last_view: Option<(bool, Option<Rect>, f32)>,
+    last_view: Option<View>,
     #[cfg(feature = "perf")]
     perf: RenderPerfMetrics,
 }
@@ -853,7 +891,12 @@ impl Renderer {
         let frame_trace = PerfTraceSection::new(b"Ink frame\0");
         // A failed, deferred or interrupted draw breaks the chain of edits.
         let previous = self.last_view.take();
-        let view = (scene.light, scene.scroll_clip, scene.scroll_offset - scene.scroll_origin);
+        let view = View {
+            light: scene.light,
+            clip: scene.scroll_clip,
+            offset: scene.scroll_offset - scene.scroll_origin,
+            bar: scene.scroll_bar,
+        };
         let mut damage = None;
         // Shared buffers and cached textures cannot change until the previous draw completes.
         #[cfg(feature = "perf")]
@@ -903,6 +946,8 @@ impl Renderer {
                 drop(prepare_trace);
                 self.perf.prepare_ns += elapsed_ns(prepare_started);
             }
+        } else if let Some(previous) = previous {
+            damage = view.scroll_damage(previous, scene);
         }
         // Some runs (such as animation labels) first resolve their glyphs during preparation.
         #[cfg(target_arch = "wasm32")]
@@ -1151,7 +1196,7 @@ impl Renderer {
         #[cfg(feature = "perf")]
         let submit_present_trace = PerfTraceSection::new(b"Ink submit and present\0");
         let presented = pass.finish()?;
-        if presented && scene.scroll_bar.is_none() {
+        if presented {
             self.last_view = Some(view);
         }
         #[cfg(feature = "perf")]
@@ -1910,17 +1955,11 @@ fn set_scroll_scissor(pass: &mut gpu::RenderPass<'_>, scene: &Scene) {
     let Some(clip) = scene.scroll_clip else {
         return;
     };
-    let x = clip.x.max(0.0).floor() as u32;
-    let y = clip.y.max(0.0).floor() as u32;
-    let right = (clip.x + clip.width)
-        .min(scene.width as f32)
-        .ceil()
-        .max(x as f32) as u32;
-    let bottom = (clip.y + clip.height)
-        .min(scene.height as f32)
-        .ceil()
-        .max(y as f32) as u32;
-    pass.set_scissor_rect(x, y, right - x, bottom - y);
+    if let Some(r) = Damage::bounds(scene, clip) {
+        pass.set_scissor_rect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+    } else {
+        pass.set_scissor_rect(0, 0, 0, 0);
+    }
 }
 
 fn reset_scissor(pass: &mut gpu::RenderPass<'_>, scene: &Scene) {
