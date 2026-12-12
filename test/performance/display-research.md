@@ -51,8 +51,34 @@ On API 34, [`ASurfaceTransaction_fromJava`](https://developer.android.com/ndk/re
 
 [Front-buffer rendering](https://developer.android.com/develop/ui/views/touch-and-input/stylus-input/advanced-stylus-features#front-buffer_rendering) can tear because the display reads pixels while the app writes them. Android recommends small updates. Reserve it for experiments with isolated strokes.
 
-## Further work
+## Verify pixel reuse on the emulator
 
-Test whether the Vulkan renderer can reuse cached pixels during whole-pixel scrolls. Copy overlapping rows, redraw the exposed strip and preserve fixed controls. Fall back to a full redraw when the content or clip changes. Compare saved pixels against a full redraw before measuring performance.
+The Vulkan renderer keeps fixed regions when only the scroll offset changes. During a scrollbar fade it redraws the thumb and track lane. Each acquired image can contain an older frame, so the renderer combines the regions that changed since it last used that image. It skips artwork and glyphs outside the resulting rows.
+
+To test on a Light Phone III emulator without driver presentation timestamps, use an unlocked 1080 × 1240 emulator and set `SERIAL` to its serial number.
+
+```sh
+out=.test-output/gallery-scroll
+bun test/performance/device-run.ts --phase build --output "$out"
+bun test/performance/device-run.ts --phase run --serial "$SERIAL" --output "$out" \
+  --motion-only --motion-hz 60 --samples 16 --submission-only
+```
+
+Use 16, 32 or 48 swipes so the gallery returns to the start. The test requires at least 12 submitted moves per swipe on average and compares the settled screenshots pixel for pixel. Omit `--submission-only` to require driver presentation times.
+
+Across three runs per build, two at 60 input events per second and one at 120, the following counts include only frames with a nonzero render area in `motion.rendererPerf`.
+
+| Measure | Before | After |
+| --- | ---: | ---: |
+| Rendered frames | 1,248 | 1,260 |
+| Mean draw calls per frame | 12.15 | 4.87 |
+| Mean instances per frame | 56.44 | 33.94 |
+| Mean screen area redrawn | 100% | 87.61% |
+
+The counts measure rendering work. They do not predict a change in phone latency. All 12 screenshots matched. The [offscreen tests](../../crates/ink-renderer-vulkan/tests/glyph_atlas.rs) also compare intermediate frames against full redraws, including fractional movement, direction changes, cropped images and disappearing scrollbars.
+
+Copying the moving content by whole rows would change text at fractional offsets. In an offscreen trial with 18 lines of text, a 38-pixel shift reproduced the overlap exactly. Rounding a 37.88889-pixel shift to 38 changed 50,662 of 1,038,960 overlapping pixels. Ink keeps the original offset and redraws the moving content.
+
+## Further work
 
 For input smoothing, measure spatial jitter and reversal errors alongside delay. The pointer study used different hardware and input rates. Its timing offset needs validation on this phone.
