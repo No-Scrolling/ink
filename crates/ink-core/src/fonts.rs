@@ -208,7 +208,17 @@ pub fn primary_raster_scale() -> f32 {
     primary().raster_scale
 }
 
-pub fn text_graphemes(text: &str) -> impl DoubleEndedIterator<Item = &str> {
+pub fn text_graphemes(text: &str) -> impl Iterator<Item = &str> {
+    graphemes(text, ASCII_SCREEN || text.is_ascii())
+}
+
+// Wrapping consumes only one end. Scanning the entire remaining paragraph for
+// ASCII at each forced break would make long unbroken lines quadratic.
+pub(super) fn wrapping_graphemes(text: &str) -> impl DoubleEndedIterator<Item = &str> {
+    graphemes(text, ASCII_SCREEN)
+}
+
+fn graphemes(text: &str, simple: bool) -> impl DoubleEndedIterator<Item = &str> {
     enum Graphemes<'a> {
         Simple(&'a str),
         Unicode(unicode_segmentation::Graphemes<'a>),
@@ -248,7 +258,7 @@ pub fn text_graphemes(text: &str) -> impl DoubleEndedIterator<Item = &str> {
         }
     }
 
-    if ASCII_SCREEN || text.is_ascii() { Graphemes::Simple(text) } else { Graphemes::Unicode(text.graphemes(true)) }
+    if simple { Graphemes::Simple(text) } else { Graphemes::Unicode(text.graphemes(true)) }
 }
 
 pub fn font_for_character(character: char, weight: FontWeight) -> (usize, &'static FontArc) {

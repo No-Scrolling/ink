@@ -6486,7 +6486,7 @@ impl Engine {
     ) -> (usize, f32) {
         let mut best = (start, 0.0);
         let mut measure = fonts::TextWidth::new(font_size, style);
-        for grapheme in text_graphemes(&text[start..]) {
+        for grapheme in fonts::wrapping_graphemes(&text[start..]) {
             let end = best.0 + grapheme.len();
             let width = if rtl {
                 styled_text_width(&text[start..end], font_size, style)
@@ -6561,7 +6561,7 @@ impl Engine {
         line.push('…');
         while styled_text_width(&line, font_size, style) > available_width {
             let prefix = &line[..line.len() - '…'.len_utf8()];
-            let Some(last) = text_graphemes(prefix).next_back() else {
+            let Some(last) = fonts::wrapping_graphemes(prefix).next_back() else {
                 return String::new();
             };
             line.replace_range(prefix.len() - last.len()..prefix.len(), "");
