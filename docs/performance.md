@@ -125,7 +125,7 @@ The label starts at `Left 1:58`. A press changes it to `Left 1:43`. This example
 
 In release builds, Ink can automatically package a static page as data. Eligible apps have a single `app/index.tsx` entry, use the default router and import only from `ink` and `react`. A list can qualify when the items are literal records and the row reads their fields directly. Interactive rows and lists that need JavaScript to populate the next window keep QuickJS.
 
-Ink can also handle local state and calculate labels when a button changes the value. Use ordinary React state. Development builds keep the React component.
+In apps with one or more routes, Ink can update a counter and its labels without calling JavaScript on each press. Use ordinary React state. Development builds keep the React component.
 
 ```tsx
 import { useState } from "react";
@@ -144,11 +144,17 @@ export default function Counter() {
 }
 ```
 
-The compiler recognises a function with no arguments, literal integer initialisers, text expressions using `+`, `-` and `*`, and buttons that add or subtract an integer with a functional updater. Use named imports and literal properties on `Screen`, `Stack`, `Text` and `Button`.
+The compiler recognises a function with no arguments, literal integer initialisers and text expressions using `+`, `-` and `*`. A press on a `Button` or `Text` can add or subtract an integer with a functional updater. Use named imports and literal properties on `Screen`, `Stack`, `Text` and `Button`.
+
+An interval can update the same counter without rendering the component again. In a `useEffect` with an empty dependency array, start one `setInterval` with a literal delay and return a cleanup function that calls `clearInterval`. The callback must only increment or decrement the counter. JavaScript still runs the timer.
+
+For a clock label, Ink recognises `Math.floor(seconds / 60)` and `String(seconds % 60).padStart(2, "0")` separated by a colon in the same template literal.
 
 Automatic updates preserve JavaScript number rounding and formatting. Pages that explicitly use the `"use native"` directive keep the safe integer limits of live values.
 
-Additional routes keep the router. Unsupported expressions, custom children and effects keep the ordinary React implementation. To check whether the app can start without QuickJS, run the following command from the app directory.
+Apps with multiple routes keep the JavaScript router. Ink checks each page separately. Pages with unsupported expressions, custom children or other effects keep the ordinary React implementation.
+
+To check whether the entire app can start without QuickJS, run the following command from the app directory.
 
 ```sh
 ink analyse --require-native
