@@ -21,7 +21,7 @@ impl ReactTree {
         let image = string(props, "image");
         if let Some(src) = image {
             let mut thumbnail = Node::image(image_source(src)?, None, false, false, 50.0, 50.0, ImageFit::Cover);
-            if let NodeKind::Image { loading, .. } = &mut thumbnail.kind { *loading = ImageLoading::Progressive; }
+            if let NodeKind::Image { loading, .. } = &mut thumbnail.kind { *loading = ImageLoading::Row; }
             children.push(thumbnail);
         }
         children.push(Node::stack(content, Axis::Vertical, Some(0.0), Alignment::Start, Justification::Start));

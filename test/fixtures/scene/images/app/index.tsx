@@ -13,6 +13,13 @@ export default function App() {
         renderItem={item => <Image src={item.src} width={200} height={200} />} />
     </Screen>;
   }
+  if (mode === "albums") {
+    const items = Array.from({ length: 24 }, (_, id) => ({ id: String(id), src: `https://example.com/album-${id}.png` }));
+    return <Screen title="Albums">
+      <List items={items} keyExtractor={item => item.id} gap={8}
+        renderItem={item => <Row title={`Album ${item.id}`} subtitle="Artist" image={item.src} />} />
+    </Screen>;
+  }
   if (mode === "library") return <Screen title="Library">
     <Row title="Album" image="https://example.com/album.png" />
     <Image loading="progressive" src="https://example.com/badge.png" width={24} height={24} />

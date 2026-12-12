@@ -657,6 +657,9 @@ pub enum ImageFit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ImageLoading {
     Automatic,
+    Row,
+    #[cfg(feature = "ui-lists")]
+    ListCover,
     Blocking,
     Progressive,
     Retain,
@@ -1753,7 +1756,7 @@ pub struct Engine {
     retained_images: HashMap<NodeIdentity, ImageData>,
     visible_retained_images: BTreeSet<NodeIdentity>,
     visible_images: BTreeSet<RemoteImageKey>,
-    blocking_images: BTreeSet<RemoteImageKey>,
+    blocking_images: Vec<(RemoteImageKey, NodeIdentity, u64)>,
     image_screens: HashMap<NodeIdentity, Option<Instant>>,
     /// The last retained image each screen waited for, so a slow one is waited for only once.
     screen_retained_waits: HashMap<NodeIdentity, RemoteImageKey>,
@@ -1854,7 +1857,7 @@ impl Engine {
             retained_images: HashMap::new(),
             visible_retained_images: BTreeSet::new(),
             visible_images: BTreeSet::new(),
-            blocking_images: BTreeSet::new(),
+            blocking_images: Vec::new(),
             image_screens: HashMap::new(),
             screen_retained_waits: HashMap::new(),
             visible_image_screens: BTreeSet::new(),
@@ -1912,12 +1915,14 @@ impl Engine {
     }
 
     pub fn image_wait_remaining_ms(&self) -> u64 {
-        if !self.blocking_images.iter().any(|key| {
-            matches!(self.remote_images.get(key), Some(RemoteImageState::Loading { .. }))
-        }) { return 0; }
-        self.image_screens.values().flatten()
-            .map(|started| 1000_u64.saturating_sub(started.elapsed().as_millis() as u64))
-            .max().unwrap_or(0)
+        if self.blocking_images.is_empty() { return 0; }
+        let now = Instant::now();
+        self.blocking_images.iter().filter_map(|(key, screen, limit_ms)| {
+            let started = self.image_screens.get(screen)?.as_ref()?;
+            let remaining = limit_ms.saturating_sub(now.duration_since(*started).as_millis() as u64);
+            (remaining > 0 && matches!(self.remote_images.get(key), Some(RemoteImageState::Loading { .. })))
+                .then_some(remaining)
+        }).max().unwrap_or(0)
     }
 
     pub fn camera_review_ready(&self) -> bool {
@@ -4174,6 +4179,7 @@ impl Engine {
                 let offsets: Vec<_> = (*start..=(*start + children.len()).min(metrics.rows.len()))
                     .map(|row| metrics.offset(row)).collect();
                 let count = metrics.rows.len();
+                let first_image = self.pending_images.len();
                 for (index, child) in children.iter().enumerate() {
                     let row = start + index;
                     if index + 1 >= offsets.len() { break; }
@@ -4184,7 +4190,11 @@ impl Engine {
                         ..rect
                     });
                 }
-
+                if count > 1 {
+                    for image in &mut self.pending_images[first_image..] {
+                        if image.loading == ImageLoading::Row { image.loading = ImageLoading::ListCover; }
+                    }
+                }
             },
 
             #[cfg(feature = "ui-messages")]
@@ -4502,15 +4512,24 @@ impl Engine {
                     None => { self.screen_retained_waits.remove(&node.identity); false }
                 };
                 if (waiting || replacing) && (self.scene.images.len() > image_start || self.pending_images.len() > pending_start) {
-                    let blocking: Vec<_> = self.pending_images[pending_start..].iter()
-                        .filter(|image| image.loading != ImageLoading::Progressive && pending_image_on_screen(&self.scene, image))
-                        .map(|image| image.key.clone()).collect();
-                    let ready = !blocking.iter().any(|key| {
-                        matches!(self.remote_images.get(key), Some(RemoteImageState::Loading { .. }))
-                    });
                     let started = self.image_screens.entry(node.identity).or_insert(None);
-                    if ready { *started = None; } else if started.is_none() { *started = Some(Instant::now()); }
-                    self.blocking_images.extend(blocking);
+                    let before = self.blocking_images.len();
+                    for image in &self.pending_images[pending_start..] {
+                        // Give local covers time to decode, without waiting a full second on a slow network.
+                        let limit_ms = match image.loading {
+                            #[cfg(feature = "ui-lists")]
+                            ImageLoading::ListCover => 100,
+                            ImageLoading::Row | ImageLoading::Progressive => continue,
+                            _ => 1000,
+                        };
+                        if pending_image_on_screen(&self.scene, image)
+                            && matches!(self.remote_images.get(&image.key), Some(RemoteImageState::Loading { .. }))
+                        {
+                            self.blocking_images.push((image.key.clone(), node.identity, limit_ms));
+                        }
+                    }
+                    if self.blocking_images.len() == before { *started = None; }
+                    else { started.get_or_insert_with(Instant::now); }
                 }
             },
             NodeKind::Stack {

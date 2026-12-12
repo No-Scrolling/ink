@@ -61,6 +61,48 @@ fn idle_trim_frees_hidden_pixels_and_preserves_active_draws() {
     assert!(reloads.iter().any(|r| r.payload().contains("visible.png")));
 }
 
+fn open_albums() -> SceneApp {
+    let mut app = SceneApp::new("images");
+    app.pump_until(|app| app.labels().contains(&"Images".into()));
+    command(&app.runtime, "albums");
+    app.pump_until(|app| app.engine.list_viewports_ready() && app.labels().contains(&"Album 0".into()));
+    app
+}
+
+#[test]
+fn a_new_album_list_reveals_its_first_covers_together() {
+    let mut app = open_albums();
+    let covers: HashMap<_, _> = std::iter::from_fn(|| app.engine.take_native_request())
+        .filter(|request| request.payload().contains("album-"))
+        .map(|request| {
+            let payload: serde_json::Value = serde_json::from_str(request.payload()).unwrap();
+            (payload["url"].as_str().unwrap().to_owned(), request.id())
+        }).collect();
+    // Seven covers intersect the viewport, including the partial bottom row.
+    assert!(covers.len() > 7);
+    for row in [6, 2, 5, 0, 4, 1, 3] {
+        assert!(!app.engine.screen_images_ready());
+        let id = covers[&format!("https://example.com/album-{row}.png")];
+        assert_eq!(app.engine.complete_native_image(id, 1, 1, vec![255; 4], None), ImageUpdate::Visible);
+    }
+    assert!(app.engine.screen_images_ready());
+    assert_eq!(app.engine.scene().images.len(), 7);
+    assert!(app.engine.scroll_by(500.0));
+    app.refresh();
+    assert!(app.engine.screen_images_ready(), "scrolling must not reopen the wait");
+}
+
+#[test]
+fn slow_covers_do_not_hold_the_list_for_the_full_image_timeout() {
+    let mut app = open_albums();
+    assert!((1..=100).contains(&app.engine.image_wait_remaining_ms()));
+    std::thread::sleep(std::time::Duration::from_millis(110));
+    assert!(app.engine.screen_images_ready());
+    assert!(app.engine.scroll_by(500.0));
+    app.refresh();
+    assert!(app.engine.screen_images_ready());
+}
+
 #[test]
 fn library_rows_are_usable_before_their_artwork_arrives() {
     let mut app = SceneApp::new("images");

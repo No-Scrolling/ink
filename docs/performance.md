@@ -3,7 +3,7 @@ title: "Measure startup and reduce JavaScript work"
 description: "Measure the initial layout, set build limits and update labels without rendering their React components again."
 ---
 
-Rebuild your app with the updated Ink SDK to pick up automatic optimisations for [lists](#search-sort-and-refresh-lists), [artwork](#show-a-list-before-its-artwork-loads) and [self-contained screens](#compile-a-self-contained-screen).
+Rebuild your app with the updated Ink SDK to pick up automatic optimisations for [lists](#search-sort-and-refresh-lists), [artwork](#load-list-artwork) and [self-contained screens](#compile-a-self-contained-screen).
 
 Run `ink analyse` from your app directory to measure how long Ink takes to start the runtime and lay out the initial screen on your computer.
 
@@ -28,9 +28,11 @@ The command exits with a non-zero status when it exceeds either limit. The JSON 
 
 `--max-bytes` applies to the packaged entry script. The report lists icons and the optional web runtime separately. Use the APK size to check download size.
 
-## Show a list before its artwork loads
+## Load list artwork
 
-Ink reserves space for row thumbnails and avatars so the text can appear first. A plain, non-interactive `Image` can also load after the screen appears if text is visible in the body and the image takes up at most a third of both the content width and height. A screen title alone does not count.
+When a screen opens with a multi-row `List`, Ink waits up to 100 ms for visible `Row` thumbnails to appear together. The screen opens as soon as those images are ready. Scrolling never waits for thumbnails. To reuse covers across launches, [keep them offline](/images#keep-images-offline).
+
+Standalone rows and avatars reserve space so text can appear first. A plain, non-interactive `Image` can also load after the screen appears if text is visible in the body and the image takes up at most a third of both the content width and height. A screen title alone does not count.
 
 Set `loading="blocking"` to wait for an image or `loading="progressive"` to show the rest of the screen first. Ink can wait up to one second for visible images when opening a screen.
 
