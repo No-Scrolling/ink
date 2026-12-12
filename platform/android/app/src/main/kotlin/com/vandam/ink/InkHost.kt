@@ -483,7 +483,7 @@ internal class InkHost(
             }
             motionTime = data.frameTimeNanos
             // Leave one 120 Hz touch interval plus the normal 4 ms draw budget.
-            sampleTime = deadline - 13_000_000L
+            sampleTime = deadline - 12_000_000L
             val drawAt = deadline - motionBudget
             if (touchActive && drawAt > System.nanoTime() && !renderInFlight) {
                 preparationHandler.postAtTime(drawMotion, drawAt / 1_000_000L)
