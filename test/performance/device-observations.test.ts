@@ -27,3 +27,13 @@ test("only the displayed scroll position counts, even with late or missing drive
   });
   expect(timing.submissions.get(54)).toBe(60);
 });
+
+test("a future deadline must leave enough time to draw", () => {
+  const timing = displayTiming([
+    "MotionTimeline earlier_ns=null preferred_ns=12000000 budget_ns=4000000",
+    "MotionTimeline earlier_ns=-500000 preferred_ns=16000000 budget_ns=4000000",
+    "MotionTimeline earlier_ns=3000000 preferred_ns=19000000 budget_ns=4000000",
+    "MotionTimeline earlier_ns=4000000 preferred_ns=20000000 budget_ns=4000000",
+  ].map(message => ({ message })));
+  expect(timing.deadlines).toEqual({ callbacks: 4, earlier: 3, expired: 1, feasible: 1 });
+});
