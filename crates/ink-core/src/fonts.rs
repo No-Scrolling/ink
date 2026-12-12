@@ -96,10 +96,32 @@ impl std::hash::Hash for TextStyle {
 const PUBLIC_SANS_RASTER_SCALE: f32 = 7.0 / 6.0;
 
 // Only closed Android screens with literal ASCII text and numeric updates qualify.
-pub(super) const ASCII_SCREEN: bool = cfg!(all(target_os = "android", feature = "ascii-screen", not(feature = "ui-lists")));
+pub(super) const ASCII_SCREEN: bool = cfg!(ink_ascii_screen);
+
+#[cfg(not(ink_ascii_screen))]
+pub(super) fn line_breaks(text: &str) -> impl Iterator<Item = usize> + '_ {
+    unicode_linebreak::linebreaks(text).map(|(index, _)| index)
+}
+
+#[cfg(ink_ascii_screen)]
+include!(concat!(env!("OUT_DIR"), "/breaks.rs"));
+
+#[cfg(ink_ascii_screen)]
+pub(super) fn line_breaks(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let mut offset = 0;
+    text.bytes().enumerate().filter_map(move |(index, byte)| {
+        // Each transition stores the next row offset and a break flag in bit 15.
+        let entry = BREAKS[offset + INPUTS[byte as usize] as usize];
+        offset = (entry & 0x7fff) as usize;
+        (entry & 0x8000 != 0).then_some(index)
+    }).chain((!text.is_empty()).then_some(text.len()))
+}
 
 #[cfg(not(all(target_arch = "wasm32", feature = "external-primary-font")))]
 fn bundled_font_bytes(weight: FontWeight) -> Option<&'static [u8]> {
+    if cfg!(all(target_os = "android", feature = "regular-screen")) && crate::COMPILED_SCREEN && weight != FontWeight::Regular {
+        return None;
+    }
     if ASCII_SCREEN {
         return Some(match weight {
             FontWeight::Regular => include_bytes!("../../../assets/fonts/PublicSans-Regular-ASCII.ttf"),
@@ -154,11 +176,10 @@ fn primary() -> &'static Primary {
         let regular = FontArc::try_from_slice(
             bundled_font_bytes(FontWeight::Regular).expect("Public Sans Regular must be installed before starting the engine"),
         ).expect("bundled Public Sans is valid");
-        Primary {
-            source: PrimarySource::Bundled(Default::default()),
-            raster_scale: PUBLIC_SANS_RASTER_SCALE,
-            height_per_em: height_per_em(&regular),
-        }
+        let height_per_em = height_per_em(&regular);
+        let mut faces: [OnceLock<FontArc>; PRIMARY_FACES] = Default::default();
+        faces[FontWeight::Regular.slot()] = regular.into();
+        Primary { source: PrimarySource::Bundled(faces), raster_scale: PUBLIC_SANS_RASTER_SCALE, height_per_em }
     })
 }
 

@@ -6,12 +6,13 @@ use std::fmt::Write;
 
 struct Program<'a> {
     tree: &'a ReactTree,
+    regular_only: bool,
     slots: BTreeMap<usize, usize>,
     labels: Vec<(BTreeSet<usize>, String)>,
 }
 
 impl ReactTree {
-    pub fn compile_screen(commit: ReactCommit) -> Option<String> {
+    pub fn compile_screen(commit: ReactCommit) -> Option<(String, bool)> {
         // Bound generated code and compiler work. Large data sets stay in assets.
         if commit.0.len() > 256
             || !commit.0.iter().all(|op| match op {
@@ -46,6 +47,7 @@ impl ReactTree {
         initial.extend(tree.live.values.iter().map(|(&k, &v)| (k, v)));
         let mut program = Program {
             tree: &tree,
+            regular_only: true,
             slots: initial
                 .keys()
                 .enumerate()
@@ -87,7 +89,7 @@ impl ReactTree {
             source.push_str("    changed\n");
         }
         source.push_str("}\nink_host::mount_screen!(create);\n");
-        (source.len() <= 64 * 1024).then_some(source)
+        (source.len() <= 64 * 1024).then_some((source, program.regular_only))
     }
 }
 
@@ -142,6 +144,7 @@ impl Program<'_> {
                 style,
                 ..
             } => {
+                self.regular_only &= style.weight == FontWeight::Regular;
                 if !style.letter_spacing.is_finite()
                     || font_size.is_some_and(|size| !size.is_finite())
                     || Node::text(text.clone(), *font_size, *align, *max_lines, *style).kind

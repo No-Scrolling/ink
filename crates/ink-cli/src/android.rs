@@ -310,8 +310,8 @@ fn release_runtime(project: &Project) -> Result<Runtime> {
     // Decode JSON escapes before deciding which glyphs the screen can display.
     if runtime == Runtime::NativeScreen {
         let ascii = serde_json::to_vec(&commit)?.is_ascii();
-        if let Some(source) = ink_core::ReactTree::compile_screen(commit) {
-            return Ok(Runtime::CompiledScreen { ascii, source });
+        if let Some((source, regular_only)) = ink_core::ReactTree::compile_screen(commit) {
+            return Ok(Runtime::CompiledScreen { ascii, regular_only, source });
         }
         if ascii { return Ok(Runtime::AsciiScreen); }
     }

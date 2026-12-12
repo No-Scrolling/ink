@@ -22,7 +22,7 @@ pub enum Runtime {
     JavaScript,
     NativeScreen,
     AsciiScreen,
-    CompiledScreen { ascii: bool, source: String },
+    CompiledScreen { ascii: bool, regular_only: bool, source: String },
     NativeList,
 }
 
@@ -71,6 +71,11 @@ resolver = "3"
         }
         if program.is_some() {
             features.push(Value::String("compiled-screen".into()));
+            if matches!(runtime, Runtime::CompiledScreen { regular_only: true, .. })
+                && host["features"].get("regular-screen").is_some()
+            {
+                features.push(Value::String("regular-screen".into()));
+            }
         }
         if !features.is_empty() {
             options.insert("features".into(), Value::Array(features));

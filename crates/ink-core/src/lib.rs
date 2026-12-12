@@ -7,7 +7,6 @@ use std::{
 };
 
 use ab_glyph::{Font, PxScale, ScaleFont};
-use unicode_linebreak::linebreaks;
 use unicode_properties::emoji::{
     EmojiStatus, UnicodeEmoji, is_emoji_presentation_selector, is_regional_indicator,
     is_text_presentation_selector, is_zwj,
@@ -5718,7 +5717,7 @@ impl Engine {
         let mut lines = Vec::new();
         let mut offset = 0;
         for paragraph in value.split('\n') {
-            let breakpoints = linebreaks(paragraph).map(|(index, _)| index).collect::<Vec<_>>();
+            let breakpoints = fonts::line_breaks(paragraph).collect::<Vec<_>>();
             let mut start = 0;
             if paragraph.is_empty() { lines.push((offset, offset)); }
             while start < paragraph.len() {
@@ -6759,7 +6758,7 @@ fn text_breakpoints(
     let mut boundaries = boundaries.into_iter().peekable();
     let mut protected = protected.into_iter().peekable();
     let mut protected_end = 0;
-    let mut natural = linebreaks(paragraph).map(|(index, _)| index).peekable();
+    let mut natural = fonts::line_breaks(paragraph).peekable();
     std::iter::from_fn(move || loop {
         let Some(&index) = natural.peek() else {
             return boundaries.next();

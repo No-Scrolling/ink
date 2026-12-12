@@ -14,6 +14,7 @@ path = "src/lib.rs"
 default = ["javascript"]
 javascript = ["ink-core/dynamic-screen"]
 ascii-screen = ["ink-core/ascii-screen"]
+regular-screen = ["ink-core/regular-screen"]
 compiled-screen = ["ink-core/compiled-screen"]
 collections = ["ink-runtime/collections"]
 ui-lists = ["ink-core/ui-lists"]
