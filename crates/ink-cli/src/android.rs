@@ -208,7 +208,15 @@ fn gradle_command(project: &Project, profile: Profile, light_server: &str) -> Re
         Profile::Debug => Runtime::JavaScript,
         Profile::Release => release_runtime(project)?,
     };
+    let native_screen = runtime != Runtime::JavaScript;
     let app_rust = crate::android_rust::prepare(project.root(), &framework, runtime)?;
+    if app_rust.compiled_screen {
+        // This constructor contains all labels and has no icon references.
+        let assets = release_assets_path(project);
+        fs::remove_file(assets.join("app.jsbc"))?;
+        let icons = assets.join("ink-icons-v1.bin");
+        if icons.exists() { fs::remove_file(icons)?; }
+    }
     let mut gradle = Command::new(android.join("gradlew"));
     gradle
         .current_dir(&framework)
@@ -250,7 +258,7 @@ fn gradle_command(project: &Project, profile: Profile, light_server: &str) -> Re
             .display()
         ));
 
-    gradle.arg(format!("-PinkNativeScreen={}", runtime != Runtime::JavaScript));
+    gradle.arg(format!("-PinkNativeScreen={native_screen}"));
     gradle.arg(format!("-PinkRustManifest={}", app_rust.manifest.display()));
     gradle.arg(format!("-PinkRustLibraryName={}", app_rust.library));
     if let Some(signing) = release_signing {
@@ -300,8 +308,12 @@ fn release_runtime(project: &Project) -> Result<Runtime> {
         return Ok(Runtime::JavaScript);
     };
     // Decode JSON escapes before deciding which glyphs the screen can display.
-    if runtime == Runtime::NativeScreen && serde_json::to_vec(&commit)?.is_ascii() {
-        return Ok(Runtime::AsciiScreen);
+    if runtime == Runtime::NativeScreen {
+        let ascii = serde_json::to_vec(&commit)?.is_ascii();
+        if let Some(source) = ink_core::ReactTree::compile_screen(commit) {
+            return Ok(Runtime::CompiledScreen { ascii, source });
+        }
+        if ascii { return Ok(Runtime::AsciiScreen); }
     }
     Ok(runtime)
 }

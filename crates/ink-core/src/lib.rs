@@ -18,6 +18,8 @@ use unicode_segmentation::UnicodeSegmentation;
 pub use ink_protocol::SmolStr;
 
 mod fonts;
+#[cfg(feature = "compiled-screen")]
+pub mod compiled;
 #[cfg(feature = "ui-canvas")]
 mod canvas;
 mod capture;

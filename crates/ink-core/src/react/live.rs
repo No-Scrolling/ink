@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "screen-compiler")]
+mod compile;
 use std::borrow::Cow;
 
 const MAX_SAFE: f64 = ((1_i64 << 53) - 1) as f64;

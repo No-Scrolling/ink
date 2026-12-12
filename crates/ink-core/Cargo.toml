@@ -22,6 +22,8 @@ perf = []
 design-fonts = []
 external-primary-font = []
 ascii-screen = []
+compiled-screen = []
+screen-compiler = []
 
 [dependencies]
 arabic_reshaper = "0.4.2"

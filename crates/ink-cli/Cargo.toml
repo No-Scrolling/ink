@@ -18,7 +18,7 @@ crossterm = "0.29"
 image.workspace = true
 indicatif.workspace = true
 ink-compiler = { path = "../ink-compiler" }
-ink-core = { path = "../ink-core", features = ["design-fonts"] }
+ink-core = { path = "../ink-core", features = ["design-fonts", "screen-compiler"] }
 ink-renderer-vulkan = { path = "../ink-renderer-vulkan", features = ["offscreen"] }
 ink-runtime = { path = "../ink-runtime" }
 miniz_oxide.workspace = true

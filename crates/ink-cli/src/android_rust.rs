@@ -14,13 +14,15 @@ use toml::{Table, Value};
 pub struct Build {
     pub manifest: PathBuf,
     pub library: String,
+    pub compiled_screen: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum Runtime {
     JavaScript,
     NativeScreen,
     AsciiScreen,
+    CompiledScreen { ascii: bool, source: String },
     NativeList,
 }
 
@@ -54,11 +56,24 @@ resolver = "3"
     )?;
     let mut deps = Table::new();
     let mut android = dependency("ink-android", &sdk.join("platform/android/native"));
+    let program = match &runtime {
+        Runtime::CompiledScreen { source, .. } if app_crate.is_none() && host["features"].get("compiled-screen").is_some() => Some(source.as_str()),
+        _ => None,
+    };
     if runtime != Runtime::JavaScript {
         let options = android.as_table_mut().unwrap();
         options.insert("default-features".into(), Value::Boolean(false));
-        if runtime == Runtime::AsciiScreen && host["features"].get("ascii-screen").is_some() {
-            options.insert("features".into(), Value::Array(vec![Value::String("ascii-screen".into())]));
+        let mut features = Vec::new();
+        if matches!(runtime, Runtime::AsciiScreen | Runtime::CompiledScreen { ascii: true, .. })
+            && host["features"].get("ascii-screen").is_some()
+        {
+            features.push(Value::String("ascii-screen".into()));
+        }
+        if program.is_some() {
+            features.push(Value::String("compiled-screen".into()));
+        }
+        if !features.is_empty() {
+            options.insert("features".into(), Value::Array(features));
         }
     }
     deps.insert("ink_host".into(), android);
@@ -95,7 +110,7 @@ resolver = "3"
         .get("profile")
         .cloned()
         .unwrap_or(Value::Table(Table::new()));
-    if matches!(runtime, Runtime::NativeScreen | Runtime::AsciiScreen) {
+    if matches!(runtime, Runtime::NativeScreen | Runtime::AsciiScreen | Runtime::CompiledScreen { .. }) {
         profiles["release"]["opt-level"] = Value::String("z".into());
     }
     if let Some(app_profiles) = app_root.as_ref().and_then(|root| root.get("profile")) {
@@ -189,7 +204,7 @@ resolver = "3"
     let source = if app_crate.is_some() {
         "pub extern crate ink_host;\npub extern crate ink_app;\n"
     } else {
-        "pub extern crate ink_host;\n"
+        program.unwrap_or("pub extern crate ink_host;\n")
     };
     if fs::read_to_string(&source_path).ok().as_deref() != Some(source) {
         fs::write(source_path, source)?;
@@ -222,6 +237,7 @@ resolver = "3"
     fs::write(seed_path, seeds)?;
     Ok(Build {
         manifest: destination,
+        compiled_screen: program.is_some(),
         library,
     })
 }

@@ -4,6 +4,8 @@ mod thumbnails;
 mod rgba;
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(all(target_os = "android", feature = "compiled-screen", not(feature = "javascript")))]
+pub use android::application as compiled;
 #[cfg(all(target_os = "android", feature = "audio"))]
 mod audio;
 

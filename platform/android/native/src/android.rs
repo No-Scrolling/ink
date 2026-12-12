@@ -24,14 +24,16 @@ use jni::objects::{JByteBuffer, JClass, JIntArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use ndk::native_window::NativeWindow;
 
+#[cfg(any(feature = "javascript", feature = "store", feature = "crypto", not(feature = "compiled-screen")))]
 #[path = "assets.rs"]
 mod assets;
 #[cfg(any(feature = "store", feature = "crypto"))]
 #[path = "data.rs"]
 mod data;
 #[cfg_attr(feature = "javascript", path = "javascript.rs")]
-#[cfg_attr(not(feature = "javascript"), path = "screen.rs")]
-mod application;
+#[cfg_attr(not(any(feature = "javascript", feature = "compiled-screen")), path = "screen.rs")]
+#[cfg_attr(all(not(feature = "javascript"), feature = "compiled-screen"), path = "compiled.rs")]
+pub mod application;
 
 #[cfg(feature = "background")]
 #[path = "worker.rs"]
@@ -76,13 +78,16 @@ mod image;
 
 // Only the installed app can consume this slot. An overlay or a development
 // generation may start first and uses its own bundle.
+#[cfg(any(feature = "javascript", not(feature = "compiled-screen")))]
 struct AppPrewarm {
     claimed: bool,
     ready: Option<application::PreparedApp>,
 }
 
+#[cfg(any(feature = "javascript", not(feature = "compiled-screen")))]
 static APP: parking_lot::Mutex<AppPrewarm> = parking_lot::Mutex::new(AppPrewarm { claimed: false, ready: None });
 
+#[cfg(any(feature = "javascript", not(feature = "compiled-screen")))]
 fn take_prewarmed_app() -> Option<application::PreparedApp> {
     let mut app = APP.lock();
     app.claimed = true;
@@ -694,7 +699,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrewarm(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
     cache_directory: JString<'_>,
-    manager: JObject<'_>,
+    _manager: JObject<'_>,
 ) {
     let cache = env
         .with_env(|env| cache_directory.try_to_string(env))
@@ -706,8 +711,9 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrewarm(
     {
         prewarm.preparation = Some((cache.clone(), RendererPreparation::start(cache, None)));
     }
+    #[cfg(any(feature = "javascript", not(feature = "compiled-screen")))]
     if let Some(assets) = env
-        .with_env(|env| assets::BundleAssets::new(env, &manager).map(Some))
+        .with_env(|env| assets::BundleAssets::new(env, &_manager).map(Some))
         .resolve::<jni::errors::LogErrorAndDefault>()
     {
         application::prewarm_app(assets);
@@ -737,6 +743,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDiscardPrewarm(_env: 
         prewarm.closed = true;
         prewarm.preparation = None;
     }
+    #[cfg(any(feature = "javascript", not(feature = "compiled-screen")))]
     take_prewarmed_app();
 }
 
