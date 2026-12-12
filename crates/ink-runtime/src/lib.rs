@@ -405,10 +405,8 @@ fn run(
                 Script::Load(load) => load()?,
                 script => script,
             };
-            if let Some(screen) = bytecode::screen(&source) {
-                anyhow::ensure!(screen.len() <= MAX_MESSAGE_BYTES, "native screen is too large");
-                let commit = serde_json::from_slice(screen)?;
-                events.try_send_sized(Event::Commit(commit), screen.len())
+            if let Some((commit, size)) = source.native_commit()? {
+                events.try_send_sized(Event::Commit(commit), size)
                     .and_then(|_| events.try_send(Event::Ready))
                     .map_err(|_| anyhow!("native event queue is unavailable"))?;
                 drop(source);

@@ -7,9 +7,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use ink_compiler::Project;
+use ink_compiler::{Capability, Project};
 
-use crate::{output, process};
+use crate::{android_rust::Runtime, output, process};
 
 const ACTIVITY_CLASS: &str = "com.vandam.ink.MainActivity";
 
@@ -204,7 +204,11 @@ fn gradle_command(project: &Project, profile: Profile, light_server: &str) -> Re
 
     let framework = project_framework_root(project)?;
     let android = framework.join("platform/android");
-    let app_rust = crate::android_rust::prepare(project.root(), &framework)?;
+    let runtime = match profile {
+        Profile::Debug => Runtime::JavaScript,
+        Profile::Release => release_runtime(project)?,
+    };
+    let app_rust = crate::android_rust::prepare(project.root(), &framework, runtime)?;
     let mut gradle = Command::new(android.join("gradlew"));
     gradle
         .current_dir(&framework)
@@ -246,6 +250,7 @@ fn gradle_command(project: &Project, profile: Profile, light_server: &str) -> Re
             .display()
         ));
 
+    gradle.arg(format!("-PinkNativeScreen={}", runtime != Runtime::JavaScript));
     gradle.arg(format!("-PinkRustManifest={}", app_rust.manifest.display()));
     gradle.arg(format!("-PinkRustLibraryName={}", app_rust.library));
     if let Some(signing) = release_signing {
@@ -269,6 +274,30 @@ fn compile(project: &Project, profile: Profile) -> Result<()> {
 }
 
 const BYTECODE_BUNDLES: [&str; 4] = ["app.js", "worker.js", "overlay.js", "ink-assets/ink-web.js"];
+
+// The entry alone cannot tell us whether another bundle needs JavaScript.
+fn release_runtime(project: &Project) -> Result<Runtime> {
+    let assets = release_assets_path(project);
+    if project.root().join("android/rust/Cargo.toml").is_file()
+        || BYTECODE_BUNDLES.iter().any(|name| {
+            *name != "app.js" && assets.join(name).with_extension("jsbc").exists()
+        })
+    {
+        return Ok(Runtime::JavaScript);
+    }
+    let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(project.capability_manifest_path())?)?;
+    let capabilities: Vec<Capability> = serde_json::from_value(manifest["capabilities"].take())?;
+    let mut runtime = Runtime::NativeScreen;
+    for capability in capabilities {
+        match capability {
+            Capability::External | Capability::Image | Capability::Network => {}
+            Capability::UiLists => runtime = Runtime::NativeList,
+            _ => return Ok(Runtime::JavaScript),
+        }
+    }
+    let app = ink_runtime::Script::Bytecode(fs::read(assets.join("app.jsbc"))?);
+    Ok(if app.is_native_screen() { runtime } else { Runtime::JavaScript })
+}
 
 fn release_assets_path(project: &Project) -> PathBuf {
     project.work_path().join("android/release-assets")

@@ -18,7 +18,7 @@ pub fn compile(source: &str, filename: &str) -> Result<Vec<u8>> {
     compiler::compile(source, filename)
 }
 
-pub(crate) fn screen(script: &Script) -> Option<&[u8]> {
+fn screen(script: &Script) -> Option<&[u8]> {
     match script {
         Script::Bytecode(bytes) => bytes.strip_prefix(SCREEN),
         Script::SharedBytecode(bytes) => bytes.strip_prefix(SCREEN),
@@ -41,6 +41,12 @@ pub enum Script {
 impl Script {
     pub fn is_native_screen(&self) -> bool {
         screen(self).is_some()
+    }
+
+    pub fn native_commit(&self) -> Result<Option<(ink_protocol::ReactCommit, usize)>> {
+        let Some(bytes) = screen(self) else { return Ok(None); };
+        anyhow::ensure!(bytes.len() <= crate::MAX_MESSAGE_BYTES, "native screen is too large");
+        Ok(Some((serde_json::from_slice(bytes)?, bytes.len())))
     }
 
     /// Interpret a bundle file: Ink bytecode when it carries the bytecode header, otherwise UTF-8 source.

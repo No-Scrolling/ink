@@ -16,8 +16,15 @@ pub struct Build {
     pub library: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Runtime {
+    JavaScript,
+    NativeScreen,
+    NativeList,
+}
+
 /// App code stays in its own crate; only the final cdylib is generated.
-pub fn prepare(app: &Path, sdk: &Path) -> Result<Build> {
+pub fn prepare(app: &Path, sdk: &Path, runtime: Runtime) -> Result<Build> {
     let manifest = app.join("android/rust/Cargo.toml");
     let app_crate = manifest
         .is_file()
@@ -45,10 +52,11 @@ resolver = "3"
 "#,
     )?;
     let mut deps = Table::new();
-    deps.insert(
-        "ink_host".into(),
-        dependency("ink-android", &sdk.join("platform/android/native")),
-    );
+    let mut android = dependency("ink-android", &sdk.join("platform/android/native"));
+    if runtime != Runtime::JavaScript {
+        android.as_table_mut().unwrap().insert("default-features".into(), Value::Boolean(false));
+    }
+    deps.insert("ink_host".into(), android);
     if let Some((package, _)) = &app_crate {
         deps.insert(
             "ink_app".into(),
@@ -68,6 +76,7 @@ resolver = "3"
                 .as_table()
                 .unwrap()
                 .keys()
+                .filter(|name| *name != "default")
                 .map(|name| {
                     (
                         name.clone(),
@@ -81,6 +90,10 @@ resolver = "3"
         .get("profile")
         .cloned()
         .unwrap_or(Value::Table(Table::new()));
+    // Keep the speed profile for scrolling lists and general-purpose apps.
+    if runtime == Runtime::NativeScreen {
+        profiles["release"]["opt-level"] = Value::String("z".into());
+    }
     if let Some(app_profiles) = app_root.as_ref().and_then(|root| root.get("profile")) {
         merge(&mut profiles, app_profiles);
     }
@@ -471,7 +484,7 @@ mod tests {
     #[test]
     fn separate_cdylibs_fail_before_building_with_actionable_migration_guidance() {
         let app = App::new("cdylib", "[\"cdylib\"]");
-        let error = prepare(&app.0, Path::new("unused-sdk"))
+        let error = prepare(&app.0, Path::new("unused-sdk"), Runtime::JavaScript)
             .unwrap_err()
             .to_string();
         assert!(error.contains("crate-type = [\"rlib\"]"));
@@ -487,7 +500,7 @@ mod tests {
             "object Audio { init { System.loadLibrary ( \"legacy_audio\" ) } }",
         )
         .unwrap();
-        let error = prepare(&app.0, Path::new("unused-sdk"))
+        let error = prepare(&app.0, Path::new("unused-sdk"), Runtime::JavaScript)
             .unwrap_err()
             .to_string();
         assert!(error.contains("Legacy.kt loads legacy_audio"));
@@ -502,14 +515,15 @@ mod tests {
             .join("../..")
             .canonicalize()
             .unwrap();
-        let first_build = prepare(&first.0, &sdk).unwrap();
+        let first_build = prepare(&first.0, &sdk, Runtime::JavaScript).unwrap();
+        assert_ne!(first_build.library, prepare(&first.0, &sdk, Runtime::NativeScreen).unwrap().library);
         assert_eq!(
             first_build.library,
-            prepare(&first.0, &sdk).unwrap().library
+            prepare(&first.0, &sdk, Runtime::JavaScript).unwrap().library
         );
         assert_ne!(
             first_build.library,
-            prepare(&second.0, &sdk).unwrap().library
+            prepare(&second.0, &sdk, Runtime::JavaScript).unwrap().library
         );
         fs::create_dir_all(first.0.join(".ink/android/assets")).unwrap();
         fs::write(
@@ -519,7 +533,7 @@ mod tests {
         .unwrap();
         assert_ne!(
             first_build.library,
-            prepare(&first.0, &sdk).unwrap().library
+            prepare(&first.0, &sdk, Runtime::JavaScript).unwrap().library
         );
     }
 }

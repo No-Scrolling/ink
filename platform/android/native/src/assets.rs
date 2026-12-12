@@ -1,7 +1,10 @@
-use std::{ffi::{CStr, CString}, io::Read, path::{Path, PathBuf}, ptr::NonNull, sync::Arc};
+use std::{ffi::CStr, io::Read, ptr::NonNull, sync::Arc};
 
 use anyhow::{Context, Result};
+#[cfg(feature = "javascript")]
 use ink_runtime::{CollectionAsset, Script};
+#[cfg(feature = "javascript")]
+use std::{ffi::CString, path::{Path, PathBuf}};
 use jni::{Env, objects::JObject, refs::Global};
 use ndk::asset::AssetManager;
 
@@ -19,6 +22,7 @@ unsafe impl Sync for Manager {}
 #[derive(Clone)]
 pub(super) struct BundleAssets(Arc<Manager>);
 
+#[cfg(feature = "javascript")]
 pub(super) fn development_file(directory: Option<&Path>, name: &str) -> Option<PathBuf> {
     let directory = directory?;
     let generation = std::fs::read_to_string(directory.join("active-worker")).ok()?;
@@ -41,6 +45,7 @@ impl BundleAssets {
         unsafe { AssetManager::from_ptr(self.0.pointer) }.open(name)
     }
 
+    #[cfg(feature = "javascript")]
     pub(super) fn collection_loader(&self, development: Option<PathBuf>) -> ink_runtime::AssetLoader {
         let assets = self.clone();
         Arc::new(move |name| {
@@ -67,6 +72,7 @@ impl BundleAssets {
         contents(self.open(name).with_context(|| format!("missing asset {}", name.to_string_lossy()))?)
     }
 
+    #[cfg(feature = "javascript")]
     /// Load `<stem>.jsbc` bytecode, falling back to `<stem>.js` source.
     pub(super) fn script(&self, stem: &str) -> Result<Script> {
         if let Some(asset) = self.open(&CString::new(format!("{stem}.jsbc"))?) {

@@ -9,8 +9,10 @@ use std::time::Instant;
 use ink_core::PerfTraceSection;
 use ink_core::{
     CameraPortal, CameraPreviewKind, ControllerId, Engine, ImageUpdate, MapPortal, NativeRequestKind, primary_font_data,
-    PointerOutcome, Rect, ResourceError, ResourceErrorKind, TextEdit, TextInputAction,
+    PointerOutcome, Rect, ResourceError, ResourceErrorKind, TextInputAction,
 };
+#[cfg(feature = "javascript")]
+use ink_core::TextEdit;
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
 #[cfg(feature = "render-worker")]
 use crate::render_worker::RenderWorker;
@@ -27,8 +29,9 @@ mod assets;
 #[cfg(any(feature = "store", feature = "crypto"))]
 #[path = "data.rs"]
 mod data;
-#[path = "javascript.rs"]
-mod javascript;
+#[cfg_attr(feature = "javascript", path = "javascript.rs")]
+#[cfg_attr(not(feature = "javascript"), path = "screen.rs")]
+mod application;
 
 #[cfg(feature = "background")]
 #[path = "worker.rs"]
@@ -71,9 +74,25 @@ unsafe extern "C" {
 #[path = "image.rs"]
 mod image;
 
+// Only the installed app can consume this slot. An overlay or a development
+// generation may start first and uses its own bundle.
+struct AppPrewarm {
+    claimed: bool,
+    ready: Option<application::PreparedApp>,
+}
+
+static APP: parking_lot::Mutex<AppPrewarm> = parking_lot::Mutex::new(AppPrewarm { claimed: false, ready: None });
+
+fn take_prewarmed_app() -> Option<application::PreparedApp> {
+    let mut app = APP.lock();
+    app.claimed = true;
+    app.ready.take()
+}
+
 struct AndroidEngine {
     engine: Engine,
-    script: Option<javascript::ScriptRuntime>,
+    script: Option<application::Session>,
+    #[cfg(feature = "javascript")]
     javascript_error: Option<String>,
     surface: Option<AttachedSurface>,
     #[cfg(feature = "render-worker")]
@@ -243,6 +262,7 @@ impl AndroidEngine {
         Self {
             engine: Engine::new(),
             script: None,
+            #[cfg(feature = "javascript")]
             javascript_error: None,
             surface: None,
             #[cfg(feature = "render-worker")]
@@ -337,13 +357,13 @@ impl AndroidEngine {
     }
 
     fn notify_layout_inputs(&mut self) {
-        if let Some(script) = &mut self.script
-            && let Err(error) = script.notify_inputs(&mut self.engine)
-        {
-            android_log(
-                ANDROID_LOG_ERROR,
-                &format!("JavaScript layout update failed: {error:#}"),
-            );
+        let Some(script) = &mut self.script else { return; };
+        #[cfg(feature = "javascript")]
+        let result = script.notify_inputs(&mut self.engine);
+        #[cfg(not(feature = "javascript"))]
+        let result = script.viewport_events(&mut self.engine);
+        if let Err(error) = result {
+            android_log(ANDROID_LOG_ERROR, &format!("screen update failed: {error:#}"));
             self.script = None;
         }
     }
@@ -378,16 +398,7 @@ impl AndroidEngine {
                 "ScrollApplied scene={} scroll_y={} ns={}", scene.revision, scene.scroll_offset, benchmark_time_ns(),
             ));
         }
-        if outcome.changed
-            && let Some(script) = &mut self.script
-            && let Err(error) = script.notify_inputs(&mut self.engine)
-        {
-            android_log(
-                ANDROID_LOG_ERROR,
-                &format!("JavaScript input failed: {error:#}"),
-            );
-            self.script = None;
-        }
+        if outcome.changed { self.notify_layout_inputs(); }
         #[cfg(feature = "benchmark")]
         if action == 1 && outcome.changed {
             self.update_ns = elapsed_ns(started);
@@ -425,18 +436,11 @@ impl AndroidEngine {
     fn scroll_by(&mut self, delta: f32) -> jint {
         let _affinity = ink_runtime::cpu_affinity::prefer_performance();
         let changed = self.engine.scroll_by(delta);
-        if changed
-            && let Some(script) = &mut self.script
-            && let Err(error) = script.notify_inputs(&mut self.engine)
-        {
-            android_log(
-                ANDROID_LOG_ERROR,
-                &format!("JavaScript scroll failed: {error:#}"),
-            );
-            self.script = None;
+        if changed {
+            self.notify_layout_inputs();
+            return SCROLL_CHANGED;
         }
-        if changed { SCROLL_CHANGED }
-        else if delta > 0.0 && self.script.as_ref().is_some_and(|script| script.scroll_pending(&self.engine)) { SCROLL_PENDING }
+        if delta > 0.0 && self.script.as_ref().is_some_and(|script| script.scroll_pending(&self.engine)) { SCROLL_PENDING }
         else { 0 }
     }
 
@@ -444,6 +448,7 @@ impl AndroidEngine {
         self.engine.back()
     }
 
+    #[cfg(feature = "javascript")]
     fn edit_text(&mut self, edit: TextEdit) -> bool {
         if let Some(script) = &mut self.script {
             return match script.edit_text(&mut self.engine, edit) {
@@ -466,7 +471,7 @@ impl AndroidEngine {
         let mut changed = false;
         for (controller, value, notify) in self.audio.take_updates() {
                 let id = (controller.index() as i64).unsigned_abs();
-                let value = javascript::state_json(value);
+                let value = application::state_json(value);
                 changed |= self.engine.update_capture_state(id, &value);
                 if notify && let Some(script) = &self.script
                     && let Err(error) =
@@ -705,7 +710,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrewarm(
         .with_env(|env| assets::BundleAssets::new(env, &manager).map(Some))
         .resolve::<jni::errors::LogErrorAndDefault>()
     {
-        javascript::prewarm_app(assets);
+        application::prewarm_app(assets);
     }
     // The first graphics buffer a process allocates looks up the allocator and mapper services.
     // Doing that here keeps it out of the window's first swapchain.
@@ -732,7 +737,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDiscardPrewarm(_env: 
         prewarm.closed = true;
         prewarm.preparation = None;
     }
-    javascript::take_prewarmed_app();
+    take_prewarmed_app();
 }
 
 /// Ink's regular primary face: the system sans-serif when Ink draws it, otherwise Public Sans.
@@ -1292,6 +1297,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInputContext<'loc
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
+#[cfg(feature = "javascript")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInput(
     mut env: EnvUnowned<'_>,
@@ -1319,6 +1325,17 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInput(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vandam_ink_InkNative_nativeIsLightAppearance(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jboolean {
+    engine(handle)
+        .map(|engine| engine.lock_arc().engine.scene().light)
+        .unwrap_or(false) as jboolean
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextRequest<'local>(
     mut env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong,
 ) -> JString<'local> {
@@ -1329,6 +1346,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextRequest<'local>(
             if request.module() == "ink" && request.operation() == "event" {
                 #[cfg(feature = "bridge-timing")]
                 android_log(ANDROID_LOG_INFO, &format!("ReactDispatch ns={}", benchmark_time_ns()));
+                #[cfg(feature = "javascript")]
                 if let Some(script) = &engine.script && let Err(error) = script.send(request.payload().to_owned()) {
                     android_log(ANDROID_LOG_ERROR, &error.to_string());
                 }

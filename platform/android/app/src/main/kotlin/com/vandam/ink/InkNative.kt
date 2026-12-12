@@ -34,6 +34,9 @@ internal object InkNative {
     external fun nativeRefreshJavaScript(handle: Long, source: String): Boolean
 
     @JvmStatic
+    external fun nativeStartScreen(handle: Long, assets: android.content.res.AssetManager): Boolean
+
+    @JvmStatic
     external fun nativeStartJavaScript(
         handle: Long, source: String?, icons: ByteArray?, assets: android.content.res.AssetManager,
         storePath: String, filesPath: String, host: InkJavaScriptHost, bundle: String,

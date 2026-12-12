@@ -12,7 +12,7 @@ use serde_json::value::RawValue;
 #[cfg(any(feature = "audio", feature = "memory-diagnostics"))]
 use serde_json::Value;
 
-use super::{ANDROID_LOG_ERROR, ANDROID_LOG_INFO, android_log, engine};
+use super::{ANDROID_LOG_ERROR, ANDROID_LOG_INFO, APP, android_log, engine, take_prewarmed_app};
 
 jni::bind_java_type! {
     InkActivity => com.vandam.ink.InkJavaScriptHost,
@@ -24,7 +24,7 @@ jni::bind_java_type! {
     },
 }
 
-pub(super) struct ScriptRuntime {
+pub(super) struct Session {
     runtime: AppRuntime,
     events: ink_runtime::EventReceiver,
     tree: ReactTree,
@@ -66,7 +66,7 @@ impl PlatformCall {
     }
 }
 
-impl ScriptRuntime {
+impl Session {
     #[cfg(feature = "memory-diagnostics")]
     pub(super) fn memory_diagnostics(&self) -> Value {
         let mut value = self.tree.memory_diagnostics();
@@ -239,14 +239,7 @@ pub(super) fn state_json(value: StateValue) -> Value {
     }
 }
 
-// Only the installed app can consume this slot. An overlay or a development
-// generation may start first and uses its own bundle.
-struct AppPrewarm {
-    claimed: bool,
-    ready: Option<(AppBundle, Option<ReactTree>)>,
-}
-
-static APP: parking_lot::Mutex<AppPrewarm> = parking_lot::Mutex::new(AppPrewarm { claimed: false, ready: None });
+pub(super) type PreparedApp = (AppBundle, Option<ReactTree>);
 
 pub(super) fn prewarm_app(assets: super::assets::BundleAssets) {
     if APP.lock().claimed { return; }
@@ -264,12 +257,6 @@ pub(super) fn prewarm_app(assets: super::assets::BundleAssets) {
     }
     let Ok(tree) = assets.read(c"ink-icons-v1.bin").and_then(|icons| ReactTree::with_icons(&icons)) else { return; };
     if let Some((_, icons)) = &mut APP.lock().ready { *icons = Some(tree); }
-}
-
-pub(super) fn take_prewarmed_app() -> Option<(AppBundle, Option<ReactTree>)> {
-    let mut app = APP.lock();
-    app.claimed = true;
-    app.ready.take()
 }
 
 #[unsafe(no_mangle)]
@@ -393,7 +380,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
                     let _ = audio_vm.attach_current_thread(|env| audio_activity.on_javascript_ready(env));
                 });
             }
-            engine.script = Some(ScriptRuntime {
+            engine.script = Some(Session {
                 runtime,
                 events,
                 tree,
@@ -495,17 +482,6 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceive(
     {
         android_log(ANDROID_LOG_ERROR, &error.to_string());
     }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeIsLightAppearance(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-) -> jboolean {
-    engine(handle)
-        .map(|engine| engine.lock_arc().engine.scene().light)
-        .unwrap_or(false) as jboolean
 }
 
 #[unsafe(no_mangle)]

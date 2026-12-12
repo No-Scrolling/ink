@@ -54,7 +54,7 @@ internal class InkUiRuntime(
     private var running = false
     private val host: InkHost = InkHost(context, handle, object : InkHost.Callbacks {
         override fun beforeFrame() {
-            if (javascriptPending.get()) { handler.removeCallbacks(drainJavaScript); drainJavaScript.run() }
+            if (!BuildConfig.INK_NATIVE_SCREEN && javascriptPending.get()) { handler.removeCallbacks(drainJavaScript); drainJavaScript.run() }
         }
         override fun changed() {
             drainSceneRequests()
@@ -81,6 +81,14 @@ internal class InkUiRuntime(
 
     fun start(directory: File? = bundle.directory) {
         check(!closed) { "Ink runtime is closed" }
+        if (BuildConfig.INK_NATIVE_SCREEN) {
+            check(InkNative.nativeStartScreen(handle, context.assets)) { "Ink could not load the native screen" }
+            running = true
+            modules.appearanceChanged(InkNative.nativeIsLightAppearance(handle))
+            modules.presentation?.changed()
+            view.requestFrame()
+            return
+        }
         val source = bundle.source(directory)
         val icons = bundle.icons(directory)
         if (BuildConfig.DEBUG && bundle.name == "app") {
@@ -114,6 +122,7 @@ internal class InkUiRuntime(
     }
 
     fun send(message: String) {
+        if (BuildConfig.INK_NATIVE_SCREEN) return
         val session = javascriptSession
         onMain {
             if (running && !closed && javascriptSession === session) InkNative.nativeJavaScriptReceive(handle, message)
@@ -157,7 +166,7 @@ internal class InkUiRuntime(
     }
     private val drainJavaScript = Runnable {
         javascriptPending.set(false)
-        if (running && !closed) {
+        if (!BuildConfig.INK_NATIVE_SCREEN && running && !closed) {
             if (!drainJavaScriptCalls()) return@Runnable
             if (InkNative.nativeDrainJavaScript(handle)) view.requestCommitFrame()
             val error = InkNative.nativeTakeJavaScriptError(handle)
@@ -178,7 +187,7 @@ internal class InkUiRuntime(
     }
 
     @Volatile private var javascriptSession: Any? = null
-    private var javascriptRequests = newJavaScriptRequests()
+    private var javascriptRequests: NativeRequests? = null
     private val javascriptControllers = mutableMapOf<Long, String>()
     private fun newJavaScriptRequests(): NativeRequests {
         val session = Any()
@@ -194,7 +203,8 @@ internal class InkUiRuntime(
     private fun stopJavaScriptSession() {
         running = false
         javascriptSession = null
-        javascriptRequests.close()
+        javascriptRequests?.close()
+        javascriptRequests = null
         pendingJavaScriptCalls = null
         sceneRequests.close()
         handler.removeCallbacks(drainNativeRequestsLater)
@@ -206,9 +216,10 @@ internal class InkUiRuntime(
     }
 
     private fun executeJavaScriptCall(call: JSONObject, payload: String) {
+        val requests = checkNotNull(javascriptRequests)
         val id = call.getLong("id")
         if (call.getString("type") == "cancel") {
-            javascriptRequests.cancel(id)
+            requests.cancel(id)
             return
         }
         val bytes = if (call.optBoolean("binary")) InkNative.nativeTakeJavaScriptBytes(handle, id) else null
@@ -227,7 +238,7 @@ internal class InkUiRuntime(
             sendJavaScriptResult(id, NativeResult.Failure(NativeErrorKind.UNAVAILABLE, "Unknown native module: $module", false))
             return
         }
-        javascriptRequests.execute(id, call.optLong("timeoutMs", 30_000), { adapter.cancel(-id) }) { complete ->
+        requests.execute(id, call.optLong("timeoutMs", 30_000), { adapter.cancel(-id) }) { complete ->
             val session = javascriptSession
             val operation = call.getString("operation")
             if (call.has("controller")) {
@@ -303,6 +314,7 @@ internal class InkUiRuntime(
     }
 
     override fun onJavaScriptReady() {
+        if (BuildConfig.INK_NATIVE_SCREEN) return
         if (!closed && javascriptPending.compareAndSet(false, true)) {
             // Let the first commit and its resource requests pass the initial
             // window traversal barrier while the renderer is still preparing.
