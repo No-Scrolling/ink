@@ -2,6 +2,7 @@ package com.vandam.ink
 
 import android.content.Context
 import android.os.Handler
+import android.os.Message
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
@@ -49,6 +50,7 @@ internal class InkUiRuntime(
         private set
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var closed = false
+    @Volatile private var presented = false
     private var running = false
     private val host: InkHost = InkHost(context, handle, object : InkHost.Callbacks {
         override fun beforeFrame() {
@@ -62,7 +64,10 @@ internal class InkUiRuntime(
             drainNativeRequests()
             modules.presentation?.beforeRender()
         }
-        override fun presented() { modules.presentation?.presented() }
+        override fun presented() {
+            presented = true
+            modules.presentation?.presented()
+        }
         override fun haptic(view: View) = performHaptic()
     }, scale, windowSurface, presentOnFirstDraw)
     val view: InkHost.InkView get() = host.view
@@ -299,7 +304,11 @@ internal class InkUiRuntime(
 
     override fun onJavaScriptReady() {
         if (!closed && javascriptPending.compareAndSet(false, true)) {
-            handler.post(drainJavaScript)
+            // Let the first commit and its resource requests pass the initial
+            // window traversal barrier while the renderer is still preparing.
+            val message = Message.obtain(handler, drainJavaScript)
+            message.isAsynchronous = !presented
+            handler.sendMessage(message)
         }
     }
 
