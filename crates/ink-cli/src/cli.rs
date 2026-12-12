@@ -75,6 +75,9 @@ pub enum InkCommand {
         /// Build a development APK instead
         #[arg(long)]
         debug: bool,
+        /// Minimise the signed download. Android extracts native libraries at install time.
+        #[arg(long, conflicts_with = "debug")]
+        compact: bool,
     },
 
     /// Build, install and watch on a connected Android device

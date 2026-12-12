@@ -18,6 +18,7 @@ val inkVersionName = providers.gradleProperty("inkVersionName").orElse("0.1.0")
 val inkVersionCode = providers.gradleProperty("inkVersionCode").orElse("1")
 val inkSigning = providers.gradleProperty("inkSigning").orElse("development")
 val inkAndroidResources = providers.gradleProperty("inkAndroidResources")
+val inkCompact = providers.gradleProperty("inkCompact").map(String::toBoolean).orElse(false)
 val inkNativeScreen = providers.gradleProperty("inkNativeScreen").map(String::toBoolean).orElse(false)
 val inkAndroidAssets = providers.gradleProperty("inkAndroidAssets")
 val inkCapabilitiesManifest = providers.gradleProperty("inkCapabilitiesManifest")
@@ -329,6 +330,10 @@ android {
         }
     }
 
+    if (inkCompact.get()) {
+        packaging.jniLibs.useLegacyPackaging = true
+        packaging.dex.useLegacyPackaging = true
+    }
     packaging.resources.excludes += setOf("kotlin/*.kotlin_builtins", "kotlin/**/*.kotlin_builtins", "kotlin-tooling-metadata.json")
 
     sourceSets {

@@ -17,27 +17,28 @@ const ACTIVITY_CLASS: &str = "com.vandam.ink.MainActivity";
 pub enum Profile {
     Debug,
     Release,
+    Compact,
 }
 
 impl Profile {
     fn gradle_task(self) -> &'static str {
         match self {
             Self::Debug => ":app:assembleDebug",
-            Self::Release => ":app:assembleRelease",
+            Self::Release | Self::Compact => ":app:assembleRelease",
         }
     }
 
     fn directory(self) -> &'static str {
         match self {
             Self::Debug => "debug",
-            Self::Release => "release",
+            Self::Release | Self::Compact => "release",
         }
     }
 
     fn apk_name(self) -> &'static str {
         match self {
             Self::Debug => "app-debug.apk",
-            Self::Release => "app-release.apk",
+            Self::Release | Self::Compact => "app-release.apk",
         }
     }
 
@@ -45,6 +46,7 @@ impl Profile {
         match self {
             Self::Debug => "development",
             Self::Release => "release",
+            Self::Compact => "compact release",
         }
     }
 }
@@ -109,8 +111,8 @@ pub fn build(project: &Project, profile: Profile, verbose: bool) -> Result<Build
     let artifact = build_stage("Android", || {
         assemble(project, profile, verbose, project.light_server())
     })?;
-    if let Err(error) = if profile == Profile::Release {
-        crate::apk::verify(project, &artifact.apk, &android_sdk()?, &apksigner()?)
+    if let Err(error) = if profile != Profile::Debug {
+        crate::apk::verify(project, &artifact.apk, &android_sdk()?, &apksigner()?, profile == Profile::Compact)
     } else {
         verify_apk(&artifact.apk, verbose)
     } {
@@ -180,7 +182,7 @@ fn assemble(
 }
 
 fn gradle_command(project: &Project, profile: Profile, light_server: &str) -> Result<Command> {
-    let release_signing = if profile == Profile::Release {
+    let release_signing = if profile != Profile::Debug {
         let signing = project.release_signing().context(
             "release signing is not configured; add [signing] with keystore and key_alias to ink.toml",
         )?;
@@ -206,9 +208,10 @@ fn gradle_command(project: &Project, profile: Profile, light_server: &str) -> Re
     let android = framework.join("platform/android");
     let runtime = match profile {
         Profile::Debug => Runtime::JavaScript,
-        Profile::Release => release_runtime(project)?,
+        Profile::Release | Profile::Compact => release_runtime(project)?,
     };
-    let app_rust = crate::android_rust::prepare(project.root(), &framework, runtime)?;
+    let compact = profile == Profile::Compact;
+    let app_rust = crate::android_rust::prepare(project.root(), &framework, runtime, compact)?;
     let mut gradle = Command::new(android.join("gradlew"));
     gradle
         .current_dir(&framework)
@@ -245,11 +248,12 @@ fn gradle_command(project: &Project, profile: Profile, light_server: &str) -> Re
             "-PinkAndroidAssets={}",
             match profile {
                 Profile::Debug => project.android_assets_path(),
-                Profile::Release => release_assets_path(project),
+                Profile::Release | Profile::Compact => release_assets_path(project),
             }
             .display()
         ));
 
+    gradle.arg(format!("-PinkCompact={compact}"));
     gradle.arg(format!("-PinkNativeScreen={}", runtime != Runtime::JavaScript));
     gradle.arg(format!("-PinkRustManifest={}", app_rust.manifest.display()));
     gradle.arg(format!("-PinkRustLibraryName={}", app_rust.library));
@@ -355,10 +359,10 @@ pub fn copy_build(
     let output_directory = project.root().join("dist");
     fs::create_dir_all(&output_directory)
         .with_context(|| format!("could not create {}", output_directory.display()))?;
-    let suffix = if profile == Profile::Debug {
-        "-debug"
-    } else {
-        ""
+    let suffix = match profile {
+        Profile::Debug => "-debug",
+        Profile::Release => "",
+        Profile::Compact => "-compact",
     };
     let file_name = format!(
         "{}-{}{suffix}.apk",

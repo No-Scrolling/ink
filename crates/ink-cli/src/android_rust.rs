@@ -24,7 +24,7 @@ pub enum Runtime {
 }
 
 /// App code stays in its own crate; only the final cdylib is generated.
-pub fn prepare(app: &Path, sdk: &Path, runtime: Runtime) -> Result<Build> {
+pub fn prepare(app: &Path, sdk: &Path, runtime: Runtime, compact: bool) -> Result<Build> {
     let manifest = app.join("android/rust/Cargo.toml");
     let app_crate = manifest
         .is_file()
@@ -90,8 +90,7 @@ resolver = "3"
         .get("profile")
         .cloned()
         .unwrap_or(Value::Table(Table::new()));
-    // Keep the speed profile for scrolling lists and general-purpose apps.
-    if runtime == Runtime::NativeScreen {
+    if compact || runtime == Runtime::NativeScreen {
         profiles["release"]["opt-level"] = Value::String("z".into());
     }
     if let Some(app_profiles) = app_root.as_ref().and_then(|root| root.get("profile")) {
@@ -484,7 +483,7 @@ mod tests {
     #[test]
     fn separate_cdylibs_fail_before_building_with_actionable_migration_guidance() {
         let app = App::new("cdylib", "[\"cdylib\"]");
-        let error = prepare(&app.0, Path::new("unused-sdk"), Runtime::JavaScript)
+        let error = prepare(&app.0, Path::new("unused-sdk"), Runtime::JavaScript, false)
             .unwrap_err()
             .to_string();
         assert!(error.contains("crate-type = [\"rlib\"]"));
@@ -500,7 +499,7 @@ mod tests {
             "object Audio { init { System.loadLibrary ( \"legacy_audio\" ) } }",
         )
         .unwrap();
-        let error = prepare(&app.0, Path::new("unused-sdk"), Runtime::JavaScript)
+        let error = prepare(&app.0, Path::new("unused-sdk"), Runtime::JavaScript, false)
             .unwrap_err()
             .to_string();
         assert!(error.contains("Legacy.kt loads legacy_audio"));
@@ -515,15 +514,15 @@ mod tests {
             .join("../..")
             .canonicalize()
             .unwrap();
-        let first_build = prepare(&first.0, &sdk, Runtime::JavaScript).unwrap();
-        assert_ne!(first_build.library, prepare(&first.0, &sdk, Runtime::NativeScreen).unwrap().library);
+        let first_build = prepare(&first.0, &sdk, Runtime::JavaScript, false).unwrap();
+        assert_ne!(first_build.library, prepare(&first.0, &sdk, Runtime::NativeScreen, false).unwrap().library);
         assert_eq!(
             first_build.library,
-            prepare(&first.0, &sdk, Runtime::JavaScript).unwrap().library
+            prepare(&first.0, &sdk, Runtime::JavaScript, false).unwrap().library
         );
         assert_ne!(
             first_build.library,
-            prepare(&second.0, &sdk, Runtime::JavaScript).unwrap().library
+            prepare(&second.0, &sdk, Runtime::JavaScript, false).unwrap().library
         );
         fs::create_dir_all(first.0.join(".ink/android/assets")).unwrap();
         fs::write(
@@ -533,7 +532,7 @@ mod tests {
         .unwrap();
         assert_ne!(
             first_build.library,
-            prepare(&first.0, &sdk, Runtime::JavaScript).unwrap().library
+            prepare(&first.0, &sdk, Runtime::JavaScript, false).unwrap().library
         );
     }
 }

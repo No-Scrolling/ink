@@ -42,7 +42,7 @@ fn attribute<'a>(node: Node<'a, 'a>, name: &str) -> Option<&'a str> {
 }
 
 /// Verify the signed artefact, including merged third-party manifest declarations.
-pub fn verify(project: &Project, apk: &Path, sdk: &Path, signer: &Path) -> Result<()> {
+pub fn verify(project: &Project, apk: &Path, sdk: &Path, signer: &Path, compact: bool) -> Result<()> {
     let expected = expected_certificate(
         project
             .release_signing()
@@ -98,8 +98,8 @@ pub fn verify(project: &Project, apk: &Path, sdk: &Path, signer: &Path) -> Resul
         "Release APK permits backups"
     );
     ensure!(
-        attribute(application, "extractNativeLibs") == Some("false"),
-        "Release APK extracts native libraries"
+        attribute(application, "extractNativeLibs") == Some(if compact { "true" } else { "false" }),
+        "Release APK native library extraction disagrees with the selected profile"
     );
 
     let generated = std::fs::read_to_string(
@@ -208,10 +208,12 @@ pub fn verify(project: &Project, apk: &Path, sdk: &Path, signer: &Path) -> Resul
                 name.starts_with("lib/arm64-v8a/"),
                 "Unexpected native ABI: {name}"
             );
-            ensure!(
-                entry.compression() == zip::CompressionMethod::Stored,
-                "Native library is compressed: {name}"
-            );
+            let expected = if compact {
+                zip::CompressionMethod::Deflated
+            } else {
+                zip::CompressionMethod::Stored
+            };
+            ensure!(entry.compression() == expected, "Unexpected native library compression: {name}");
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes)?;
             verify_elf(&bytes).with_context(|| format!("Invalid native library {name}"))?;
