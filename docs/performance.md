@@ -26,6 +26,54 @@ The command exits with a non-zero status when it exceeds either limit. The JSON 
 
 `--max-bytes` applies to the packaged entry script. The report lists icons and the optional web runtime separately. Use the APK size to check download size.
 
+## Show a list before its artwork loads
+
+Ink reserves space for row thumbnails and avatars so the text can appear first. Set `loading="progressive"` on an `Image` to allow the same behaviour. The default for a standalone image is `"blocking"`. Ink can wait up to one second for visible images when opening a screen.
+
+## Reopen a large collection
+
+Save a collection after importing or editing its records. On the next launch, open the saved copy with the same key and search fields. Ink reads the records it needs for the first page. A new search or sort can still scan the collection.
+
+```ts
+import { openSavedCollection, saveCollection } from "@ink/store";
+
+type Album = { id: string; title: string };
+
+const albums = await openSavedCollection<Album>("albums", {
+  key: "id",
+  searchFields: ["title"],
+});
+try {
+  const page = await albums.query({ limit: 20 });
+  if (page.total === 0) {
+    await albums.upsert([{ id: "1", title: "First album" }]);
+    await saveCollection("albums", albums);
+  }
+} finally {
+  await albums.close();
+}
+```
+
+An absent snapshot opens as an empty collection. Each save writes the full snapshot and replaces the previous copy atomically. Existing readers keep their current version. Use `deleteSavedCollection("albums")` from `@ink/store` to remove the saved copy. Names accept 1–128 ASCII letters, digits, hyphens or underscores.
+
+## Keep input responsive during a calculation
+
+Use `runInSlices` for a calculation that needs access to JavaScript state. It calls a synchronous function with consecutive ranges and gives Ink a chance to handle input between slices.
+
+```ts
+import { runInSlices } from "ink";
+
+async function sum(values: readonly number[], signal: AbortSignal) {
+  let total = 0;
+  await runInSlices(values.length, (start, end) => {
+    for (let i = start; i < end; i++) total += values[i]!;
+  }, { signal });
+  return total;
+}
+```
+
+Keep the input stable until the promise settles. Ink checks the time after each batch of 256 items and yields after about 1 ms. A batch always runs to completion. Reduce `batchSize` for expensive items. Aborting the signal rejects the promise and prevents the next batch.
+
 ## Update a label without rendering its owner
 
 Use `useLiveValue` for a safe integer that changes independently of the surrounding screen. Call `set` to replace it from JavaScript. A `LiveButton` applies a signed step on the input thread, even when JavaScript is busy. The default step is 1.
@@ -54,6 +102,8 @@ The label starts at `Left 1:58`. A press changes it to `Left 1:43`. This example
 `live.add`, `live.subtract`, `live.multiply`, `live.min` and `live.max` accept two integers, live values or expressions. Each operation clamps its result to the JavaScript safe integer range. Keep state in React if other components or side effects need to read the result.
 
 ## Compile a self-contained screen
+
+In release builds, Ink can automatically package a static page as data. Eligible apps have a single `app/index.tsx` entry, use the default router and import only from `ink` and `react`. A list can qualify when the items are literal records and the row reads their fields directly. Interactive rows and lists that need JavaScript to populate the next window keep QuickJS.
 
 Add `"use native"` at the start of a page to let the release compiler convert eligible state updates into native actions. Development builds keep the React component.
 
