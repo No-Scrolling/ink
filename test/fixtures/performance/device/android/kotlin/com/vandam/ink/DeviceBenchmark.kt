@@ -109,8 +109,9 @@ private class DeviceBenchmark(private val activity: MainActivity) : NativeAdapte
                     .put("ns", System.nanoTime()).put("bootAfterNs", SystemClock.elapsedRealtimeNanos())
                     .also {
                         Log.i("Ink", "InkDeviceMark $it")
-                        if (it.optString("mode") == "labels" && it.optString("epoch") == "buffers") {
-                            DisplayProbe(activity).start()
+                        val epoch = it.optString("epoch")
+                        if (it.optString("mode") == "labels" && (epoch == "buffers" || epoch == "scroll")) {
+                            DisplayProbe(activity, scroll = epoch == "scroll").start()
                         }
                         if (it.optString("mode") == "gallery") MotionBenchmark.onGallery?.invoke()
                     }

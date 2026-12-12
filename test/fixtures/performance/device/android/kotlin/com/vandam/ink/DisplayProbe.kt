@@ -15,7 +15,7 @@ import androidx.annotation.Keep
 
 /** Isolates Android presentation of a captured Ink frame from layout and drawing. */
 @Keep
-internal class DisplayProbe(private val activity: MainActivity) {
+internal class DisplayProbe(private val activity: MainActivity, private val scroll: Boolean) {
     private val handler = Handler.createAsync(Looper.getMainLooper())
     private external fun copyPixels(bitmap: Bitmap, buffer: HardwareBuffer, offset: Int): Boolean
     private external fun observe(transaction: SurfaceControl.Transaction, id: Int, timeline: Long)
@@ -43,8 +43,10 @@ internal class DisplayProbe(private val activity: MainActivity) {
     private fun present(view: SurfaceView, bitmap: Bitmap) {
         val usage = HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_COMPOSER_OVERLAY or
             HardwareBuffer.USAGE_CPU_WRITE_OFTEN
-        val buffers = List(2) { i ->
-            HardwareBuffer.create(bitmap.width, bitmap.height, HardwareBuffer.RGBA_8888, 1, usage).also {
+        // The taller layer contains the same wrapped strip as the second ready buffer.
+        val height = bitmap.height + if (scroll) 64 else 0
+        val buffers = List(if (scroll) 1 else 2) { i ->
+            HardwareBuffer.create(bitmap.width, height, HardwareBuffer.RGBA_8888, 1, usage).also {
                 check(copyPixels(bitmap, it, i * 64))
             }
         }
@@ -59,7 +61,13 @@ internal class DisplayProbe(private val activity: MainActivity) {
                 handler.postAtTime({
                     val start = System.nanoTime()
                     SurfaceControl.Transaction().use { tx ->
-                        tx.setVisibility(layer, true).setBuffer(layer, buffers[id % 2])
+                        if (id == 1) tx.setVisibility(layer, true)
+                        if (scroll) {
+                            if (id == 1) tx.setBuffer(layer, buffers.first())
+                            tx.setPosition(layer, 0f, if (id % 2 == 1) -64f else 0f)
+                        } else {
+                            tx.setBuffer(layer, buffers[id % 2])
+                        }
                         observe(tx, id, if (id % 4 < 2) target else -1L)
                         tx.apply()
                     }
