@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 [features]
 default = ["javascript"]
-javascript = []
+javascript = ["ink-core/dynamic-screen"]
 ascii-screen = ["ink-core/ascii-screen"]
 compiled-screen = ["ink-core/compiled-screen"]
 collections = ["ink-runtime/collections"]

@@ -879,6 +879,19 @@ pub(crate) struct ActionBarItem {
     action: Option<Action>,
 }
 
+// Only emitted screens use this path. They never request images or build
+// controls beyond the four constructors in react/live/compile.rs.
+// A combined build must retain the full engine for JavaScript and lists.
+const COMPILED_SCREEN: bool = cfg!(all(feature = "compiled-screen", not(feature = "dynamic-screen")));
+
+impl NodeKind {
+    // Inlining exposes the restricted variants to both large match statements.
+    #[inline(always)]
+    fn supports_compilation(&self) -> bool {
+        matches!(self, Self::Screen(_) | Self::Stack { .. } | Self::Text { .. } | Self::Button { .. })
+    }
+}
+
 impl Node {
     pub fn screen(children: Vec<Self>, title: Option<String>, centred: bool) -> Self {
         Self {
@@ -1904,6 +1917,7 @@ impl Engine {
     }
 
     pub fn take_native_request(&mut self) -> Option<NativeRequest> {
+        if COMPILED_SCREEN { return None; }
         if self.queued_requests.is_empty() && self.deferred_images {
             self.queue_next_prefetch();
         }
@@ -2090,6 +2104,7 @@ impl Engine {
     }
 
     fn queue_native_action(&mut self, operation: NativeOperation) -> bool {
+        if COMPILED_SCREEN { return false; }
         let payload = operation.payload.clone();
         let request = NativeRequest {
             id: self.next_request_id(),
@@ -2167,6 +2182,7 @@ impl Engine {
     }
 
     fn queue_remote_image(&mut self, key: RemoteImageKey) {
+        if COMPILED_SCREEN { return; }
         if self.remote_images.contains_key(&key) {
             return;
         }
@@ -3877,6 +3893,7 @@ impl Engine {
         #[cfg(feature = "perf")]
         { self.perf.nodes_measured += 1; }
         match &node.kind {
+            kind if COMPILED_SCREEN && !kind.supports_compilation() => unreachable!(),
             #[cfg(feature = "ui-canvas")]
             NodeKind::Canvas { width, height, .. } => {
                 let scale = self.viewport.scale.min(available.width / width).min(available.height / height);
@@ -4212,6 +4229,7 @@ impl Engine {
             return;
         }
         match &node.kind {
+            kind if COMPILED_SCREEN && !kind.supports_compilation() => unreachable!(),
             #[cfg(feature = "ui-canvas")]
             NodeKind::Canvas { width, height, drawings } => self.layout_canvas(node.identity, *width, *height, drawings, rect),
             #[cfg(feature = "ui-lists")]

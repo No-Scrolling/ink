@@ -103,6 +103,9 @@ impl Program<'_> {
     }
 
     fn node(&mut self, node: &Node, path: &mut Vec<usize>) -> Option<String> {
+        if !node.kind.supports_compilation() {
+            return None;
+        }
         let id = node.identity.0;
         let code = match &node.kind {
             NodeKind::Screen(s) if path.is_empty() => {

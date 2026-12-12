@@ -10,7 +10,7 @@ path = "src/lib.rs"
 
 [features]
 default = ["ui-lists", "ui-playing", "ui-messages", "ui-canvas", "text-input", "camera", "video", "maps"]
-ui-lists = []
+ui-lists = ["dynamic-screen"]
 ui-playing = []
 ui-messages = []
 ui-canvas = []
@@ -23,6 +23,7 @@ design-fonts = []
 external-primary-font = []
 ascii-screen = []
 compiled-screen = []
+dynamic-screen = []
 screen-compiler = []
 
 [dependencies]
