@@ -463,14 +463,14 @@ internal class InkHost(
         // original vsync time for fling integration, even if the finger lifts.
         private var motionTime = 0L
         private var sampleTime = 0L
-        private var motionBudget = 4_000_000L
+        private var motionBudget = MIN_MOTION_BUDGET_NS
         private val drawMotion = Runnable {
             val start = System.nanoTime()
             frameCallback.doFrame(motionTime)
             // Leave time for GPU completion after submission. Expand immediately
             // after expensive frames and return gradually to late sampling.
             val cost = System.nanoTime() - start + 1_500_000L
-            motionBudget = maxOf(cost, motionBudget - 250_000L).coerceIn(4_000_000L, 16_000_000L)
+            motionBudget = maxOf(cost, motionBudget - 250_000L).coerceIn(MIN_MOTION_BUDGET_NS, 16_000_000L)
         }
         private val motionCallback = Choreographer.VsyncCallback { data ->
             val preferred = data.preferredFrameTimeline
@@ -482,7 +482,7 @@ internal class InkHost(
                 Log.i("Ink", "MotionTimeline earlier_ns=$slack preferred_ns=${deadline - now} budget_ns=$motionBudget")
             }
             motionTime = data.frameTimeNanos
-            // Leave one 120 Hz touch interval plus the normal 4 ms draw budget.
+            // Keep the touch sample aligned even when the drawing budget changes.
             sampleTime = deadline - 12_000_000L
             val drawAt = deadline - motionBudget
             if (touchActive && drawAt > System.nanoTime() && !renderInFlight) {
@@ -841,6 +841,8 @@ internal class InkHost(
         const val POINTER_HAPTIC = 1 shl 3
         const val POINTER_SCROLLABLE = 1 shl 4
         const val RESOURCE_LOG_TAG = "InkResource"
+        // A late submission can leave the entire drag one refresh behind on the LP3.
+        const val MIN_MOTION_BUDGET_NS = 6_000_000L
         const val WINDOW_DRAW_TIMEOUT_MS = 1000L
     }
 }
