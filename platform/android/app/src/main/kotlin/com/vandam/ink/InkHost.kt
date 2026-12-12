@@ -462,7 +462,14 @@ internal class InkHost(
             motionBudget = maxOf(cost, motionBudget - 250_000L).coerceIn(4_000_000L, 16_000_000L)
         }
         private val motionCallback = Choreographer.VsyncCallback { data ->
-            val deadline = data.preferredFrameTimeline.deadlineNanos
+            val preferred = data.preferredFrameTimeline
+            val deadline = preferred.deadlineNanos
+            if (BuildConfig.INK_DISPLAY_TIMING) {
+                val now = System.nanoTime()
+                val earlier = data.frameTimelines.lastOrNull { it.deadlineNanos < deadline }
+                val slack = earlier?.let { it.deadlineNanos - now }
+                Log.i("Ink", "MotionTimeline earlier_ns=$slack preferred_ns=${deadline - now} budget_ns=$motionBudget")
+            }
             motionTime = data.frameTimeNanos
             val drawAt = deadline - motionBudget
             if (touchActive && drawAt > System.nanoTime() && !renderInFlight) {

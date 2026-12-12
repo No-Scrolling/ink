@@ -108,7 +108,17 @@ export function energyIntervals(samples: ProcessSample[]) {
 export function displayTiming(events: { message: string }[]) {
   const actual = new Map<number, number>();
   const spans: Record<string, number> = {};
+  const deadlines = { callbacks: 0, earlier: 0, expired: 0, feasible: 0 };
   for (const { message } of events) {
+    const timeline = /^MotionTimeline earlier_ns=(null|-?\d+) preferred_ns=-?\d+ budget_ns=(\d+)$/.exec(message);
+    if (timeline) {
+      deadlines.callbacks++;
+      if (timeline[1] !== "null") {
+        deadlines.earlier++;
+        if (Number(timeline[1]) <= 0) deadlines.expired++;
+        if (Number(timeline[1]) >= Number(timeline[2])) deadlines.feasible++;
+      }
+    }
     const report = /^Presentation id=(\d+) actual_ns=(\d+)$/.exec(message);
     if (report) actual.set(Number(report[1]), Number(report[2]));
     const span = /^Startup span=(\w+) phase=end duration_ns=(\d+)$/.exec(message);
@@ -162,5 +172,5 @@ export function displayTiming(events: { message: string }[]) {
     samples: matched.length, eventToDispatch: timing("delivery"), dispatchToSubmit: timing("ink"),
     submitToDisplay: timing("presentation"), eventToDisplay: timing("total"),
   } : null;
-  return { submissions, spans, moves, changedMoves, latencyNs };
+  return { submissions, spans, moves, changedMoves, latencyNs, deadlines };
 }
