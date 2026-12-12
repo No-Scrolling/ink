@@ -627,7 +627,12 @@ internal class InkHost(
                 }
                 postFrame()
             }
-            if (flingVelocity != 0 && !capturedGesture) startFling(flingVelocity)
+            if (flingVelocity != 0 && !capturedGesture) {
+                // If this refresh will show the lift, give the next refresh a full
+                // frame of momentum even when UP arrived partway through this one.
+                val origin = if (renderPending && preparationHandler.hasCallbacks(drawMotion)) motionTime else System.nanoTime()
+                startFling(flingVelocity, origin)
+            }
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 capturedGesture = false
             }
@@ -789,7 +794,7 @@ internal class InkHost(
             renderPending = false
         }
 
-        private fun startFling(velocityY: Int, timeNanos: Long = System.nanoTime()) {
+        private fun startFling(velocityY: Int, timeNanos: Long) {
             // Prepending rows shifts content coordinates; clamp travel against the live layout.
             lastFlingY = 0f
             waitingFlingVelocity = 0
