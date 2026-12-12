@@ -36,7 +36,7 @@ export function compileNativeLists(ts, path, contents) {
   }
   // Collection rows have no JS projector during scrolling. Only record fields,
   // the current index and literal display values can be evaluated by the scene.
-  function collectionRow(callback) {
+  function collectionRow(callback, body) {
     const item = callback.parameters[0] && checker.getSymbolAtLocation(callback.parameters[0].name);
     const index = callback.parameters[1] && checker.getSymbolAtLocation(callback.parameters[1].name);
     const isIndex = expr => index && ts.isIdentifier(expr) && checker.getSymbolAtLocation(expr) === index;
@@ -87,24 +87,32 @@ export function compileNativeLists(ts, path, contents) {
           else if (ts.isBinaryExpression(expr) && isIndex(expr.left) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken
             && ts.isNumericLiteral(expr.right) && expr.right.text === "1") parts.push({ index: 1 });
           else {
-            const name = field(expr);
+            const fallback = ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+              && ts.isStringLiteral(expr.right) ? expr.right.text : undefined;
+            const name = field(fallback === undefined ? expr : unwrap(expr.left));
             textFields.add(name);
-            parts.push({ field: name });
+            parts.push({ field: name, fallback });
           }
         } else throw Error("rich text needs React");
       }
       if (kind === "Text") props.text = { $text: parts };
       return { id, type: kind === "Row" ? "RowContent" : kind, props, children };
     }
-    const template = { id: 0, type: "Stack", props: { gap: 0 }, children: [node(callback.body)] };
+    const template = { id: 0, type: "Stack", props: { gap: 0 }, children: [node(body)] };
     return `${prefix}Collection(${text(callback)}, ${JSON.stringify(JSON.stringify(template))}, ${JSON.stringify([...textFields])}, (${callback.parameters.map(text).join(",")}) => ({${actions.join(",")}}))`;
   }
   function compile(callback, collection) {
     callback = unwrap(callback);
-    if (!ts.isArrowFunction(callback) || callback.parameters.length > 2 || callback.modifiers?.length || ts.isBlock(callback.body)
+    if (!ts.isArrowFunction(callback) || callback.parameters.length > 2 || callback.modifiers?.length
       || callback.parameters.some(p => !ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken)) return;
+    let body = callback.body;
+    if (ts.isBlock(body)) {
+      const [statement] = body.statements;
+      if (body.statements.length !== 1 || !ts.isReturnStatement(statement) || !statement.expression) return;
+      body = statement.expression;
+    }
     if (collection) {
-      try { return collectionRow(callback); } catch { return; }
+      try { return collectionRow(callback, body); } catch { return; }
     }
     const identity = `${path}:${callback.getStart(source)}`;
     const fields = [], captures = new Set(), preludes = [];
@@ -245,7 +253,11 @@ export function compileNativeLists(ts, path, contents) {
         else if (ts.isStringLiteral(value) && !value.text.includes("&")) result.props[name] = value.text;
         else if (ts.isJsxExpression(value) && value.expression && pure(value.expression, name.startsWith("on"))) {
           if (wrappers.size && ts.isArrowFunction(unwrap(value.expression))) throw Error("wrapper actions need React");
-          result.props[name] = bind(text(value.expression)); capture(value.expression);
+          const expr = unwrap(value.expression);
+          if (ts.isNumericLiteral(expr) && Number.isFinite(Number(expr.text))) result.props[name] = Number(expr.text);
+          else if (ts.isStringLiteral(expr)) result.props[name] = expr.text;
+          else if (expr.kind === ts.SyntaxKind.TrueKeyword || expr.kind === ts.SyntaxKind.FalseKeyword) result.props[name] = expr.kind === ts.SyntaxKind.TrueKeyword;
+          else { result.props[name] = bind(text(value.expression)); capture(value.expression); }
         }
         else throw Error("property needs React");
       }
@@ -261,7 +273,8 @@ export function compileNativeLists(ts, path, contents) {
           else if (ts.isJsxExpression(child) && !child.expression) continue;
           else throw Error("rich text needs React");
         }
-        const content = bind(`${prefix}Text([${parts.join(",")}])`);
+        const content = children.length === 1 && ts.isJsxText(children[0]) && parts.length === 1
+          ? children[0].text : bind(`${prefix}Text([${parts.join(",")}])`);
         if (kind === "Text") result.props.text = content;
         else result.children.push({ id: next++, type: "RawText", props: { text: content }, children: [] });
       } else {
@@ -273,7 +286,7 @@ export function compileNativeLists(ts, path, contents) {
       return result;
     }
     try {
-      const template = { id: 0, type: "Stack", props: { gap: 0 }, children: [node(callback.body)] };
+      const template = { id: 0, type: "Stack", props: { gap: 0 }, children: [node(body)] };
       const parameters = callback.parameters.map(text);
       while (parameters.length < 2) parameters.push(`${prefix}Unused${parameters.length}`);
       const params = [...parameters, `${prefix}Display`].join(",");

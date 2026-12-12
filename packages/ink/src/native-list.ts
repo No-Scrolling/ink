@@ -89,6 +89,7 @@ export function nativeListRow<T>(render: (item: T, index: number) => ReactNode, 
 
 /** @internal Match React's primitive text children without invoking components. */
 export function listText(parts: unknown[]): string {
+  if (parts.length === 1 && typeof parts[0] === "string") return parts[0];
   return parts.map(value => {
     if (value == null || typeof value === "boolean") return "";
     if (Array.isArray(value)) return listText(value);

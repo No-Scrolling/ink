@@ -37,6 +37,12 @@ replace("/");
 
 The header Back button and left-edge swipe leave the page, including when the keyboard is open. Hardware Back dismisses the keyboard first.
 
+### Defer page setup
+
+Put `"use lazy";` on the first line of a page module to run its setup when Ink first renders the page in a release build. Use this for pages with expensive module initialization. The page stays in the bundle. Imports from other modules can still load it earlier, and a tab layout can render a page before you select it.
+
+Keep startup work in an ordinary module. Development builds load pages eagerly to support refresh.
+
 ### Save before leaving
 
 `useBeforeBack` intercepts Back while its page is visible. Call the supplied `proceed` function after saving. It covers the header button, back gesture, hardware Back and `back()`.

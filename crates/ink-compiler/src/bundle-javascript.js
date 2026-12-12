@@ -49,7 +49,7 @@ function nativePreact(contents) {
 }
 if (routing === "routes") {
   const { generateFileRoutes } = await import("./file-routes.js");
-  await generateFileRoutes(root, resolve(dirname(entry), "routes.tsx"));
+  await generateFileRoutes(root, resolve(dirname(entry), "routes.tsx"), !development);
 }
 const appMetadata = Bun.file(resolve(dirname(output), "app.js.metadata.json"));
 const sharedWorkerWeb = output.endsWith("/worker.js") && await appMetadata.exists()

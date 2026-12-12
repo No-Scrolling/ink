@@ -49,6 +49,8 @@ fn compute_does_not_block_input_and_cancellation_releases_the_lane() {
     assert_eq!(result(&events, "cancelled"), "stopped");
     command(&runtime, "timeout");
     assert_eq!(result(&events, "timeout"), "timeout");
+    command(&runtime, "latest");
+    assert_eq!(result(&events, "latest"), json!([null, null, {"total":6, "runs":1}]));
     for _ in 0..2 {
         command(&runtime, "sum");
         assert_eq!(result(&events, "sum"), json!({"total":500500,"runs":1}));

@@ -38,7 +38,7 @@ test("emitted template binds nested content and properties to the correct projec
     callback(...args);
   };
   expect(at(template.children[0].props.gap)).toBe(8);
-  expect(at(text.props.size)).toBe(20);
+  expect(text.props.size).toBe(20);
   expect(at(text.props.text)).toBe("5: Ada!/3x");
   expect(at(toggle.props.checked)).toBe(true);
   expect(button.children[0].type).toBe("RawText");

@@ -1,14 +1,19 @@
 import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 
-export async function generateFileRoutes(root, output = resolve(root, ".ink/routes.tsx")) {
+export async function generateFileRoutes(root, output = resolve(root, ".ink/routes.tsx"), lazy = false) {
   const imports = ['import { FileNavigator } from "ink/file-router";'];
   const routes = new Set();
   const shapes = new Set();
   let nextId = 0;
-  function component(path) {
+  async function component(path) {
     const name = `Page${nextId++}`;
-    imports.push(`import ${name} from ${JSON.stringify(path)};`);
+    const specifier = JSON.stringify(path);
+    if (lazy && /^\s*(["'])use lazy\1\s*(?:;|\n)/.test(await Bun.file(path).slice(0, 256).text())) {
+      imports.push(`function ${name}() { const Page = require(${specifier}).default; return <Page />; }`);
+    } else {
+      imports.push(`import ${name} from ${specifier};`);
+    }
     return name;
   }
   async function directory(path, segments, name) {
@@ -27,7 +32,7 @@ export async function generateFileRoutes(root, output = resolve(root, ".ink/rout
         const group = /^\(.+\)$/.test(entry.name);
         children.push(await directory(file, group ? segments : [...segments, entry.name], entry.name));
       } else if (entry.name === "_layout.tsx") {
-        layout = component(file);
+        layout = await component(file);
       } else if (entry.name.endsWith(".tsx")) {
         const name = entry.name.slice(0, -4);
         const route = "/" + [...segments, ...(name === "index" ? [] : [name])].join("/");
@@ -38,7 +43,7 @@ export async function generateFileRoutes(root, output = resolve(root, ".ink/rout
         if (shapes.has(shape)) throw new Error(`Ambiguous file route: ${route}`);
         shapes.add(shape);
         routes.add(route);
-        pages.push(`{ name: ${JSON.stringify(name)}, path: ${JSON.stringify(route)}, component: ${component(file)} }`);
+        pages.push(`{ name: ${JSON.stringify(name)}, path: ${JSON.stringify(route)}, component: ${await component(file)} }`);
       }
     }
     return `{ name: ${JSON.stringify(name)}, ${layout ? `layout: ${layout}, ` : ""}pages: [${pages.join(",")}], children: [${children.join(",")}] }`;

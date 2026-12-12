@@ -125,9 +125,29 @@ export function defineCompute<Input, Output>(id: string, compute: (input: Input)
   if (!taskId.test(id)) throw new TypeError("Invalid computation ID");
   if (computations.has(id)) throw new Error(`Duplicate computation: ${id}`);
   computations.set(id, input => compute(input as Input));
+  async function run(input: Input, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<Output> {
+    return JSON.parse(await callNative("ink.compute", id, input, options));
+  }
+  let latest: AbortController | undefined;
   return {
-    async run(input: Input, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<Output> {
-      return JSON.parse(await callNative("ink.compute", id, input, options));
+    run,
+    async runLatest(input: Input, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<Output | undefined> {
+      options.signal?.throwIfAborted();
+      latest?.abort();
+      const controller = new AbortController();
+      latest = controller;
+      try {
+        // Coalesce changes from one batch before serialising any input.
+        await Promise.resolve();
+        if (controller.signal.aborted) return;
+        const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+        const result = await run(input, { signal, timeoutMs: options.timeoutMs });
+        if (!controller.signal.aborted) return result;
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+      } finally {
+        if (latest === controller) latest = undefined;
+      }
     },
   };
 }

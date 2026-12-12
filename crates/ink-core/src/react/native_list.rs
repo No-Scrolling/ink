@@ -12,6 +12,32 @@ struct Template {
     kind: HostKind,
     props: Map<String, Json>,
     children: Vec<Template>,
+    #[serde(skip)]
+    update: RowUpdate,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum RowUpdate {
+    #[default]
+    Static,
+    Text,
+    Props,
+}
+
+impl Template {
+    // Constant layout and styling are applied once when a row mounts.
+    fn plan(&mut self) {
+        for (name, value) in &self.props {
+            if !value.is_object() { continue; }
+            if name == "text" && matches!(self.kind, HostKind::Text | HostKind::RawText) {
+                self.update = RowUpdate::Text;
+            } else {
+                self.update = RowUpdate::Props;
+                break;
+            }
+        }
+        for child in &mut self.children { child.plan(); }
+    }
 }
 
 #[derive(Clone)]
@@ -339,7 +365,8 @@ fn resolve(value: &Json, item: &Json, index: usize) -> Result<Json> {
                 match &item[field] {
                     Json::String(s) => text.push_str(s),
                     Json::Number(n) => text.push_str(&n.to_string()),
-                    Json::Bool(_) | Json::Null => {}
+                    Json::Null => text.push_str(part["fallback"].as_str().unwrap_or_default()),
+                    Json::Bool(_) => {}
                     _ => bail!("expected primitive collection text"),
                 }
             }
@@ -449,52 +476,63 @@ impl ReactTree {
         };
         *cursor += 1;
         nodes.push(id);
-        let mut props = template
-            .props
-            .iter()
-            .map(|(name, value)| Ok((name.clone(), resolve(value, item, index)?)))
-            .collect::<Result<Map<_, _>>>()?;
-        if event_list.is_some() {
-            props.retain(|_, value| !value.is_null());
-        }
-        let hidden = props
-            .remove("hidden")
-            .map(|value| value.as_bool().context("hidden must be a boolean"))
-            .transpose()?
-            .unwrap_or(false);
-        if let Some(previous) = previous {
-            let before = template
-                .props
-                .get("hidden")
-                .map(|value| resolve(value, &previous.item, previous.index))
-                .transpose()?
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false);
-            operations.push(Operation::Update { id, props });
-            if hidden != before {
-                operations.push(Operation::Hidden { id, value: hidden });
+        if previous.is_some() && template.update == RowUpdate::Text {
+            let text = resolve(&template.props["text"], item, index)?;
+            let value = text.as_str().unwrap_or_default();
+            if let Some(Operation::Text { ids, values }) = operations.last_mut() {
+                ids.push(id);
+                values.push(value.into());
+            } else {
+                operations.push(Operation::Text { ids: vec![id], values: vec![value.into()] });
             }
-        } else {
-            self.native_events.insert(
-                id,
-                RowEvent {
-                    target: template.id,
-                    key: key.to_owned(),
-                    list: event_list,
-                },
-            );
-            operations.push(Operation::Create {
-                id,
-                r#type: template.kind,
-                props,
-            });
-            operations.push(Operation::Insert {
-                id,
-                parent,
-                before: None,
-            });
-            if hidden {
-                operations.push(Operation::Hidden { id, value: true });
+        } else if previous.is_none() || template.update == RowUpdate::Props {
+            let mut props = template
+                .props
+                .iter()
+                .map(|(name, value)| Ok((name.clone(), resolve(value, item, index)?)))
+                .collect::<Result<Map<_, _>>>()?;
+            if event_list.is_some() {
+                props.retain(|_, value| !value.is_null());
+            }
+            let hidden = props
+                .remove("hidden")
+                .map(|value| value.as_bool().context("hidden must be a boolean"))
+                .transpose()?
+                .unwrap_or(false);
+            if let Some(previous) = previous {
+                let before = template
+                    .props
+                    .get("hidden")
+                    .map(|value| resolve(value, &previous.item, previous.index))
+                    .transpose()?
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                operations.push(Operation::Update { id, props });
+                if hidden != before {
+                    operations.push(Operation::Hidden { id, value: hidden });
+                }
+            } else {
+                self.native_events.insert(
+                    id,
+                    RowEvent {
+                        target: template.id,
+                        key: key.to_owned(),
+                        list: event_list,
+                    },
+                );
+                operations.push(Operation::Create {
+                    id,
+                    r#type: template.kind,
+                    props,
+                });
+                operations.push(Operation::Insert {
+                    id,
+                    parent,
+                    before: None,
+                });
+                if hidden {
+                    operations.push(Operation::Hidden { id, value: true });
+                }
             }
         }
         for child in &template.children {
@@ -673,9 +711,11 @@ impl ReactTree {
             let template: Option<Template> = props
                 .get("template")
                 .map(|value| -> Result<Template> {
-                    Ok(serde_json::from_str(
+                    let mut template: Template = serde_json::from_str(
                         value.as_str().context("invalid native list template")?,
-                    )?)
+                    )?;
+                    template.plan();
+                    Ok(template)
                 })
                 .transpose()?;
             let gap = props.get("gap").and_then(Json::as_f64).unwrap_or(47.0) as f32;

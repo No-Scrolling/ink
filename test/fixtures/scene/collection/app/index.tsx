@@ -58,10 +58,10 @@ export default function App() {
   }), [data]);
   if (mode === "numbered") return <Screen title="Catalogue">
     {data && <CollectionList collection={data} search={search} sort="number" descending
-      renderItem={(item, index) => <Stack>
-        <Text>{index + 1}. {item.title}</Text>
+      renderItem={(item, index) => { return <Stack>
+        <Text>{index + 1}. {item.title ?? "Untitled"}</Text>
         <Row title={item.title} onPress={() => __inkPost(JSON.stringify({ type: "selected", key: item.id, index, rendered }))} />
-      </Stack>} />}
+      </Stack>; }} />}
   </Screen>;
   if (mode === "compiled") return <Screen title="Catalogue">
     {data && <CollectionList key={atEnd ? "end" : "start"} initialPosition={atEnd ? "end" : "start"}

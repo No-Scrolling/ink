@@ -162,6 +162,8 @@ const result = await median.run([12, 8, 31], {
 });
 ```
 
-Each call starts a fresh JavaScript runtime. Pass JSON data as input and return JSON data. Keep each message under 1 MiB. Calculations cannot render screens or call Android services.
+Use `median.runLatest(values)` when a new input replaces a previous calculation. A superseded call resolves to `undefined`. Calls to `runLatest` on the same calculation share this behavior across screens. Use `run` for independent requests. Both methods accept `signal` and `timeoutMs`.
+
+Each calculation starts a fresh JavaScript runtime. Pass JSON data as input and return JSON data. Keep each message under 1 MiB. Calculations cannot render screens or call Android services.
 
 Ink runs one calculation at a time and queues up to four more. A full queue rejects the call with a retryable `busy` error. The default timeout is 30 seconds, including time in the queue.

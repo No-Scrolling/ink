@@ -24,13 +24,8 @@ function LayoutBranch({ group, entries, active, selectTab, root = false }: {
       <RouteContext.Provider value={entry.params}><route.component /></RouteContext.Provider>
     </Activity>
   );
-  const pages = new Map(group.pages.map(route => {
-    const entry = local.filter(entry => entry.path === route.path).at(-1);
-    return [route.name, {
-      path: route.path,
-      page: <RouteContext.Provider value={entry?.params ?? {}}><route.component /></RouteContext.Provider>,
-    }];
-  }));
+  // Only tab layouts need elements for pages outside the navigation stack.
+  let pages: Map<string, { path: string; page: ReactNode }> | undefined;
   const fallback = root && entries.filter(entry => entry.page || entry.unavailable).map(entry => (
     <Activity key={entry.key} mode={entry.key === active.key ? "visible" : "hidden"}>
       <RouteContext.Provider value={entry.params}>
@@ -51,7 +46,19 @@ function LayoutBranch({ group, entries, active, selectTab, root = false }: {
     {fallback}
   </>;
   const value = {
-    content, pages, group, ordinaryPages, selectTab,
+    content, group, ordinaryPages, selectTab,
+    get pages() {
+      if (pages) return pages;
+      const latest = new Map(local.map(entry => [entry.path, entry]));
+      pages = new Map(group.pages.map(route => {
+        const entry = latest.get(route.path);
+        return [route.name, {
+          path: route.path,
+          page: <RouteContext.Provider value={entry?.params ?? {}}><route.component /></RouteContext.Provider>,
+        }];
+      }));
+      return pages;
+    },
     // The implicit startup entry belongs to its tabs before registration commits.
     tabPath: local.find(entry => entry.tabGroup === group || entry.key === 0)?.path,
     directories: group.children.map(child => child.name),

@@ -34,6 +34,10 @@ onNativeMessage("test", message => {
   }
   if (message.command === "echo") report("echo", 42);
   if (message.command === "stop") abort.abort("stopped");
+  if (message.command === "latest") {
+    void Promise.all([sum.runLatest(1), sum.runLatest(2), sum.runLatest(3)])
+      .then(values => report("latest", values));
+  }
   if (message.command === "sum") void sum.run(1000).then(value => report("sum", value));
 });
 export default function App() { return <Screen title="Jobs" />; }

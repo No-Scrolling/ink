@@ -1,3 +1,5 @@
+"use lazy";
+
 import { Screen, Text, navigate, replace, useRouteParams } from "ink";
 
 export default function Detail() {
