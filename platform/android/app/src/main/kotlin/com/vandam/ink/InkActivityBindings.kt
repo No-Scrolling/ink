@@ -3,9 +3,6 @@ package com.vandam.ink
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.fonts.Font
-import android.graphics.fonts.FontFamily
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -17,11 +14,6 @@ internal class InkActivityBindings(
     private val runtime: InkUiRuntime,
     createAppAdapters: () -> Map<String, NativeAdapter>,
 ) : InkUiModules {
-    // Text fields draw with Ink's own primary font, so editing matches the text around them.
-    private val primaryTypeface by lazy(LazyThreadSafetyMode.NONE) {
-        val font = Font.Builder(InkNative.nativePrimaryFont()).setTtcIndex(InkNative.nativePrimaryFontIndex()).build()
-        Typeface.CustomFallbackBuilder(FontFamily.Builder(font).build()).build()
-    }
     private val engineHandle get() = runtime.handle
     private val inkView get() = runtime.view
     val root = FrameLayout(activity).apply {
@@ -75,7 +67,7 @@ internal class InkActivityBindings(
     }
 
     init {
-        textInputAdapter = createTextInputAdapter(activity, root, ::handleTextEdit, { primaryTypeface }, ::setKeyboardInset)
+        textInputAdapter = createTextInputAdapter(activity, root, ::handleTextEdit, ::setKeyboardInset)
         lightSdkAdapter = createLightSdkAdapter(activity, runtime::updateController)
         networkAdapter = createNetworkAdapter(activity)
         mapsAdapter = createMapsAdapter(activity, root, runtime::updateController)

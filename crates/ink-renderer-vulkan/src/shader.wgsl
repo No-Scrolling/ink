@@ -88,6 +88,40 @@ var glyph_atlas: texture_2d<f32>;
 @group(1) @binding(1)
 var glyph_sampler: sampler;
 
+// Snap local UVs before adding the page offset so atlas placement cannot
+// change subpixel filtering, even on a 4096 px page.
+fn atlas_uv(uv: vec2<f32>, page: vec3<f32>) -> vec2<f32> {
+    let local = round(uv * 4096.0) * (1.0 / 4096.0);
+    return local * page.z + page.xy;
+}
+
+// Screens containing only atlas glyphs need no rotation, avatar or image UVs.
+struct GlyphOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) colour: vec4<f32>,
+    @location(2) @interpolate(flat) page: vec3<f32>,
+}
+
+@vertex
+fn glyph_vertex(
+    @builtin(vertex_index) vertex_index: u32,
+    @location(0) rect: vec4<f32>,
+    @location(1) uv_rect: vec4<f32>,
+    @location(2) colour: vec4<f32>,
+    @location(3) page: vec4<f32>,
+) -> GlyphOutput {
+    let corner = unit_corner(vertex_index);
+    let position = rect.xy + corner * (rect.zw - rect.xy);
+    return GlyphOutput(vec4<f32>(position + transform.translation.xy, 0.0, 1.0),
+        uv_rect.xy + corner * (uv_rect.zw - uv_rect.xy), colour, page.xyz);
+}
+
+@fragment
+fn glyph_fragment(input: GlyphOutput) -> @location(0) vec4<f32> {
+    return textureSample(glyph_atlas, glyph_sampler, atlas_uv(input.uv, input.page)) * input.colour;
+}
+
 @fragment
 fn text_fragment(input: TextOutput) -> @location(0) vec4<f32> {
     if input.colour.w < 0.0 {
@@ -107,10 +141,7 @@ fn text_fragment(input: TextOutput) -> @location(0) vec4<f32> {
     }
     var uv = input.uv;
     if input.atlas_transform.z > 0.0 {
-        // Snap local UVs before adding the page offset so atlas placement cannot change
-        // subpixel filtering. A 4096 px page still represents every step exactly.
-        let local = round(uv * 4096.0) * (1.0 / 4096.0);
-        uv = local * input.atlas_transform.z + input.atlas_transform.xy;
+        uv = atlas_uv(uv, input.atlas_transform);
     }
     return textureSample(glyph_atlas, glyph_sampler, uv) * input.colour;
 }

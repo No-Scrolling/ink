@@ -8,7 +8,7 @@ use std::time::Instant;
 #[cfg(feature = "benchmark")]
 use ink_core::PerfTraceSection;
 use ink_core::{
-    CameraPortal, CameraPreviewKind, ControllerId, Engine, ImageUpdate, MapPortal, NativeRequestKind, primary_font_data,
+    CameraPortal, CameraPreviewKind, ControllerId, Engine, ImageUpdate, MapPortal, NativeRequestKind,
     PointerOutcome, Rect, ResourceError, ResourceErrorKind, TextInputAction,
 };
 #[cfg(feature = "javascript")]
@@ -20,7 +20,7 @@ use jni::EnvUnowned;
 use jni::objects::JByteArray;
 #[cfg(feature = "audio")]
 use jni::objects::JShortArray;
-use jni::objects::{JByteBuffer, JClass, JIntArray, JObject, JString};
+use jni::objects::{JClass, JIntArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use ndk::native_window::NativeWindow;
 
@@ -676,7 +676,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCreate(
     let cache = env
         .with_env(|env| cache_directory.try_to_string(env))
         .resolve::<jni::errors::LogErrorAndDefault>();
-    if media_previews && !cache.is_empty() {
+    if !ink_core::COMPILED_SCREEN && media_previews && !cache.is_empty() {
         ink_core::media_previews::open(&std::path::Path::new(&cache).join("ink-media-previews"));
     }
     let cache = pipeline_cache_path(&cache);
@@ -748,12 +748,13 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDiscardPrewarm(_env: 
 }
 
 /// Ink's regular primary face: the system sans-serif when Ink draws it, otherwise Public Sans.
+#[cfg(feature = "text-input")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrimaryFont<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
-) -> JByteBuffer<'local> {
-    let (data, _) = primary_font_data();
+) -> jni::objects::JByteBuffer<'local> {
+    let (data, _) = ink_core::primary_font_data();
     env.with_env(|env| unsafe {
         // The font data is static and read-only; Android only reads through this buffer.
         env.new_direct_byte_buffer(data.as_ptr().cast_mut(), data.len())
@@ -761,12 +762,13 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrimaryFont<'local>(
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
+#[cfg(feature = "text-input")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrimaryFontIndex(
     _env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    primary_font_data().1 as jint
+    ink_core::primary_font_data().1 as jint
 }
 
 #[unsafe(no_mangle)]
@@ -989,6 +991,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetViewportScale(
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageWaitRemaining(
     _env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong,
 ) -> jlong {
+    if ink_core::COMPILED_SCREEN { return 0; }
     engine(handle).map(|engine| engine.lock_arc())
         .map_or(0, |engine| engine.engine.image_wait_remaining_ms() as jlong)
 }
@@ -1091,6 +1094,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchBegin(
     x: jfloat,
     y: jfloat,
 ) -> jint {
+    if ink_core::COMPILED_SCREEN { return 0; }
     engine(handle)
         .map(|engine| engine.lock_arc())
         .map_or(0, |mut engine| engine.image_pinch_begin(x, y))
@@ -1105,6 +1109,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchUpdate(
     x: jfloat,
     y: jfloat,
 ) -> jint {
+    if ink_core::COMPILED_SCREEN { return 0; }
     engine(handle)
         .map(|engine| engine.lock_arc())
         .map_or(0, |mut engine| engine.image_pinch_update(scale, x, y))
@@ -1116,6 +1121,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchEnd(
     _class: JClass<'_>,
     handle: jlong,
 ) {
+    if ink_core::COMPILED_SCREEN { return; }
     if let Some(engine) = engine(handle)
         && let mut engine = engine.lock_arc()
     {
@@ -1131,6 +1137,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageZoomTarget(
     x: jfloat,
     y: jfloat,
 ) -> jlong {
+    if ink_core::COMPILED_SCREEN { return 0; }
     engine(handle)
         .map(|engine| engine.lock_arc())
         .and_then(|engine| engine.image_zoom_target(x, y))
@@ -1145,6 +1152,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageDoubleTap(
     x: jfloat,
     y: jfloat,
 ) -> jint {
+    if ink_core::COMPILED_SCREEN { return 0; }
     engine(handle)
         .map(|engine| engine.lock_arc())
         .map_or(0, |mut engine| engine.image_double_tap(x, y))
@@ -1233,6 +1241,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeInstallSystemGlyph(
     request_id: jlong,
     pixels: JIntArray<'_>,
 ) -> jboolean {
+    if ink_core::ASCII_SCREEN { return false; }
     let pixels = env
         .with_env(|env| -> jni::errors::Result<Vec<u8>> {
             let mut argb = vec![0; env.get_array_length(&pixels)? as usize];
@@ -1569,6 +1578,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeFailRequest(
     message: JString<'_>,
     retryable: jboolean,
 ) -> jboolean {
+    if ink_core::COMPILED_SCREEN { return false; }
     let message = env
         .with_env(|env| message.try_to_string(env))
         .resolve::<jni::errors::LogErrorAndDefault>();
@@ -1600,6 +1610,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteAction(
     handle: jlong,
     request_id: jlong,
 ) -> jboolean {
+    if ink_core::COMPILED_SCREEN { return false; }
     engine(handle)
         .map(|engine| engine.lock_arc())
         .is_some_and(|mut engine| engine.engine.complete_native_action(request_id as u64))

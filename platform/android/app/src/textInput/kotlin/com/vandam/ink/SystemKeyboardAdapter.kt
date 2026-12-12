@@ -24,6 +24,9 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import org.json.JSONObject
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.fonts.Font
+import android.graphics.fonts.FontFamily
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ContextThemeWrapper
@@ -37,18 +40,20 @@ internal fun createTextInputAdapter(
     activity: Activity,
     container: ViewGroup,
     onEdit: TextEditHandler,
-    typeface: () -> android.graphics.Typeface,
     onInset: (Int) -> Unit,
-): TextInputAdapter = SystemKeyboardAdapter(activity, container, onEdit, typeface, onInset)
+): TextInputAdapter = SystemKeyboardAdapter(activity, container, onEdit, onInset)
 
 private class SystemKeyboardAdapter(
     private val activity: Activity,
     private val container: ViewGroup,
     private val onEdit: TextEditHandler,
-    loadTypeface: () -> android.graphics.Typeface,
     private val onInset: (Int) -> Unit,
 ) : TextInputAdapter {
-    private val typeface by lazy(LazyThreadSafetyMode.NONE, loadTypeface)
+    // Text fields draw with Ink's own primary font, so editing matches the text around them.
+    private val typeface by lazy(LazyThreadSafetyMode.NONE) {
+        val font = Font.Builder(InkNative.nativePrimaryFont()).setTtcIndex(InkNative.nativePrimaryFontIndex()).build()
+        Typeface.CustomFallbackBuilder(FontFamily.Builder(font).build()).build()
+    }
     private val inputMethod = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
     private var active = false
     private var action = -1

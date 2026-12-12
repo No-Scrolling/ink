@@ -1042,12 +1042,19 @@ impl Device {
                     c"quad_vertex",
                     c"quad_fragment",
                 ),
+                PipelineKind::Text if ink_core::COMPILED_SCREEN && ink_core::ASCII_SCREEN => (
+                    include_bytes!(concat!(env!("OUT_DIR"), "/glyph_vertex.spv")).as_slice(),
+                    include_bytes!(concat!(env!("OUT_DIR"), "/glyph_fragment.spv")).as_slice(),
+                    c"glyph_vertex",
+                    c"glyph_fragment",
+                ),
                 PipelineKind::Text => (
                     include_bytes!(concat!(env!("OUT_DIR"), "/text_vertex.spv")).as_slice(),
                     include_bytes!(concat!(env!("OUT_DIR"), "/text_fragment.spv")).as_slice(),
                     c"text_vertex",
                     c"text_fragment",
                 ),
+                PipelineKind::Line if ink_core::COMPILED_SCREEN => unreachable!(),
                 PipelineKind::Line => (
                     include_bytes!(concat!(env!("OUT_DIR"), "/line_vertex.spv")).as_slice(),
                     include_bytes!(concat!(env!("OUT_DIR"), "/line_fragment.spv")).as_slice(),

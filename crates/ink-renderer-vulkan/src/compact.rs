@@ -44,8 +44,9 @@ impl AsRef<[u8]> for Pixels {
     }
 }
 
-const MAX_QUADS: usize = 64;
+const INITIAL_QUADS: usize = if ink_core::COMPILED_SCREEN { 8 } else { 64 };
 const MAX_GLYPHS: usize = 512;
+const INITIAL_GLYPHS: usize = if ink_core::COMPILED_SCREEN { 32 } else { MAX_GLYPHS };
 
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
@@ -858,9 +859,9 @@ impl Renderer {
                 translation: [0.0; 4],
             }),
         );
-        let quad_buffer = InstanceBuffer::new(&device, "Ink quad instances", MAX_QUADS);
+        let quad_buffer = InstanceBuffer::new(&device, "Ink quad instances", INITIAL_QUADS);
         let overlay_buffer = InstanceBuffer::new(&device, "Ink overlay instances", 3);
-        let text_buffer = InstanceBuffer::new(&device, "Ink text instances", MAX_GLYPHS);
+        let text_buffer = InstanceBuffer::new(&device, "Ink text instances", INITIAL_GLYPHS);
         #[cfg(any(feature = "image", not(target_os = "android")))]
         let image_buffer = InstanceBuffer::lazy("Ink image instances");
         let system_glyph_atlas = SystemGlyphAtlas::new();
@@ -953,12 +954,12 @@ impl Renderer {
         if self.config.width != scene.width || self.config.height != scene.height {
             self.resize(scene.width, scene.height);
         }
-        if self.system_glyph_atlas.begin_scene(scene, &self.queue) {
+        if !ink_core::ASCII_SCREEN && self.system_glyph_atlas.begin_scene(scene, &self.queue) {
             self.prepared.ready = false;
             self.prepared.text_runs.clear();
         }
         if !self.prepared.ready || self.prepared.revision != scene.revision {
-            if let Some(request) = self.system_glyph_atlas.request(scene, &self.queue) {
+            if !ink_core::ASCII_SCREEN && let Some(request) = self.system_glyph_atlas.request(scene, &self.queue) {
                 return Ok(RenderOutcome::NeedsSystemGlyph(request));
             }
             #[cfg(feature = "perf")]
@@ -1133,7 +1134,7 @@ impl Renderer {
                 }
                 reset_scissor(&mut pass, scene);
             }
-            if !self.prepared.text.system_draws.is_empty() {
+            if !ink_core::ASCII_SCREEN && !self.prepared.text.system_draws.is_empty() {
                 pass.set_pipeline(&self.text_pipeline);
                 pass.set_vertex_buffer(0, self.system_glyph_buffer.buffer());
                 for draw in &self.prepared.text.system_draws {
@@ -1199,7 +1200,7 @@ impl Renderer {
                 }
                 reset_scissor(&mut pass, scene);
             }
-            if let Some(pipeline) = &self.line_pipeline {
+            if !ink_core::COMPILED_SCREEN && let Some(pipeline) = &self.line_pipeline {
                 if !self.prepared.line_fixed.is_empty() {
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &self.fixed_transform);
@@ -1371,7 +1372,7 @@ impl Renderer {
             self.prepared.quad_scroll = fixed_end..quads.len() as u32;
             self.prepared.quads.clone_from(&scene.quads);
         }
-        if !self.prepared.ready || viewport_changed || self.prepared.lines != scene.lines {
+        if !ink_core::COMPILED_SCREEN && (!self.prepared.ready || viewport_changed || self.prepared.lines != scene.lines) {
             other_changes = true;
             if !scene.lines.is_empty() && self.line_pipeline.is_none() {
                 self.line_pipeline = Some(self.device.pipeline(self.config.format, gpu::PipelineKind::Line)?);
@@ -1597,8 +1598,31 @@ impl Renderer {
             draws,
         } = geometry;
         let mut pages = [0; MAX_PAGES];
+        let (system_instances, system_draws) = Self::system_draws(&runs);
+        if atlas_batches.is_empty() {
+            for draw in &draws {
+                pages[draw.location.page] = self.glyph_atlas.generation(draw.location.page);
+            }
+            self.prepared.text_runs = runs;
+        }
+        Ok(TextPlan {
+            runs: scene.text.clone(),
+            masks: scene.masks.iter().map(PreparedMaskRun::from).collect(),
+            pages,
+            instances,
+            draws,
+            system_instances,
+            system_draws,
+            atlas_batches,
+        })
+    }
+
+    fn system_draws(runs: &[PreparedTextRun]) -> (Vec<TextInstance>, Vec<SystemGlyphDraw>) {
+        if ink_core::ASCII_SCREEN {
+            return (Vec::new(), Vec::new());
+        }
         let mut groups = HashMap::<(bool, usize), Vec<TextInstance>>::new();
-        for run in &runs {
+        for run in runs {
             for glyphs in &run.system_glyphs {
                 groups
                     .entry((run.run.scrolling, glyphs.page))
@@ -1621,22 +1645,7 @@ impl Renderer {
                 scrolling,
             });
         }
-        if atlas_batches.is_empty() {
-            for draw in &draws {
-                pages[draw.location.page] = self.glyph_atlas.generation(draw.location.page);
-            }
-            self.prepared.text_runs = runs;
-        }
-        Ok(TextPlan {
-            runs: scene.text.clone(),
-            masks: scene.masks.iter().map(PreparedMaskRun::from).collect(),
-            pages,
-            instances,
-            draws,
-            system_instances,
-            system_draws,
-            atlas_batches,
-        })
+        (system_instances, system_draws)
     }
 
     fn prepare_text_geometry(

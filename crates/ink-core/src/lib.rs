@@ -881,7 +881,11 @@ pub(crate) struct ActionBarItem {
 // Only emitted screens use this path. They never request images or build
 // controls beyond the four constructors in react/live/compile.rs.
 // A combined build must retain the full engine for JavaScript and lists.
-const COMPILED_SCREEN: bool = cfg!(all(feature = "compiled-screen", not(feature = "dynamic-screen")));
+#[doc(hidden)]
+pub const COMPILED_SCREEN: bool = cfg!(all(feature = "compiled-screen", not(feature = "dynamic-screen")));
+
+#[doc(hidden)]
+pub const ASCII_SCREEN: bool = fonts::ASCII_SCREEN;
 
 impl NodeKind {
     // Inlining exposes the restricted variants to both large match statements.
@@ -3310,6 +3314,8 @@ impl Engine {
     }
 
     pub fn has_scene_animations(&self) -> bool {
+        // Compiled screens exclude marquees, fading scrollbars and animated media.
+        if COMPILED_SCREEN { return false; }
         if self.scene.scroll_bar_alpha > 0.0 && self.auto_scroll_bar { return true; }
         if self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return true; }
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
@@ -3319,6 +3325,7 @@ impl Engine {
 
     /// Time until the next visible animation step. Zero requests the next refresh.
     pub fn next_scene_frame(&self) -> Option<Duration> {
+        if COMPILED_SCREEN { return None; }
         let scroll_bar = (self.auto_scroll_bar && self.scene.scroll_bar_alpha > 0.0).then(|| {
             let elapsed = self.scroll_activity.map_or(Duration::MAX, |activity| activity.elapsed());
             Duration::from_secs_f32(SCROLL_BAR_HOLD).saturating_sub(elapsed)
@@ -3391,6 +3398,7 @@ impl Engine {
     pub fn remove_playback_clock(&mut self, _controller: u64) {}
 
     pub fn animate_scene(&mut self) -> bool {
+        if COMPILED_SCREEN { return false; }
         let mut changed = false;
         if self.auto_scroll_bar {
             let alpha = self.scroll_bar_alpha();
