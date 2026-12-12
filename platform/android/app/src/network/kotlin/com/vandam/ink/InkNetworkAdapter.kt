@@ -79,12 +79,13 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
             complete(protocol("Network requests require HTTPS"))
             return
         }
+        val generation = offline.generation
         lookups.add(requestId)
         executor.execute {
             if (!lookups.remove(requestId)) return@execute
             val saved = offline.file(url)
-            if (saved != null) complete(NativeResult.File(saved.path, deleteAfterRead = false))
-            else startRequest(requestId, url, complete)
+            if (saved != null) complete(NativeResult.File(saved.path, deleteAfterRead = false, thumbnailDir = offline.thumbnailDirectory(generation)))
+            else startRequest(requestId, url, generation, complete)
         }
     }
 
@@ -118,8 +119,8 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
         executor.shutdownNow()
     }
 
-    private fun startRequest(requestId: Long, url: String, complete: NativeResultHandler) {
-        val callback = RequestCallback(requestId, complete)
+    private fun startRequest(requestId: Long, url: String, generation: Long, complete: NativeResultHandler) {
+        val callback = RequestCallback(requestId, generation, complete)
         val request = runCatching {
             engine.newUrlRequestBuilder(url, executor, callback)
                 .addHeader("Accept", "image/*")
@@ -135,6 +136,7 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
 
     private inner class RequestCallback(
         private val requestId: Long,
+        private val generation: Long,
         private val complete: NativeResultHandler,
     ) : UrlRequest.Callback {
         var request: UrlRequest? = null
@@ -186,7 +188,10 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
         override fun onSucceeded(request: UrlRequest, info: UrlResponseInfo) {
             val status = info.httpStatusCode
             if (status in 200..299) {
-                finish(NativeResult.EncodedImage(body, receivedBytes))
+                val cache = if (status == 200 && redirects == 0 && canKeepThumbnail(info)) {
+                    offline.thumbnailDirectory(generation)
+                } else ""
+                finish(NativeResult.EncodedImage(body, receivedBytes, cache))
             } else {
                 finishFailure(
                     NativeResult.Failure(
@@ -223,6 +228,21 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
         private fun finishFailure(failure: NativeResult.Failure) {
             finish(failure)
         }
+    }
+
+    private fun canKeepThumbnail(info: UrlResponseInfo): Boolean {
+        val headers = info.headers.asMap
+        if (headers.containsKey("set-cookie") || headers.containsKey("vary")) return false
+        val controls = headers["cache-control"] ?: return false
+        var reusable = false
+        for (header in controls) for (directive in header.split(',')) {
+            when (directive.substringBefore('=').trim().lowercase()) {
+                "public" -> reusable = true
+                "max-age" -> if ((directive.substringAfter('=').trim().toLongOrNull() ?: 0) > 0) reusable = true
+                "private", "no-store", "no-cache" -> return false
+            }
+        }
+        return reusable
     }
 
     private companion object {

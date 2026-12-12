@@ -89,6 +89,7 @@ pub(super) fn decode(
     target_height: u32,
     fit: ImageFit,
     looping: bool,
+    thumbnail_dir: &str,
 ) -> Result<(u32, u32, Vec<u8>, Option<Box<dyn ImageAnimation>>), String> {
     let input = match source {
         Source::File(path) => Input::File(std::fs::File::open(path)
@@ -134,6 +135,17 @@ pub(super) fn decode(
     .min(1.0);
     let width = (source_width as f64 * scale).round().max(1.0) as u32;
     let height = (source_height as f64 * scale).round().max(1.0) as u32;
+    let animated = unsafe { AImageDecoder_isAnimated(decoder.0.as_ptr()) };
+    let thumbnail = if !animated && !thumbnail_dir.is_empty() {
+        match &input {
+            Input::Bytes(bytes) => crate::thumbnails::Thumbnail::new(thumbnail_dir, width, height, bytes),
+            Input::File(file) => crate::thumbnails::Thumbnail::from_file(thumbnail_dir, width, height, file),
+            Input::Asset(_) => None,
+        }
+    } else { None };
+    if let Some(pixels) = thumbnail.as_ref().and_then(|entry| entry.read()) {
+        return Ok((width, height, pixels, None));
+    }
     let format = unsafe {
         AImageDecoder_setAndroidBitmapFormat(decoder.0.as_ptr(), BITMAP_FORMAT_RGBA_8888)
     };
@@ -172,9 +184,10 @@ pub(super) fn decode(
             "Android could not decode the remote image ({result})"
         ));
     }
-    let animated = unsafe { AImageDecoder_isAnimated(decoder.0.as_ptr()) };
     if !animated {
-        return Ok((width, height, rgba(decoded, stride, width), None));
+        let pixels = rgba(decoded, stride, width);
+        if let Some(entry) = thumbnail { entry.enqueue(&pixels); }
+        return Ok((width, height, pixels, None));
     }
     let pixels = rgba(decoded.clone(), stride, width);
     let info = FrameInfo(

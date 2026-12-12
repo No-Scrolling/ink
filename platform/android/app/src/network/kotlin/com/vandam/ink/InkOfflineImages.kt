@@ -25,6 +25,10 @@ internal fun allowedImageUrl(url: String): Boolean =
 /** Pinned remote images, keyed by exact URL and reference-counted across app-chosen groups. */
 internal class InkOfflineImages(context: Context, private val directory: File) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private val thumbnails = File(context.cacheDir, "ink-thumbnails-v1")
+    private var activeDirectory: File? = null
+    @Volatile var generation = 0L
+        private set
     private val index = AtomicFile(File(directory, INDEX))
     private val operations = Executors.newSingleThreadExecutor { Thread(it, "ink-offline-images").apply { isDaemon = true } }
     private val fetcher = Executors.newScheduledThreadPool(MAX_FETCHES) { Thread(it, "ink-offline-fetch").apply { isDaemon = true } }
@@ -38,6 +42,22 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
     private var retryDelay = RETRY_MS
 
     fun file(url: String): File? = target(url).takeIf(File::isFile)
+
+    @Synchronized fun thumbnailDirectory(requestGeneration: Long): String {
+        if (generation != requestGeneration) return ""
+        val current = activeDirectory
+        if (current != null && current.isDirectory) return current.path
+        val folder = thumbnails.listFiles()?.firstOrNull { it.isDirectory }
+            ?: File(thumbnails, java.util.UUID.randomUUID().toString()).also { if (!it.mkdirs()) return "" }
+        activeDirectory = folder
+        return folder.path
+    }
+
+    private fun clearThumbnails() {
+        generation++
+        activeDirectory = null
+        thumbnails.deleteRecursively()
+    }
 
     fun resume() = operations.execute { synchronized(this) { if (index.baseFile.exists()) load(); fetch() } }
 
@@ -70,6 +90,7 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
         groups = next
         urls.forEach(::pin)
         previous.forEach(::unpin)
+        if (previous.any { it !in counts }) clearThumbnails()
         fetch()
     }
 
@@ -77,6 +98,7 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
         groups = LinkedHashMap()
         counts.clear(); missing.clear(); failed.clear()
         index.delete()
+        clearThumbnails()
         directory.listFiles()?.forEach(File::delete)
     }
 

@@ -424,9 +424,9 @@ internal class InkUiRuntime(
             if (javascriptSession !== session) { disposeNativeResult(result); return@execute }
             val update = when (result) {
                 is NativeResult.Asset -> InkNative.nativeCompleteAsset(engine, requestId, context.assets, result.path)
-                is NativeResult.EncodedImage -> InkNative.nativeCompleteEncoded(engine, requestId, result.bytes, result.size)
+                is NativeResult.EncodedImage -> InkNative.nativeCompleteEncoded(engine, requestId, result.bytes, result.size, result.thumbnailDir)
                 is NativeResult.File -> try {
-                    InkNative.nativeCompleteFile(engine, requestId, result.path)
+                    InkNative.nativeCompleteFile(engine, requestId, result.path, result.thumbnailDir)
                 } finally {
                     if (result.deleteAfterRead) File(result.path).delete()
                 }

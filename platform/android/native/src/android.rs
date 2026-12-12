@@ -1373,7 +1373,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompletePixels(
 
 #[cfg(feature = "image")]
 // Returns 0 when unchanged, 1 when the screen changed and 2 when only offscreen images changed.
-fn complete_encoded_image(handle: jlong, request_id: jlong, source: image::Source<'_>) -> jint {
+fn complete_encoded_image(handle: jlong, request_id: jlong, source: image::Source<'_>, thumbnail_dir: &str) -> jint {
     #[cfg(feature = "bridge-timing")]
     let started_ns = benchmark_time_ns();
     #[cfg(feature = "bridge-timing")]
@@ -1392,7 +1392,7 @@ fn complete_encoded_image(handle: jlong, request_id: jlong, source: image::Sourc
     }) else {
         return 0;
     };
-    let decoded = image::decode(source, width, height, fit, looping);
+    let decoded = image::decode(source, width, height, fit, looping, thumbnail_dir);
     if let (Some(key), Ok((width, height, pixels, _))) = (media, &decoded)
         && let Some(previews) = ink_core::media_previews::previews()
         && !previews.contains(key)
@@ -1437,11 +1437,15 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteFile(
     handle: jlong,
     request_id: jlong,
     path: JString<'_>,
+    thumbnail_dir: JString<'_>,
 ) -> jint {
+    let thumbnail_dir = env
+        .with_env(|env| thumbnail_dir.try_to_string(env))
+        .resolve::<jni::errors::LogErrorAndDefault>();
     let path = env
         .with_env(|env| path.try_to_string(env))
         .resolve::<jni::errors::LogErrorAndDefault>();
-    complete_encoded_image(handle, request_id, image::Source::File(&path))
+    complete_encoded_image(handle, request_id, image::Source::File(&path), &thumbnail_dir)
 }
 
 #[cfg(feature = "image")]
@@ -1458,7 +1462,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteAsset(
     let path = env
         .with_env(|env| path.try_to_string(env))
         .resolve::<jni::errors::LogErrorAndDefault>();
-    complete_encoded_image(handle, request_id, image::Source::Asset(manager, &path))
+    complete_encoded_image(handle, request_id, image::Source::Asset(manager, &path), "")
 }
 
 #[cfg(feature = "image")]
@@ -1470,7 +1474,11 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteEncoded(
     request_id: jlong,
     bytes: JByteArray<'_>,
     size: jint,
+    thumbnail_dir: JString<'_>,
 ) -> jint {
+    let thumbnail_dir = env
+        .with_env(|env| thumbnail_dir.try_to_string(env))
+        .resolve::<jni::errors::LogErrorAndDefault>();
     let bytes = env
         .with_env(|env| -> jni::errors::Result<Vec<u8>> {
             let mut buffer = env.convert_byte_array(&bytes)?;
@@ -1478,7 +1486,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteEncoded(
             Ok(buffer)
         })
         .resolve::<jni::errors::LogErrorAndDefault>();
-    complete_encoded_image(handle, request_id, image::Source::Bytes(bytes))
+    complete_encoded_image(handle, request_id, image::Source::Bytes(bytes), &thumbnail_dir)
 }
 
 #[cfg(feature = "image")]
@@ -1512,7 +1520,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMediaPreviewStore(
         return false as jboolean;
     };
     let side = ink_core::media_previews::PREVIEW_SIZE;
-    let Ok((width, height, pixels, _)) = image::decode(image::Source::Bytes(bytes), side, side, ink_core::ImageFit::Cover, false) else {
+    let Ok((width, height, pixels, _)) = image::decode(image::Source::Bytes(bytes), side, side, ink_core::ImageFit::Cover, false, "") else {
         return false as jboolean;
     };
     let Some(preview) = ink_core::media_previews::square_preview(&pixels, width, height) else { return false as jboolean; };

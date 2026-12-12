@@ -56,7 +56,12 @@ internal class OfflineImageContracts(private val context: Context) {
                         if (path == "/album") releaseAlbum.await(15, TimeUnit.SECONDS)
                         val body = if (path == "/missing") ByteArray(0) else path.toByteArray()
                         val status = if (path == "/missing") "404 Not Found" else "200 OK"
-                        it.getOutputStream().write("HTTP/1.1 $status\r\nContent-Type: image/png\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray() + body)
+                        val control = when (path) {
+                            "/public" -> "public, max-age=60"
+                            "/private" -> "private, max-age=60"
+                            else -> "public, no-store"
+                        }
+                        it.getOutputStream().write("HTTP/1.1 $status\r\nCache-Control: $control\r\nContent-Type: image/png\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray() + body)
                     }
                 }
             }
@@ -84,6 +89,21 @@ internal class OfflineImageContracts(private val context: Context) {
             equal(null, images.file("$base/shared"))
             val rejected = call(adapter, "images-keep", JSONObject().put("group", "cleartext").put("urls", JSONArray(listOf("http://example.com/a.png"))))
             check(rejected is NativeResult.Failure && rejected.kind == NativeErrorKind.PROTOCOL) { "Expected a protocol failure, got $rejected" }
+
+            fun response(path: String): NativeResult.EncodedImage {
+                val result = call(adapter, "image", JSONObject().put("url", "$base/$path"))
+                check(result is NativeResult.EncodedImage) { "Expected image bytes, got $result" }
+                return result
+            }
+            equal("", response("private").thumbnailDir)
+            equal("", response("no-store").thumbnailDir)
+            val cache = response("public").thumbnailDir
+            check(cache.isNotEmpty() && File(cache).isDirectory)
+            val generation = images.generation
+            success(call(adapter, "images-clear", JSONObject()))
+            check(!File(cache).exists())
+            equal("", images.thumbnailDirectory(generation))
+            check(response("public").thumbnailDir != cache)
 
             val first = InkOfflineImages(context, directory)
             success(call(first, "images-keep", JSONObject().put("group", "saved").put("urls", JSONArray(listOf("$base/one", "$base/two", "$base/missing")))))

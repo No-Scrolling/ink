@@ -189,6 +189,7 @@ internal object InkNative {
         handle: Long,
         requestId: Long,
         path: String,
+        thumbnailDir: String,
     ): Int
 
     @JvmStatic
@@ -205,6 +206,7 @@ internal object InkNative {
         requestId: Long,
         bytes: ByteArray,
         size: Int,
+        thumbnailDir: String,
     ): Int
 
     @JvmStatic

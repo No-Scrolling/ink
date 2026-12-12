@@ -86,11 +86,11 @@ internal sealed interface NativeResult {
 
     data class Pixels(val width: Int, val height: Int, val rgba: ByteArray) : NativeResult
 
-    data class File(val path: String, val deleteAfterRead: Boolean = true) : NativeResult
+    data class File(val path: String, val deleteAfterRead: Boolean = true, val thumbnailDir: String = "") : NativeResult
 
     data class Asset(val path: String) : NativeResult
 
-    class EncodedImage(val bytes: ByteArray, val size: Int) : NativeResult
+    class EncodedImage(val bytes: ByteArray, val size: Int, val thumbnailDir: String = "") : NativeResult
 
     data class Failure(
         val kind: NativeErrorKind,

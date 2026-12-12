@@ -27,13 +27,14 @@ render-worker = []
 bridge-timing = ["dep:libc"]
 presentation-timing = ["bridge-timing", "benchmark", "ink-renderer-vulkan/presentation-timing"]
 memory-diagnostics = ["ink-core/perf", "ink-renderer-vulkan/perf"]
-image = ["ink-renderer-vulkan/image"]
+image = ["ink-renderer-vulkan/image", "dep:sha2"]
 network = ["ink-runtime/network"]
 camera-photo = ["image"]
 store = ["dep:ink-data", "ink-data/store"]
 crypto = ["dep:ink-data", "ink-data/crypto"]
 
 [dependencies]
+sha2 = { version = "0.10.9", optional = true }
 ink-core = { path = "../../../crates/ink-core", default-features = false }
 ink-runtime = { path = "../../../crates/ink-runtime", default-features = false }
 ink-data = { path = "../../../crates/ink-data", optional = true }
