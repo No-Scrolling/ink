@@ -350,6 +350,46 @@ test("a closed native screen keeps the router when another route is present", as
   });
 }, 120_000);
 
+async function analyse(root: string, ...options: string[]) {
+  const child = Bun.spawn([
+    "cargo", "run", "--quiet", "--profile", "ink-dev", "-p", "ink-cli", "--",
+    "-C", root, "analyse", "--json", "--samples", "3", ...options,
+  ], { cwd: repository, stdout: "pipe", stderr: "pipe" });
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+  ]);
+  if (!stdout) throw new Error(stderr);
+  return { code, report: JSON.parse(stdout) };
+}
+
+test("a literal list needs no JavaScript unless its rows need actions or window callbacks", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "package.json"), JSON.stringify({
+      name: "list-contract", dependencies: { ink: "file:" + resolve(repository, "packages/ink") },
+    }));
+    const page = resolve(root, "app/index.tsx");
+    const albums = Array.from({ length: 100 }, (_, index) => ({ id: String(index), title: "Album " + index }));
+    const source = `import { List, Row, Screen, Text } from "ink";
+const albums = ${JSON.stringify(albums)};
+export default function Page() {
+  return <Screen><List items={albums} keyExtractor={album => album.id}
+    renderItem={album => <Row title={album.title} />} /></Screen>;
+}`;
+    await writeFile(page, source);
+    const compiled = await analyse(root, "--require-native");
+    expect(compiled.code).toBe(0);
+    expect(compiled.report.max_text_runs).toBeGreaterThan(1);
+    for (const row of [
+      "<Row title={album.title} onPress={() => console.log(album.id)} />",
+      "<Text>{album.title} &amp; more</Text>",
+    ]) {
+      await writeFile(page, source.replace("<Row title={album.title} />", row));
+      const fallback = await analyse(root, "--require-native");
+      expect(fallback.report.runtime).toBe("quickjs");
+    }
+  });
+}, 180_000);
+
 test("analyse enforces startup budgets without changing an existing Android build", async () => {
   await withProject(async root => {
     await writeFile(resolve(root, "package.json"), JSON.stringify({
@@ -358,23 +398,13 @@ test("analyse enforces startup budgets without changing an existing Android buil
     const assets = resolve(root, ".ink/android/assets");
     await mkdir(assets, { recursive: true });
     await writeFile(resolve(assets, "app.js"), "existing build");
-    async function analyse(...options: string[]) {
-      const child = Bun.spawn([
-        "cargo", "run", "--quiet", "--profile", "ink-dev", "-p", "ink-cli", "--",
-        "-C", root, "analyse", "--json", "--samples", "3", ...options,
-      ], { cwd: repository, stdout: "pipe", stderr: "pipe" });
-      const [code, stdout, stderr] = await Promise.all([
-        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
-      ]);
-      if (!stdout) throw new Error(stderr);
-      return { code, report: JSON.parse(stdout) };
-    }
-    const failed = await analyse("--max-bytes", "1", "--max-p95-ms", "0", "--require-native");
+    await writeFile(resolve(root, "app/index.tsx"), plainPage.replace("Compiler contract", "{Date.now()}"));
+    const failed = await analyse(root, "--max-bytes", "1", "--max-p95-ms", "0", "--require-native");
     expect(failed.code).toBe(1);
     expect(failed.report.runtime).toBe("quickjs");
     expect(failed.report.failures).toHaveLength(3);
-    await writeFile(resolve(root, "app/index.tsx"), '"use native";\n' + plainPage);
-    const passed = await analyse("--max-bytes", "2048", "--require-native");
+    await writeFile(resolve(root, "app/index.tsx"), plainPage);
+    const passed = await analyse(root, "--max-bytes", "2048", "--require-native");
     expect(passed.code).toBe(0);
     expect(passed.report.runtime).toBe("native");
     expect(passed.report.host_startup.samples_ns).toHaveLength(3);

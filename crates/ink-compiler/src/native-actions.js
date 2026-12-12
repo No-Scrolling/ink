@@ -1,19 +1,43 @@
-// Only closed screens with independent integer states can skip React safely.
-// Leave the whole component intact if a value, handler or child can escape.
+// Literal pages can start without a JS runtime. Changing React state into
+// native integer actions still requires an explicit opt-in.
 export function compileNativeActions(ts, path, contents, closedScreen) {
-  if (!contents.includes("use native")) return contents;
+  if (!closedScreen && !contents.includes("use native")) return contents;
   const file = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true);
-  const [directive, ...statements] = file.statements;
-  if (!directive || !ts.isExpressionStatement(directive) || !ts.isStringLiteral(directive.expression)
-    || directive.expression.text !== "use native" || file.parseDiagnostics.length) return contents;
+  if (file.parseDiagnostics.length || contents.includes("@jsx")) return contents;
+  const statements = [...file.statements];
+  const first = statements[0];
+  const directive = first && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression)
+    && first.expression.text === "use native" ? statements.shift() : undefined;
+  if (!directive && !closedScreen) return contents;
 
   const component = statements.pop();
   if (!component || !ts.isFunctionDeclaration(component) || !component.body || component.parameters.length
     || component.asteriskToken || component.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)
     || !component.body.statements.length) return contents;
   const imports = new Map();
+  const arrays = new Set();
+  const integer = node => ts.isNumericLiteral(node) && Number.isSafeInteger(Number(node.text));
+  const unwrap = node => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;
+  const literal = node => ts.isStringLiteral(node) || integer(node)
+    || node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword;
+  function records(node) {
+    if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return records(node.expression);
+    return ts.isArrayLiteralExpression(node) && node.elements.every(row => literal(row)
+      || ts.isObjectLiteralExpression(row) && row.properties.every(prop => ts.isPropertyAssignment(prop)
+        && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
+        && prop.name.text !== "__proto__" && literal(prop.initializer)));
+  }
+  function arrayDeclaration(statement) {
+    if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)
+      || statement.declarationList.declarations.length !== 1) return false;
+    const { name, initializer } = statement.declarationList.declarations[0];
+    if (!ts.isIdentifier(name) || !initializer || !records(initializer)) return false;
+    arrays.add(name.text);
+    return true;
+  }
   let closed = true;
   for (const statement of statements) {
+    if (closedScreen && arrayDeclaration(statement)) continue;
     if (!ts.isImportDeclaration(statement)) return contents;
     if (!["ink", "react"].includes(statement.moduleSpecifier.text)) closed = false;
     const bindings = statement.importClause?.namedBindings;
@@ -31,11 +55,11 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
   while (contents.includes(prefix)) prefix += "_";
   const edits = [];
   const edit = (node, text) => edits.push([node.getStart(file), node.end, text]);
-  const integer = node => ts.isNumericLiteral(node) && Number.isSafeInteger(Number(node.text));
   const values = new Set();
   const setters = new Map();
   for (const state of states) {
-    if (imports.get("useState") !== "react" || !ts.isVariableStatement(state)
+    if (closedScreen && arrayDeclaration(state)) continue;
+    if (!directive || imports.get("useState") !== "react" || !ts.isVariableStatement(state)
       || !(state.declarationList.flags & ts.NodeFlags.Const) || state.declarationList.declarations.length !== 1) return contents;
     const { name, initializer } = state.declarationList.declarations[0];
     if (!ts.isArrayBindingPattern(name) || name.elements.length !== 2
@@ -48,8 +72,8 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
     setters.set(setter, value);
     edit(state, `const ${value} = ${prefix}Value(${initializer.arguments[0].text});`);
   }
+  for (const name of arrays) if (imports.has(name)) return contents;
 
-  const unwrap = node => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;
   const arrow = (node, arity) => ts.isArrowFunction(node) && !node.modifiers?.length && node.parameters.length === arity;
   function step(handler) {
     if (!arrow(handler, 0)) return;
@@ -85,39 +109,61 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
     if (left && right) return `${prefix}Math.${op}(${left},${right})`;
   }
 
-  function element(node) {
-    if (!ts.isJsxElement(node)) return false;
-    const opening = node.openingElement;
+  function field(node, item) {
+    if (!item) return false;
+    if (ts.isPropertyAccessExpression(node)) {
+      if (node.name.text in Object.prototype) return false;
+      node = node.expression;
+    }
+    return ts.isIdentifier(node) && node.text === item;
+  }
+  function listProperty(name, node) {
+    if (name === "items") return records(node) || ts.isIdentifier(node) && arrays.has(node.text);
+    if (name !== "renderItem" && name !== "keyExtractor") return false;
+    if (!arrow(node, 1)) return false;
+    const [item] = node.parameters;
+    if (!ts.isIdentifier(item.name) || item.initializer || item.dotDotDotToken || imports.has(item.name.text)) return false;
+    const body = unwrap(node.body);
+    return name === "keyExtractor" ? field(body, item.name.text) : element(body, item.name.text);
+  }
+  function element(node, item) {
+    const opening = ts.isJsxElement(node) ? node.openingElement : ts.isJsxSelfClosingElement(node) ? node : undefined;
+    if (!opening) return false;
     const kind = opening.tagName.getText(file);
-    if (imports.get(kind) !== "ink" || !["Screen", "Stack", "Text", "Button"].includes(kind)) return false;
+    if (imports.get(kind) !== "ink" || !["Screen", "Stack", "Text", "Button", "Row", "List", "EmptyState"].includes(kind)) return false;
+    if (kind === "List" && (item || !closedScreen)) return false;
     const seen = new Set();
     for (const prop of opening.attributes.properties) {
       if (!ts.isJsxAttribute(prop)) return false;
       const name = prop.name.text;
-      if (seen.has(name) || ["ref", "href", "url", "step", "value", "children"].includes(name)) return false;
+      if (!name || seen.has(name) || ["ref", "href", "url", "step", "value", "children"].includes(name)) return false;
+      if (name.startsWith("on") && (!directive || item || kind !== "Button" || name !== "onPress")) return false;
       seen.add(name);
       const attr = prop.initializer;
       if (!attr || ts.isStringLiteral(attr)) continue;
       if (!ts.isJsxExpression(attr) || !attr.expression) return false;
+      if (kind === "List" && listProperty(name, unwrap(attr.expression))) continue;
       if (kind === "Button" && name === "onPress") {
         const action = step(unwrap(attr.expression));
         if (!action) return false;
         const { value, delta } = action;
         edit(opening.tagName, prefix + "Button");
-        edit(node.closingElement.tagName, prefix + "Button");
+        if (ts.isJsxElement(node)) edit(node.closingElement.tagName, prefix + "Button");
         edit(prop, `value={${value}} step={${delta}}`);
-      } else if (!ts.isStringLiteral(attr.expression) && !integer(attr.expression)) return false;
+      } else if (!literal(attr.expression) && !field(attr.expression, item)) return false;
     }
+    if (ts.isJsxSelfClosingElement(node)) return true;
     return node.children.every(child => {
       if (ts.isJsxText(child)) return true;
       if (kind === "Text" && ts.isJsxExpression(child) && child.expression && !child.dotDotDotToken) {
-        if (integer(unwrap(child.expression)) || ts.isStringLiteral(child.expression)) return true;
+        if (literal(unwrap(child.expression)) || field(child.expression, item)) return true;
+        if (!directive || item) return false;
         const value = expression(child.expression);
         if (!value) return false;
         edit(child, `<${prefix}Text value={${value}} />`);
         return true;
       }
-      return element(child);
+      return element(child, item);
     });
   }
   if (!element(unwrap(view.expression))) return contents;
@@ -146,7 +192,20 @@ export async function captureNativeScreen(code) {
     for (let i = 0; jobs.length && i < 32; i++) jobs.shift()();
     if (platformCall || jobs.length || commits.length !== 1) return;
     const [ops] = commits;
-    if (!ops.length || !ops.every(op => op.op === "create" || op.op === "insert")) return;
+    if (!ops.length) return;
+    for (const op of ops) {
+      if (op.op === "insert") continue;
+      // A List that fell back to React needs window callbacks while scrolling.
+      if (op.op !== "create" || op.type === "List") return;
+      if (op.type === "NativeList") {
+        // Literal rows never change and have no event handlers.
+        for (const row of op.props.items) delete row.measurementKey;
+        delete op.props.onRowEvent;
+        delete op.props.indexedRowEvents;
+        delete op.props.onStartReached;
+        delete op.props.onEndReached;
+      }
+    }
     const plan = JSON.stringify(ops);
     if (Buffer.byteLength(plan) > 1024 * 1024) return;
     return `/*ink-screen-v1*/__inkCommit(${plan});globalThis.__inkReceive=()=>{};`;

@@ -367,10 +367,9 @@ function htmlDecoder(...args) {
         contents = compileDataViews(ts, path, contents);
       }
       if (appSource && !development) {
-        contents = compileNativeActions(ts, path, contents, () => {
-          nativeScreen = singlePage && path === resolve(root, "app/index.tsx")
-            && process.env.INK_DEFAULT_ENTRY === "1" && !target;
-        });
+        const entryPage = singlePage && path === resolve(root, "app/index.tsx")
+          && process.env.INK_DEFAULT_ENTRY === "1" && !target;
+        contents = compileNativeActions(ts, path, contents, entryPage ? () => { nativeScreen = true; } : undefined);
       }
       contents = compileNativeLists(ts, path, contents);
       const refresh = development && !bootstrap && !path.includes("/node_modules/");
