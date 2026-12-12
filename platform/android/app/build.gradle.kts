@@ -284,6 +284,7 @@ android {
         buildConfigField("boolean", "INK_MEDIA_LIBRARY_ENABLED", inkUses("media-library").get().toString())
         buildConfigField("boolean", "INK_WINDOW_SURFACE", inkUsesWindowSurface.get().toString())
         buildConfigField("boolean", "INK_RENDER_WORKER", inkRenderWorker.get().toString())
+        buildConfigField("boolean", "INK_DISPLAY_TIMING", inkPresentationTiming.get().toString())
         buildConfigField("boolean", "INK_PRESENTATION_TIMING", (inkBridgeTiming.get() || inkPresentationTiming.get()).toString())
         buildConfigField("boolean", "INK_CLEARTEXT_NETWORK_ENABLED", inkUsesCleartextNetwork.get().toString())
         buildConfigField("boolean", "INK_FILE_IMAGES_ENABLED", inkUses("file-images").get().toString())

@@ -100,10 +100,11 @@ impl AttachedSurface {
         // Record submission on the drawing thread, before the next UI vsync.
         #[cfg(feature = "bridge-timing")]
         if matches!(result, Ok(RenderOutcome::Presented)) {
+            let submitted = benchmark_time_ns();
             android_log(ANDROID_LOG_INFO, &format!("InkImageFrame {}", serde_json::json!({
                 "version": 1, "scene": scene.revision,
                 "image_revision": scene.image_revision,
-                "scroll_y": scene.scroll_offset, "ns": benchmark_time_ns(),
+                "scroll_y": scene.scroll_offset, "ns": submitted,
             })));
             #[cfg(not(feature = "presentation-timing"))]
             android_log(
@@ -119,28 +120,33 @@ impl AttachedSurface {
                         self.renderer.present_id(),
                         scene.revision,
                         scene.scroll_offset,
-                        benchmark_time_ns()
+                        submitted
                     ),
                 );
-                match self.renderer.presentation_times() {
-                    Ok(Some(times)) => {
-                        for (id, actual_ns) in times {
-                            android_log(
-                                ANDROID_LOG_INFO,
-                                &format!("Presentation id={id} actual_ns={actual_ns}"),
-                            );
-                        }
-                    }
-                    Ok(None) => {
-                        android_log(ANDROID_LOG_INFO, "Presentation timing unavailable")
-                    }
-                    Err(error) => {
-                        android_log(ANDROID_LOG_WARN, &format!("Presentation timing: {error}"))
-                    }
-                }
+                self.collect_presentation();
             }
         }
         result
+    }
+
+    #[cfg(feature = "presentation-timing")]
+    fn collect_presentation(&self) {
+        match self.renderer.presentation_times() {
+            Ok(Some(times)) => {
+                for (id, actual_ns) in times {
+                    android_log(
+                        ANDROID_LOG_INFO,
+                        &format!("Presentation id={id} actual_ns={actual_ns}"),
+                    );
+                }
+            }
+            Ok(None) => {
+                android_log(ANDROID_LOG_INFO, "Presentation timing unavailable")
+            }
+            Err(error) => {
+                android_log(ANDROID_LOG_WARN, &format!("Presentation timing: {error}"))
+            }
+        }
     }
 
     /// Release the window after its swapchain, keeping the device.
@@ -354,6 +360,8 @@ impl AndroidEngine {
         let update_trace = (action == 1).then(|| PerfTraceSection::new(b"Ink pointer update\0"));
         #[cfg(feature = "benchmark")]
         let started = Instant::now();
+        #[cfg(feature = "presentation-timing")]
+        let previous_y = self.engine.scene().scroll_offset;
         let outcome = match action {
             0 => self.engine.pointer_down(id, x, y),
             1 => self.engine.pointer_up(id, x, y),
@@ -362,6 +370,13 @@ impl AndroidEngine {
             3 => self.engine.pointer_cancel(),
             _ => PointerOutcome::default(),
         };
+        #[cfg(feature = "presentation-timing")]
+        if action == 2 && previous_y != self.engine.scene().scroll_offset {
+            let scene = self.engine.scene();
+            android_log(ANDROID_LOG_INFO, &format!(
+                "ScrollApplied scene={} scroll_y={} ns={}", scene.revision, scene.scroll_offset, benchmark_time_ns(),
+            ));
+        }
         if outcome.changed
             && let Some(script) = &mut self.script
             && let Err(error) = script.notify_inputs(&mut self.engine)
@@ -983,6 +998,20 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAnimateScene(
 ) -> jboolean {
     engine(handle).map(|engine| engine.lock_arc())
         .is_some_and(|mut engine| engine.engine.animate_scene()) as jboolean
+}
+
+#[cfg(feature = "presentation-timing")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCollectPresentation(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) {
+    if let Some(engine) = engine(handle)
+        && let Some(surface) = &engine.lock().surface
+    {
+        surface.collect_presentation();
+    }
 }
 
 #[unsafe(no_mangle)]

@@ -157,6 +157,10 @@ internal class InkHost(
         handle = 0L
     }
 
+    private val collectPresentation = Runnable {
+        if (handle != 0L && surfaceAttached) InkNative.nativeCollectPresentation(handle)
+    }
+
     private val revealImages = Runnable {
         if (handle != 0L && surfaceAttached) view.requestFrame()
     }
@@ -196,6 +200,11 @@ internal class InkHost(
             if (renderInFlight) return
             if (request == "presented") {
                 presentedFrames++
+                if (BuildConfig.INK_DISPLAY_TIMING) {
+                    // Query the last submission even when the screen stops drawing.
+                    handler.removeCallbacks(collectPresentation)
+                    handler.postDelayed(collectPresentation, 100L)
+                }
                 if (!polling || !view.renderPending) callbacks.presented()
                 // A redraw requested after this snapshot needs its own buffer.
                 if (!polling) {
@@ -406,6 +415,9 @@ internal class InkHost(
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             val action = event.actionMasked
+            if (BuildConfig.INK_DISPLAY_TIMING && action == MotionEvent.ACTION_MOVE) {
+                Log.i("Ink", "MoveQueued ns=${System.nanoTime()}")
+            }
             val index = event.actionIndex
             val id = event.getPointerId(index)
             val x = event.getX(index)

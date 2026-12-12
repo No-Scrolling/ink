@@ -3,7 +3,7 @@ import { basename, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import { decodePng, imageCount, imageSize, prepareImages, sha256, verifyAnyArtwork, verifyArtwork } from "./device-images";
-import { collectProcess, cpuIntervals, energyIntervals, type ProcessSample } from "./device-observations";
+import { collectProcess, displayTiming, cpuIntervals, energyIntervals, type ProcessSample } from "./device-observations";
 
 const { values } = parseArgs({ options: {
   phase: { type: "string", default: "run" }, serial: { type: "string" }, output: { type: "string" },
@@ -74,7 +74,7 @@ async function sourceHashes() {
   }
   await visit(fixtureSource);
   for (const file of ["device-run.ts", "device-images.ts", "device-observations.ts"]) sources[`test/performance/${file}`] = await hashFile(resolve(import.meta.dir, file));
-  for (const file of ["platform/android/app/src/main/kotlin/com/vandam/ink/MainActivity.kt", "platform/android/native/src/android.rs", "platform/android/native/src/javascript.rs", "crates/ink-renderer-vulkan/src/compact.rs"]) sources[file] = await hashFile(resolve(root, file));
+  for (const file of ["platform/android/app/src/main/kotlin/com/vandam/ink/MainActivity.kt", "platform/android/app/src/main/kotlin/com/vandam/ink/InkHost.kt", "platform/android/native/src/android.rs", "platform/android/native/src/javascript.rs", "crates/ink-renderer-vulkan/src/compact.rs"]) sources[file] = await hashFile(resolve(root, file));
   return sources;
 }
 
@@ -111,7 +111,7 @@ async function build() {
   const env = { ...process.env, JAVA_HOME: javaHome,
     ANDROID_HOME: process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? resolve(homedir(), "Library/Android/sdk"),
     INK_SDK_ROOT: root, INK_BENCHMARK: "1", INK_BRIDGE_TIMING: "1", INK_MEMORY_DIAGNOSTICS: "1",
-    INK_PRESENTATION_TIMING: "0", INK_BENCHMARK_REVISION: revision,
+    INK_PRESENTATION_TIMING: "1", INK_BENCHMARK_REVISION: revision,
     INK_KEYSTORE_PASSWORD: password, INK_KEY_PASSWORD: password };
   const argv = values.ink ? [resolve(values.ink)] : ["cargo", "run", "--release", "-p", "ink-cli", "--"];
   console.log(`Building release Android benchmark; evidence: ${output}`);
@@ -126,7 +126,7 @@ async function build() {
   await json("build.json", { version: 1, status: "built", createdAt: new Date().toISOString(), revision,
     apk: "bundle/device.apk", apkSha256: await hashFile(resolve(bundle, "device.apk")), images,
     sources: await sourceHashes(), dirty: (await textCommand(["git", "status", "--porcelain"], "source-status")).trim(),
-    configuration: { apk: "release", rust: "release", javascript: "production QuickJS bytecode", features: ["benchmark", "bridge-timing", "memory-diagnostics", ...(process.env.INK_RENDER_WORKER === "1" ? ["render-worker"] : [])], presentationTiming: false, signing: "local public benchmark key" } });
+    configuration: { apk: "release", rust: "release", javascript: "production QuickJS bytecode", features: ["benchmark", "bridge-timing", "presentation-timing", "memory-diagnostics", ...(process.env.INK_RENDER_WORKER === "1" ? ["render-worker"] : [])], presentationTiming: true, signing: "local public benchmark key" } });
   await writeFile(resolve(output, "tracked-changes.patch"), await textCommand(["git", "diff", "--binary", "HEAD"], "source-patch"));
   console.log(`Built ${resolve(bundle, "device.apk")}`);
 }
@@ -372,7 +372,12 @@ async function run() {
       const first = frames(records.filter(record => record.pid === opened.pid))[0]!;
       const bootMinusMonotonicNs = (opened.mark.bootBeforeNs + opened.mark.bootAfterNs) / 2 - opened.mark.ns;
       const startNs = startTicks / ticks * 1e9 - bootMinusMonotonicNs;
-      const measured = { ...observation, processStartTicks: startTicks, processStartTickResolutionNs: 1e9 / ticks,
+      // Let the one-shot driver query finish before terminating this process.
+      if (built.configuration.presentationTiming) await Bun.sleep(150);
+      const timing = displayTiming(records.filter(record => record.pid === opened.pid));
+      const displayed = timing.submissions.get(observation.endpoint.ns);
+      const measured = { ...observation, startupSpansNs: timing.spans,
+        processStartToContentDisplayedNs: displayed ? displayed - startNs : null, processStartTicks: startTicks, processStartTickResolutionNs: 1e9 / ticks,
         processStartToFirstSubmittedNs: first.ns - startNs, processStartToContentSubmittedNs: observation.endpoint.ns - startNs,
         bootMinusMonotonicNs, clockPairUncertaintyNs: (opened.mark.bootAfterNs - opened.mark.bootBeforeNs) / 2,
         clockBoundary: "Process start ticks use CLOCK_BOOTTIME; renderer uses CLOCK_MONOTONIC. Paired elapsedRealtimeNanos/nanoTime calls at the fixture marker supply the measured offset. Suspend during a sample invalidates this conversion; tick quantisation is additional." };
@@ -518,7 +523,10 @@ async function run() {
     result.postWorkIdle = await observeIdle("idle-after", idleSeconds);
     await sampleProcess("after-idle");
     const revisit = await settle(await open("network", 0, "gallery-sustained"), "cache-revisit", 0);
-    result.sustained = { requestedSeconds: durationSeconds, elapsedSeconds: workSeconds, swipes, scrollingPixels, skippedCaptures, completedImages, distinctCompletedNativeSources: distinctCompleted.length, distinctPixelVerifiedSubmittedArtworks: distinctSubmitted.length, nativeInputUpNs: inputWindows, responseReadinessInAdbWindows,
+    const { moves, changedMoves } = displayTiming(records.filter(record => record.pid === gallery.pid && record.receivedHostMs >= began));
+    result.sustained = { moves, changedMoves,
+      moveBoundary: "Latest Android move delivered to Ink through same-scene, same-offset submission. Display times require a matching driver presentation ID. Missing reports stay null. Coalesced moves can have no matching frame.",
+      requestedSeconds: durationSeconds, elapsedSeconds: workSeconds, swipes, scrollingPixels, skippedCaptures, completedImages, distinctCompletedNativeSources: distinctCompleted.length, distinctPixelVerifiedSubmittedArtworks: distinctSubmitted.length, nativeInputUpNs: inputWindows, responseReadinessInAdbWindows,
       measuredDistinctDecodedBytes, pixelVerifiedSubmittedDecodedBytes, minimumObservedWorkingSetBytes,
       frames: frames(workRecords), rendererPerf: perf(workRecords), rendererMemory: memory(workRecords), revisit,
       cacheBoundary: "Only accepted native completions contribute decoded bytes; cancelled/host-ready responses do not. At least nine distinct pixel-verified artwork identities and their native decodes must exceed 8 MiB. Each counted screenshot has an independent complete artwork pixel match and a matching native completion included in a submission observed before capture. Before/after submissions bound observations; moving screenshots are not assigned to an exact submitted frame or scroll offset. Native completion timestamps overlap the interval between actual InputUp markers; per-swipe host bounds remain ADB command windows, not touch/arrival timing. Controlled 40 MiB traversal/revisit separately proves redecoding after retention turnover. Perf cache_misses also contains glyph misses." };

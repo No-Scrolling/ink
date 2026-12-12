@@ -102,3 +102,43 @@ export function energyIntervals(samples: ProcessSample[]) {
       boundary: "Uncorrected physical device counters; USB charging, display, radios, OS and benchmark collection are included. No app-attributed joules or emulator energy estimate." };
   });
 }
+
+// Analyse one process and surface at a time. A submitted frame can be dropped
+// or the driver may have no timing support, so never substitute submission time.
+export function displayTiming(events: { message: string }[]) {
+  const actual = new Map<number, number>();
+  const spans: Record<string, number> = {};
+  for (const { message } of events) {
+    const report = /^Presentation id=(\d+) actual_ns=(\d+)$/.exec(message);
+    if (report) actual.set(Number(report[1]), Number(report[2]));
+    const span = /^Startup span=(\w+) phase=end duration_ns=(\d+)$/.exec(message);
+    if (span) spans[span[1]!] = Number(span[2]);
+  }
+  const submissions = new Map<number, number>();
+  const moves = [];
+  let queued = 0;
+  let pending: { scene: string; y: string; queued: number; applied: number } | undefined;
+  let changedMoves = 0;
+  for (const { message } of events) {
+    const move = /^MoveQueued ns=(\d+)$/.exec(message);
+    if (move) queued = Number(move[1]);
+    const scroll = /^ScrollApplied scene=(\d+) scroll_y=(\S+) ns=(\d+)$/.exec(message);
+    if (scroll && queued) {
+      pending = { scene: scroll[1]!, y: scroll[2]!, applied: Number(scroll[3]), queued };
+      changedMoves++;
+      queued = 0;
+    }
+    const frame = /^Presented id=(\d+) scene=(\d+) scroll_y=(\S+) ns=(\d+)$/.exec(message);
+    if (!frame) continue;
+    const id = Number(frame[1]), submitted = Number(frame[4]);
+    const displayed = actual.get(id);
+    if (displayed && displayed >= submitted) submissions.set(submitted, displayed);
+    if (!pending || submitted < pending.applied) continue;
+    if (frame[2] === pending.scene && frame[3] === pending.y) {
+      moves.push({ id, dispatchToSubmitNs: submitted - pending.queued,
+        dispatchToDisplayNs: displayed && displayed >= submitted ? displayed - pending.queued : null });
+    }
+    pending = undefined;
+  }
+  return { submissions, spans, moves, changedMoves };
+}
