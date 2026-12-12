@@ -20,6 +20,7 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
   const arrays = new Set();
   const integer = node => ts.isNumericLiteral(node) && Number.isSafeInteger(Number(node.text));
   const unwrap = node => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;
+  const negated = node => ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken;
   const literal = node => ts.isStringLiteral(node) || integer(node)
     || node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword;
   function records(node) {
@@ -65,6 +66,7 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     [ts.SyntaxKind.AsteriskToken, "multiply"],
   ]);
   const values = new Set();
+  const flags = new Set();
   const derived = new Map();
   const labels = new Map();
   const clockParts = new Map();
@@ -133,7 +135,7 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
       || timer.declarationList.declarations.length !== 1 || !ts.isReturnStatement(cleanup)
       || !cleanup.expression || !arrow(cleanup.expression, 0)) return false;
     const { name, initializer: call } = timer.declarationList.declarations[0];
-    if (!ts.isIdentifier(name) || values.has(name.text) || setters.has(name.text)
+    if (!ts.isIdentifier(name) || values.has(name.text) || flags.has(name.text) || setters.has(name.text)
       || !call || !ts.isCallExpression(call) || call.expression.getText(file) !== "setInterval"
       || call.arguments.length !== 2 || !integer(call.arguments[1])) return false;
     const stop = unwrap(cleanup.expression.body);
@@ -141,8 +143,8 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
       || stop.arguments.length !== 1 || stop.arguments[0].getText(file) !== name.text) return false;
     const task = unwrap(call.arguments[0]);
     const action = step(task);
-    if (!action) return false;
-    edit(task.body, `${prefix}Tick(${action.value},${action.delta})`);
+    if (!action || flags.has(action.value)) return false;
+    edit(task.body, `${prefix}Tick(${action.value},${action.change})`);
     return true;
   }
   const setters = new Map();
@@ -160,7 +162,7 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
       const init = unwrap(initializer);
       if (integer(init)) return contents;
       if (expression(init)) derived.set(name.text, init);
-      else if (nativeSteps && !directive && ts.isTemplateExpression(init)) {
+      else if (nativeSteps && !directive && (ts.isTemplateExpression(init) || ts.isConditionalExpression(init))) {
         const text = label(init);
         if (!text) return contents;
         labels.set(name.text, text);
@@ -175,12 +177,17 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     if (!ts.isArrayBindingPattern(name) || name.elements.length !== 2
       || !name.elements.every(item => ts.isBindingElement(item) && ts.isIdentifier(item.name) && !item.initializer && !item.dotDotDotToken)
       || !initializer || !ts.isCallExpression(initializer) || initializer.expression.getText(file) !== "useState"
-      || initializer.arguments.length !== 1 || !integer(initializer.arguments[0])) return contents;
+      || initializer.arguments.length !== 1) return contents;
     const [value, setter] = name.elements.map(item => item.name.text);
     if (imports.has(value) || imports.has(setter)) return contents;
-    values.add(value);
+    const initial = unwrap(initializer.arguments[0]);
+    if (integer(initial)) values.add(value);
+    else if (nativeSteps && !directive && (initial.kind === ts.SyntaxKind.TrueKeyword || initial.kind === ts.SyntaxKind.FalseKeyword)) {
+      flags.add(value);
+    } else return contents;
     setters.set(setter, value);
-    edit(state, `const ${value} = ${prefix}Value(${initializer.arguments[0].text});`);
+    const seed = flags.has(value) ? Number(initial.kind === ts.SyntaxKind.TrueKeyword) : initial.text;
+    edit(state, `const ${value} = ${prefix}Value(${seed});`);
   }
   for (const name of arrays) if (imports.has(name)) return contents;
 
@@ -201,18 +208,39 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     const value = setters.get(call.expression.getText(file));
     if (!value) return;
     const update = unwrap(call.arguments[0]);
+    if (flags.has(value)) {
+      if (update.kind === ts.SyntaxKind.TrueKeyword || update.kind === ts.SyntaxKind.FalseKeyword) {
+        return { value, change: update.kind === ts.SyntaxKind.TrueKeyword };
+      }
+      if (negated(update) && unwrap(update.operand).getText(file) === value) return { value, change: "toggle" };
+    }
     if (!arrow(update, 1)) return;
     const [parameter] = update.parameters;
     const body = unwrap(update.body);
-    if (!ts.isIdentifier(parameter.name) || parameter.dotDotDotToken || parameter.initializer
-      || !ts.isBinaryExpression(body) || body.left.getText(file) !== parameter.name.text || !integer(body.right)) return;
-    if (body.operatorToken.kind === ts.SyntaxKind.PlusToken) return { value, delta: Number(body.right.text) };
-    if (body.operatorToken.kind === ts.SyntaxKind.MinusToken) return { value, delta: -Number(body.right.text) };
+    if (!ts.isIdentifier(parameter.name) || parameter.dotDotDotToken || parameter.initializer) return;
+    if (flags.has(value)) {
+      if (negated(body) && unwrap(body.operand).getText(file) === parameter.name.text) return { value, change: "toggle" };
+      return;
+    }
+    if (!ts.isBinaryExpression(body) || body.left.getText(file) !== parameter.name.text || !integer(body.right)) return;
+    if (body.operatorToken.kind === ts.SyntaxKind.PlusToken) return { value, change: Number(body.right.text) };
+    if (body.operatorToken.kind === ts.SyntaxKind.MinusToken) return { value, change: -Number(body.right.text) };
   }
 
   function textPart(node) {
     node = unwrap(node);
     if (ts.isStringLiteral(node) || integer(node)) return `{${JSON.stringify(node.text)}}`;
+    if (ts.isConditionalExpression(node)) {
+      const condition = unwrap(node.condition);
+      const invert = negated(condition);
+      const flag = invert ? unwrap(condition.operand) : condition;
+      if (ts.isIdentifier(flag) && flags.has(flag.text)) {
+        const options = [unwrap(node.whenFalse), unwrap(node.whenTrue)];
+        if (!options.every(part => ts.isStringLiteral(part) || ts.isNoSubstitutionTemplateLiteral(part))) return;
+        if (invert) options.reverse();
+        return `<${prefix}Text value={${flag.text}} format={{choice:${JSON.stringify(options.map(part => part.text))}}} />`;
+      }
+    }
     const value = expression(node);
     if (value) return `<${prefix}Text value={${value}}${directive ? "" : ' format="number"'} />`;
   }
@@ -322,20 +350,24 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
         if (kind !== "Button" && !(nativeSteps && kind === "Text")) return false;
         const action = step(handler);
         if (!action) return false;
-        const { value, delta } = action;
-        if (nativeSteps) {
-          edit(prop, `inkAction={${prefix}Step(${value},${delta})}${directive ? "" : " inkNumber"}`);
+        const { value, change } = action;
+        if (flags.has(value)) {
+          // Existing SDKs validate the helper's step as an integer. Reuse its
+          // source binding and supply the boolean operation to the engine.
+          edit(prop, `inkAction={{...${prefix}Step(${value},0),step:${JSON.stringify(change)}}}`);
+        } else if (nativeSteps) {
+          edit(prop, `inkAction={${prefix}Step(${value},${change})}${directive ? "" : " inkNumber"}`);
         } else {
           edit(opening.tagName, prefix + "Button");
           if (ts.isJsxElement(node)) edit(node.closingElement.tagName, prefix + "Button");
-          edit(prop, `value={${value}} step={${delta}}${directive ? "" : " inkNumber"}`);
+          edit(prop, `value={${value}} step={${change}}${directive ? "" : " inkNumber"}`);
         }
       } else if (!literal(attr.expression) && !field(attr.expression, item)) return false;
     }
     if (ts.isJsxSelfClosingElement(node)) return true;
     return node.children.every(child => {
       if (ts.isJsxText(child)) return true;
-      if (kind === "Text" && ts.isJsxExpression(child) && child.expression && !child.dotDotDotToken) {
+      if ((kind === "Text" || kind === "Button") && ts.isJsxExpression(child) && child.expression && !child.dotDotDotToken) {
         if (literal(unwrap(child.expression)) || field(child.expression, item)) return true;
         if (item) return false;
         const text = label(child.expression);

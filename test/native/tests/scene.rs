@@ -697,6 +697,30 @@ fn ordinary_counter_preserves_javascript_number_rounding_and_formatting() {
 }
 
 #[test]
+fn compiled_toggles_keep_labels_in_sync_with_javascript_stopped() {
+    let mut app = SceneApp::new("native-toggle");
+    app.pump_until(|app| app.labels().contains(&"Library: Missing".into()));
+    app.runtime.stop();
+    for (press, library, like, mute) in [
+        ("Like", "Library: Saved", "Unlike", "Unmute"),
+        ("Unmute", "Library: Saved", "Unlike", "Mute"),
+        ("Unlike", "Library: Missing", "Like", "Mute"),
+        ("Like", "Library: Saved", "Unlike", "Mute"),
+        ("Remove", "Library: Missing", "Like", "Mute"),
+        ("Mute", "Library: Missing", "Like", "Unmute"),
+    ] {
+        let (_, x, y) = app.visible_label(press);
+        assert!(app.engine.tap(x, y), "tap {press} ({x},{y})");
+        app.refresh();
+        assert!(app.engine.take_native_request().is_none());
+        let labels = app.labels();
+        for expected in [library, like, mute] {
+            assert!(labels.iter().any(|s| s == expected), "after {press}: {labels:?}");
+        }
+    }
+}
+
+#[test]
 fn native_buttons_update_the_scene_with_javascript_stopped() {
     let mut app = SceneApp::new("live");
     app.pump_until(|app| app.labels().contains(&"Back two".into()));

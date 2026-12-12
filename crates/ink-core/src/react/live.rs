@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 
 const MAX_SAFE: f64 = ((1_i64 << 53) - 1) as f64;
 
@@ -11,7 +12,17 @@ pub(super) struct LiveValues {
 }
 
 #[derive(Clone, Copy, Deserialize)]
-struct Step { id: usize, initial: i64, step: i64 }
+struct Step { id: usize, initial: i64, step: Change }
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Change {
+    Toggle,
+    #[serde(untagged)]
+    Set(bool),
+    #[serde(untagged)]
+    Add(i64),
+}
 
 #[derive(Clone, Copy, Deserialize)]
 struct Source {
@@ -43,7 +54,7 @@ impl Expression {
         }
     }
 
-    fn evaluate(&self, values: &FxHashMap<usize, f64>, format: Format) -> f64 {
+    fn evaluate(&self, values: &FxHashMap<usize, f64>, format: &Format) -> f64 {
         match self {
             Self::Source(source) => values.get(&source.id).copied().unwrap_or(source.initial as f64),
             Self::Constant(value) => *value as f64,
@@ -63,16 +74,16 @@ impl Expression {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Format { Integer, Duration, Number, Clock }
+enum Format { Integer, Duration, Number, Clock, Choice(Box<[String; 2]>) }
 
 impl Format {
     // Compiler-generated React state uses JS Number semantics. Public live
     // expressions still clamp after each operation, before the next one.
-    fn apply(self, value: f64) -> f64 {
+    fn apply(&self, value: f64) -> f64 {
         match self {
-            Self::Number | Self::Clock => value,
+            Self::Number | Self::Clock | Self::Choice(_) => value,
             Self::Integer | Self::Duration => value.clamp(-MAX_SAFE, MAX_SAFE),
         }
     }
@@ -93,8 +104,9 @@ struct Binding {
 }
 
 impl Label {
-    fn text(&self, value: f64) -> String {
-        match self.format {
+    fn text(&self, value: f64) -> Cow<'_, str> {
+        Cow::Owned(match &self.format {
+            Format::Choice(labels) => return Cow::Borrowed(&labels[usize::from(value != 0.0)]),
             Format::Number => format!("{}{}{}", self.prefix, ryu_js::Buffer::new().format(value), self.suffix),
             Format::Integer => format!("{}{}{}", self.prefix, value as i64, self.suffix),
             Format::Clock => {
@@ -111,7 +123,7 @@ impl Label {
                 let seconds = value.unsigned_abs();
                 format!("{}{sign}{}:{:02}{}", self.prefix, seconds / 60, seconds % 60, self.suffix)
             }
-        }
+        })
     }
 }
 
@@ -130,8 +142,8 @@ impl LiveValues {
             self.values.entry(source.id).or_insert(source.initial as f64);
             self.subscribers.entry(source.id).or_default().insert(node);
         });
-        let last = label.value.evaluate(&self.values, label.format);
-        props.insert("text".into(), Json::String(label.text(last)));
+        let last = label.value.evaluate(&self.values, &label.format);
+        props.insert("text".into(), Json::String(label.text(last).into_owned()));
         self.labels.insert(node, Binding { label, last });
         Ok(())
     }
@@ -150,9 +162,15 @@ impl LiveValues {
 
 impl ReactTree {
     pub(super) fn step_live(&mut self, node: usize, targets: &mut FxHashSet<usize>) -> Result<()> {
-        let &(Step { id, initial, step }, format) = self.live.actions.get(&node).context("missing live action")?;
+        let (action, format) = self.live.actions.get(&node).context("missing live action")?;
+        let Step { id, initial, step } = *action;
         let value = self.live.values.get(&id).copied().unwrap_or(initial as f64);
-        self.set_live(id, format.apply(value + step as f64), targets)
+        let next = match step {
+            Change::Add(delta) => format.apply(value + delta as f64),
+            Change::Toggle => f64::from(value == 0.0),
+            Change::Set(flag) => f64::from(flag),
+        };
+        self.set_live(id, next, targets)
     }
 
     pub(super) fn tick_live(&mut self, id: usize, step: i64, targets: &mut FxHashSet<usize>) -> Result<()> {
@@ -181,7 +199,7 @@ impl ReactTree {
         let Some(nodes) = self.live.subscribers.get(&id) else { return Ok(()); };
         for &node in nodes {
             let binding = self.live.labels.get_mut(&node).unwrap();
-            let next = binding.label.value.evaluate(&self.live.values, binding.label.format);
+            let next = binding.label.value.evaluate(&self.live.values, &binding.label.format);
             if binding.last == next { continue; }
             binding.last = next;
             let HostProps::Text { text, .. } = &mut self.nodes.get_mut(&node).unwrap().props else {

@@ -397,6 +397,50 @@ export default function Counter() {
   });
 }, 120_000);
 
+const toggle = `import { useState } from "react";
+import { Button, Screen, Text } from "ink";
+export default function Page() {
+  const [liked, setLiked] = useState(false);
+  const [muted, setMuted] = useState(true);
+  return <Screen>
+    <Button onPress={() => setLiked(!liked)}>{liked ? "Unlike" : "Like"}</Button>
+    <Text onPress={() => setMuted(value => !value)}>{muted ? "Muted" : "Playing"}</Text>
+  </Screen>;
+}`;
+
+test("ordinary toggle labels skip QuickJS only when every handler is local", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "package.json"), JSON.stringify({
+      name: "toggle-contract", dependencies: { ink: "file:" + resolve(repository, "packages/ink") },
+    }));
+    const page = resolve(root, "app/index.tsx");
+    await writeFile(page, toggle);
+    expect((await analyse(root, "--require-native")).code).toBe(0);
+    await writeFile(page, toggle.replace("setLiked(!liked)", "{ console.log(liked); setLiked(!liked); }"));
+    expect((await analyse(root)).report.runtime).toBe("quickjs");
+  });
+}, 120_000);
+
+test.each([
+  ["() => setLiked(!liked)", "liked => setLiked(!liked)"],
+  ["setLiked(!liked)", "setLiked(!muted)"],
+  ["value => !value", "liked => !muted"],
+  ["value => !value", "value => value + 1"],
+  ["value => !value", "value => { console.log(value); return !value; }"],
+  ['liked ? "Unlike"', 'liked ? String(Date.now())'],
+  ['{liked ? "Unlike" : "Like"}', '{String(liked)}'],
+  ["<Button onPress", "<Button selected={liked} onPress"],
+  ["setLiked(!liked)", "setLiked(Date.now() > 0)"],
+  ["useState(false)", "useState(() => false)"],
+])("preserves the React page when a toggle changes from %s to %s", (original, replacement) => {
+  const source = toggle.replace(original, replacement);
+  let captured = false;
+  expect(compileNativeActions(ts, "index.tsx", source, {
+    nativeSteps: true, closedScreen: () => { captured = true; },
+  })).toBe(source);
+  expect(captured).toBe(false);
+});
+
 const countdown = `import { useState } from "react";
 import { Button, Screen, Text } from "ink";
 export default function Timer() {
