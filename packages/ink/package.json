@@ -9,6 +9,7 @@
     "./internal/collection": "./src/collection.ts",
     "./internal/list": "./src/native-list.ts",
     "./internal/live": "./src/live.ts",
+    "./internal/snapshot": "./src/snapshot.ts",
     "./internal/data": "./src/data-views.ts",
     "./internal/playback": "./src/playback-binding.ts",
     "./internal/controller": "./src/controller-react.ts",

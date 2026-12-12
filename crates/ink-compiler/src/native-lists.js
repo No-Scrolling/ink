@@ -133,6 +133,8 @@ export function compileNativeLists(ts, path, contents) {
       return result;
     }
     const parameters = new Set(callback.parameters.map(p => checker.getSymbolAtLocation(p.name)));
+    const itemParameter = callback.parameters[0] && checker.getSymbolAtLocation(callback.parameters[0].name);
+    let fieldsOnly = true;
     const indexParameter = callback.parameters[1] && checker.getSymbolAtLocation(callback.parameters[1].name);
     let usesIndex = false;
     function capture(expression, caller = false) {
@@ -145,6 +147,8 @@ export function compileNativeLists(ts, path, contents) {
         const symbol = checker.getSymbolAtLocation(expression);
         const alias = aliases.get(symbol);
         if (alias) { if (alias.source) capture(alias.source, true); return; }
+        if (itemParameter && symbol === itemParameter && !(ts.isPropertyAccessExpression(expression.parent)
+          && expression.parent.expression === expression)) fieldsOnly = false;
         if (indexParameter && symbol === indexParameter) usesIndex = true;
         if (!parameters.has(symbol)) {
           if (wrappers.size && !caller) throw Error("wrapper captures need React");
@@ -301,7 +305,7 @@ export function compileNativeLists(ts, path, contents) {
         }
         projection = `{${statements.join("")}return [${values.join(",")}];}`;
       }
-      return `${prefix}Row(${text(callback)}, (${params}) => ${projection}, ${JSON.stringify(JSON.stringify(template))}, {identity:${JSON.stringify(identity)},values:() => [${[...captures].join(",")}],usesIndex:${usesIndex}})`;
+      return `${prefix}Row(${text(callback)}, (${params}) => ${projection}, ${JSON.stringify(JSON.stringify(template))}, {identity:${JSON.stringify(identity)},values:() => [${[...captures].join(",")}],usesIndex:${usesIndex},fieldsOnly:${fieldsOnly}})`;
     } catch { return; }
   }
   function visit(node) {

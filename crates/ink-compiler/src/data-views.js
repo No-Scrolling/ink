@@ -1,7 +1,8 @@
 // Recognise only fixed field operations. Runtime guards retain responsibility
 // for data descriptors, builtins and the original method's observable behaviour.
-export function compileDataViews(ts, path, contents) {
-  if (!/\.(?:filter|sort|toSorted)\s*\(/.test(contents)) return contents;
+export function compileDataViews(ts, path, contents, snapshots = false) {
+  const detectSnapshots = snapshots && contents.includes("useSnapshot");
+  if (!detectSnapshots && !/\.(?:filter|sort|toSorted)\s*\(/.test(contents)) return contents;
   const source = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true);
   if (source.parseDiagnostics.length) return contents;
   const host = { getSourceFile: name => name === path ? source : undefined, getDefaultLibFileName: () => "",
@@ -25,6 +26,57 @@ export function compileDataViews(ts, path, contents) {
   let prefix = "__inkData";
   while ([...identifiers].some(name => name.startsWith(prefix))) prefix += "_";
   const replacements = new Map(), helpers = new Set();
+  const snapshotHooks = new Set();
+  let snapshotName = "useInkSnapshot";
+  if (detectSnapshots) {
+    while (identifiers.has(snapshotName)) snapshotName += "_";
+    for (const statement of source.statements) {
+      if (!ts.isImportDeclaration(statement) || statement.moduleSpecifier.text !== "ink") continue;
+      const bindings = statement.importClause?.namedBindings;
+      if (statement.importClause?.isTypeOnly || !bindings || !ts.isNamedImports(bindings)) continue;
+      for (const spec of bindings.elements) {
+        if (spec.isTypeOnly || (spec.propertyName ?? spec.name).text !== "useSnapshot") continue;
+        const symbol = checker.getSymbolAtLocation(spec.name);
+        if (symbol) snapshotHooks.add(symbol);
+      }
+    }
+  }
+  let usesSnapshotFields = false;
+
+  // Narrow only a local binding whose entire lifetime consists of fixed reads.
+  // Passing the snapshot itself (including in an effect dependency) observes its identity.
+  function snapshot(node) {
+    const decl = node.parent;
+    if (!ts.isVariableDeclaration(decl) || decl.initializer !== node || !ts.isIdentifier(decl.name)
+      || !(decl.parent.flags & ts.NodeFlags.Const) || node.arguments.length !== 1
+      || ts.isSpreadElement(node.arguments[0]) || node.questionDotToken) return;
+    const scope = decl.parent.parent.parent;
+    if (!ts.isBlock(scope) || !ts.isVariableStatement(decl.parent.parent)) return;
+    const symbol = checker.getSymbolAtLocation(decl.name);
+    if (!symbol) return;
+    const keys = new Set();
+    function escapes(child) {
+      if (ts.isIdentifier(child) && child !== decl.name && child.text === decl.name.text) {
+        const access = child.parent;
+        if (ts.isShorthandPropertyAssignment(access)) return true;
+        if (checker.getSymbolAtLocation(child) !== symbol) return false;
+        if (!ts.isPropertyAccessExpression(access) || access.expression !== child) return true;
+        if (access.name.text === "status") return false;
+        const field = access.parent;
+        if (access.name.text !== "data" || !ts.isPropertyAccessExpression(field)
+          || !ts.isIdentifier(field.name)) return true;
+        const use = field.parent;
+        if (ts.isDeleteExpression(use) || ts.isPostfixUnaryExpression(use)
+          || ts.isPrefixUnaryExpression(use) && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(use.operator)
+          || ts.isBinaryExpression(use) && use.left === field && ts.isAssignmentOperator(use.operatorToken.kind)) return true;
+        keys.add(field.name.text);
+      }
+      return ts.forEachChild(child, escapes);
+    }
+    if (ts.forEachChild(scope, escapes) || !keys.size) return;
+    replacements.set(node, `${snapshotName}(${render(node.arguments[0])}, ${JSON.stringify([...keys])})`);
+    usesSnapshotFields = true;
+  }
   const optional = node => !!(node.questionDotToken || node.flags & ts.NodeFlags.OptionalChain);
   const string = node => ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node);
   const binary = (node, operator) => ts.isBinaryExpression(node) && node.operatorToken.kind === operator;
@@ -183,6 +235,8 @@ export function compileDataViews(ts, path, contents) {
   function visit(node) {
     ts.forEachChild(node, visit);
     if (!ts.isCallExpression(node)) return;
+    if (snapshotHooks.size && ts.isIdentifier(node.expression)
+      && snapshotHooks.has(checker.getSymbolAtLocation(node.expression))) snapshot(node);
     for (const name of ["filter", "sort", "toSorted"]) {
       const receiver = method(node, name, 1);
       if (!receiver || unwrap(receiver).kind === ts.SyntaxKind.SuperKeyword) continue;
@@ -204,7 +258,8 @@ export function compileDataViews(ts, path, contents) {
   if (!replacements.size) return contents;
   // Preserve leading comments and hashbangs as well as untouched callback text.
   const transformed = contents.slice(0, source.getStart(source)) + render(source);
-  const imports = `import { ${[...helpers].map(helper => `compiled${helper} as ${prefix}${helper}`).join(", ")} } from "ink/internal/data";\n`;
+  let imports = helpers.size ? `import { ${[...helpers].map(helper => `compiled${helper} as ${prefix}${helper}`).join(", ")} } from "ink/internal/data";\n` : "";
+  if (usesSnapshotFields) imports += `import { useSnapshotFields as ${snapshotName} } from "ink/internal/snapshot";\n`;
   let start = transformed.startsWith("#!") ? transformed.indexOf("\n") + 1 : 0;
   for (const statement of source.statements) {
     if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) break;

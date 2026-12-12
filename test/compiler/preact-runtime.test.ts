@@ -868,3 +868,59 @@ export default function App() {
     expect(app.messages).toEqual([{ count: 1 }]);
   });
 });
+
+test("release subscribers skip unrelated snapshot fields without losing current values or whole-object reads", async () => {
+  await project(async (_root, build) => {
+    const app = runtime();
+    app.evaluate(await build(`
+import { Screen, Text, useSnapshot as readState } from "ink";
+import { useEffect } from "react";
+import { onNativeMessage } from "ink/native";
+let snapshot = { status: "ready", data: { title: "Jazz", progress: 0 } };
+const listeners = new Set();
+const source = { getSnapshot: () => snapshot, subscribe(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}};
+function Heading() {
+  const state = readState(source);
+  useEffect(() => { __inkPost(JSON.stringify({ type: "heading" })); });
+  return <Text>{state.status === "ready" ? state.data.title : "Loading"}</Text>;
+}
+function Progress() {
+  const state = readState(source);
+  useEffect(() => { __inkPost(JSON.stringify({ type: "whole", state })); }, [state]);
+  return <Text>{state.status === "ready" ? "Track " + state.data.progress : "Waiting"}</Text>;
+}
+export default function App() {
+  useEffect(() => onNativeMessage("contract", message => {
+    snapshot = message.value;
+    if (message.command === "computed") {
+      Object.defineProperty(snapshot.data, "title", { get() { return "Live " + this.progress; } });
+    }
+    for (const fn of listeners) fn();
+  }), []);
+  return <Screen><Heading /><Progress /></Screen>;
+}`));
+    await app.settle();
+    const updates = (type: string) => app.messages.filter(message => message.type === type).length;
+    expect(updates("heading")).toBe(1);
+    for (let progress = 1; progress <= 5; progress++) {
+      app.send("change", { value: { status: "ready", data: { title: "Jazz", progress } } });
+      await app.settle();
+    }
+    expect(updates("whole")).toBe(6);
+    expect(updates("heading")).toBe(1);
+    app.send("change", { value: { status: "loading" } });
+    await app.settle();
+    app.send("change", { value: { status: "ready", data: { title: "Blues", progress: 6 } } });
+    await app.settle();
+    expect(updates("heading")).toBe(3);
+    app.send("computed", { value: { status: "ready", data: { progress: 7 } } });
+    await app.settle();
+    app.send("computed", { value: { status: "ready", data: { progress: 8 } } });
+    await app.settle();
+    for (const text of ["Track 5", "Loading", "Blues", "Live 7", "Live 8"])
+      expect(app.batches.flat().some(op => op.changes?.includes(text))).toBe(true);
+  });
+});

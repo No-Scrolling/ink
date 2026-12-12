@@ -139,6 +139,7 @@ function hasHelper(path) {
     return false;
   }
 }
+const snapshotFields = !development && !target && hasHelper("ink/internal/snapshot");
 const dataViewsAvailable = hasHelper("ink/internal/data");
 const nativeSteps = hasHelper("ink/internal/live");
 const toolingDirectory = process.env.INK_RELEASE_ROOT ?? frameworkDirectory;
@@ -368,7 +369,7 @@ function htmlDecoder(...args) {
       if (dataViewsAvailable && appSource && !path.startsWith(frameworkDirectory + "/")
         && packageName !== "ink" && !packageName?.startsWith("@ink/")
         && packageName !== "ink-framework" && !packageName?.startsWith("ink-framework-")) {
-        contents = compileDataViews(ts, path, contents);
+        contents = compileDataViews(ts, path, contents, snapshotFields);
       }
       if (appSource && !development) {
         const page = fileRoutes?.pageFiles.has(path) && process.env.INK_DEFAULT_ENTRY === "1" && !target;

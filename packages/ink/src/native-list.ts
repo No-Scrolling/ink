@@ -8,7 +8,7 @@ export { fixedListRow } from "./fixed-list-row";
 
 type Captured = { value: unknown; prototype?: object | null; fields?: [PropertyKey, boolean, Captured][] };
 type Scope = { identity: string; values: readonly Captured[] };
-type Capture = { identity: string; values: () => readonly unknown[]; usesIndex?: boolean };
+type Capture = { identity: string; values: () => readonly unknown[]; usesIndex?: boolean; fieldsOnly?: boolean };
 type Plan<T> = { project: (item: T, index: number, display?: boolean) => unknown[]; template: string; scope?: Capture };
 const needsReact = /* @__PURE__ */ Symbol("list needs React");
 const plans = /* @__PURE__ */ new WeakMap<Function, Plan<unknown>>();
@@ -20,6 +20,10 @@ declare const __inkIsProxy: (value: unknown) => boolean;
 const isProxy = typeof __inkIsProxy === "function" ? __inkIsProxy : undefined;
 declare const __inkIsDenseArray: (value: unknown) => boolean;
 const isDenseArray = typeof __inkIsDenseArray === "function" ? __inkIsDenseArray : undefined;
+declare const __inkSameRecord: (before: unknown, after: unknown) => boolean;
+const sameRecord = typeof __inkSameRecord === "function" ? __inkSameRecord : undefined;
+declare const __inkArrayChanges: (before: readonly unknown[], after: readonly unknown[], length: number) => number[] | undefined;
+const arrayChanges = typeof __inkArrayChanges === "function" ? __inkArrayChanges : undefined;
 declare const __inkSameArrayRange: (before: readonly unknown[], earlier: number,
   after: readonly unknown[], later: number, count: number) => boolean;
 const sameArrayRange = typeof __inkSameArrayRange === "function" ? __inkSameArrayRange : undefined;
@@ -148,15 +152,25 @@ function listItem<T>(items: readonly T[], index: number): T {
 }
 
 function* replaceInPlace<T>(previous: Records<T>, items: readonly T[], plan: Plan<T>,
-  keyExtractor: ListProps<T>["keyExtractor"], dense: boolean): Generator<void | number, Records<T> | undefined> {
+  keyExtractor: ListProps<T>["keyExtractor"], dense: boolean, offsets?: number[]): Generator<void | number, Records<T> | undefined> {
   let data = previous.data;
   let rebuilt: NativeItem[] | undefined;
   const changes: NativeItem[] = [];
   const indices: number[] = [];
-  for (let index = 0; index < items.length; index++) {
+  const count = offsets?.length ?? items.length;
+  // Recreated wrappers can share display fields while taps read the latest item.
+  // Stop checking after 32 misses to keep full refreshes cheap.
+  let compareFields = !offsets && dense && plan.scope?.fieldsOnly && count >= cooperativeListSize ? sameRecord : undefined;
+  let misses = 0;
+  for (let i = 0; i < count; i++) {
+    const index = offsets ? offsets[i] : i;
     const item = dense ? items[index] : listItem(items, index);
     const prior = previous.items[index];
     if (item === prior && (item !== 0 || Object.is(item, prior))) continue;
+    if (compareFields) {
+      if (compareFields(prior, item)) { yield; continue; }
+      if (++misses === 32) compareFields = undefined;
+    }
     const before = previous.data.at(index)!;
     if (!plainData(item)) throw needsReact;
     if (keyExtractor(item, index) !== before.key) return undefined;
@@ -373,10 +387,12 @@ function* prepareRecords<T>(previous: Records<T> | null, items: readonly T[], pl
         if (patched !== undefined) return { ...patched, scope };
       }
     }
-    const dense = isDenseArray?.(items) ?? false;
+    const offsets = canPatch && previous.dense && previous.items.length === length && length >= cooperativeListSize
+      ? arrayChanges?.(previous.items, items, length) : undefined;
+    const dense = offsets !== undefined || (isDenseArray?.(items) ?? false);
     if (canPatch) {
       if (previous.items.length === length) {
-        const patched = yield* replaceInPlace(previous, items, plan, keyExtractor, dense);
+        const patched = yield* replaceInPlace(previous, items, plan, keyExtractor, dense, offsets);
         if (patched !== undefined) return { ...patched, scope };
         if (dense && previous.dense && length >= cooperativeListSize && plan.scope?.usesIndex === false) {
           const reordered = yield* reorderObjects(previous, items);

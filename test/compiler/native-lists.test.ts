@@ -135,3 +135,25 @@ test("compiled rows send only authored fields and still dispatch the latest acti
   row.onPress();
   expect(calls).toEqual([["b", 7]]);
 });
+
+test("fresh row objects can reuse field projections but keep identity-sensitive selection and taps", async () => {
+  const { module } = await load(`
+    import { List, Row } from "ink";
+    export const make = (selected, pick) => [
+      <List renderItem={item => <Row title={item.title} selected={item === selected} />} />,
+      <List renderItem={item => <Row title={item.title} onPress={() => pick(item)} />} />,
+    ];
+  `);
+  const selected = { title: "Song" };
+  const fresh = { ...selected };
+  let picked: unknown;
+  const [selection, action] = module.make(selected, (item: unknown) => { picked = item; });
+  const identity = nativeListPlan(selection.props.renderItem)!;
+  expect(identity.scope!.fieldsOnly).toBe(false);
+  expect(identity.project(selected, 0)[0]).toMatchObject({ selected: true });
+  expect(identity.project(fresh, 0)[0]).toMatchObject({ selected: false });
+  const fields = nativeListPlan(action.props.renderItem)!;
+  expect(fields.scope!.fieldsOnly).toBe(true);
+  (fields.project(fresh, 0)[0] as { onPress: () => void }).onPress();
+  expect(picked).toBe(fresh);
+});
