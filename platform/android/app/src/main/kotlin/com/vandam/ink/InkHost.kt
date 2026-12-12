@@ -488,7 +488,7 @@ internal class InkHost(
         }
         private val motionCallback = Choreographer.VsyncCallback { data ->
             // A pending scene or image update can add a texture upload to this frame.
-            val budget = if (renderPending) maxOf(motionBudget, 9_000_000L) else motionBudget
+            val budget = if (renderPending) maxOf(motionBudget, UPDATE_BUDGET_NS) else motionBudget
             val preferred = data.preferredFrameTimeline
             val deadline = preferred.deadlineNanos
             if (BuildConfig.INK_DISPLAY_TIMING) {
@@ -518,11 +518,20 @@ internal class InkHost(
                 }
             }
             if (touchActive && drawAt > System.nanoTime() && !renderInFlight) {
-                motionDrawAtMillis = drawAt / 1_000_000L
-                preparationHandler.postAtTime(drawMotion, motionDrawAtMillis)
+                scheduleMotionDraw(drawAt)
             } else {
                 drawMotion.run()
             }
+        }
+
+        private fun scheduleMotionDraw(atNanos: Long) {
+            val atMillis = atNanos / 1_000_000L
+            if (motionDrawAtMillis != 0L) {
+                if (atMillis >= motionDrawAtMillis) return
+                preparationHandler.removeCallbacks(drawMotion)
+            }
+            motionDrawAtMillis = atMillis
+            preparationHandler.postAtTime(drawMotion, atMillis)
         }
 
         private fun cancelFrame() {
@@ -844,6 +853,11 @@ internal class InkHost(
                 surfaceAttached && handle != 0L -> InkNative.nativeNextSceneFrame(handle)
                 else -> -1L
             }
+            // Artwork may finish decoding after vsync. Give its upload the
+            // same budget once both the update and fresh input are ready.
+            if (motionDrawAtMillis != 0L && renderPending && hasPendingMove) {
+                scheduleMotionDraw(sampleTime + SAMPLE_LEAD_NS - UPDATE_BUDGET_NS)
+            }
             if (delay < 0 || (framePosted && (!frameDelayed || delay > 0))) return
             // Slow animations such as playback progress wait for their next visible step,
             // but urgent work replaces that wait with the next vsync.
@@ -884,6 +898,7 @@ internal class InkHost(
         const val POINTER_SCROLLABLE = 1 shl 4
         const val RESOURCE_LOG_TAG = "InkResource"
         const val SAMPLE_LEAD_NS = 12_000_000L
+        const val UPDATE_BUDGET_NS = 9_000_000L
         const val MIN_MOTION_BUDGET_NS = 6_000_000L
         const val WINDOW_DRAW_TIMEOUT_MS = 1000L
     }
