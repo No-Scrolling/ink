@@ -1,11 +1,18 @@
 import { useEffect, useState } from "react";
 import { onNativeMessage } from "ink/native";
-import { Image, Row, Screen, Text } from "ink";
+import { Image, List, Row, Screen, Text } from "ink";
 
 // The first image fills the viewport; the rest sit below it, inside the scroll overscan.
 export default function App() {
   const [mode, setMode] = useState("show");
   useEffect(() => onNativeMessage("test", message => setMode(String(message.command))), []);
+  if (mode === "gallery") {
+    const items = Array.from({ length: 48 }, (_, id) => ({ id: String(id), src: `https://example.com/cover-${id}.png` }));
+    return <Screen title="Gallery">
+      <List items={items} keyExtractor={item => item.id} gap={8}
+        renderItem={item => <Image src={item.src} width={200} height={200} />} />
+    </Screen>;
+  }
   if (mode === "library") return <Screen title="Library">
     <Row title="Album" image="https://example.com/album.png" />
     <Image loading="progressive" src="https://example.com/badge.png" width={24} height={24} />

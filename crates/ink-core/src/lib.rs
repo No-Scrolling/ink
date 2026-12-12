@@ -2136,13 +2136,21 @@ impl Engine {
     }
 
     fn sync_visible_images(&mut self) {
-        self.retain_images(DECODED_IMAGE_CACHE_BYTES);
+        // Reversing a scroll can reuse decoded pixels even after their textures
+        // are gone. Keep at least a quarter of the budget for GPU uploads.
+        let scrolling = self.scroll_max > 0.0 && (
+            self.scene.images.iter().any(|run| run.scrolling && matches!(run.image, ImageData::Remote(_)))
+            || self.pending_images.iter().any(|slot| slot.scrolling)
+        );
+        let target = if scrolling { IMAGE_CACHE_BYTES * 3 / 4 } else { DECODED_IMAGE_CACHE_BYTES };
+        self.retain_images(target);
     }
 
     fn retain_images(&mut self, target: usize) {
         let mut cancelled = Vec::new();
         let mut bytes = 0;
         let mut ready_count = 0;
+        let mut pinned = 0;
         let mut unused = Vec::new();
         self.remote_images.retain(|key, state| {
             let visible = self.visible_images.contains(key);
@@ -2152,6 +2160,7 @@ impl Engine {
                     bytes += size;
                     ready_count += 1;
                     if visible {
+                        pinned += image.pixels.len();
                         *last_used = self.scene.revision;
                     } else {
                         unused.push((key.clone(), *last_used, size));
@@ -2169,6 +2178,15 @@ impl Engine {
             self.cancel_request(request_id);
         }
         self.decoded_image_bytes = bytes;
+        // Bundled assets consume texture space without a decoded cache entry.
+        if bytes > DECODED_IMAGE_CACHE_BYTES {
+            for image in self.scene.images.iter().map(|run| &run.image).chain(&self.scene.preloaded_images) {
+                if let ImageData::Asset(asset) = image {
+                    pinned += asset.width as usize * asset.height as usize * 4;
+                }
+            }
+        }
+        let target = target.min(IMAGE_CACHE_BYTES.saturating_sub(pinned));
         if bytes <= target && ready_count <= DECODED_IMAGE_CACHE_ENTRIES {
             return;
         }

@@ -53,11 +53,16 @@ impl Merlin {
     pub(super) fn resize(&mut self, capacity: usize) -> bool {
         let old = std::mem::replace(&mut self.capacity, capacity);
         if capacity >= old { return false; }
-        let before = self.entries.len();
         while self.entries.values().map(|entry| entry.bytes).sum::<usize>() > capacity {
             self.evict(0);
         }
-        before != self.entries.len()
+        // Even if every admitted entry fits, active draws outside the policy
+        // may require retiring another cold texture.
+        true
+    }
+
+    pub(super) fn capacity(&self) -> usize {
+        self.capacity
     }
 
     pub(super) fn contains(&self, id: u64) -> bool {

@@ -98,3 +98,50 @@ fn only_secondary_thumbnails_reveal_automatically() {
         assert_eq!(app.engine.scene().images.len(), 1);
     }
 }
+
+fn sweep_gallery(mut observe: impl FnMut(&ink_core::Engine)) -> HashMap<String, usize> {
+    let mut app = SceneApp::new("images");
+    app.pump_until(|app| app.labels().contains(&"Images".into()));
+    command(&app.runtime, "gallery");
+    app.pump_until(|app| app.labels().contains(&"Gallery".into()));
+    assert_eq!(app.native_list_creates, 1);
+    let mut requests = HashMap::new();
+    for delta in [500.0, -500.0, 500.0, -500.0] {
+        loop {
+            while let Some(request) = app.engine.take_native_request() {
+                if request.kind() != NativeRequestKind::Image { continue; }
+                assert!(request.payload().contains("cover-"));
+                *requests.entry(request.payload().to_owned()).or_insert(0) += 1;
+                app.engine.complete_native_image(request.id(), 512, 512, vec![255; 1024 * 1024], None);
+            }
+            assert!(!app.engine.scene().images.is_empty());
+            observe(&app.engine);
+            if !app.engine.scroll_by(delta) { break; }
+            app.refresh();
+        }
+    }
+    requests
+}
+
+#[test]
+fn reversing_a_gallery_reuses_decodes_and_leaves_room_for_draws() {
+    let requests = sweep_gallery(|engine| {
+        assert!(engine.image_texture_budget() >= engine.scene().images.len() * 1024 * 1024);
+    });
+    assert_eq!(requests.len(), 48);
+    assert_eq!(requests.values().sum::<usize>(), 48, "each image should decode only once");
+}
+
+#[test]
+#[ignore = "requires the offscreen Vulkan runtime from scripts/setup-design-renderer"]
+fn active_gallery_draws_count_towards_the_texture_budget() {
+    use ink_renderer_vulkan::{RenderOutcome, Renderer};
+
+    let mut renderer = Renderer::offscreen(1080, 1240).unwrap();
+    sweep_gallery(|engine| {
+        let budget = engine.image_texture_budget();
+        renderer.set_image_cache_budget(budget);
+        assert!(matches!(renderer.render(engine.scene()).unwrap(), RenderOutcome::Presented));
+        assert!(renderer.memory_metrics().image_texture_bytes <= budget);
+    });
+}

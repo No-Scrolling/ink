@@ -506,6 +506,21 @@ impl ImageCache {
                 false
             }
         });
+        // Draws rejected by the policy still occupy GPU memory. Charge them
+        // against cold textures, never against the current frame's pins.
+        if self.transient.is_empty() { return; }
+        let mut bytes = self.images.values().map(|image| image.bytes).sum::<usize>();
+        if bytes <= self.policy.capacity() { return; }
+        let mut cold: Vec<_> = self.images.iter()
+            .filter(|(id, _)| !protected.contains(id))
+            .map(|(&id, image)| (image.last_used, id))
+            .collect();
+        cold.sort_unstable();
+        for (_, id) in cold {
+            self.policy.forget(id);
+            bytes -= self.images.remove(&id).unwrap().bytes;
+            if bytes <= self.policy.capacity() { break; }
+        }
     }
 }
 
