@@ -281,8 +281,15 @@ internal class InkHost(
     inner class InkView(context: Context) : View(context) {
         init { setWillNotDraw(true) }
 
-        private val longPresses = mutableMapOf<Int, Runnable>()
-        private val touchStarts = mutableMapOf<Int, Pair<Float, Float>>()
+        private inner class LongPress(val id: Int, val x: Float, val y: Float) : Runnable {
+            override fun run() {
+                if (handle != 0L && surfaceAttached) {
+                    if (processPointerResult(InkNative.nativePointer(handle, POINTER_LONG_PRESS, id, x, y))) requestFrame()
+                    postFrame()
+                }
+            }
+        }
+        private val longPresses = mutableMapOf<Int, LongPress>()
 
         override fun onDetachedFromWindow() {
             cancelLongPresses()
@@ -358,9 +365,8 @@ internal class InkHost(
                     cancelFrame()
                     renderPending = false
                     presentFrame()
-                } else {
-                    postFrame()
                 }
+                postFrame()
             }
         }
         // Each MOVE contains all active pointers. Down and up flush the previous set.
@@ -411,7 +417,8 @@ internal class InkHost(
             }
             if (presentBeforeMove) presentFrame()
             var changed = InkNative.nativeAnimateScene(handle) || (pending && !presentBeforeMove)
-            if (hasPendingMove) changed = flushPointerMoves() || changed
+            val sampled = hasPendingMove
+            if (sampled) changed = flushPointerMoves() || changed
             if (pending && waitingFlingVelocity != 0) {
                 when (InkNative.nativeScrollBy(handle, 1f)) {
                     SCROLL_CHANGED -> {
@@ -442,7 +449,9 @@ internal class InkHost(
                 if (presentBeforeMove) renderPending = true
                 else presentFrame(interactive = touchActive || wasFlinging)
             }
-            postFrame()
+            // Reserve the next sample before scheduling any slower animation.
+            // If the finger rests, the next callback returns to the animation clock.
+            postFrame(sampleMotion = hasPendingMove || (sampled && touchActive && surfaceAttached))
         }
 
         // Take the latest sample just before Android's latch deadline. Keep the
@@ -450,12 +459,8 @@ internal class InkHost(
         private var motionTime = 0L
         private var motionBudget = 4_000_000L
         private val drawMotion = Runnable {
-            val sampled = hasPendingMove
             val start = System.nanoTime()
             frameCallback.doFrame(motionTime)
-            // The next sample can arrive too late to request its own vsync.
-            // Keep one sampling window open, then stop if the finger rests.
-            if (sampled && touchActive && surfaceAttached) postFrame(sampleMotion = true)
             // Leave time for GPU completion after submission. Expand immediately
             // after expensive frames and return gradually to late sampling.
             val cost = System.nanoTime() - start + 1_500_000L
@@ -493,10 +498,6 @@ internal class InkHost(
                 queuedNanos = System.nanoTime()
                 eventNanos = event.eventTimeNanos
             }
-            val index = event.actionIndex
-            val id = event.getPointerId(index)
-            val x = event.getX(index)
-            val y = event.getY(index)
             when (action) {
                 MotionEvent.ACTION_DOWN -> {
                     touchActive = true
@@ -505,8 +506,10 @@ internal class InkHost(
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> touchActive = false
             }
             val wasPinching = pinchActive
-            scaleGestureDetector.onTouchEvent(event)
-            if (event.pointerCount > 1) {
+            // One-finger moves cannot start scaling with quick scale and stylus scale disabled.
+            val count = event.pointerCount
+            if (action != MotionEvent.ACTION_MOVE || count > 1 || wasPinching) scaleGestureDetector.onTouchEvent(event)
+            if (count > 1) {
                 resetImageTap()
                 velocityTracker?.recycle()
                 velocityTracker = null
@@ -518,6 +521,14 @@ internal class InkHost(
                 postFrame()
                 return true
             }
+            if (action == MotionEvent.ACTION_MOVE) {
+                queueMoves(event, count)
+                return true
+            }
+            val index = event.actionIndex
+            val id = event.getPointerId(index)
+            val x = event.getX(index)
+            val y = event.getY(index)
             var flingVelocity = 0
             var imageDoubleTap = 0
             when (action) {
@@ -537,30 +548,12 @@ internal class InkHost(
                         velocityTracker?.recycle()
                         velocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
                     }
-                    touchStarts[id] = x to y
-                    val longPress = Runnable {
-                        if (handle != 0L && surfaceAttached) {
-                            if (processPointerResult(InkNative.nativePointer(handle, POINTER_LONG_PRESS, id, x, y))) requestFrame()
-                            postFrame()
-                        }
-                    }
-                    longPresses[id] = longPress
-                    postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    velocityTracker?.addMovement(event)
-                    for (pointerIndex in 0 until event.pointerCount) {
-                        val pointerId = event.getPointerId(pointerIndex)
-                        val start = touchStarts[pointerId] ?: continue
-                        if (movedBeyond(event.getX(pointerIndex), event.getY(pointerIndex), start.first, start.second, touchSlop)) {
-                            longPresses.remove(pointerId)?.let(::removeCallbacks)
-                            resetImageTap()
-                        }
-                    }
+                    val press = LongPress(id, x, y)
+                    longPresses[id] = press
+                    postDelayed(press, ViewConfiguration.getLongPressTimeout().toLong())
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                     longPresses.remove(id)?.let(::removeCallbacks)
-                    touchStarts.remove(id)
                     if (action == MotionEvent.ACTION_UP) {
                         if (imageTapTarget != 0L) {
                             val isSecondTap = previousImageTapTime != 0L &&
@@ -602,16 +595,6 @@ internal class InkHost(
                 val changed = if ((imageDoubleTap and POINTER_CAPTURED) != 0) {
                     moveCount = 0
                     processPointerResult(imageDoubleTap)
-                } else if (action == MotionEvent.ACTION_MOVE) {
-                    moveCount = event.pointerCount
-                    for (i in 0 until moveCount) {
-                        if (i == pendingMoves.size) pendingMoves.add(Move(0, 0f, 0f))
-                        val move = pendingMoves[i]
-                        move.id = event.getPointerId(i)
-                        move.x = event.getX(i)
-                        move.y = event.getY(i)
-                    }
-                    false
                 } else {
                     val moved = flushPointerMoves()
                     val nativeAction = when (action) {
@@ -635,6 +618,32 @@ internal class InkHost(
             return true
         }
 
+        private fun queueMoves(event: MotionEvent, count: Int) {
+            velocityTracker?.addMovement(event)
+            val attached = handle != 0L && surfaceAttached
+            for (i in 0 until count) {
+                val id = event.getPointerId(i)
+                val x = event.getX(i)
+                val y = event.getY(i)
+                val press = longPresses[id]
+                if (press != null && movedBeyond(x, y, press.x, press.y, touchSlop)) {
+                    longPresses.remove(id)
+                    removeCallbacks(press)
+                    resetImageTap()
+                }
+                if (!attached) continue
+                if (i == pendingMoves.size) pendingMoves.add(Move(0, 0f, 0f))
+                val move = pendingMoves[i]
+                move.id = id
+                move.x = x
+                move.y = y
+            }
+            if (attached) {
+                moveCount = count
+                postFrame()
+            }
+        }
+
         private fun flushPointerMoves(): Boolean {
             var changed = false
             val count = moveCount
@@ -654,7 +663,6 @@ internal class InkHost(
         private fun cancelLongPresses() {
             longPresses.values.forEach(::removeCallbacks)
             longPresses.clear()
-            touchStarts.clear()
         }
 
         private fun movedBeyond(
@@ -728,6 +736,7 @@ internal class InkHost(
             renderPending = false
             val before = presentedFrames
             presentFrame()
+            postFrame()
             // Rendering can wait for images, glyphs or the GPU without queueing a buffer.
             return presentedFrames > before
         }
@@ -741,7 +750,6 @@ internal class InkHost(
             callbacks.beforeRender()
             if (BuildConfig.INK_PRESENTATION_TIMING) Log.i("Ink", "FrameStart ns=${System.nanoTime()}")
             renderFrame(interactive && presentedFrames > 0 && pendingWindowDraw == null)
-            postFrame()
         }
 
         fun stopScrolling() {
