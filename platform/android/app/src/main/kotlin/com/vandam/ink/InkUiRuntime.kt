@@ -329,8 +329,11 @@ internal class InkUiRuntime(
     private fun drainSceneRequests() {
         // Starting the next batch of artwork can take several milliseconds.
         // Submit the current scroll frame first, then drain once on the main loop.
-        if (!view.scrolling) drainNativeRequests()
-        else if (!handler.hasCallbacks(drainNativeRequestsLater)) handler.post(drainNativeRequestsLater)
+        if (!view.scrolling) {
+            drainNativeRequests()
+        } else if (!handler.hasCallbacks(drainNativeRequestsLater)) {
+            handler.postAtTime(drainNativeRequestsLater, maxOf(SystemClock.uptimeMillis(), view.motionDrawAtMillis))
+        }
     }
 
     private fun drainNativeRequests() {

@@ -373,7 +373,6 @@ internal class InkHost(
         private val pendingMoves = ArrayList<Move>(1)
         private val drag = DragSampler()
         private var canSampleScroll = false
-        val scrolling: Boolean get() = canSampleScroll || !fling.isFinished
         private var moveCount = 0
         private var queuedNanos = 0L
         private var eventNanos = 0L
@@ -465,7 +464,12 @@ internal class InkHost(
         private var motionTime = 0L
         private var sampleTime = 0L
         private var motionBudget = MIN_MOTION_BUDGET_NS
+        // A lift can flush moves between vsync and the scheduled draw.
+        var motionDrawAtMillis = 0L
+            private set
+        val scrolling: Boolean get() = canSampleScroll || !fling.isFinished || motionDrawAtMillis != 0L
         private val drawMotion = Runnable {
+            motionDrawAtMillis = 0L
             val start = System.nanoTime()
             frameCallback.doFrame(motionTime)
             // Leave time for GPU completion after submission. Expand immediately
@@ -489,7 +493,8 @@ internal class InkHost(
             sampleTime = deadline - 12_000_000L
             val drawAt = deadline - budget
             if (touchActive && drawAt > System.nanoTime() && !renderInFlight) {
-                preparationHandler.postAtTime(drawMotion, drawAt / 1_000_000L)
+                motionDrawAtMillis = drawAt / 1_000_000L
+                preparationHandler.postAtTime(drawMotion, motionDrawAtMillis)
             } else {
                 drawMotion.run()
             }
@@ -501,6 +506,7 @@ internal class InkHost(
             choreographer.removeFrameCallback(frameCallback)
             choreographer.removeVsyncCallback(motionCallback)
             preparationHandler.removeCallbacks(drawMotion)
+            motionDrawAtMillis = 0L
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -630,7 +636,7 @@ internal class InkHost(
             if (flingVelocity != 0 && !capturedGesture) {
                 // If this refresh will show the lift, give the next refresh a full
                 // frame of momentum even when UP arrived partway through this one.
-                val origin = if (renderPending && preparationHandler.hasCallbacks(drawMotion)) motionTime else System.nanoTime()
+                val origin = if (renderPending && motionDrawAtMillis != 0L) motionTime else System.nanoTime()
                 startFling(flingVelocity, origin)
             }
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
