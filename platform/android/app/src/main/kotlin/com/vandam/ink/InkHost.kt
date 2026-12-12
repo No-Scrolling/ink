@@ -450,18 +450,22 @@ internal class InkHost(
         private var motionTime = 0L
         private var motionBudget = 4_000_000L
         private val drawMotion = Runnable {
+            val sampled = hasPendingMove
             val start = System.nanoTime()
             frameCallback.doFrame(motionTime)
+            // The next sample can arrive too late to request its own vsync.
+            // Keep one sampling window open, then stop if the finger rests.
+            if (sampled && touchActive && surfaceAttached) postFrame(sampleMotion = true)
             // Leave time for GPU completion after submission. Expand immediately
             // after expensive frames and return gradually to late sampling.
             val cost = System.nanoTime() - start + 1_500_000L
-            motionBudget = maxOf(cost, motionBudget - 250_000L).coerceIn(3_000_000L, 16_000_000L)
+            motionBudget = maxOf(cost, motionBudget - 250_000L).coerceIn(4_000_000L, 16_000_000L)
         }
         private val motionCallback = Choreographer.VsyncCallback { data ->
             val deadline = data.preferredFrameTimeline.deadlineNanos
             motionTime = data.frameTimeNanos
             val drawAt = deadline - motionBudget
-            if (touchActive && hasPendingMove && drawAt > System.nanoTime() && !renderInFlight) {
+            if (touchActive && drawAt > System.nanoTime() && !renderInFlight) {
                 preparationHandler.postAtTime(drawMotion, drawAt / 1_000_000L)
             } else {
                 drawMotion.run()
@@ -756,10 +760,10 @@ internal class InkHost(
             postFrame()
         }
 
-        private fun postFrame() {
+        private fun postFrame(sampleMotion: Boolean = hasPendingMove) {
             if (motionRate > 0f) setMotionRate(hasPendingMove || !fling.isFinished || (touchActive && requestingMotionRate))
             val delay = when {
-                renderInFlight || renderPending || hasPendingMove || !fling.isFinished -> 0L
+                renderInFlight || renderPending || sampleMotion || !fling.isFinished -> 0L
                 surfaceAttached && handle != 0L -> InkNative.nativeNextSceneFrame(handle)
                 else -> -1L
             }
@@ -771,7 +775,7 @@ internal class InkHost(
             frameDelayed = delay > 0
             if (frameDelayed) {
                 choreographer.postFrameCallbackDelayed(frameCallback, delay)
-            } else if (touchActive && hasPendingMove) {
+            } else if (touchActive && sampleMotion) {
                 choreographer.postVsyncCallback(motionCallback)
             } else {
                 choreographer.postFrameCallback(frameCallback)
