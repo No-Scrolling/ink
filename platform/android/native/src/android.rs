@@ -666,6 +666,59 @@ impl AndroidEngine {
     }
 }
 
+// A compiled ASCII screen only exchanges fixed replies, the cache path
+// and cutout bounds. Keep the normal JNI adapter for callbacks and unwinding.
+const DIRECT_JNI: bool = ink_core::COMPILED_SCREEN && ink_core::ASCII_SCREEN
+    && cfg!(all(panic = "abort", not(feature = "render-worker")));
+
+fn static_reply<'local>(env: &mut EnvUnowned<'local>, value: &jni::strings::JNIStr) -> JString<'local> {
+    if !DIRECT_JNI {
+        return env.with_env(|env| JString::from_jni_str(env, value))
+            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+    }
+    // The JVM owns this frame and the returned local reference. JNIStr is
+    // terminated modified UTF-8. Any allocation exception propagates to Java.
+    use jni::refs::Reference;
+    let env = env.as_raw();
+    unsafe {
+        let jni = &(**env).v1_2;
+        let string = (jni.NewStringUTF)(env, value.as_ptr());
+        if string.is_null() && !(jni.ExceptionCheck)(env) {
+            let class = (jni.FindClass)(env, c"java/lang/RuntimeException".as_ptr());
+            if !class.is_null() {
+                (jni.ThrowNew)(env, class, c"NewStringUTF returned null".as_ptr());
+            }
+        }
+        JString::kind_from_raw(string)
+    }
+}
+
+fn cache_directory_string(env: &mut EnvUnowned<'_>, path: &JString<'_>) -> String {
+    if !DIRECT_JNI {
+        return env.with_env(|env| path.try_to_string(env))
+            .resolve::<jni::errors::LogErrorAndDefault>();
+    }
+    if path.is_null() {
+        android_log(ANDROID_LOG_ERROR, "missing cache directory");
+        return String::new();
+    }
+    let env = env.as_raw();
+    // A Java string is immutable. Use the reported UTF-16 length for both
+    // the destination and region to avoid pinning a GC-managed object.
+    unsafe {
+        let jni = &(**env).v1_2;
+        let len = (jni.GetStringLength)(env, path.as_raw());
+        if len == 0 { return String::new(); }
+        let mut data = vec![0; len as usize];
+        (jni.GetStringRegion)(env, path.as_raw(), 0, len, data.as_mut_ptr());
+        if (jni.ExceptionCheck)(env) {
+            android_log(ANDROID_LOG_ERROR, "reading cache directory failed");
+            return String::new();
+        }
+        String::from_utf16_lossy(&data)
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCreate(
     mut env: EnvUnowned<'_>,
@@ -673,9 +726,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCreate(
     cache_directory: JString<'_>,
     media_previews: jboolean,
 ) -> jlong {
-    let cache = env
-        .with_env(|env| cache_directory.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let cache = cache_directory_string(&mut env, &cache_directory);
     if !ink_core::COMPILED_SCREEN && media_previews && !cache.is_empty() {
         ink_core::media_previews::open(&std::path::Path::new(&cache).join("ink-media-previews"));
     }
@@ -701,9 +752,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrewarm(
     cache_directory: JString<'_>,
     _manager: JObject<'_>,
 ) {
-    let cache = env
-        .with_env(|env| cache_directory.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let cache = cache_directory_string(&mut env, &cache_directory);
     let cache = pipeline_cache_path(&cache);
     if let Ok(mut prewarm) = PREWARMED_RENDERER.lock()
         && !prewarm.closed
@@ -790,8 +839,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCameraPortal<'local>(
     handle: jlong,
 ) -> JString<'local> {
     if !cfg!(feature = "camera") {
-        return env.with_env(|env| env.new_string(""))
-            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+        return static_reply(&mut env, jni::jni_str!(""));
     }
     let Some(mut engine) = engine(handle).map(|engine| engine.lock_arc()) else {
         return JString::default();
@@ -834,8 +882,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMapPortal<'local>(
     handle: jlong,
 ) -> JString<'local> {
     if !cfg!(feature = "maps") {
-        return env.with_env(|env| env.new_string(""))
-            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+        return static_reply(&mut env, jni::jni_str!(""));
     }
     let Some(mut engine) = engine(handle).map(|engine| engine.lock_arc()) else {
         return JString::default();
@@ -865,8 +912,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeVideoPortal<'local>(
     handle: jlong,
 ) -> JString<'local> {
     if !cfg!(feature = "video") {
-        return env.with_env(|env| env.new_string(""))
-            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+        return static_reply(&mut env, jni::jni_str!(""));
     }
     let Some(mut engine) = engine(handle).map(|engine| engine.lock_arc()) else {
         return JString::default();
@@ -929,6 +975,35 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetKeyboardInset(
     changed
 }
 
+fn cutout_bounds(env: &mut EnvUnowned<'_>, bounds: &JIntArray<'_>) -> Vec<jint> {
+    if !DIRECT_JNI {
+        return env.with_env(|env| -> jni::errors::Result<_> {
+            let mut data = vec![0; bounds.len(env)?];
+            bounds.get_region(env, 0, &mut data)?;
+            Ok(data)
+        }).resolve::<jni::errors::LogErrorAndDefault>();
+    }
+    if bounds.is_null() {
+        android_log(ANDROID_LOG_ERROR, "missing display cutouts");
+        return Vec::new();
+    }
+    let env = env.as_raw();
+    // JNI arrays have a fixed length. Read the entire int[] into an
+    // equally sized buffer without keeping a reference past this call.
+    unsafe {
+        let jni = &(**env).v1_2;
+        let len = (jni.GetArrayLength)(env, bounds.as_raw());
+        if len == 0 { return Vec::new(); }
+        let mut data = vec![0; len as usize];
+        (jni.GetIntArrayRegion)(env, bounds.as_raw(), 0, len, data.as_mut_ptr());
+        if (jni.ExceptionCheck)(env) {
+            android_log(ANDROID_LOG_ERROR, "reading display cutouts failed");
+            return Vec::new();
+        }
+        data
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetDisplayCutouts(
     mut env: EnvUnowned<'_>,
@@ -936,16 +1011,12 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetDisplayCutouts(
     handle: jlong,
     bounds: JIntArray<'_>,
 ) -> jboolean {
-    let cutouts = env.with_env(|env| -> jni::errors::Result<Vec<Rect>> {
-        let mut bounds_data = vec![0; env.get_array_length(&bounds)? as usize];
-        env.get_int_array_region(&bounds, 0, &mut bounds_data)?;
-        Ok(bounds_data.chunks_exact(4).map(|bounds| Rect {
-            x: bounds[0] as f32,
-            y: bounds[1] as f32,
-            width: (bounds[2] - bounds[0]).max(0) as f32,
-            height: (bounds[3] - bounds[1]).max(0) as f32,
-        }).collect())
-    }).resolve::<jni::errors::LogErrorAndDefault>();
+    let cutouts = cutout_bounds(&mut env, &bounds).chunks_exact(4).map(|bounds| Rect {
+        x: bounds[0] as f32,
+        y: bounds[1] as f32,
+        width: (bounds[2] - bounds[0]).max(0) as f32,
+        height: (bounds[3] - bounds[1]).max(0) as f32,
+    }).collect();
     let Some(engine) = engine(handle) else {
         return false;
     };
@@ -1219,18 +1290,18 @@ fn render_frame<'local>(mut env: EnvUnowned<'local>, handle: jlong, ready: Optio
         Some(RenderOutcome::Skipped)
     };
     let value = match outcome {
-        None => "pending".to_owned(),
-        Some(RenderOutcome::Presented) => "presented".to_owned(),
-        Some(RenderOutcome::Deferred) => "retry".to_owned(),
-        Some(RenderOutcome::SurfaceLost) => "surface-lost".to_owned(),
-        Some(RenderOutcome::NeedsSystemGlyph(request)) => format!(
-            "{}\n{}\n{}",
-            request.id, request.pixel_size, request.grapheme,
-        ),
-        _ => String::new(),
+        None => jni::jni_str!("pending"),
+        Some(RenderOutcome::Presented) => jni::jni_str!("presented"),
+        Some(RenderOutcome::Deferred) => jni::jni_str!("retry"),
+        Some(RenderOutcome::SurfaceLost) => jni::jni_str!("surface-lost"),
+        Some(RenderOutcome::NeedsSystemGlyph(request)) if !DIRECT_JNI => {
+            let value = format!("{}\n{}\n{}", request.id, request.pixel_size, request.grapheme);
+            return env.with_env(|env| env.new_string(value))
+                .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+        }
+        _ => jni::jni_str!(""),
     };
-    env.with_env(|env| env.new_string(value))
-        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+    static_reply(&mut env, value)
 }
 
 #[unsafe(no_mangle)]
@@ -1302,8 +1373,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInputContext<'loc
     handle: jlong,
 ) -> JString<'local> {
     if !cfg!(feature = "text-input") {
-        return env.with_env(|env| env.new_string(""))
-            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+        return static_reply(&mut env, jni::jni_str!(""));
     }
     let value = engine(handle)
         .map(|engine| engine.lock_arc())
