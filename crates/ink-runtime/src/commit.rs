@@ -159,6 +159,10 @@ fn read(
                 style: item.get("style")?,
                 text: read_text(ctx, item.get("text")?, &mut bytes)?,
             },
+            "livestep" => Operation::LiveStep {
+                id: item.get::<_, Id>("id")?.0,
+                step: item.get("step")?,
+            },
             "live" => Operation::Live {
                 id: item.get::<_, Id>("id")?.0,
                 value: item.get("value")?,

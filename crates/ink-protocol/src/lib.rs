@@ -60,6 +60,7 @@ pub enum Operation {
     },
     Label { id: usize, create: bool, style: u32, text: SmolStr },
     Live { id: usize, value: Option<i64> },
+    LiveStep { id: usize, step: i64 },
     Hidden {
         id: usize,
         value: bool,

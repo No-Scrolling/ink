@@ -65,14 +65,14 @@ impl Expression {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Format { Integer, Duration, Number }
+enum Format { Integer, Duration, Number, Clock }
 
 impl Format {
     // Compiler-generated React state uses JS Number semantics. Public live
     // expressions still clamp after each operation, before the next one.
     fn apply(self, value: f64) -> f64 {
         match self {
-            Self::Number => value,
+            Self::Number | Self::Clock => value,
             Self::Integer | Self::Duration => value.clamp(-MAX_SAFE, MAX_SAFE),
         }
     }
@@ -97,6 +97,14 @@ impl Label {
         match self.format {
             Format::Number => format!("{}{}{}", self.prefix, ryu_js::Buffer::new().format(value), self.suffix),
             Format::Integer => format!("{}{}{}", self.prefix, value as i64, self.suffix),
+            Format::Clock => {
+                // Match JS floor and signed remainder, even before zero.
+                let mut minutes = ryu_js::Buffer::new();
+                let mut seconds = ryu_js::Buffer::new();
+                let mins = minutes.format((value / 60.0).floor());
+                let secs = seconds.format(value % 60.0);
+                format!("{}{mins}:{secs:0>2}{}", self.prefix, self.suffix)
+            }
             Format::Duration => {
                 let value = value as i64;
                 let sign = if value < 0 { "-" } else { "" };
@@ -145,6 +153,12 @@ impl ReactTree {
         let &(Step { id, initial, step }, format) = self.live.actions.get(&node).context("missing live action")?;
         let value = self.live.values.get(&id).copied().unwrap_or(initial as f64);
         self.set_live(id, format.apply(value + step as f64), targets)
+    }
+
+    pub(super) fn tick_live(&mut self, id: usize, step: i64, targets: &mut FxHashSet<usize>) -> Result<()> {
+        // A queued tick cannot recreate a value disposed by its owner.
+        let Some(&value) = self.live.values.get(&id) else { return Ok(()); };
+        self.set_live(id, value + step as f64, targets)
     }
 
     pub(super) fn publish_live(

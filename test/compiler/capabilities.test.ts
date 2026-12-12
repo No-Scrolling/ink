@@ -378,6 +378,14 @@ export default function Counter() {
 }`;
     await writeFile(page, counter("1"));
     expect((await analyse(root, "--require-native")).code).toBe(0);
+    await writeFile(page, counter("1").replace("{ useState }", "{ useState, useEffect }")
+      .replace("return <Screen>", `useEffect(() => {
+        const timer = setInterval(() => setCount(value => value + 1), 1000);
+        return () => clearInterval(timer);
+      }, []);
+      return <Screen>`));
+    // The timer still needs a runtime to start and cancel its effect.
+    expect((await analyse(root)).report.runtime).toBe("quickjs");
     await writeFile(page, counter("Date.now()"));
     expect((await analyse(root)).report.runtime).toBe("quickjs");
     await writeFile(page, counter("1"));

@@ -3,7 +3,8 @@ import { useLayoutEffect } from "preact/hooks";
 import type { ReactNode } from "react";
 import type { IconAsset, TextProps } from "./index";
 
-declare const __inkCommit: (operations: { op: "live"; id: number; value: number | null }[]) => void;
+type LiveUpdate = { op: "live"; id: number; value: number | null } | { op: "livestep"; id: number; step: number };
+declare const __inkCommit: (operations: LiveUpdate[]) => void;
 let nextId = 1;
 const source = /* @__PURE__ */ Symbol("ink.live");
 
@@ -92,6 +93,12 @@ type LiveButtonProps = {
   onLongPress?: () => void;
 };
 
+/** @internal */
+export function compiledTick(value: LiveValue, step: number) {
+  __inkCommit([{ op: "livestep", id: value[source].source.id, step }]);
+}
+
+/** @internal */
 export function compiledStep(value: LiveValue, step: number) {
   return { ...value[source].source, step: integer(step) };
 }

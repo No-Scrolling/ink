@@ -168,3 +168,23 @@ fn obsolete_notification_route_shows_recovery_page_and_preserves_root_state() {
     press(&mut app, "Go back", "Home count 1");
     assert!(!app.engine.back());
 }
+
+#[test]
+fn a_clock_and_button_update_the_same_labels_without_rebuilding_the_page() {
+    use ink_protocol::Operation;
+    use ink_runtime::Event;
+    let mut app = navigation();
+    app.runtime.send(json!({"type":"navigate", "path":"/clock"}).to_string()).unwrap();
+    app.pump_until(|app| app.labels().contains(&"Elapsed 0:59".into()));
+    let deadline = std::time::Instant::now() + ink_test::WAIT;
+    while !app.labels().contains(&"Elapsed 1:00".into()) {
+        if let Event::Commit(commit) = ink_test::next_event(&app.events, deadline) {
+            assert!(matches!(commit.0.as_slice(), [Operation::LiveStep { step: 1, .. }]));
+            app.tree.apply(commit, &mut app.engine).unwrap();
+        }
+    }
+    assert!(app.labels().contains(&"Double 120".into()));
+    press_counter(&mut app, "Skip", "Elapsed 1:10");
+    assert!(app.labels().contains(&"Double 140".into()));
+    app.pump_until(|app| app.labels().contains(&"Elapsed 1:11".into()));
+}

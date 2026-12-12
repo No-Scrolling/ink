@@ -84,9 +84,43 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     if (left && right) return `${prefix}Math.${op}(${left},${right})`;
   }
 
+  const arrow = (node, arity) => ts.isArrowFunction(node) && !node.modifiers?.length && node.parameters.length === arity;
+  // Keep the effect and its cleanup in React. Only replace a self-contained
+  // updater. Any other statement or captured dependency keeps the original page.
+  function interval(statement) {
+    if (!nativeSteps || directive || imports.get("useEffect") !== "react"
+      || shadowed("setInterval") || shadowed("clearInterval")) return false;
+    const effect = statement.expression;
+    if (!ts.isCallExpression(effect) || effect.expression.getText(file) !== "useEffect"
+      || effect.arguments.length !== 2) return false;
+    const [start, deps] = effect.arguments;
+    if (!ts.isArrayLiteralExpression(deps) || deps.elements.length || !arrow(start, 0)
+      || !ts.isBlock(start.body) || start.body.statements.length !== 2) return false;
+    const [timer, cleanup] = start.body.statements;
+    if (!ts.isVariableStatement(timer) || !(timer.declarationList.flags & ts.NodeFlags.Const)
+      || timer.declarationList.declarations.length !== 1 || !ts.isReturnStatement(cleanup)
+      || !cleanup.expression || !arrow(cleanup.expression, 0)) return false;
+    const { name, initializer: call } = timer.declarationList.declarations[0];
+    if (!ts.isIdentifier(name) || values.has(name.text) || setters.has(name.text)
+      || !call || !ts.isCallExpression(call) || call.expression.getText(file) !== "setInterval"
+      || call.arguments.length !== 2 || !integer(call.arguments[1])) return false;
+    const stop = unwrap(cleanup.expression.body);
+    if (!ts.isCallExpression(stop) || stop.expression.getText(file) !== "clearInterval"
+      || stop.arguments.length !== 1 || stop.arguments[0].getText(file) !== name.text) return false;
+    const task = unwrap(call.arguments[0]);
+    const action = step(task);
+    if (!action) return false;
+    edit(task.body, `${prefix}Tick(${action.value},${action.delta})`);
+    return true;
+  }
   const setters = new Map();
+  let hasTimer = false;
   for (const state of states) {
     if (infer && arrayDeclaration(state)) continue;
+    if (ts.isExpressionStatement(state) && interval(state)) {
+      hasTimer = true;
+      continue;
+    }
     if (imports.get("useState") !== "react" || !ts.isVariableStatement(state)
       || !(state.declarationList.flags & ts.NodeFlags.Const) || state.declarationList.declarations.length !== 1) return contents;
     const { name, initializer } = state.declarationList.declarations[0];
@@ -108,7 +142,6 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
   }
   for (const name of arrays) if (imports.has(name)) return contents;
 
-  const arrow = (node, arity) => ts.isArrowFunction(node) && !node.modifiers?.length && node.parameters.length === arity;
   function navigation(handler) {
     if (ts.isIdentifier(handler)) return handler.text === "back" && imports.get("back") === "ink";
     if (!arrow(handler, 0)) return false;
@@ -142,9 +175,42 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     if (value) return `<${prefix}Text value={${value}}${directive ? "" : ' format="number"'} />`;
   }
 
+  // Only fuse the exact minutes/seconds expression. Leave other formatting
+  // and any locally rebound built-ins to the application.
+  function clock(node) {
+    if (directive || node.templateSpans.length !== 2) return;
+    const [first, last] = node.templateSpans;
+    if (first.literal.text !== ":" || shadowed("String") || shadowed("Math")) return;
+    const minutes = unwrap(first.expression), pad = unwrap(last.expression);
+    if (!ts.isCallExpression(minutes) || minutes.expression.getText(file) !== "Math.floor"
+      || minutes.arguments.length !== 1 || !ts.isCallExpression(pad) || pad.questionDotToken
+      || !ts.isPropertyAccessExpression(pad.expression) || pad.expression.questionDotToken
+      || pad.expression.name.text !== "padStart" || pad.arguments.length !== 2
+      || !integer(pad.arguments[0]) || Number(pad.arguments[0].text) !== 2
+      || !ts.isStringLiteral(pad.arguments[1]) || pad.arguments[1].text !== "0") return;
+    const string = unwrap(pad.expression.expression);
+    if (!ts.isCallExpression(string) || string.expression.getText(file) !== "String" || string.arguments.length !== 1) return;
+    const div = unwrap(minutes.arguments[0]), mod = unwrap(string.arguments[0]);
+    if (!ts.isBinaryExpression(div) || div.operatorToken.kind !== ts.SyntaxKind.SlashToken
+      || !ts.isBinaryExpression(mod) || mod.operatorToken.kind !== ts.SyntaxKind.PercentToken
+      || ![div, mod].every(n => integer(n.right) && Number(n.right.text) === 60)
+      || !ts.isIdentifier(div.left) || !values.has(div.left.text) || div.left.getText(file) !== mod.left.getText(file)) return;
+    return `<${prefix}Text value={${div.left.text}} format="clock" prefix={${JSON.stringify(node.head.text)}} suffix={${JSON.stringify(last.literal.text)}} />`;
+  }
+
+  function shadowed(name) {
+    function binds(node) {
+      if (!ts.isPropertyAccessExpression(node) && node.name && ts.isIdentifier(node.name) && node.name.text === name) return true;
+      return ts.forEachChild(node, binds);
+    }
+    return binds(file);
+  }
+
   function label(node) {
     node = unwrap(node);
     if (!ts.isTemplateExpression(node)) return textPart(node);
+    const time = clock(node);
+    if (time) return time;
     const literalText = text => text ? `{${JSON.stringify(text)}}` : "";
     let result = literalText(node.head.text);
     for (const span of node.templateSpans) {
@@ -222,11 +288,11 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     });
   }
   if (!element(unwrap(view.expression))) return contents;
-  if (standalone) closedScreen?.();
+  if (standalone && !hasTimer) closedScreen?.();
   if (!edits.length) return contents;
   const insertion = directive?.end ?? component.getStart(file);
   const actionImport = nativeSteps
-    ? `import { compiledStep as ${prefix}Step } from "ink/internal/live";`
+    ? `import { compiledStep as ${prefix}Step${hasTimer ? `, compiledTick as ${prefix}Tick` : ""} } from "ink/internal/live";`
     : `import { LiveButton as ${prefix}Button } from "ink";`;
   edits.push([insertion, insertion, `\n${actionImport}\nimport { live as ${prefix}Math, useLiveValue as ${prefix}Value, LiveText as ${prefix}Text } from "ink";`]);
   for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0])) contents = contents.slice(0, start) + text + contents.slice(end);

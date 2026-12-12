@@ -504,7 +504,7 @@ impl ReactTree {
         let operations = self.expand_native_lists(operations, engine)?;
         let structural = operations
             .iter()
-            .any(|operation| !matches!(operation, Operation::Update { .. } | Operation::Text { .. } | Operation::Live { .. }
+            .any(|operation| !matches!(operation, Operation::Update { .. } | Operation::Text { .. } | Operation::Live { .. } | Operation::LiveStep { .. }
                 | Operation::Label { create: false, .. } | Operation::CanvasPath { create: false, .. }));
         let target_count = operations.iter().map(|operation| match operation {
             Operation::Text { ids, .. } => ids.len(),
@@ -519,6 +519,7 @@ impl ReactTree {
         for operation in operations {
             match operation {
                 Operation::CollectionRows { .. } => bail!("collection rows require a native list"),
+                Operation::LiveStep { id, step } => self.tick_live(id, step, &mut targets)?,
                 Operation::Live { id, value } => self.publish_live(id, value, &mut targets)?,
                 Operation::Create { id, r#type, mut props } => {
                     self.validate_create(id, r#type)?;
