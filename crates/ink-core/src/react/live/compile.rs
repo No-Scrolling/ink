@@ -198,6 +198,20 @@ impl Program<'_> {
         Some(())
     }
 
+    fn exact_integer(&self, expr: &Expression) -> bool {
+        let Expression::Source(source) = expr else {
+            return false;
+        };
+        let live = &self.tree.live;
+        live.values
+            .get(&source.id)
+            .is_some_and(|n| n.abs() <= MAX_SAFE)
+            && live.actions.values().all(|(action, _)| {
+                action.id != source.id
+                    || !matches!(action.step, Change::Add(n) if n.unsigned_abs() > 1)
+            })
+    }
+
     fn parts(&self, id: usize, slots: &mut BTreeSet<usize>, out: &mut String) -> Option<()> {
         let node = self.tree.nodes.get(&id)?;
         if let Some(binding) = self.tree.live.labels.get(&id) {
@@ -206,11 +220,17 @@ impl Program<'_> {
             match &label.format {
                 Format::Number => {
                     literal(out, &label.prefix);
-                    writeln!(
-                        out,
-                        "        label.push_str(Buffer::new().format({value}));"
-                    )
-                    .ok()?;
+                    // Unit steps stall at ±2^53. Keep the floating-point update,
+                    // but every reachable label has an exact decimal integer.
+                    if self.exact_integer(&label.value) {
+                        writeln!(out, "        use std::fmt::Write as _; write!(label, \"{{}}\", {value} as i64).unwrap();").ok()?;
+                    } else {
+                        writeln!(
+                            out,
+                            "        label.push_str(Buffer::new().format({value}));"
+                        )
+                        .ok()?;
+                    }
                     literal(out, &label.suffix);
                 }
                 Format::Choice(options) => writeln!(
