@@ -3,6 +3,8 @@ title: "Measure startup and reduce JavaScript work"
 description: "Measure the initial layout, set build limits and update labels without rendering their React components again."
 ---
 
+Rebuild your app with the updated Ink SDK to pick up automatic optimisations for [lists](#search-sort-and-refresh-lists), [artwork](#show-a-list-before-its-artwork-loads) and [self-contained screens](#compile-a-self-contained-screen).
+
 Run `ink analyse` from your app directory to measure how long Ink takes to start the runtime and lay out the initial screen on your computer.
 
 ```sh
@@ -28,7 +30,25 @@ The command exits with a non-zero status when it exceeds either limit. The JSON 
 
 ## Show a list before its artwork loads
 
-Ink reserves space for row thumbnails and avatars so the text can appear first. Set `loading="progressive"` on an `Image` to allow the same behaviour. The default for a standalone image is `"blocking"`. Ink can wait up to one second for visible images when opening a screen.
+Ink reserves space for row thumbnails and avatars so the text can appear first. A plain, non-interactive `Image` can also load after the screen appears if text is visible in the body and the image takes up at most a third of both the content width and height. A screen title alone does not count.
+
+Set `loading="blocking"` to wait for an image or `loading="progressive"` to show the rest of the screen first. Ink can wait up to one second for visible images when opening a screen.
+
+## Search, sort and refresh lists
+
+In release builds, Ink recognises common operations on arrays of plain records. These include a case-insensitive search on one field and numeric or text ordering with `sort` or `toSorted`.
+
+```ts
+export function search(albums: { title: string; year: number }[], query: string) {
+  return albums
+    .filter(album => album.title.toLowerCase().includes(query.toLowerCase()))
+    .sort((a, b) => b.year - a.year || a.title.localeCompare(b.title));
+}
+```
+
+Repeated searches can reuse text that Ink prepares in the background. Ink checks the records before reusing the text. If a comparison uses a custom function or the array contains getters or gaps, Ink can run the original JavaScript instead.
+
+When a compiled list replaces at least 512 rows, Ink can handle input between batches of 256 rows. The previous list stays visible until the update is complete.
 
 ## Reopen a large collection
 
@@ -105,27 +125,30 @@ The label starts at `Left 1:58`. A press changes it to `Left 1:43`. This example
 
 In release builds, Ink can automatically package a static page as data. Eligible apps have a single `app/index.tsx` entry, use the default router and import only from `ink` and `react`. A list can qualify when the items are literal records and the row reads their fields directly. Interactive rows and lists that need JavaScript to populate the next window keep QuickJS.
 
-Add `"use native"` at the start of a page to let the release compiler convert eligible state updates into native actions. Development builds keep the React component.
+Ink can also handle local state and calculate labels when a button changes the value. Use ordinary React state. Development builds keep the React component.
 
 ```tsx
-"use native";
 import { useState } from "react";
 import { Button, Screen, Text } from "ink";
 
 export default function Counter() {
   const [count, setCount] = useState(0);
+  const total = count * 4;
   return (
     <Screen title="Counter">
       <Text>Count: {count}</Text>
+      <Text>{`Total: ${total}`}</Text>
       <Button onPress={() => setCount(value => value + 1)}>Increase</Button>
     </Screen>
   );
 }
 ```
 
-The compiler recognises a function with no arguments, literal integer initialisers, text expressions using `+`, `-` and `*`, and buttons that add or subtract an integer with a functional updater. Use named imports and literal properties on `Screen`, `Stack`, `Text` and `Button`. Native arithmetic uses the same safe integer limits as live values.
+The compiler recognises a function with no arguments, literal integer initialisers, text expressions using `+`, `-` and `*`, and buttons that add or subtract an integer with a functional updater. Use named imports and literal properties on `Screen`, `Stack`, `Text` and `Button`.
 
-If the default entry contains only this page in `app/index.tsx`, with imports from `ink` and `react` alone, Ink can package the initial screen as data and skip starting QuickJS. Additional routes keep the router. Unsupported expressions, custom children and effects keep the ordinary React implementation.
+Automatic updates preserve JavaScript number rounding and formatting. Pages that explicitly use the `"use native"` directive keep the safe integer limits of live values.
+
+Additional routes keep the router. Unsupported expressions, custom children and effects keep the ordinary React implementation. To check whether the app can start without QuickJS, run the following command from the app directory.
 
 ```sh
 ink analyse --require-native
