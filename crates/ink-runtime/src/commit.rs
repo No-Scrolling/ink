@@ -23,6 +23,7 @@ pub(crate) fn install(
         drop(rows);
     })?)?;
     ctx.globals().prop("__inkListPages", true)?;
+    list::install(ctx)?;
     ctx.globals().prop("__inkLabels", true)?;
     ctx.globals().prop("__inkTreeEdits", true)?;
     ctx.globals().set(

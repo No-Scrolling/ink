@@ -5,7 +5,7 @@ import { Activity, activityChanged, isComponentVisible } from "./visibility";
 import { onNativeMessage } from "./native";
 import { pressHandler } from "./press";
 import type { Destination } from "./navigation";
-import { ListData, listPatch, type ListSplice, type NativeListItem } from "./list-patch";
+import { ListData, listPages, listPatch, type ListSplice, type NativeListItem } from "./list-patch";
 
 declare const __inkListPages: boolean;
 declare const __inkLabels: boolean;
@@ -86,7 +86,7 @@ type Operation =
   | { op: "create"; id: number; type: string; props: Props }
   | { op: "update"; id: number; props: Props }
   | { op: "list"; id: number; create: boolean; props: Props; measurement: NativeListItem["measurementKey"];
-      pages: { keys: string[]; values: unknown[] }[]; indices?: Uint32Array }
+      pages: object; indices?: Uint32Array }
   | { op: "canvaspath"; id: number; create?: true; points?: Float32Array; props: Props }
   | { op: "label"; id: number; create: boolean; style: number; text: string }
   | { op: "text"; changes: (number | string)[] }
@@ -202,7 +202,7 @@ function publishText(id: number, props: Props, create: boolean) {
 
 // Keep sparse edits and web runtimes on the original protocol. Bulk changes
 // share one measurement key and never repeat the record envelope per row.
-function publishList(id: number, props: Props, create: boolean) {
+function publishList(id: number, props: Props, create: boolean, staged?: object) {
   const field = create ? "items" : "itemChanges";
   const splice = props.itemSplice as ListSplice | undefined;
   const rows = splice?.items ?? props[field] as NativeListItem[];
@@ -210,16 +210,7 @@ function publishList(id: number, props: Props, create: boolean) {
     queue(create ? { op: "create", id, type: "NativeList", props } : { op: "update", id, props }, !create);
     return;
   }
-  const pages = [];
-  for (let start = 0; start < rows.length; start += 256) {
-    const keys: string[] = [], values: unknown[] = [];
-    const end = Math.min(start + 256, rows.length);
-    for (let i = start; i < end; i++) {
-      keys.push(rows[i].key);
-      values.push(rows[i].values);
-    }
-    pages.push({ keys, values });
-  }
+  const pages = staged ?? Array.from(listPages(rows));
   const indices = props.itemIndices ? new Uint32Array(props.itemIndices as number[]) : undefined;
   if (splice) props.itemSplice = { index: splice.index, remove: splice.remove };
   else delete props[field];
@@ -299,7 +290,7 @@ function updateCompiledList(id: number, previous: Props, props: Props) {
   if (patch?.splices) {
     for (const itemSplice of patch.splices) publishList(id, { ...next, itemSplice }, false);
   } else {
-    publishList(id, next, false);
+    publishList(id, next, false, patch?.staged);
   }
 }
 

@@ -2,7 +2,7 @@ import { createElement, useLayoutEffect, useMemo, useRef, useState, type Compone
 import { ReactList, useListPaginationEvents, type ListPagination, type ListProps } from "./list";
 import type { Row } from "./image";
 import { pressHandler } from "./press";
-import { ListData, rememberListPatch, type NativeListItem, type ListSplice } from "./list-patch";
+import { ListData, cooperativeListSize, prepareListPatch, rememberListPatch, type NativeListItem, type ListSplice } from "./list-patch";
 
 export { fixedListRow } from "./fixed-list-row";
 
@@ -130,11 +130,11 @@ function nativeValue(value: unknown, previous?: unknown): unknown {
 type NativeItem = NativeListItem;
 type Records<T> = { data: ListData; keys: Set<string>; keyChanges?: { removed: string[]; added: string[] }; template: string;
   items: readonly T[]; key: string | Function; measurementKey?: string | number; scope?: Scope; dense: boolean };
-const cooperativeListSize = 512;
 const preparationBudget = 4;
 const minimumPreparationRows = 32;
 const maximumPreparationRows = 128;
-type Preparation<T> = { steps: Generator<void, Records<T> | null>; result?: { value: Records<T> | null }; error?: { value: unknown } };
+type PreparationSteps<T> = Generator<void | number, Records<T> | null>;
+type Preparation<T> = { steps: PreparationSteps<T>; result?: { value: Records<T> | null }; error?: { value: unknown } };
 type Request<T> = { items: readonly T[]; key: string | Function; plan: Plan<T>;
   measurementKey?: string | number; scope?: Scope; preparation: Preparation<T>; synchronous?: { value: Records<T> | null };
   eventPositions: Map<string, number | undefined> };
@@ -148,7 +148,7 @@ function listItem<T>(items: readonly T[], index: number): T {
 }
 
 function* replaceInPlace<T>(previous: Records<T>, items: readonly T[], plan: Plan<T>,
-  keyExtractor: ListProps<T>["keyExtractor"], dense: boolean): Generator<void, Records<T> | undefined> {
+  keyExtractor: ListProps<T>["keyExtractor"], dense: boolean): Generator<void | number, Records<T> | undefined> {
   let data = previous.data;
   let rebuilt: NativeItem[] | undefined;
   const changes: NativeItem[] = [];
@@ -173,7 +173,7 @@ function* replaceInPlace<T>(previous: Records<T>, items: readonly T[], plan: Pla
     yield;
   }
   if (rebuilt) data = ListData.from(rebuilt);
-  if (data !== previous.data) rememberListPatch(data, { previous: previous.data, changes, indices });
+  if (data !== previous.data) yield* prepareListPatch(data, { previous: previous.data, changes, indices });
   return { ...previous, keyChanges: undefined, data, items, dense };
 }
 
@@ -356,7 +356,7 @@ function* reorderObjects<T>(previous: Records<T>, items: readonly T[]): Generato
 
 function* prepareRecords<T>(previous: Records<T> | null, items: readonly T[], plan: Plan<T>,
   keyExtractor: ListProps<T>["keyExtractor"], keyIdentity: string | Function,
-  measurementKey: string | number | undefined, scope: Scope | undefined): Generator<void, Records<T> | null> {
+  measurementKey: string | number | undefined, scope: Scope | undefined): PreparationSteps<T> {
   try {
     if (isProxy?.(items) || Object.getPrototypeOf(items) !== Array.prototype) throw needsReact;
     const length = items.length;
@@ -428,7 +428,7 @@ function* prepareRecords<T>(previous: Records<T> | null, items: readonly T[], pl
       yield;
     }
     const projected = unchanged && previous ? previous.data : ListData.from(data);
-    if (!unchanged && previous) rememberListPatch(projected, { previous: previous.data, changes,
+    if (!unchanged && previous) yield* prepareListPatch(projected, { previous: previous.data, changes,
       ...(reordered ? { keys: itemKeys } : { indices }) });
     return { data: projected, keys: seen, template: plan.template, items, key: keyIdentity, measurementKey, scope, dense };
   } catch (error) {
@@ -451,7 +451,7 @@ function advancePreparation<T>(preparation: Preparation<T>, cooperative: boolean
       throw error;
     }
     if (step.done) return preparation.result = { value: step.value };
-    rows++;
+    rows += step.value || 1;
     // Identity-only sparse scans do not yield: a single replaced row stays synchronous.
     if (cooperative && (rows >= maximumPreparationRows
       || rows >= minimumPreparationRows && performance.now() - started >= preparationBudget)) return;

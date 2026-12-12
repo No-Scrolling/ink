@@ -1,6 +1,6 @@
 export type NativeListItem = { key: string; values: unknown; measurementKey: string | number | null };
 export type ListSplice = { index: number; remove: number; items: NativeListItem[] };
-type Patch = { previous: ListData; changes: NativeListItem[]; indices?: number[]; keys?: string[]; splices?: ListSplice[] };
+type Patch = { previous: ListData; changes: NativeListItem[]; staged?: object; indices?: number[]; keys?: string[]; splices?: ListSplice[] };
 
 type Leaf = { rows: readonly NativeListItem[]; length: number; height: 1 };
 type Branch = { left: Node; right: Node; length: number; height: number };
@@ -121,6 +121,35 @@ export class ListData {
     appendRows(this.root, rows);
     return rows;
   }
+}
+
+export const cooperativeListSize = 512;
+type ListPage = { keys: string[]; values: unknown[]; measurement: NativeListItem["measurementKey"] };
+declare const __inkStageList: (batch: object | undefined, page: ListPage) => object | null;
+
+export function* listPages(rows: NativeListItem[]) {
+  for (let start = 0; start < rows.length; start += 256) {
+    const keys: string[] = [], values: unknown[] = [];
+    const end = Math.min(start + 256, rows.length);
+    for (let i = start; i < end; i++) {
+      keys.push(rows[i].key);
+      values.push(rows[i].values);
+    }
+    yield { keys, values, measurement: rows[0].measurementKey };
+  }
+}
+
+// Decode large replacements inside the preparation budget. Only the complete
+// batch reaches the renderer, so superseding a request still publishes nothing.
+export function* prepareListPatch(items: ListData, patch: Patch) {
+  if (patch.changes.length >= cooperativeListSize && typeof __inkStageList === "function") {
+    for (const page of listPages(patch.changes)) {
+      patch.staged = __inkStageList(patch.staged, page) ?? undefined;
+      if (!patch.staged) break;
+      yield page.keys.length;
+    }
+  }
+  rememberListPatch(items, patch);
 }
 
 export function rememberListPatch(items: ListData, patch: Patch) {

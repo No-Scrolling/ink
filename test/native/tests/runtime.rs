@@ -499,6 +499,60 @@ fn a_bad_second_page_cannot_publish_a_partial_list() {
 }
 
 #[test]
+fn failed_refresh_cannot_leak_staged_rows_into_another_list() {
+    let (_runtime, events) = AppRuntime::spawn(r#"
+        const start = key => __inkStageList(undefined, {keys:[key], values:[[key]], measurement:"large"});
+        const publish = pages => __inkCommit([{op:"list", id:7, create:false, props:{},
+            measurement:"large", pages, indices:new Uint32Array([2, 5])}]);
+        const stale = start("discard");
+        const fresh = start("left");
+        try {
+            __inkStageList(stale, {keys:["valid", null], values:[[1], [2]]});
+            throw Error("accepted invalid key");
+        } catch (error) {
+            if (error.message === "accepted invalid key") throw error;
+        }
+        try {
+            publish(stale);
+            throw Error("published a partial list");
+        } catch (error) {
+            if (error.message !== "List batch already consumed") throw error;
+        }
+        publish(__inkStageList(fresh, {keys:["right"], values:[["right"]]}));
+    "#.into()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match next_event(&events, deadline) {
+            Event::Ready => continue,
+            Event::Commit(commit) => {
+                assert_eq!(serde_json::to_value(commit).unwrap(), json!([{
+                    "op":"update", "id":7, "props":{"itemIndices":[2, 5], "itemChanges":[
+                        {"key":"left", "values":["left"], "measurementKey":"large"},
+                        {"key":"right", "values":["right"], "measurementKey":"large"}
+                    ]}
+                }]));
+                break;
+            }
+            Event::Error(error) => panic!("{error}"),
+            _ => panic!("expected a complete list"),
+        }
+    }
+}
+
+#[test]
+fn staged_lists_share_a_limit_and_release_it_on_cancellation() {
+    let (_runtime, events) = AppRuntime::spawn(r#"
+        const page = {keys:["large"], values:["x".repeat(950000)], measurement:null};
+        const pending = Array.from({length:8}, () => __inkStageList(undefined, page));
+        const full = __inkStageList(undefined, page);
+        void pending.pop();
+        const retry = __inkStageList(undefined, page);
+        __inkPost(JSON.stringify([pending.every(Boolean), !full, !!retry]));
+    "#.into()).unwrap();
+    assert_eq!(first_message_or_error(&events).unwrap(), "[true,true,true]");
+}
+
+#[test]
 fn invalid_tree_edit_positions_reject_the_entire_commit() {
     let (_runtime, events) = AppRuntime::spawn(r#"
         try {
