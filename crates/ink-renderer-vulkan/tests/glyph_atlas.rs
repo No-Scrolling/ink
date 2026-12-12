@@ -394,3 +394,39 @@ fn scrolling_retains_fixed_pixels_and_erases_the_fading_thumb() {
         previous = expected;
     }
 }
+
+#[test]
+fn scrolling_retains_the_title_and_submits_only_visible_artwork() {
+    let mut frame = scene(1);
+    frame.scroll_clip = Some(rect(0., 200., 1080., 800.));
+    frame.scroll_max = 1800.;
+    let header = rect(40., 40., 960., 80.);
+    frame.text.push(TextRun {
+        rect: header, clip: header, text: "Gallery".into(),
+        scrolling: false, ..weighted_run(ink_core::FontWeight::Regular)
+    });
+    for (i, y) in [230., 590., 1020., 1670.].into_iter().enumerate() {
+        let area = rect(35., y, 200., 200.);
+        frame.images.push(ink_core::ImageRun {
+            image: ink_core::ImageData::Remote(ink_core::RemoteImage {
+                id: i as u64 + 1, generation: 1, width: 1, height: 1,
+                pixels: Arc::from([255, 80 * i as u8, 10, 255]),
+            }),
+            rect: area, clip: area, fit: ink_core::ImageFit::Cover,
+            avatar: None, zoom_id: None, transform: Default::default(), scrolling: true,
+        });
+    }
+    let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    let (_, initial) = render(&mut renderer, &frame);
+    // Each position has two visible photos, including one cropped at the edge.
+    for offset in [250.25, 680.5, 250.25] {
+        frame.scroll_offset = offset;
+        let (_, expected) = render(&mut Renderer::offscreen(WIDTH, HEIGHT).unwrap(), &frame);
+        assert!(expected != initial);
+        assert!(matches!(renderer.render(&frame).unwrap(), RenderOutcome::Presented));
+        assert!(renderer.pixels().unwrap() == expected, "incorrect gallery at {offset}");
+        let perf = renderer.take_perf_metrics();
+        assert_eq!(perf.draw_calls, 2);
+        assert_eq!(perf.instances, 2);
+    }
+}

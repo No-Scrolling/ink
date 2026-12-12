@@ -353,34 +353,46 @@ struct AtlasInstance {
 
 const GLYPHS_PER_BLOCK: u32 = 16;
 
+// Vertical bounds in the same clip space as the vertex shader.
+#[derive(Clone, Copy)]
+struct Band {
+    bottom: f32,
+    top: f32,
+}
+
+impl Band {
+    fn enclosing(instances: &[TextInstance]) -> Self {
+        let mut band = Self { bottom: f32::INFINITY, top: f32::NEG_INFINITY };
+        for instance in instances {
+            band.bottom = band.bottom.min(instance.rect[3]);
+            band.top = band.top.max(instance.rect[1]);
+        }
+        band
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        self.top >= other.bottom && self.bottom <= other.top
+    }
+}
+
 struct TextDraw {
     location: AtlasLocation,
     instances: Range<u32>,
     scrolling: bool,
     // Vertical bounds in clip space, in original blend order.
-    blocks: Vec<(f32, f32)>,
+    blocks: Vec<Band>,
 }
 
 impl TextDraw {
     fn update_blocks(&mut self, instances: &[TextInstance]) {
         let range = self.instances.start as usize..self.instances.end as usize;
         self.blocks.clear();
-        self.blocks.extend(instances[range].chunks(GLYPHS_PER_BLOCK as usize).map(|block| {
-            block.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(bottom, top), glyph| {
-                (bottom.min(glyph.rect[3]), top.max(glyph.rect[1]))
-            })
-        }));
+        self.blocks.extend(instances[range].chunks(GLYPHS_PER_BLOCK as usize).map(Band::enclosing));
     }
 
-    fn visible(&self, scroll_y: f32) -> Range<u32> {
-        if self.blocks.is_empty() {
-            return self.instances.clone();
-        }
-        // Trim only whole blocks outside the viewport. Masks and labels
-        // can overlap or appear in any order within a draw.
-        let visible = |&(bottom, top): &(f32, f32)| {
-            top + scroll_y >= -1.0 && bottom + scroll_y <= 1.0
-        };
+    fn visible(&self, rows: Band) -> Range<u32> {
+        // Trim only whole blocks. Masks and labels can overlap or appear in any order.
+        let visible = |&block: &Band| rows.overlaps(block);
         let Some(first) = self.blocks.iter().position(visible) else { return 0..0 };
         let last = self.blocks.iter().rposition(visible).unwrap();
         let start = self.instances.start + first as u32 * GLYPHS_PER_BLOCK;
@@ -622,12 +634,14 @@ fn decode_encoded_image(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
 
 #[cfg(any(feature = "image", not(target_os = "android")))]
 struct ImageDraw {
+    rows: Band,
     id: u64,
     instances: Range<u32>,
     scrolling: bool,
 }
 
 struct SystemGlyphDraw {
+    rows: Band,
     page: usize,
     instances: Range<u32>,
     scrolling: bool,
@@ -997,7 +1011,7 @@ impl Renderer {
         #[cfg(feature = "perf")]
         let acquire_trace = PerfTraceSection::new(b"Ink acquire\0");
         #[cfg(feature = "perf")]
-        let (mut text_instances, mut text_draws) = (0_u64, 0_u64);
+        let (mut texture_instances, mut texture_draws) = (0_u64, 0_u64);
         let streaming_text = !self.prepared.text.atlas_batches.is_empty();
         let Some(mut pass) = self.surface.begin(scene.light, streaming_text, damage)? else {
             return Ok(RenderOutcome::Deferred);
@@ -1013,6 +1027,23 @@ impl Renderer {
         let upload_started = Instant::now();
         #[cfg(feature = "perf")]
         let upload_trace = PerfTraceSection::new(b"Ink upload\0");
+        // The acquired image can have older damage than the current scene.
+        #[cfg(not(target_arch = "wasm32"))]
+        let (top, bottom) = pass.render_rows();
+        #[cfg(target_arch = "wasm32")]
+        let (top, bottom) = (0, scene.height);
+        let band = |top: u32, bottom: u32| Band {
+            top: 1. - top as f32 * 2. / scene.height as f32,
+            bottom: 1. - bottom as f32 * 2. / scene.height as f32,
+        };
+        let fixed = band(top, bottom);
+        let mut moving = match scene.scroll_clip.and_then(|clip| Damage::bounds(scene, clip)) {
+            Some(clip) => band(top.max(clip.top), bottom.min(clip.bottom)),
+            None => fixed,
+        };
+        moving.top -= scroll_y;
+        moving.bottom -= scroll_y;
+        let visible_rows = |scrolling: bool| if scrolling { moving } else { fixed };
         pass.upload(&self.queue);
         #[cfg(feature = "perf")]
         {
@@ -1043,6 +1074,12 @@ impl Renderer {
                 pass.set_pipeline(&self.text_pipeline);
                 pass.set_vertex_buffer(0, self.image_buffer.buffer());
                 for draw in &self.prepared.image_draws {
+                    if !visible_rows(draw.scrolling).overlaps(draw.rows) { continue; }
+                    #[cfg(feature = "perf")]
+                    {
+                        texture_instances += draw.instances.len() as u64;
+                        texture_draws += 1;
+                    }
                     let image = self
                         .image_cache
                         .images
@@ -1070,6 +1107,12 @@ impl Renderer {
                 pass.set_pipeline(&self.text_pipeline);
                 pass.set_vertex_buffer(0, self.system_glyph_buffer.buffer());
                 for draw in &self.prepared.text.system_draws {
+                    if !visible_rows(draw.scrolling).overlaps(draw.rows) { continue; }
+                    #[cfg(feature = "perf")]
+                    {
+                        texture_instances += draw.instances.len() as u64;
+                        texture_draws += 1;
+                    }
                     pass.set_bind_group(
                         0,
                         if draw.scrolling {
@@ -1105,12 +1148,12 @@ impl Renderer {
                         pass.set_vertex_buffer(0, self.text_buffer.buffer());
                         scrolling = None;
                     }
-                    let instances = draw.visible(scroll_y);
+                    let instances = draw.visible(visible_rows(draw.scrolling));
                     if instances.is_empty() { continue; }
                     #[cfg(feature = "perf")]
                     {
-                        text_instances += instances.len() as u64;
-                        text_draws += 1;
+                        texture_instances += instances.len() as u64;
+                        texture_draws += 1;
                     }
                     if scrolling != Some(draw.scrolling) {
                         scrolling = Some(draw.scrolling);
@@ -1155,34 +1198,15 @@ impl Renderer {
             drop(encode_trace);
             self.perf.encode_ns += elapsed_ns(encode_started);
             let range_length = |range: &Range<u32>| u64::from(range.end - range.start);
-            let mut instances = range_length(&self.prepared.quad_fixed)
+            let instances = range_length(&self.prepared.quad_fixed)
                 + range_length(&self.prepared.quad_scroll)
                 + range_length(&self.prepared.line_fixed)
                 + range_length(&self.prepared.line_scroll)
-                + text_instances
+                + texture_instances
                 + u64::from(overlay_end);
-            #[cfg(any(feature = "image", not(target_os = "android")))]
-            { instances += self
-                .prepared
-                .image_draws
-                .iter()
-                .map(|draw| range_length(&draw.instances))
-                .sum::<u64>(); }
-            instances += self
-                .prepared.text
-                .system_draws
-                .iter()
-                .map(|draw| range_length(&draw.instances))
-                .sum::<u64>();
-            #[cfg(any(feature = "image", not(target_os = "android")))]
-            let image_draw_calls = self.prepared.image_draws.len() as u64;
-            #[cfg(not(any(feature = "image", not(target_os = "android"))))]
-            let image_draw_calls = 0;
             let draw_calls = u64::from(!self.prepared.quad_fixed.is_empty())
                 + u64::from(!self.prepared.quad_scroll.is_empty())
-                + image_draw_calls
-                + self.prepared.text.system_draws.len() as u64
-                + text_draws
+                + texture_draws
                 + u64::from(overlay_end > 0);
             self.perf.instances += instances;
             self.perf.draw_calls += draw_calls;
@@ -1497,15 +1521,14 @@ impl Renderer {
             }
             replacements.push((index, start, next));
         }
-        let mut scroll_bounds_changed = false;
+        let mut bounds_changed = [false; 2];
         for (index, start, next) in replacements {
             let range = start..start + next.text.len();
             let instances = &mut self.prepared.text.instances;
             for (instance, glyph) in instances[range.clone()].iter_mut().zip(&next.text) {
                 if *instance != glyph.instance {
-                    scroll_bounds_changed |= next.run.scrolling
-                        && (instance.rect[1] != glyph.instance.rect[1]
-                            || instance.rect[3] != glyph.instance.rect[3]);
+                    bounds_changed[next.run.scrolling as usize] |= instance.rect[1] != glyph.instance.rect[1]
+                        || instance.rect[3] != glyph.instance.rect[3];
                     damage.glyph(scene, instance.rect);
                     damage.glyph(scene, glyph.instance.rect);
                     *instance = glyph.instance;
@@ -1521,8 +1544,8 @@ impl Renderer {
             self.prepared.text.runs[index].clone_from(&next.run);
             self.prepared.text_runs[index] = next;
         }
-        if scroll_bounds_changed {
-            for draw in self.prepared.text.draws.iter_mut().filter(|draw| draw.scrolling) {
+        for draw in &mut self.prepared.text.draws {
+            if bounds_changed[draw.scrolling as usize] {
                 draw.update_blocks(&self.prepared.text.instances);
             }
         }
@@ -1552,8 +1575,10 @@ impl Renderer {
         let mut system_draws = Vec::with_capacity(groups.len());
         for ((scrolling, page), instances) in groups {
             let start = system_instances.len() as u32;
+            let rows = Band::enclosing(&instances);
             system_instances.extend(instances);
             system_draws.push(SystemGlyphDraw {
+                rows,
                 page,
                 instances: start..system_instances.len() as u32,
                 scrolling,
@@ -1638,7 +1663,7 @@ impl Renderer {
                 }
             }
         }
-        for draw in geometry.draws.iter_mut().filter(|draw| draw.scrolling) {
+        for draw in &mut geometry.draws {
             draw.update_blocks(&geometry.instances);
         }
         Ok(geometry)
@@ -1840,13 +1865,17 @@ impl Renderer {
             if start == end {
                 continue;
             }
+            let rows = Band::enclosing(&instances[start as usize..]);
             if let Some(previous) = draws.last_mut()
                 && previous.id == run.image.id()
             {
+                previous.rows.top = previous.rows.top.max(rows.top);
+                previous.rows.bottom = previous.rows.bottom.min(rows.bottom);
                 previous.instances.end = end;
                 continue;
             }
             draws.push(ImageDraw {
+                rows,
                 id: run.image.id(),
                 instances: start..end,
                 scrolling,

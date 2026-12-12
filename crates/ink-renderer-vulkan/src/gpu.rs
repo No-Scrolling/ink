@@ -1958,6 +1958,11 @@ pub struct RenderPass<'a> {
     index: u32,
 }
 impl RenderPass<'_> {
+    pub fn render_rows(&self) -> (u32, u32) {
+        let top = self.area.offset.y as u32;
+        (top, top + self.area.extent.height)
+    }
+
     #[cfg(feature = "perf")]
     pub fn render_area_pixels(&self) -> u64 {
         u64::from(self.area.extent.width) * u64::from(self.area.extent.height)
