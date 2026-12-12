@@ -165,6 +165,37 @@ impl<T: Pod + PartialEq> InstanceBuffer<T> {
     }
 }
 
+// Pixel bounds of the old and new glyphs, including a rasterisation margin.
+#[derive(Clone, Copy)]
+pub(crate) struct Damage {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+impl Damage {
+    pub const EMPTY: Self = Self { left: u32::MAX, top: u32::MAX, right: 0, bottom: 0 };
+
+    pub fn include(&mut self, other: Self) {
+        self.left = self.left.min(other.left);
+        self.top = self.top.min(other.top);
+        self.right = self.right.max(other.right);
+        self.bottom = self.bottom.max(other.bottom);
+    }
+
+    fn glyph(&mut self, scene: &Scene, [left, top, right, bottom]: [f32; 4]) {
+        let x = scene.width as f32 * 0.5;
+        let y = scene.height as f32 * 0.5;
+        self.include(Self {
+            left: ((1. + left) * x - 1.) as u32,
+            top: ((1. - top) * y - 1.) as u32,
+            right: ((1. + right) * x + 2.) as u32,
+            bottom: ((1. - bottom) * y + 2.) as u32,
+        });
+    }
+}
+
 #[derive(Default)]
 struct PreparedScene {
     revision: u64,
@@ -293,6 +324,16 @@ struct TextDraw {
 }
 
 impl TextDraw {
+    fn update_blocks(&mut self, instances: &[TextInstance]) {
+        let range = self.instances.start as usize..self.instances.end as usize;
+        self.blocks.clear();
+        self.blocks.extend(instances[range].chunks(GLYPHS_PER_BLOCK as usize).map(|block| {
+            block.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(bottom, top), glyph| {
+                (bottom.min(glyph.rect[3]), top.max(glyph.rect[1]))
+            })
+        }));
+    }
+
     fn visible(&self, scroll_y: f32) -> Range<u32> {
         if self.blocks.is_empty() {
             return self.instances.clone();
@@ -573,6 +614,7 @@ pub struct RenderPerfMetrics {
     pub encode_ns: u64,
     pub submit_present_ns: u64,
     pub frame_ns: u64,
+    pub render_area_pixels: u64,
     pub instances: u64,
     pub uploaded_bytes: u64,
     pub draw_calls: u64,
@@ -627,6 +669,7 @@ pub struct Renderer {
     system_glyph_atlas: SystemGlyphAtlas,
     glyph_atlas: GlyphAtlas,
     prepared: PreparedScene,
+    last_view: Option<(bool, Option<Rect>, f32)>,
     #[cfg(feature = "perf")]
     perf: RenderPerfMetrics,
 }
@@ -773,6 +816,7 @@ impl Renderer {
             system_glyph_atlas,
             glyph_atlas,
             prepared: PreparedScene::default(),
+            last_view: None,
             #[cfg(feature = "perf")]
             perf: RenderPerfMetrics::default(),
         })
@@ -807,6 +851,10 @@ impl Renderer {
         let frame_started = Instant::now();
         #[cfg(feature = "perf")]
         let frame_trace = PerfTraceSection::new(b"Ink frame\0");
+        // A failed, deferred or interrupted draw breaks the chain of edits.
+        let previous = self.last_view.take();
+        let view = (scene.light, scene.scroll_clip, scene.scroll_offset - scene.scroll_origin);
+        let mut damage = None;
         // Shared buffers and cached textures cannot change until the previous draw completes.
         #[cfg(feature = "perf")]
         let wait_trace = PerfTraceSection::new(b"Ink previous frame\0");
@@ -831,9 +879,13 @@ impl Renderer {
             let prepare_started = Instant::now();
             #[cfg(feature = "perf")]
             let prepare_trace = PerfTraceSection::new(b"Ink prepare\0");
-            if let Err(error) = self.prepare(scene) {
-                self.prepared.ready = false;
-                return Err(error);
+            match self.prepare(scene) {
+                Ok(changes) if previous == Some(view) && scene.scroll_bar.is_none() => damage = changes,
+                Ok(_) => {}
+                Err(error) => {
+                    self.prepared.ready = false;
+                    return Err(error);
+                }
             }
             #[cfg(feature = "perf")]
             {
@@ -902,11 +954,13 @@ impl Renderer {
         #[cfg(feature = "perf")]
         let (mut text_instances, mut text_draws) = (0_u64, 0_u64);
         let streaming_text = !self.prepared.text.atlas_batches.is_empty();
-        let Some(mut pass) = self.surface.begin(scene.light, streaming_text)? else {
+        let Some(mut pass) = self.surface.begin(scene.light, streaming_text, damage)? else {
             return Ok(RenderOutcome::Deferred);
         };
         #[cfg(feature = "perf")]
         {
+            #[cfg(not(target_arch = "wasm32"))]
+            { self.perf.render_area_pixels += pass.render_area_pixels(); }
             drop(acquire_trace);
             self.perf.acquire_ns += elapsed_ns(acquire_started);
         }
@@ -1097,6 +1151,9 @@ impl Renderer {
         #[cfg(feature = "perf")]
         let submit_present_trace = PerfTraceSection::new(b"Ink submit and present\0");
         let presented = pass.finish()?;
+        if presented && scene.scroll_bar.is_none() {
+            self.last_view = Some(view);
+        }
         #[cfg(feature = "perf")]
         {
             drop(submit_present_trace);
@@ -1188,13 +1245,16 @@ impl Renderer {
             .install(&self.device, &self.queue, request_id, pixels)
     }
 
-    fn prepare(&mut self, scene: &Scene) -> Result<()> {
+    fn prepare(&mut self, scene: &Scene) -> Result<Option<Damage>> {
+        let mut other_changes = false;
+        let mut damage = Damage::EMPTY;
         let viewport_changed =
             self.prepared.width != scene.width || self.prepared.height != scene.height;
         if viewport_changed {
             self.prepared.text_runs.clear();
         }
         if !self.prepared.ready || viewport_changed || self.prepared.quads != scene.quads {
+            other_changes = true;
             let mut quads = quad_instances(scene, false);
             let fixed_end = quads.len() as u32;
             quads.extend(quad_instances(scene, true));
@@ -1208,6 +1268,7 @@ impl Renderer {
             self.prepared.quads.clone_from(&scene.quads);
         }
         if !self.prepared.ready || viewport_changed || self.prepared.lines != scene.lines {
+            other_changes = true;
             if !scene.lines.is_empty() && self.line_pipeline.is_none() {
                 self.line_pipeline = Some(self.device.pipeline(self.config.format, gpu::PipelineKind::Line)?);
             }
@@ -1227,7 +1288,7 @@ impl Renderer {
 
         if !self.prepared.ready
             || viewport_changed
-            || (!self.prepared.text.matches(scene) && !self.patch_fixed_text(scene)?)
+            || (!self.prepared.text.matches(scene) && !self.patch_text(scene, &mut damage)?)
         {
             self.glyph_atlas.begin_frame();
             if self.prepared.ready
@@ -1268,6 +1329,7 @@ impl Renderer {
             || !self.prepared.preloaded_images.iter().copied().eq(scene.preloaded_images.iter().map(|image| (image.id(), image.generation())))
             || !prepared_images_match(&self.prepared.images, &scene.images)
         {
+            other_changes = true;
             let (images, draws) = self.image_scene_instances(scene)?;
             let _uploaded_bytes = self.image_buffer.write(&self.device, &self.queue, &images);
             #[cfg(feature = "perf")]
@@ -1286,7 +1348,7 @@ impl Renderer {
         self.prepared.width = scene.width;
         self.prepared.height = scene.height;
         self.prepared.ready = true;
-        Ok(())
+        Ok((!other_changes && damage.right > damage.left && damage.bottom > damage.top).then_some(damage))
     }
 
     #[cfg(not(any(feature = "image", not(target_os = "android"))))]
@@ -1336,9 +1398,9 @@ impl Renderer {
         Ok((images, draws))
     }
 
-    // Fixed text precedes masks and scrolling text. When a few labels keep
-    // their glyph slots and atlas bindings, the entire draw plan still fits.
-    fn patch_fixed_text(&mut self, scene: &Scene) -> Result<bool> {
+    // Fixed text and masks precede scrolling text. When a few labels keep
+    // their glyph slots and atlas bindings, both draw ranges still fit.
+    fn patch_text(&mut self, scene: &Scene, damage: &mut Damage) -> Result<bool> {
         let plan = &self.prepared.text;
         if scene.text.len() != plan.runs.len()
             || scene.text.len() != self.prepared.text_runs.len()
@@ -1349,7 +1411,9 @@ impl Renderer {
             return Ok(false);
         }
         let mut changed = Vec::new();
-        let mut offset = 0;
+        let scroll_start = plan.draws.iter().find(|draw| draw.scrolling)
+            .map_or(plan.instances.len(), |draw| draw.instances.start as usize);
+        let mut offsets = [0, scroll_start];
         for (index, old) in self.prepared.text_runs.iter().enumerate() {
             // A cached screen can have a different set of reusable runs.
             if old.run != plan.runs[index] {
@@ -1357,18 +1421,16 @@ impl Renderer {
             }
             let next = &scene.text[index];
             if old.run != *next {
-                if old.run.scrolling
-                    || next.scrolling
+                if old.run.scrolling != next.scrolling
+                    || (next.scrolling && scene.scroll_offset != scene.scroll_origin)
                     || !old.system_glyphs.is_empty()
-                    || changed.len() >= scene.text.len() / 2
+                    || changed.len() >= scene.text.len().div_ceil(2)
                 {
                     return Ok(false);
                 }
-                changed.push((index, offset));
+                changed.push((index, offsets[old.run.scrolling as usize]));
             }
-            if !old.run.scrolling {
-                offset += old.text.len();
-            }
+            offsets[old.run.scrolling as usize] += old.text.len();
         }
 
         self.glyph_atlas.begin_frame();
@@ -1390,11 +1452,19 @@ impl Renderer {
             }
             replacements.push((index, start, next));
         }
+        let mut scroll_bounds_changed = false;
         for (index, start, next) in replacements {
             let range = start..start + next.text.len();
             let instances = &mut self.prepared.text.instances;
             for (instance, glyph) in instances[range.clone()].iter_mut().zip(&next.text) {
-                *instance = glyph.instance;
+                if *instance != glyph.instance {
+                    scroll_bounds_changed |= next.run.scrolling
+                        && (instance.rect[1] != glyph.instance.rect[1]
+                            || instance.rect[3] != glyph.instance.rect[3]);
+                    damage.glyph(scene, instance.rect);
+                    damage.glyph(scene, glyph.instance.rect);
+                    *instance = glyph.instance;
+                }
             }
             if self.text_buffer.instances[range.clone()] != instances[range.clone()] {
                 let _bytes = self.text_buffer.write_range(&self.queue, instances, range);
@@ -1405,6 +1475,11 @@ impl Renderer {
             }
             self.prepared.text.runs[index].clone_from(&next.run);
             self.prepared.text_runs[index] = next;
+        }
+        if scroll_bounds_changed {
+            for draw in self.prepared.text.draws.iter_mut().filter(|draw| draw.scrolling) {
+                draw.update_blocks(&self.prepared.text.instances);
+            }
         }
         Ok(true)
     }
@@ -1519,12 +1594,7 @@ impl Renderer {
             }
         }
         for draw in geometry.draws.iter_mut().filter(|draw| draw.scrolling) {
-            let range = draw.instances.start as usize..draw.instances.end as usize;
-            draw.blocks = geometry.instances[range].chunks(GLYPHS_PER_BLOCK as usize).map(|block| {
-                block.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(bottom, top), glyph| {
-                    (bottom.min(glyph.rect[3]), top.max(glyph.rect[1]))
-                })
-            }).collect();
+            draw.update_blocks(&geometry.instances);
         }
         Ok(geometry)
     }

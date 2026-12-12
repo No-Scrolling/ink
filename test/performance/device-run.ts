@@ -9,10 +9,11 @@ const { values } = parseArgs({ options: {
   phase: { type: "string", default: "run" }, serial: { type: "string" }, output: { type: "string" },
   samples: { type: "string", default: "5" }, "duration-seconds": { type: "string", default: "120" },
   "idle-seconds": { type: "string", default: "30" }, "sample-interval-seconds": { type: "string", default: "5" },
+  "labels-only": { type: "boolean", default: false },
   "startup-only": { type: "boolean", default: false }, ink: { type: "string" }, help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--startup-only] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
+  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--startup-only | --labels-only] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
   console.log("Build creates a release APK and saved bundle without touching a device. Run uses only the saved bundle, requires a booted API 34+ device and cleans up its package/reverse mapping. No emulator is started or stopped.");
   process.exit(0);
 }
@@ -20,6 +21,7 @@ const root = resolve(import.meta.dir, "../.."), fixtureSource = resolve(root, "t
 const packageName = "com.vandam.ink.deviceperformance", activity = `${packageName}/com.vandam.ink.MainActivity`;
 const output = resolve(values.output ?? resolve(root, ".test-output/performance-device", new Date().toISOString().replaceAll(":", "-") + `-${process.pid}`));
 const bundle = resolve(output, "bundle"), logs = resolve(output, "logs"), devicePort = 18766;
+if (values["startup-only"] && values["labels-only"]) throw Error("Choose one device workload");
 const samples = Number(values.samples), durationSeconds = Number(values["duration-seconds"]);
 const idleSeconds = Number(values["idle-seconds"]), intervalSeconds = Number(values["sample-interval-seconds"]);
 if (!["build", "run"].includes(values.phase!)) throw Error("Phase must be build or run");
@@ -327,7 +329,7 @@ async function run() {
   if (JSON.stringify(current) !== JSON.stringify(expectedSources)) throw Error("Device workload sources differ from the saved build or recorded host-runner replay");
   for (const image of built.images) if (await hashFile(resolve(bundle, "images", image.file)) !== image.sha256) throw Error(`Encoded fixture hash differs: ${image.file}`);
   const lock = resolve(root, ".test-output", `android-${values.serial}.lock`);
-  const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, startupOnly: values["startup-only"], durationSeconds, idleSeconds, intervalSeconds }, errors: [],
+  const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, startupOnly: values["startup-only"], labelsOnly: values["labels-only"], durationSeconds, idleSeconds, intervalSeconds }, errors: [],
     ...(replay ? { runnerReplay: replay } : {}),
     boundaries: {
       imageLatency: "Fixture native monotonic mark before React view update to final settled Vulkan queue submission; request-ID/source provenance and accepted native decoder completion identify the image. Saved pixels verify that submitted scene contains it. Encoded, actual decoded and displayed dimensions are separate. Includes JS reply/React, source loading, Android AImageDecoder, upload and submission. Intentionally delayed loopback HTTP transport is included. Host response readiness is only transport evidence; no display presentation endpoint.",
@@ -367,6 +369,19 @@ async function run() {
     await adb(["reverse", `tcp:${devicePort}`, `tcp:${server.port}`], "reverse"); reversed = true;
     await adb(["install", resolve(output, built.apk)], "install"); installed = true;
     startLogcat();
+    if (values["labels-only"]) {
+      const reference = await settle(await open("labels", 0, "reference", true), "labels-reference");
+      const animation = await settle(await open("labels", 0, "animate", true), "labels-animation");
+      const areas = animation.rendererPerf.map(frame => Number(frame.render_area_pixels));
+      const full = 1080 * 1240;
+      const partial = areas.filter(area => area > 0 && area < full);
+      result.labels = { reference, animation, partial };
+      if (!reference.rendererPerf.some(frame => Number(frame.render_area_pixels) === full)) throw Error("Missing full reference frame");
+      if (reference.screenshot.rgbaSha256 !== animation.screenshot.rgbaSha256) throw Error("Edited labels differ from a fresh render");
+      if (partial.length < 10) throw Error("Fewer than ten partial label frames were observed");
+      result.status = "passed";
+      return;
+    }
     const plan = values["startup-only"] ? "cold launches only" : `sustained scrolling ${durationSeconds}s plus idle observations`;
     console.log(`Measuring ${values.serial}; ${plan}. Evidence: ${output}`);
 

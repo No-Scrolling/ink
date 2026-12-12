@@ -315,3 +315,42 @@ fn letter_spacing_surrounds_each_grapheme() {
     assert!((spaced_start as f32 - plain_start as f32 - 11.9).abs() <= 1.0);
     assert!((spaced_end as f32 - plain_end as f32 - 35.7).abs() <= 1.0);
 }
+
+#[test]
+fn a_moving_clock_redraws_only_the_old_and_new_digits() {
+    let mut frame = scene(1);
+    for i in 0..12 {
+        let rect = rect(48., i as f32 * 96. + 22., 960., 72.);
+        frame.text.push(TextRun {
+            rect,
+            clip: rect,
+            font_size: 48.,
+            text: "12:34".into(),
+            scrolling: i % 2 == 0,
+            ..weighted_run(ink_core::FontWeight::Regular)
+        });
+    }
+    let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    let (_, mut previous) = render(&mut renderer, &frame);
+    let full = u64::from(WIDTH) * u64::from(HEIGHT);
+    for (x, label) in [(48., "12:35"), (94.5, "16:28"), (49., "10:00"), (48., "12:34")] {
+        frame.revision += 1;
+        frame.text[6].rect.x = x;
+        frame.text[6].text = label.into();
+        let (_, expected) = render(&mut Renderer::offscreen(WIDTH, HEIGHT).unwrap(), &frame);
+        assert!(previous != expected);
+        assert!(matches!(renderer.render(&frame).unwrap(), RenderOutcome::Presented));
+        let area = renderer.take_perf_metrics().render_area_pixels;
+        assert!(area > 0 && area < full / 40);
+        assert!(renderer.pixels().unwrap() == expected, "incorrect pixels at {label}");
+        previous = expected;
+    }
+    // The same edit with a different clear colour invalidates the whole image.
+    frame.light = true;
+    frame.revision += 1;
+    frame.text[6].text = "12:36".into();
+    let (_, expected) = render(&mut Renderer::offscreen(WIDTH, HEIGHT).unwrap(), &frame);
+    assert!(matches!(renderer.render(&frame).unwrap(), RenderOutcome::Presented));
+    assert_eq!(renderer.take_perf_metrics().render_area_pixels, full);
+    assert!(renderer.pixels().unwrap() == expected);
+}

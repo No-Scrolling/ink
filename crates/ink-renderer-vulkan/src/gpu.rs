@@ -2,6 +2,7 @@
 use anyhow::{Context, Result, anyhow, ensure};
 use ash::{Entry, vk};
 
+use crate::compact::Damage;
 use crate::glyph_atlas::MaskUpload;
 
 #[cfg(feature = "offscreen")]
@@ -1152,20 +1153,22 @@ impl Device {
     }
 }
 fn render_pass(d: &ash::Device, format: vk::Format) -> Result<vk::RenderPass> {
-    render_pass_layout(d, format, vk::ImageLayout::PRESENT_SRC_KHR, false)
+    render_pass_layout(d, format, vk::ImageLayout::PRESENT_SRC_KHR, PassKind::Full)
 }
+
+enum PassKind { Full, Partial, Resume }
 
 fn render_pass_layout(
     d: &ash::Device,
     format: vk::Format,
     final_layout: vk::ImageLayout,
-    resume: bool,
+    kind: PassKind,
 ) -> Result<vk::RenderPass> {
     unsafe {
         let attachments = [vk::AttachmentDescription::default()
             .format(format)
             .samples(vk::SampleCountFlags::TYPE_1)
-            .load_op(if resume {
+            .load_op(if matches!(kind, PassKind::Resume) {
                 vk::AttachmentLoadOp::LOAD
             } else {
                 vk::AttachmentLoadOp::CLEAR
@@ -1173,7 +1176,7 @@ fn render_pass_layout(
             .store_op(vk::AttachmentStoreOp::STORE)
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .initial_layout(if resume {
+            .initial_layout(if !matches!(kind, PassKind::Full) {
                 final_layout
             } else {
                 vk::ImageLayout::UNDEFINED
@@ -1281,6 +1284,9 @@ pub struct Surface {
     frames: Vec<vk::Framebuffer>,
     pass: vk::RenderPass,
     resume_pass: Option<vk::RenderPass>,
+    partial_pass: Option<vk::RenderPass>,
+    // Each swapchain image may be several presentations behind the latest one.
+    pending_damage: Vec<Option<Damage>>,
     command: vk::CommandBuffer,
     acquired: vk::Semaphore,
     rendered: Vec<vk::Semaphore>,
@@ -1558,7 +1564,7 @@ impl Surface {
                 } else {
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL
                 },
-                false,
+                PassKind::Full,
             )?;
             let cleanup_pass = Cleanup(Some(|| device.destroy_render_pass(pass, None)));
             cleanup_pass.disarm();
@@ -1606,6 +1612,8 @@ impl Surface {
                 frames: vec![],
                 pass,
                 resume_pass: None,
+                partial_pass: None,
+                pending_damage: Vec::new(),
                 command: buffers[1],
                 acquired,
                 rendered: vec![],
@@ -1661,6 +1669,7 @@ impl Surface {
         self.dirty = true;
     }
     unsafe fn clear_chain(&mut self) {
+        self.pending_damage.clear();
         unsafe {
             for f in self.frames.drain(..) {
                 self.core.device.destroy_framebuffer(f, None)
@@ -1737,7 +1746,7 @@ impl Surface {
                     .pre_transform(caps.current_transform)
                     .composite_alpha(alpha)
                     .present_mode(vk::PresentModeKHR::FIFO)
-                    .clipped(true),
+                    .clipped(false),
                 None,
             )?;
             self.extent = extent;
@@ -1810,14 +1819,13 @@ impl Surface {
         Ok(())
     }
 
-    pub fn begin(&mut self, light: bool, stream: bool) -> Result<Option<RenderPass<'_>>> {
+    pub fn begin(&mut self, light: bool, stream: bool, damage: Option<Damage>) -> Result<Option<RenderPass<'_>>> {
+        let layout = if self.windowless { vk::ImageLayout::TRANSFER_SRC_OPTIMAL } else { vk::ImageLayout::PRESENT_SRC_KHR };
         if stream && self.resume_pass.is_none() {
-            let layout = if self.windowless {
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL
-            } else {
-                vk::ImageLayout::PRESENT_SRC_KHR
-            };
-            self.resume_pass = Some(render_pass_layout(&self.core.device, self.format, layout, true)?);
+            self.resume_pass = Some(render_pass_layout(&self.core.device, self.format, layout, PassKind::Resume)?);
+        }
+        if damage.is_some() && self.partial_pass.is_none() {
+            self.partial_pass = Some(render_pass_layout(&self.core.device, self.format, layout, PassKind::Partial)?);
         }
         unsafe {
             if self.dirty {
@@ -1846,6 +1854,28 @@ impl Surface {
                 }
             };
             self.dirty = suboptimal;
+            self.pending_damage.resize(self.frames.len(), None);
+            if let Some(change) = damage {
+                for region in self.pending_damage.iter_mut().flatten() {
+                    region.include(change);
+                }
+            } else {
+                self.pending_damage.fill(None);
+            }
+            let pending = self.pending_damage[index as usize].replace(Damage::EMPTY);
+            let (area, pass) = match pending {
+                Some(r) if r.left < self.extent.width && r.top < self.extent.height => {
+                    let area = vk::Rect2D {
+                        offset: vk::Offset2D { x: r.left as i32, y: r.top as i32 },
+                        extent: vk::Extent2D {
+                            width: r.right.min(self.extent.width) - r.left,
+                            height: r.bottom.min(self.extent.height) - r.top,
+                        },
+                    };
+                    (area, self.partial_pass.unwrap())
+                }
+                _ => (vk::Rect2D::default().extent(self.extent), self.pass),
+            };
             let d = &self.core.device;
             d.reset_command_buffer(self.command, vk::CommandBufferResetFlags::empty())?;
             d.begin_command_buffer(
@@ -1867,12 +1897,9 @@ impl Surface {
             d.cmd_begin_render_pass(
                 self.command,
                 &vk::RenderPassBeginInfo::default()
-                    .render_pass(self.pass)
+                    .render_pass(pass)
                     .framebuffer(self.frames[index as usize])
-                    .render_area(vk::Rect2D {
-                        offset: vk::Offset2D::default(),
-                        extent: self.extent,
-                    })
+                    .render_area(area)
                     .clear_values(&[vk::ClearValue {
                         color: vk::ClearColorValue {
                             float32: [clear, clear, clear, 1.],
@@ -1892,16 +1919,10 @@ impl Surface {
                     max_depth: 1.,
                 }],
             );
-            d.cmd_set_scissor(
-                self.command,
-                0,
-                &[vk::Rect2D {
-                    offset: vk::Offset2D::default(),
-                    extent: self.extent,
-                }],
-            );
+            d.cmd_set_scissor(self.command, 0, &[area]);
             Ok(Some(RenderPass {
-                scissor: [0, 0, self.extent.width, self.extent.height],
+                area,
+                scissor: [area.offset.x as u32, area.offset.y as u32, area.extent.width, area.extent.height],
                 descriptors: [vk::DescriptorSet::null(); 2],
                 pipeline: vk::Pipeline::null(),
                 surface: self,
@@ -1916,7 +1937,7 @@ impl Drop for Surface {
             let _ = self.core.wait_idle();
             self.clear_chain();
             self.core.device.destroy_render_pass(self.pass, None);
-            if let Some(pass) = self.resume_pass {
+            for pass in [self.resume_pass, self.partial_pass].into_iter().flatten() {
                 self.core.device.destroy_render_pass(pass, None);
             }
             self.core.device.destroy_fence(self.fence, None);
@@ -1928,6 +1949,7 @@ impl Drop for Surface {
     }
 }
 pub struct RenderPass<'a> {
+    area: vk::Rect2D,
     // All pipelines use the same layout and dynamic scissor.
     scissor: [u32; 4],
     descriptors: [vk::DescriptorSet; 2],
@@ -1936,6 +1958,11 @@ pub struct RenderPass<'a> {
     index: u32,
 }
 impl RenderPass<'_> {
+    #[cfg(feature = "perf")]
+    pub fn render_area_pixels(&self) -> u64 {
+        u64::from(self.area.extent.width) * u64::from(self.area.extent.height)
+    }
+
     pub fn upload(&mut self, queue: &Queue) {
         self.surface.uploads = queue.prepare_uploads(
             &mut self.surface.upload_staging,
@@ -2019,6 +2046,12 @@ impl RenderPass<'_> {
         }
     }
     pub fn set_scissor_rect(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        let left = self.area.offset.x as u32;
+        let top = self.area.offset.y as u32;
+        let right = (x + w).min(left + self.area.extent.width);
+        let bottom = (y + h).min(top + self.area.extent.height);
+        let (x, y) = (x.max(left), y.max(top));
+        let (w, h) = (right.saturating_sub(x), bottom.saturating_sub(y));
         let rect = [x, y, w, h];
         if self.scissor == rect { return; }
         self.scissor = rect;

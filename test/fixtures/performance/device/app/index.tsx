@@ -20,6 +20,26 @@ function prepare() {
   });
 }
 
+// Alternate distant labels so a recycled swapchain image needs more than
+// just the latest edit. A fresh process renders the same final state directly.
+function Labels({ animate }: { animate: boolean }) {
+  const [tick, setTick] = useState(animate ? 0 : 25);
+  useEffect(() => {
+    if (!animate) return;
+    let step = 0;
+    const timer = setInterval(() => {
+      setTick(++step);
+      if (step === 25) clearInterval(timer);
+    }, 50);
+    return () => clearInterval(timer);
+  }, [animate]);
+  return <Stack gap={24}>
+    <Text size={30} tabularNumbers>{`Top ${100 + Math.ceil(tick / 2)}`}</Text>
+    <Text size={30}>Unchanged text</Text>
+    <Text size={30} tabularNumbers>{`Bottom ${100 + Math.floor(tick / 2)}`}</Text>
+  </Stack>;
+}
+
 export default function DevicePerformance() {
   const params = useRouteParams();
   const mode = String(params.mode ?? "blank"), index = Number(params.index ?? 0) % images.length;
@@ -43,7 +63,9 @@ export default function DevicePerformance() {
     ? `${origin}/images/${view.epoch}/${view.index}.png` : images[view?.index ?? 0];
   const items = images.map((_, item) => ({ id: String(item), index: item, source: `${origin}/images/${view?.epoch ?? "initial"}/${item}.png` }));
   return <Screen title="Device performance" wide>
-    {!view ? <Text>Preparing encoded fixtures</Text> : view.mode === "gallery" ? (
+    {!view ? <Text>Preparing encoded fixtures</Text> : view.mode === "labels" ? (
+      <Labels animate={view.epoch === "animate"} />
+    ) : view.mode === "gallery" ? (
       <List key={view.epoch} items={items} gap={8} keyExtractor={item => item.id}
         renderItem={item => <Stack gap={4}><Text size={12}>Artwork {item.index}</Text><Image src={item.source} width={artworkLayoutSize} height={artworkLayoutSize} fit="contain" /></Stack>} />
     ) : view.mode === "multilingual" ? <Stack gap={18}>

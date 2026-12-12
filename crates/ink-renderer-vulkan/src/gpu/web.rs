@@ -239,7 +239,7 @@ impl Surface {
         Ok(())
     }
 
-    pub fn begin(&mut self, light: bool, _stream: bool) -> Result<Option<RenderPass<'_>>> {
+    pub fn begin(&mut self, light: bool, _stream: bool, _damage: Option<crate::compact::Damage>) -> Result<Option<RenderPass<'_>>> {
         Ok((unsafe { frame_begin(light as u32) } != 0).then_some(RenderPass { _surface: self }))
     }
 }
