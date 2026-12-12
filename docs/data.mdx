@@ -127,7 +127,31 @@ Putting the app in the background does not unsubscribe its screen. Use [Backgrou
 
 ## Search a large catalogue on Android
 
-Use `createCollection` to search and sort JSON records on a native worker. Load the catalogue once and reuse it across searches. Only the requested page returns to JavaScript.
+Search and sort JSON records on a native worker. Load the catalogue once and reuse it across searches. Only the requested page returns to JavaScript.
+
+### Open a bundled catalogue
+
+Use `openCollection` for records that ship with your app. Add `?collection` to the import path of a JSON array. Ink converts the array to JSON Lines at build time. If you already have a `.jsonl` file with one JSON object per line, import it directly.
+
+```ts
+import { openCollection } from "ink";
+import catalogue from "./tracks.json?collection";
+
+type Track = { id: string; title: string; artist: string; year: number };
+
+const tracks = await openCollection<Track>(catalogue, {
+  key: "id",
+  searchFields: ["title", "artist"],
+});
+```
+
+The Android worker reads and indexes the file before the promise resolves. JavaScript receives a collection handle and never needs to construct the full array. Each record must have a unique string key. The type parameter describes the fields your app expects. Ink does not check every field against that type.
+
+The file can contain up to 32 MiB of JSON Lines. Each line and its encoded record must fit within 523,776 bytes. The collection limits below also apply. Pass an `AbortSignal` as `signal` to cancel loading. A failed or cancelled load leaves no partial collection. Edits stay in memory. Reopening the asset restores its original records.
+
+### Create a collection from JavaScript
+
+Use `createCollection` when you already have an array in JavaScript.
 
 Each record needs a unique string key. This example searches track titles and artists, then sorts the matching tracks by year.
 
@@ -161,7 +185,7 @@ A runtime supports up to 32 collections with an estimated data budget of 16 MiB 
 
 `CollectionList` builds the visible rows and a small number of nearby rows. On Android, Ink can scroll a list without running JavaScript when `renderItem` directly returns a supported combination of `Stack`, `Text` and `Row`. Use record fields, literal values and the row index for display. You can still use JavaScript for actions such as `onPress`.
 
-The worker shares the ordered result with the renderer. This uses extra memory for the order and avoids fetching pages as you scroll. The initial load still copies the records you pass to `createCollection`. Custom components, formatting functions and conditional layouts keep using React to render pages.
+The worker shares the ordered result with the renderer. This uses extra memory for the order and avoids fetching pages as you scroll. Use `openCollection` to avoid copying records from JavaScript during the initial load. Custom components, formatting functions and conditional layouts keep using React to render pages.
 
 This component fragment uses the open `tracks` collection from the previous example. Render it inside a screen and keep the collection open until you remove the list.
 

@@ -15,11 +15,14 @@ use crate::{AppRuntime, Event, NativeCall, NativeHost, NativeSession, Responder,
 
 mod collection;
 
+/// Opens a validated, bundle-relative path on the collection worker.
+pub type AssetLoader = Arc<dyn Fn(&str) -> Result<Box<dyn std::io::Read>> + Send + Sync>;
 pub type WorkerLoader = Arc<dyn Fn() -> Result<Script> + Send + Sync>;
 
 pub(super) struct Host {
     pub native: Option<Arc<dyn NativeHost>>,
     pub loader: Option<WorkerLoader>,
+    pub assets: Option<AssetLoader>,
 }
 
 impl NativeHost for Host {
@@ -28,6 +31,7 @@ impl NativeHost for Host {
             native: self.native.as_ref().map(|h| h.connect(responder.clone())),
             responder,
             loader: self.loader.clone(),
+            assets: self.assets.clone(),
             collections: None,
             compute: None,
         })
@@ -38,6 +42,7 @@ struct Session {
     native: Option<Box<dyn NativeSession>>,
     responder: Responder,
     loader: Option<WorkerLoader>,
+    assets: Option<AssetLoader>,
     collections: Option<SyncSender<NativeCall>>,
     compute: Option<SyncSender<NativeCall>>,
 }
@@ -74,10 +79,11 @@ impl NativeSession for Session {
             "ink.collection" => {
                 if self.collections.is_none() {
                     let mut store = collection::Store::default();
+                    let assets = self.assets.clone();
                     self.collections = start(
                         "ink-collections",
                         self.responder.clone(),
-                        move |job, responder| store.run(job, responder),
+                        move |job, responder| store.run(job, responder, assets.as_ref()),
                     )
                     .ok();
                 }

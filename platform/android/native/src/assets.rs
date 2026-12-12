@@ -1,4 +1,4 @@
-use std::{ffi::{CStr, CString}, io::Read, ptr::NonNull, sync::Arc};
+use std::{ffi::{CStr, CString}, io::Read, path::{Path, PathBuf}, ptr::NonNull, sync::Arc};
 
 use anyhow::{Context, Result};
 use ink_runtime::Script;
@@ -19,6 +19,16 @@ unsafe impl Sync for Manager {}
 #[derive(Clone)]
 pub(super) struct BundleAssets(Arc<Manager>);
 
+pub(super) fn development_file(directory: Option<&Path>, name: &str) -> Option<PathBuf> {
+    let directory = directory?;
+    let generation = std::fs::read_to_string(directory.join("active-worker")).ok()?;
+    if generation.is_empty() || !generation.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let path = directory.join(generation).join(name);
+    path.is_file().then_some(path)
+}
+
 impl BundleAssets {
     pub(super) fn new(env: &mut Env<'_>, manager: &JObject<'_>) -> jni::errors::Result<Self> {
         let owner = env.new_global_ref(manager)?;
@@ -29,6 +39,17 @@ impl BundleAssets {
 
     fn open(&self, name: &CStr) -> Option<ndk::asset::Asset> {
         unsafe { AssetManager::from_ptr(self.0.pointer) }.open(name)
+    }
+
+    pub(super) fn collection_loader(&self, development: Option<PathBuf>) -> ink_runtime::AssetLoader {
+        let assets = self.clone();
+        Arc::new(move |name| {
+            if let Some(path) = development_file(development.as_deref(), name) {
+                return Ok(Box::new(std::fs::File::open(path)?));
+            }
+            let asset = assets.open(&CString::new(name)?).with_context(|| format!("missing asset {name}"))?;
+            Ok(Box::new(asset))
+        })
     }
 
     #[cfg(feature = "store")]

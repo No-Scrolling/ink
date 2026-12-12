@@ -63,7 +63,14 @@ cargo run --release -p ink-test --example collection_window -- --plain
 cargo run --release -p ink-test --example collection_window -- --compiled
 ```
 
-The compiled run checks that the list uses the native renderer and sends no viewport events to JavaScript during the scroll. The default run uses variable-height rows.
+To compare initial loading with the same native layout, run both commands. The first constructs the records in JavaScript. The second opens the same records from a bundled file.
+
+```sh
+cargo run --release -p ink-test --example collection_window -- --compiled --open-only
+cargo run --release -p ink-test --example collection_window -- --asset --open-only
+```
+
+Both modes measure `open_ns` from runtime startup until the first row is ready in the scene. Omit `--open-only` to check jumps, taps and scrolling. Both native modes check that the scroll sends no viewport events to JavaScript. The default run uses variable-height rows.
 
 The example opens 100,000 records, warms up with four jumps and times 50 jumps between the first and last rows. It checks that each destination responds to a tap. The output separates initial loading from the time to prepare the destination in the scene. It excludes the tap, GPU work and Android presentation.
 

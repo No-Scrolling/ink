@@ -1,14 +1,17 @@
 //! The serial worker returns pages to JavaScript or shares an immutable
 //! query result with the renderer for compiled collection rows.
-use crate::{NativeCall, Responder};
+use crate::{AssetLoader, NativeCall, Responder};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read};
 use std::sync::Arc;
 
 const MAX_ROWS: usize = 100_000;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+// Reserve room for a result envelope and escaping the JSON inside a string.
+const PAGE_BYTES: usize = (crate::MAX_MESSAGE_BYTES - 1024) / 2;
 
 #[derive(Default)]
 pub(super) struct Store {
@@ -58,12 +61,18 @@ struct Page<'a> {
 }
 
 impl Store {
-    pub fn run(&mut self, call: NativeCall, responder: &Responder) -> Result<String> {
+    pub fn run(
+        &mut self,
+        call: NativeCall,
+        responder: &Responder,
+        assets: Option<&AssetLoader>,
+    ) -> Result<String> {
         let mut payload = call.payload;
         let id = payload["id"]
             .as_u64()
             .context("Invalid collection handle")?;
         if call.operation == "open" {
+            let asset: Option<String> = serde_json::from_value(payload["asset"].take())?;
             let definition: Definition = serde_json::from_value(payload)?;
             ensure!(
                 definition.fields.len() <= 32
@@ -75,30 +84,46 @@ impl Store {
                 self.tables.len() < 32 && !self.tables.contains_key(&id),
                 "Collection unavailable"
             );
-            self.tables.insert(
-                id,
-                Table {
-                    definition,
-                    rows: Vec::new(),
-                    positions: Arc::default(),
-                    bytes: 0,
-                    selection: None,
-                },
-            );
+            let mut table = Table {
+                definition,
+                rows: Vec::new(),
+                positions: Arc::default(),
+                bytes: 0,
+                selection: None,
+            };
+            if let Some(asset) = asset {
+                let path = asset
+                    .strip_prefix("asset://")
+                    .context("Expected an imported collection asset")?;
+                let hash = path
+                    .strip_prefix("ink-assets/")
+                    .and_then(|s| s.strip_suffix(".jsonl"))
+                    .context("Expected an imported collection asset")?;
+                ensure!(
+                    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "Invalid collection asset"
+                );
+                let open = assets.context("Collection assets unavailable in this runtime")?;
+                table.load(open(path)?, self.spare_bytes(), || {
+                    responder.is_pending(call.id)
+                })?;
+                ensure!(responder.is_pending(call.id), "Cancelled");
+            }
+            self.tables.insert(id, table);
             return Ok("null".into());
         }
         if call.operation == "close" {
             self.tables.remove(&id);
             return Ok("null".into());
         }
-        let used: usize = self.tables.values().map(|t| t.bytes).sum();
+        let spare = self.spare_bytes();
         let table = self.tables.get_mut(&id).context("Collection is closed")?;
         match call.operation.as_str() {
             "write" => {
                 let Value::Array(rows) = payload["rows"].take() else {
                     bail!("Expected rows")
                 };
-                table.write(rows, payload["insert"] == true, MAX_BYTES - used)?;
+                table.write(rows, payload["insert"] == true, spare)?;
             }
             "remove" => {
                 let keys: HashSet<String> = serde_json::from_value(payload["keys"].take())?;
@@ -157,20 +182,107 @@ impl Store {
         }
         Ok("null".into())
     }
+
+    fn spare_bytes(&self) -> usize {
+        MAX_BYTES - self.tables.values().map(|table| table.bytes).sum::<usize>()
+    }
+}
+
+impl Definition {
+    fn record(&self, value: Value, encoded: &mut Vec<u8>) -> Result<(String, Row)> {
+        let key = value[&self.key]
+            .as_str()
+            .context("Collection keys must be strings")?
+            .to_owned();
+        let search = match self.fields.as_slice() {
+            [] => String::new(),
+            [field] => value[field].as_str().unwrap_or_default().to_lowercase(),
+            fields => fields
+                .iter()
+                .filter_map(|field| value[field].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase(),
+        };
+        // JSON numbers and escaping can change size when sent back to JavaScript.
+        encoded.clear();
+        serde_json::to_writer(&mut *encoded, &value)?;
+        let bytes = encoded.len() + search.len() + key.len() + 64;
+        Ok((
+            key,
+            Row {
+                value: Arc::new(value),
+                search,
+                bytes,
+            },
+        ))
+    }
 }
 
 impl Table {
+    // Build privately so a failed or cancelled import cannot expose a prefix.
+    fn load(
+        &mut self,
+        input: Box<dyn Read>,
+        budget: usize,
+        active: impl Fn() -> bool,
+    ) -> Result<()> {
+        let mut reader = BufReader::with_capacity(64 * 1024, input);
+        let mut line = Vec::new();
+        let mut encoded = Vec::new();
+        let mut bytes = 0;
+        let positions = Arc::make_mut(&mut self.positions);
+        for number in 1usize.. {
+            if number % 128 == 1 {
+                ensure!(active(), "Cancelled");
+            }
+            line.clear();
+            let n = (&mut reader)
+                .take(PAGE_BYTES as u64 + 1)
+                .read_until(b'\n', &mut line)?;
+            if n == 0 {
+                break;
+            }
+            bytes += n;
+            ensure!(bytes <= 2 * MAX_BYTES, "Collection asset exceeds 32 MiB");
+            ensure!(n <= PAGE_BYTES, "Collection line {number} is too long");
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            let value: Value = serde_json::from_slice(&line)
+                .with_context(|| format!("Invalid JSON on collection line {number}"))?;
+            ensure!(
+                value.is_object(),
+                "Expected a record on collection line {number}"
+            );
+            let (key, row) = self.definition.record(value, &mut encoded)?;
+            ensure!(
+                encoded.len() <= PAGE_BYTES,
+                "Collection record {number} is too large"
+            );
+            self.bytes += row.bytes;
+            ensure!(
+                self.rows.len() < MAX_ROWS && self.bytes <= budget,
+                "Collection capacity exceeded"
+            );
+            ensure!(
+                positions.insert(key, self.rows.len()).is_none(),
+                "Duplicate collection key on line {number}"
+            );
+            self.rows.push(row);
+        }
+        Ok(())
+    }
+
     fn write(&mut self, rows: Vec<Value>, insert: bool, spare: usize) -> Result<()> {
         // Validate and budget the complete patch before mutating any retained row.
         let mut keys = HashSet::new();
         let mut next_size = self.bytes;
         let mut count = self.rows.len();
         let mut changes = Vec::with_capacity(rows.len());
+        let mut encoded = Vec::new();
         for value in rows {
-            let key = value[&self.definition.key]
-                .as_str()
-                .context("Collection keys must be strings")?
-                .to_owned();
+            let (key, row) = self.definition.record(value, &mut encoded)?;
             ensure!(keys.insert(key.clone()), "Duplicate collection key");
             if let Some(&index) = self.positions.get(&key) {
                 ensure!(!insert, "Duplicate collection key");
@@ -178,28 +290,12 @@ impl Table {
             } else {
                 count += 1;
             }
-            let search = self
-                .definition
-                .fields
-                .iter()
-                .filter_map(|field| value[field].as_str())
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase();
-            let bytes = value.to_string().len() + search.len() + key.len() + 64;
-            next_size += bytes;
+            next_size += row.bytes;
             ensure!(
                 count <= MAX_ROWS && next_size <= self.bytes + spare,
                 "Collection capacity exceeded"
             );
-            changes.push((
-                key,
-                Row {
-                    value: Arc::new(value),
-                    search,
-                    bytes,
-                },
-            ));
+            changes.push((key, row));
         }
         for (key, row) in changes {
             if let Some(&index) = self.positions.get(&key) {
@@ -337,15 +433,14 @@ impl Table {
                 .min(last)
         });
         let first = start.unwrap_or(offset);
-        // A sort can bring large rows from separate writes together. Reserve
-        // space for the result envelope and escaping the JSON inside a string.
+        // A sort can bring large rows from separate writes together.
         let mut bytes = 0;
         let items = (first..(first + limit).min(total))
             .map(|index| &self.rows[order.map_or(index, |indices| indices[index])])
             .take_while(|row| {
                 let first = bytes == 0;
                 bytes += row.bytes;
-                window.is_none() || first || bytes <= (crate::MAX_MESSAGE_BYTES - 1024) / 2
+                window.is_none() || first || bytes <= PAGE_BYTES
             })
             .map(|row| row.value.as_ref())
             .collect();

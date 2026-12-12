@@ -43,9 +43,13 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
     store_path: JString<'_>,
     files_path: JString<'_>,
 ) -> jlong {
-    let Some((bundle, assets, host)) = env
+    let Some((bundle, assets, host, collections)) = env
         .with_env(|env| -> jni::errors::Result<_> {
             let assets = super::assets::BundleAssets::new(env, &assets)?;
+            let development = cfg!(debug_assertions)
+                .then(|| files_path.try_to_string(env)).transpose()?
+                .map(|files| std::path::Path::new(&files).join("ink-dev"));
+            let collections = assets.collection_loader(development);
             #[cfg(any(feature = "store", feature = "crypto"))]
             let host = Some(super::data::host(env, &assets, store_path.try_to_string(env)?, files_path.try_to_string(env)?)?);
             #[cfg(not(any(feature = "store", feature = "crypto")))]
@@ -54,6 +58,7 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
                 env.convert_byte_array(&bundle)?,
                 assets,
                 host,
+                collections,
             )))
         })
         .resolve::<jni::errors::LogErrorAndDefault>()
@@ -73,7 +78,14 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
     if workers.active.len() >= 8 || workers.next_id == jlong::MAX {
         return 0;
     }
-    match AppRuntime::spawn_script(script, || {}, Some(move || assets.script("ink-assets/ink-web")), host) {
+    match AppRuntime::spawn_bundle(
+        script,
+        || {},
+        Some(Box::new(move || assets.script("ink-assets/ink-web"))),
+        host,
+        None,
+        Some(collections),
+    ) {
         Ok((runtime, events)) => {
             workers.next_id += 1;
             let id = workers.next_id;

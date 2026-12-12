@@ -17,14 +17,25 @@ pub fn fixture_path(suite: &str, fixture: &str) -> PathBuf {
 }
 
 pub fn compiled_runtime(suite: &str, fixture: &str) -> (AppRuntime, EventReceiver) {
-    let path = fixture_path(suite, fixture).join("app.js");
+    let directory = fixture_path(suite, fixture);
+    let path = directory.join("app.js");
     let source = std::fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
             "read {}: {error}; run bun test/native/prepare.ts {suite}",
             path.display()
         )
     });
-    AppRuntime::spawn(source).unwrap()
+    AppRuntime::spawn_bundle(
+        source.into(),
+        || {},
+        None,
+        None,
+        None,
+        Some(std::sync::Arc::new(move |name| {
+            Ok(Box::new(std::fs::File::open(directory.join(name))?))
+        })),
+    )
+    .unwrap()
 }
 
 pub fn next_event(events: &EventReceiver, deadline: Instant) -> Event {

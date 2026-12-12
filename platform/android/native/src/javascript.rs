@@ -291,7 +291,8 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
         }
     };
     let workers = assets.clone();
-    let runtime = AppRuntime::spawn_with_worker(
+    let collections = assets.collection_loader(development.clone());
+    let runtime = AppRuntime::spawn_bundle(
         script,
         move || {
             ink_renderer_vulkan::startup_marker("javascript_wake");
@@ -304,20 +305,15 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
                 android_log(ANDROID_LOG_ERROR, &error.to_string());
             }
         },
-        move || assets.script("ink-assets/ink-web"),
+        Some(Box::new(move || assets.script("ink-assets/ink-web"))),
         host,
-        std::sync::Arc::new(move || {
-            if let Some(directory) = &development
-                && let Ok(generation) = std::fs::read_to_string(directory.join("active-worker"))
-                && !generation.is_empty() && generation.bytes().all(|b| b.is_ascii_digit())
-            {
-                let path = directory.join(generation).join("worker.js");
-                if path.is_file() {
-                    return Ok(Script::Source(std::fs::read_to_string(path)?));
-                }
+        Some(std::sync::Arc::new(move || {
+            if let Some(path) = super::assets::development_file(development.as_deref(), "worker.js") {
+                return Ok(Script::Source(std::fs::read_to_string(path)?));
             }
             workers.script("worker")
-        }),
+        })),
+        Some(collections),
     );
     match runtime {
         Ok((runtime, events)) => {

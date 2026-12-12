@@ -37,6 +37,12 @@ for (const suite of suites) {
         await symlink(target, link);
       }
     }
+    if (fixture === "collection") {
+      const rows = Array.from({ length: 100_000 }, (_, number) => ({
+        id: String(number), number, title: (number % 2 ? "Odd " : "Even ") + number,
+      }));
+      await Bun.write(resolve(fixtureRoot, ".ink/catalogue.json"), JSON.stringify(rows));
+    }
     const configuration = resolve(fixtureRoot, "ink.toml");
     for (const splitWeb of fixture === "split-web" ? ["0", "1"] : ["0"]) {
       const child = Bun.spawn(

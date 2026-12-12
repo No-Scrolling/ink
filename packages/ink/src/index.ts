@@ -12,7 +12,7 @@ export { resource, type ResourceSnapshot, type ResourceSource } from "./resource
 export { useAction, type Action } from "./action";
 export { NativeError } from "./native";
 export { CollectionList, type CollectionListProps } from "./collection-list";
-export { createCollection, type Collection, type CollectionQuery } from "./collection";
+export { createCollection, openCollection, type Collection, type CollectionQuery } from "./collection";
 export { app } from "./app";
 export { Tabs, Slot, navigate, replace, back, useBeforeBack, useRouteParams, type Destination } from "./navigation";
 

@@ -42,7 +42,7 @@ impl EventReceiver {
     }
 }
 pub use bytecode::{Script, compile};
-pub use foreground::WorkerLoader;
+pub use foreground::{AssetLoader, WorkerLoader};
 pub use host::{NativeCall, NativeHost, NativeSession, Responder};
 
 use std::{
@@ -65,7 +65,7 @@ use rquickjs::{Context, Ctx, Exception, Function, Persistent, Runtime, Value};
 
 const CHANNEL_CAPACITY: usize = 256;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
-type WebLoader = Box<dyn Fn() -> Result<Script> + Send>;
+pub type WebLoader = Box<dyn Fn() -> Result<Script> + Send>;
 
 pub enum Event {
     Ready,
@@ -104,7 +104,7 @@ impl AppRuntime {
         source: String,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<(Self, EventReceiver)> {
-        Self::spawn_with_options(source.into(), wake, None, None, None)
+        Self::spawn_bundle(source.into(), wake, None, None, None, None)
     }
 
     pub fn spawn_with_web_loader(
@@ -123,7 +123,7 @@ impl AppRuntime {
         load_web: Option<L>,
         host: Option<Arc<dyn NativeHost>>,
     ) -> Result<(Self, EventReceiver)> {
-        Self::spawn_with_options(script, wake, load_web.map(|load| Box::new(load) as WebLoader), host, None)
+        Self::spawn_bundle(script, wake, load_web.map(|load| Box::new(load) as WebLoader), host, None, None)
     }
 
     /// Start the UI runtime with a lazy loader for the packaged worker entry.
@@ -134,17 +134,19 @@ impl AppRuntime {
         host: Option<Arc<dyn NativeHost>>,
         loader: WorkerLoader,
     ) -> Result<(Self, EventReceiver)> {
-        Self::spawn_with_options(script, wake, Some(Box::new(load_web)), host, Some(loader))
+        Self::spawn_bundle(script, wake, Some(Box::new(load_web)), host, Some(loader), None)
     }
 
-    fn spawn_with_options(
+    /// Start a packaged app. Asset streams are opened and consumed on the collection worker.
+    pub fn spawn_bundle(
         source: Script,
         wake: impl Fn() + Send + Sync + 'static,
         load_web: Option<WebLoader>,
         host: Option<Arc<dyn NativeHost>>,
         loader: Option<WorkerLoader>,
+        assets: Option<AssetLoader>,
     ) -> Result<(Self, EventReceiver)> {
-        let host = foreground::Host { native: host, loader };
+        let host = foreground::Host { native: host, loader, assets };
         let budget = Arc::new(queue::Budget::default());
         let (commands, incoming) = queue::channel(CHANNEL_CAPACITY, budget.clone());
         let (outgoing, events) = queue::channel(CHANNEL_CAPACITY, budget.clone());

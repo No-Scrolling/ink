@@ -72,21 +72,26 @@ fn scroll(app: &mut SceneApp) -> serde_json::Value {
 fn main() {
     let started = Instant::now();
     let mut app = SceneApp::new("collection");
-    let mode = std::env::args().nth(1);
-    match mode.as_deref() {
-        Some("--compiled") => command(&app.runtime, "compiled"),
-        Some("--plain") => command(&app.runtime, "plain"),
-        None => {}
-        _ => panic!("expected --plain or --compiled"),
-    }
+    let mode = match std::env::args().nth(1).as_deref() {
+        Some("--asset") => "asset",
+        Some("--compiled") => "compiled",
+        Some("--plain") => "plain",
+        None => "variable",
+        _ => panic!("expected --plain, --compiled or --asset"),
+    };
+    command(&app.runtime, mode);
     let first = "Even 0 at 0";
     let last = "Odd 99999 at 99999";
     wait_for(&mut app, first);
     assert_eq!(
         app.native_list_creates,
-        usize::from(mode.as_deref() == Some("--compiled"))
+        usize::from(matches!(mode, "compiled" | "asset"))
     );
     let open_ns = started.elapsed().as_nanos();
+    if std::env::args().any(|arg| arg == "--open-only") {
+        println!("{}", json!({ "open_ns": open_ns }));
+        return;
+    }
     let (_, x, y) = app.visible_label(first);
     let initial = app.tap(x, y);
     assert_eq!(initial["key"], "0");

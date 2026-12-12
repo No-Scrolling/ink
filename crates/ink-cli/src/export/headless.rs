@@ -30,10 +30,20 @@ pub(super) fn capture(project: &Project, marker: &str, args: &ExportArgs) -> Res
     let assets = project.android_assets_path();
     let source = fs::read_to_string(assets.join("app.js"))?;
     let web = assets.join("ink-assets/ink-web.js");
-    let (runtime, events) = AppRuntime::spawn_with_web_loader(
-        source,
+    let directory = assets.clone();
+    let (runtime, events) = AppRuntime::spawn_bundle(
+        source.into(),
         || {},
-        move || fs::read_to_string(&web).with_context(|| format!("read {}", web.display())),
+        Some(Box::new(move || {
+            fs::read_to_string(&web)
+                .with_context(|| format!("read {}", web.display()))
+                .map(Into::into)
+        })),
+        None,
+        None,
+        Some(std::sync::Arc::new(move |name| {
+            Ok(Box::new(fs::File::open(directory.join(name))?))
+        })),
     )?;
     let mut engine = Engine::new();
     engine.set_viewport(WIDTH, HEIGHT);

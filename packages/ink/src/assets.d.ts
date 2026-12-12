@@ -1,3 +1,11 @@
+declare module "*.jsonl" {
+  const source: string;
+  export default source;
+}
+declare module "*.json?collection" {
+  const source: string;
+  export default source;
+}
 declare module "*.db" {
   const source: string;
   export default source;

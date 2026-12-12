@@ -218,7 +218,24 @@ function buildOptions(bootstrap = false) { return {
     build.onLoad({ filter: /\.svg$/i }, async ({ path }) => {
       return { contents: `export default ${JSON.stringify(await svgReference(path))}`, loader: "js" };
     });
-    build.onLoad({ filter: /\.(?:png|jpe?g|gif|webp|mp3|mp4|mov|webm|db)$/i }, async ({ path }) => ({ contents: `export default ${JSON.stringify(await addAsset(path))}`, loader: "js" }));
+    build.onLoad({ filter: /\.(?:png|jpe?g|gif|webp|mp3|mp4|mov|webm|db|jsonl)$/i }, async ({ path }) => ({ contents: `export default ${JSON.stringify(await addAsset(path))}`, loader: "js" }));
+    build.onResolve({ filter: /\.json\?collection$/ }, async ({ path, importer }) => ({
+      path: await realpath(Bun.resolveSync(path.slice(0, -"?collection".length), dirname(importer))),
+      namespace: "ink-collection",
+    }));
+    build.onLoad({ filter: /.*/, namespace: "ink-collection" }, async ({ path }) => {
+      const rows = await Bun.file(path).json();
+      if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== "object" || Array.isArray(row))) {
+        throw new Error(`Expected an array of collection records in ${path}`);
+      }
+      const lines = rows.map(row => JSON.stringify(row)).join("\n");
+      const name = new Bun.CryptoHasher("sha256").update(lines).digest("hex") + ".jsonl";
+      const file = resolve(dirname(output), name);
+      await Bun.write(file, lines);
+      inputs.add(path);
+      assets.set(name, file);
+      return { contents: `export default ${JSON.stringify("asset://ink-assets/" + name)}`, loader: "js" };
+    });
     build.onResolve({ filter: /.*/ }, async ({ path, importer }) => {
       if (path === "tr46" && networkEntry && importer?.endsWith("/whatwg-url/lib/url-state-machine.js")) {
         const replacement = resolve(dirname(networkEntry), "idna.ts");

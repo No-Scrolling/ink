@@ -32,22 +32,45 @@ const sources = /* @__PURE__ */ new WeakMap<object, Source>();
 
 export function collectionSource(collection: object) {
   const source = sources.get(collection);
-  if (!source) throw new TypeError("CollectionList requires a collection from createCollection");
+  if (!source) throw new TypeError("CollectionList requires a collection from createCollection or openCollection");
   return source;
+}
+
+type CollectionOptions<T> = {
+  key: Field<T>;
+  searchFields?: readonly Field<T>[];
+  signal?: AbortSignal;
+};
+
+/** Read an imported catalogue on the collection worker. Edits stay in memory. */
+export async function openCollection<T extends object>(
+  asset: string,
+  options: CollectionOptions<T>,
+): Promise<Collection<T>> {
+  if (typeof asset !== "string") throw new TypeError("Expected an imported collection asset");
+  return initialise(options, [], asset);
 }
 
 /** Copy JSON records into a foreground worker. Search matches lowercased text
  * across the selected fields. Call close when the catalogue is no longer needed. */
-export async function createCollection<T extends object>(
+export function createCollection<T extends object>(
   items: readonly T[],
-  options: { key: Field<T>; searchFields?: readonly Field<T>[]; signal?: AbortSignal },
+  options: CollectionOptions<T>,
+): Promise<Collection<T>> {
+  return initialise(options, items);
+}
+
+async function initialise<T extends object>(
+  options: CollectionOptions<T>,
+  items: readonly T[],
+  asset?: string,
 ): Promise<Collection<T>> {
   if (options.signal?.aborted) throw options.signal.reason;
   const id = __inkNextId();
   const request = (operation: string, params: object, signal?: AbortSignal) =>
     callNative("ink.collection", operation, { id, ...params }, { signal });
   try {
-    await request("open", { key: options.key, fields: options.searchFields ?? [] }, options.signal);
+    await request("open", { key: options.key, fields: options.searchFields ?? [], asset }, options.signal);
     // Await each page so input and cancellation can run between transfers.
     for (let start = 0; start < items.length; start += 128) {
       await request("write", { insert: true, rows: items.slice(start, start + 128) }, options.signal);
