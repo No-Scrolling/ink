@@ -1,6 +1,6 @@
 //! Time the QuickJS-to-scene path. The Android compositor and GPU are excluded.
 use ink_runtime::Event;
-use ink_test::SceneApp;
+use ink_test::{SceneApp, command};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,11 @@ fn scroll(app: &mut SceneApp) -> serde_json::Value {
                 .scroll_by(if step < 120 { stride } else { -stride })
         );
         loop {
-            for event in app.tree.viewport_events(&mut app.engine).unwrap() {
+            let events = app.tree.viewport_events(&mut app.engine).unwrap();
+            if app.native_list_creates > 0 {
+                assert!(events.is_empty(), "compiled scroll sent {events:?}");
+            }
+            for event in events {
                 if event["name"] == "onWindow" {
                     windows += 1;
                 }
@@ -68,9 +72,20 @@ fn scroll(app: &mut SceneApp) -> serde_json::Value {
 fn main() {
     let started = Instant::now();
     let mut app = SceneApp::new("collection");
+    let mode = std::env::args().nth(1);
+    match mode.as_deref() {
+        Some("--compiled") => command(&app.runtime, "compiled"),
+        Some("--plain") => command(&app.runtime, "plain"),
+        None => {}
+        _ => panic!("expected --plain or --compiled"),
+    }
     let first = "Even 0 at 0";
     let last = "Odd 99999 at 99999";
     wait_for(&mut app, first);
+    assert_eq!(
+        app.native_list_creates,
+        usize::from(mode.as_deref() == Some("--compiled"))
+    );
     let open_ns = started.elapsed().as_nanos();
     let (_, x, y) = app.visible_label(first);
     let initial = app.tap(x, y);
@@ -96,6 +111,7 @@ fn main() {
         "{}",
         json!({
             "open_ns": open_ns,
+            "native_lists": app.native_list_creates,
             "initial_render_calls": initial["rendered"],
             "jump_to_ready_ns": jumps,
             "scroll": scroll(&mut app),

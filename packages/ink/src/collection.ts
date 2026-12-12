@@ -25,6 +25,7 @@ type Source = {
   key: string;
   revision(): number;
   subscribe(listener: () => void): () => void;
+  snapshot(params: object, signal: AbortSignal): Promise<string>;
   page(params: object, signal: AbortSignal): Promise<string>;
 };
 const sources = /* @__PURE__ */ new WeakMap<object, Source>();
@@ -77,6 +78,7 @@ export async function createCollection<T extends object>(
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    snapshot: (params, signal) => request("snapshot", params, signal),
     page: (params, signal) => request("query", params, signal),
   });
   return collection;

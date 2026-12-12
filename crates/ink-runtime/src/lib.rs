@@ -623,7 +623,7 @@ fn install(
                 })?,
             )?;
 
-            commit::install(&ctx, events.clone(), transport_failed)?;
+            commit::install(&ctx, events.clone(), transport_failed, requests.snapshots())?;
             global.set(
                 "__inkPost",
                 Function::new(ctx.clone(), move |ctx: Ctx<'_>, message: String| {

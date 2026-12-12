@@ -1,4 +1,5 @@
 use super::*;
+use ink_protocol::CollectionRows;
 use crate::list::{ListEdit, ListRows, ListSplice, NativeOrder, RowVersion};
 
 const MAX_ROWS: usize = 100_000;
@@ -35,6 +36,7 @@ pub(super) struct NativeList {
     indexed_events: bool,
     items: FxHashMap<Arc<str>, Arc<Json>>,
     order: NativeOrder,
+    collection: Option<Arc<CollectionRows>>,
     legacy_positions: Option<FxHashMap<Arc<str>, usize>>,
     revision: u64,
     start: usize,
@@ -59,6 +61,17 @@ struct WindowAnchor {
 impl NativeList {
     pub(super) fn is_media_grid(&self) -> bool {
         self.template.kind == HostKind::MediaGridRow
+    }
+
+    fn len(&self) -> usize {
+        self.collection.as_ref().map_or_else(|| self.order.len(), |view| view.rows.len())
+    }
+
+    fn key(&self, index: usize) -> Option<&str> {
+        match &self.collection {
+            Some(view) => view.rows.get(index)?[&view.key].as_str(),
+            None => self.order.get(index).map(|row| &*row.key),
+        }
     }
 
     fn rebuild(
@@ -312,7 +325,29 @@ fn list_index(value: &Json) -> Result<usize> {
         .context("invalid native list index")
 }
 
-fn resolve(value: &Json, item: &Json) -> Result<Json> {
+fn resolve(value: &Json, item: &Json, index: usize) -> Result<Json> {
+    if let Some(parts) = value.get("$text").and_then(Json::as_array) {
+        let mut text = String::new();
+        for part in parts {
+            if let Some(literal) = part.as_str() {
+                text.push_str(literal);
+            } else if let Some(base @ 0..=1) = part.get("index").and_then(Json::as_u64) {
+                text.push_str(&(index + base as usize).to_string());
+            } else {
+                let field = part["field"].as_str().context("invalid collection text")?;
+                match &item[field] {
+                    Json::String(s) => text.push_str(s),
+                    Json::Number(n) => text.push_str(&n.to_string()),
+                    Json::Bool(_) | Json::Null => {}
+                    _ => bail!("expected primitive collection text"),
+                }
+            }
+        }
+        return Ok(Json::String(text));
+    }
+    if let Some(field) = value.get("$field").and_then(Json::as_str) {
+        return Ok(item[field].clone());
+    }
     let Some(binding) = value.as_object().filter(|value| value.contains_key("$value")) else { return Ok(value.clone()); };
     ensure!(binding.get("$value") == Some(&json!(0)), "list templates bind row fields; include derived values in the row data");
     let mut selected = item;
@@ -332,7 +367,7 @@ impl ReactTree {
         let rows: usize = self
             .native_lists
             .values()
-            .map(|list| list.order.len())
+            .map(NativeList::len)
             .sum();
         json!({"automatic": self.native_lists.len(), "automatic_rows": rows,
             "flat": 0, "flat_records": 0, "flat_versions": 0})
@@ -359,19 +394,19 @@ impl ReactTree {
             let args = event["args"]
                 .as_array_mut()
                 .context("invalid event arguments")?;
+            let mut identity = None;
             if let Some(list) = self
                 .native_lists
                 .get(&list)
                 .filter(|list| list.indexed_events)
             {
-                let index = list
-                    .rows
-                    .get(&row.key)
-                    .context("native event row is not mounted")?
-                    .index;
-                args.insert(0, json!(index));
+                let mounted = list.rows.get(&row.key).context("native event row is not mounted")?;
+                if list.collection.is_some() {
+                    identity = Some((*mounted.item).clone());
+                }
+                args.insert(0, json!(mounted.index));
             }
-            args.splice(0..0, [json!(row.key), json!(row.target), name]);
+            args.splice(0..0, [identity.unwrap_or_else(|| json!(row.key)), json!(row.target), name]);
         } else {
             event["id"] = json!(row.target);
             event["args"]
@@ -386,6 +421,7 @@ impl ReactTree {
         &mut self,
         template: &Template,
         item: &Json,
+        index: usize,
         key: &str,
         parent: usize,
         previous: Option<&Row>,
@@ -415,7 +451,7 @@ impl ReactTree {
         let mut props = template
             .props
             .iter()
-            .map(|(name, value)| Ok((name.clone(), resolve(value, item)?)))
+            .map(|(name, value)| Ok((name.clone(), resolve(value, item, index)?)))
             .collect::<Result<Map<_, _>>>()?;
         if event_list.is_some() {
             props.retain(|_, value| !value.is_null());
@@ -429,7 +465,7 @@ impl ReactTree {
             let before = template
                 .props
                 .get("hidden")
-                .map(|value| resolve(value, &previous.item))
+                .map(|value| resolve(value, &previous.item, previous.index))
                 .transpose()?
                 .and_then(|value| value.as_bool())
                 .unwrap_or(false);
@@ -464,6 +500,7 @@ impl ReactTree {
             self.row_operations(
                 child,
                 item,
+                index,
                 key,
                 id,
                 previous,
@@ -485,10 +522,13 @@ impl ReactTree {
         end: usize,
         operations: &mut Vec<Operation>,
     ) -> Result<()> {
-        let start = start.min(list.order.len());
-        let end = end.min(list.order.len()).max(start);
-        let wanted: Vec<_> = (start..end)
-            .map(|index| list.order.get(index).unwrap().key.clone())
+        let start = start.min(list.len());
+        let end = end.min(list.len()).max(start);
+        let wanted: Vec<Arc<str>> = (start..end)
+            .map(|index| match &list.collection {
+                Some(_) => Arc::from(list.key(index).unwrap()),
+                None => list.order.get(index).unwrap().key.clone(),
+            })
             .collect();
         let already_ordered = wanted.len() == list.rows.len()
             && wanted
@@ -513,10 +553,15 @@ impl ReactTree {
             false
         });
         for (index, key) in (start..end).zip(wanted) {
-            let item = list.items[&key].clone();
+            let item = match &list.collection {
+                Some(view) => view.rows[index].clone(),
+                None => list.items[&key].clone(),
+            };
             let previous = list.rows.get_mut(&*key);
-            if let Some(previous) =
-                previous.filter(|row| Arc::ptr_eq(&row.item, &item) || row.item == item)
+            if let Some(previous) = previous.filter(|row| {
+                (list.collection.is_none() || row.index == index)
+                    && (Arc::ptr_eq(&row.item, &item) || row.item == item)
+            })
             {
                 previous.index = index;
             } else {
@@ -547,6 +592,7 @@ impl ReactTree {
         let root = self.row_operations(
             &list.template,
             &item,
+            index,
             key,
             id,
             list.rows.get(key),
@@ -588,7 +634,12 @@ impl ReactTree {
             batches.entry(*id).or_default().last_update = index;
         }
         let mut expanded = Vec::with_capacity(operations.len());
+        let mut snapshot = None;
         for (index, mut operation) in operations.into_iter().enumerate() {
+            if let Operation::CollectionRows { id, rows } = operation {
+                snapshot = Some((id, rows));
+                continue;
+            }
             let (id, props) = match &mut operation {
                 Operation::Create {
                     id,
@@ -602,6 +653,12 @@ impl ReactTree {
                     expanded.push(operation);
                     continue;
                 }
+            };
+            let collection = if let Some((target, rows)) = snapshot.take() {
+                ensure!(id == target, "invalid collection snapshot target");
+                Some(rows)
+            } else {
+                None
             };
             let key_field = props
                 .get("keyField")
@@ -621,7 +678,7 @@ impl ReactTree {
                 gap.is_finite() && gap >= 0.0,
                 "native list gap must be finite and non-negative"
             );
-            let full = props.contains_key("items") || props.contains_key("itemKeys");
+            let full = collection.is_some() || props.contains_key("items") || props.contains_key("itemKeys");
             ensure!(
                 !full || !props.contains_key("itemSplice"),
                 "native list splice requires a delta update"
@@ -631,7 +688,7 @@ impl ReactTree {
                 list
             } else {
                 ensure!(
-                    props.contains_key("items"),
+                    collection.is_some() || props.contains_key("items"),
                     "NativeList requires an items array on mount"
                 );
                 NativeList {
@@ -640,6 +697,7 @@ impl ReactTree {
                     indexed_events: props.get("indexedRowEvents") == Some(&Json::Bool(true)),
                     items: FxHashMap::default(),
                     order: NativeOrder::default(),
+                    collection: None,
                     legacy_positions: None,
                     revision: 0,
                     start: 0,
@@ -655,6 +713,8 @@ impl ReactTree {
                         .is_none_or(|template| list.template == *template),
                     "native list templates cannot change after mount"
                 );
+                ensure!(list.revision == 0 || list.collection.is_some() == collection.is_some(),
+                    "cannot change native list source");
                 if (full || props.contains_key("itemSplice")) && batch.window.is_none() {
                     let visible = engine.list_metrics.get(&id)
                         .zip(engine.react_list_positions.get(&id))
@@ -662,7 +722,7 @@ impl ReactTree {
                         .map_or(list.start, |((metrics, top), clip)| {
                             metrics.index_at(engine.scroll_offset + clip.y - top)
                         });
-                    let key = list.order.get(visible).map(|row| row.key.clone());
+                    let key = list.key(visible).map(Arc::from);
                     batch.window = Some(WindowAnchor {
                         start: list.start,
                         leading_rows: visible.saturating_sub(list.start),
@@ -670,7 +730,15 @@ impl ReactTree {
                         key,
                     });
                 }
-                if full {
+                if let Some(rows) = collection {
+                    let window = batch.window.as_mut().unwrap();
+                    window.index = window.key.as_deref().and_then(|key| rows.position(key));
+                    if list.collection.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &rows)) {
+                        list.revision += 1;
+                        list.collection = Some(rows);
+                    }
+                    Ok(None)
+                } else if full {
                     let window = batch.window.as_mut().unwrap();
                     window.index = list.rebuild(props, key_field, window.key.as_deref())?;
                     Ok(None)
@@ -713,10 +781,10 @@ impl ReactTree {
                 && index == batch.last_update
             {
                 let start = if list.rows.is_empty() && initial_end {
-                    list.order.len().saturating_sub(32)
+                    list.len().saturating_sub(32)
                 } else {
                     window.index.map_or(
-                        window.start.min(list.order.len().saturating_sub(1)),
+                        window.start.min(list.len().saturating_sub(1)),
                         |index| index.saturating_sub(window.leading_rows),
                     )
                 };
@@ -756,7 +824,16 @@ impl ReactTree {
             kind: NodeKind::ReactList {
                 children: self.children(host, depth)?,
                 start: list.start,
-                rows: ListRows::Native(list.order.clone()),
+                rows: if let Some(view) = &list.collection {
+                    ListRows::Window {
+                        total: view.rows.len(),
+                        start: list.start,
+                        keys: view.rows[list.start..list.start + list.rows.len()].iter()
+                            .map(|row| row[&view.key].as_str().unwrap().to_owned()).collect(),
+                    }
+                } else {
+                    ListRows::Native(list.order.clone())
+                },
                 revision: list.revision,
                 gap: list.gap,
                 follow_end: list.follow_end,
@@ -772,7 +849,9 @@ impl ReactTree {
             let windows: Vec<_> = engine.react_list_positions.iter().filter_map(|(id, top)| {
                 let list = self.native_lists.get(id)?;
                 let metrics = engine.list_metrics.get(id)?;
-                let (start, end) = metrics.window(clip.y + engine.scroll_offset - top, clip.height);
+                let offset = clip.y + engine.scroll_offset - top;
+                if list.collection.is_some() && metrics.has_scroll_buffer(offset, clip.height) { return None; }
+                let (start, end) = metrics.window(offset, clip.height);
                 (list.start != start || list.rows.len() != end - start).then_some((*id, start, end))
             }).collect();
             if windows.is_empty() { break; }

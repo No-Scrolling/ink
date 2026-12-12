@@ -71,9 +71,12 @@ impl NativeResult {
     }
 }
 
+pub(crate) type Snapshots = Arc<Mutex<HashMap<u64, Arc<ink_protocol::CollectionRows>>>>;
+
 /// Delivers results to one runtime. Safe to use from worker threads after the runtime stops.
 #[derive(Clone)]
 pub struct Responder {
+    pub(crate) snapshots: Snapshots,
     commands: queue::Sender<Command>,
     stopped: Arc<AtomicBool>,
     pending: Arc<Mutex<HashMap<u64, Instant>>>,
@@ -82,7 +85,7 @@ pub struct Responder {
 
 impl Responder {
     pub(crate) fn new(commands: queue::Sender<Command>, stopped: Arc<AtomicBool>, delivery_failed: Arc<Mutex<Option<String>>>) -> Self {
-        Self { commands, stopped, pending: Arc::default(), delivery_failed }
+        Self { commands, stopped, snapshots: Arc::default(), pending: Arc::default(), delivery_failed }
     }
 
     pub fn is_open(&self) -> bool {
@@ -154,6 +157,10 @@ pub(crate) struct Requests {
 }
 
 impl Requests {
+    pub(crate) fn snapshots(&self) -> Snapshots {
+        self.responder.snapshots.clone()
+    }
+
     pub(crate) fn new(host: impl NativeHost, responder: Responder) -> Self {
         Self { session: RefCell::new(host.connect(responder.clone())), responder }
     }

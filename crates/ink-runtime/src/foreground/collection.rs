@@ -1,10 +1,11 @@
-//! An indexed catalogue lives on one serial worker. Only a requested page
-//! returns to the UI runtime. The last ordered result is reused while paging.
+//! The serial worker returns pages to JavaScript or shares an immutable
+//! query result with the renderer for compiled collection rows.
 use crate::{NativeCall, Responder};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 const MAX_ROWS: usize = 100_000;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -23,13 +24,13 @@ struct Definition {
 struct Table {
     definition: Definition,
     rows: Vec<Row>,
-    positions: HashMap<String, usize>,
+    positions: Arc<HashMap<String, usize>>,
     bytes: usize,
     selection: Option<(Query, Vec<usize>)>,
 }
 
 struct Row {
-    value: Value,
+    value: Arc<Value>,
     search: String,
     bytes: usize,
 }
@@ -79,7 +80,7 @@ impl Store {
                 Table {
                     definition,
                     rows: Vec::new(),
-                    positions: HashMap::new(),
+                    positions: Arc::default(),
                     bytes: 0,
                     selection: None,
                 },
@@ -101,19 +102,43 @@ impl Store {
             }
             "remove" => {
                 let keys: HashSet<String> = serde_json::from_value(payload["keys"].take())?;
-                table.positions.clear();
+                let mut positions = HashMap::with_capacity(table.rows.len());
                 table.rows.retain(|row| {
                     let key = row.value[&table.definition.key].as_str().unwrap();
                     if keys.contains(key) {
                         table.bytes -= row.bytes;
                         return false;
                     }
-                    table
-                        .positions
-                        .insert(key.to_owned(), table.positions.len());
+                    positions.insert(key.to_owned(), positions.len());
                     true
                 });
+                table.positions = Arc::new(positions);
                 table.selection = None;
+            }
+            "snapshot" => {
+                let token = payload["token"]
+                    .as_u64()
+                    .context("Invalid snapshot token")?;
+                let text_fields: Vec<String> =
+                    serde_json::from_value(payload["textFields"].take())?;
+                let query = serde_json::from_value(payload)?;
+                let Some(snapshot) =
+                    table.snapshot(query, &text_fields, || responder.is_pending(call.id))?
+                else {
+                    return Ok("react".into());
+                };
+                let total = snapshot.rows.len();
+                let mut snapshots = responder.snapshots.lock().unwrap();
+                ensure!(responder.is_pending(call.id), "Cancelled");
+                ensure!(
+                    !snapshots.contains_key(&token),
+                    "Duplicate collection snapshot"
+                );
+                if snapshots.len() >= 64 {
+                    return Ok("react".into());
+                }
+                snapshots.insert(token, Arc::new(snapshot));
+                return Ok(total.to_string());
             }
             "query" => {
                 let limit = payload["limit"].as_u64().context("Invalid page length")?;
@@ -170,7 +195,7 @@ impl Table {
             changes.push((
                 key,
                 Row {
-                    value,
+                    value: Arc::new(value),
                     search,
                     bytes,
                 },
@@ -180,7 +205,7 @@ impl Table {
             if let Some(&index) = self.positions.get(&key) {
                 self.rows[index] = row;
             } else {
-                self.positions.insert(key, self.rows.len());
+                Arc::make_mut(&mut self.positions).insert(key, self.rows.len());
                 self.rows.push(row);
             }
         }
@@ -189,14 +214,7 @@ impl Table {
         Ok(())
     }
 
-    fn page(
-        &mut self,
-        mut query: Query,
-        offset: usize,
-        limit: usize,
-        window: Option<Window>,
-        active: impl Fn() -> bool,
-    ) -> Result<String> {
+    fn select(&mut self, mut query: Query, active: impl Fn() -> bool) -> Result<bool> {
         query.search = query.search.to_lowercase();
         let natural = query.search.is_empty() && query.sort.is_none();
         if !natural && self.selection.as_ref().is_none_or(|(old, _)| old != &query) {
@@ -240,9 +258,62 @@ impl Table {
             ensure!(active(), "Cancelled");
             self.selection = Some((query, order));
         }
-        // Natural order is already indexed. Opening a list should not scan
-        // the catalogue or allocate a second copy of its order.
+        Ok(natural)
+    }
+
+    fn snapshot(
+        &mut self,
+        query: Query,
+        text_fields: &[String],
+        active: impl Fn() -> bool,
+    ) -> Result<Option<ink_protocol::CollectionRows>> {
+        let natural = self.select(query, &active)?;
         let order = if natural {
+            None
+        } else {
+            self.selection.as_ref().map(|(_, rows)| rows)
+        };
+        let total = order.map_or(self.rows.len(), Vec::len);
+        let mut rows = Vec::with_capacity(total);
+        let mut ranks = order.map(|_| vec![u32::MAX; self.rows.len()]);
+        for index in 0..total {
+            if index % 256 == 0 {
+                ensure!(active(), "Cancelled");
+            }
+            let source = order.map_or(index, |indices| indices[index]);
+            let row = &self.rows[source];
+            // Rich text and JS-specific number formatting need the React renderer.
+            if text_fields.iter().any(|field| match &row.value[field] {
+                Value::Number(n) => n
+                    .as_i64()
+                    .is_none_or(|v| v.unsigned_abs() > 9_007_199_254_740_991),
+                Value::Object(_) | Value::Array(_) => true,
+                _ => false,
+            }) {
+                return Ok(None);
+            }
+            if let Some(ranks) = &mut ranks {
+                ranks[source] = index as u32;
+            }
+            rows.push(row.value.clone());
+        }
+        Ok(Some(ink_protocol::CollectionRows {
+            key: self.definition.key.clone(),
+            rows,
+            positions: self.positions.clone(),
+            ranks,
+        }))
+    }
+
+    fn page(
+        &mut self,
+        query: Query,
+        offset: usize,
+        limit: usize,
+        window: Option<Window>,
+        active: impl Fn() -> bool,
+    ) -> Result<String> {
+        let order = if self.select(query, active)? {
             None
         } else {
             self.selection.as_ref().map(|(_, rows)| rows)
@@ -276,7 +347,7 @@ impl Table {
                 bytes += row.bytes;
                 window.is_none() || first || bytes <= (crate::MAX_MESSAGE_BYTES - 1024) / 2
             })
-            .map(|row| &row.value)
+            .map(|row| row.value.as_ref())
             .collect();
         Ok(serde_json::to_string(&Page {
             items,

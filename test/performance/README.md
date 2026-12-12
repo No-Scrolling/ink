@@ -56,6 +56,15 @@ bun run test scene --profile release --filter collection_window
 cargo run --release -p ink-test --example collection_window
 ```
 
+To compare the same single-line layout with React paging and native scrolling, run both commands.
+
+```sh
+cargo run --release -p ink-test --example collection_window -- --plain
+cargo run --release -p ink-test --example collection_window -- --compiled
+```
+
+The compiled run checks that the list uses the native renderer and sends no viewport events to JavaScript during the scroll. The default run uses variable-height rows.
+
 The example opens 100,000 records, warms up with four jumps and times 50 jumps between the first and last rows. It checks that each destination responds to a tap. The output separates initial loading from the time to prepare the destination in the scene. It excludes the tap, GPU work and Android presentation.
 
 The example then scrolls down 120 rows and back, one row per step. It counts requests sent to JavaScript, row render calls and commits. A late frame means that the visible rows were unavailable after the 8 ms step budget. This measures scene readiness on the host.

@@ -34,10 +34,78 @@ export function compileNativeLists(ts, path, contents) {
     if (ts.isPrefixUnaryExpression(node)) return ![ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator) && pure(node.operand);
     return false;
   }
-  function compile(callback) {
+  // Collection rows have no JS projector during scrolling. Only record fields,
+  // the current index and literal display values can be evaluated by the scene.
+  function collectionRow(callback) {
+    const item = callback.parameters[0] && checker.getSymbolAtLocation(callback.parameters[0].name);
+    const index = callback.parameters[1] && checker.getSymbolAtLocation(callback.parameters[1].name);
+    const isIndex = expr => index && ts.isIdentifier(expr) && checker.getSymbolAtLocation(expr) === index;
+    const actions = [], textFields = new Set();
+    let next = 1;
+    function field(expr) {
+      if (item && ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)
+        && checker.getSymbolAtLocation(expr.expression) === item && !(expr.name.text in Object.prototype)) return expr.name.text;
+      throw Error("collection expression needs React");
+    }
+    function node(element) {
+      element = unwrap(element);
+      const opening = ts.isJsxElement(element) ? element.openingElement : ts.isJsxSelfClosingElement(element) ? element : null;
+      if (!opening || next > 4096) throw Error("not a fixed collection row");
+      const kind = imports.get(checker.getSymbolAtLocation(opening.tagName));
+      if (!["Stack", "Text", "Row"].includes(kind)) throw Error("component needs React");
+      const id = next++, props = {}, children = [];
+      for (const attribute of opening.attributes.properties) {
+        if (!ts.isJsxAttribute(attribute)) throw Error("spread properties need React");
+        const name = attribute.name.text, value = attribute.initializer;
+        if (["ref","key","children","href","url","text","hidden","__proto__"].includes(name)
+          || Object.hasOwn(props, name)) throw Error("special property needs React");
+        if (kind === "Row" && !["title","subtitle","selected","titleMaxLines","titleIcon","subtitleIcon","image","onPress"].includes(name)) throw Error("unsupported Row property");
+        const expr = value && ts.isJsxExpression(value) && value.expression && unwrap(value.expression);
+        if (name.startsWith("on")) {
+          if (!["onPress","onLongPress","onDoubleTap","onSwipe"].includes(name) || !expr || !ts.isArrowFunction(expr)) throw Error("dynamic event");
+          actions.push(`${JSON.stringify(id + ":" + name)}:${text(expr)}`);
+          props[name] = true;
+        } else if (!value) props[name] = true;
+        else if (ts.isStringLiteral(value) && !value.text.includes("&")) props[name] = value.text;
+        else if (expr && ts.isNumericLiteral(expr)) props[name] = Number(expr.text);
+        else if (expr && ts.isStringLiteral(expr)) props[name] = expr.text;
+        else if (expr && [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(expr.kind)) props[name] = expr.kind === ts.SyntaxKind.TrueKeyword;
+        else if (expr) props[name] = { $field: field(expr) };
+        else throw Error("unsupported property");
+      }
+      const parts = [];
+      for (const child of ts.isJsxElement(element) ? element.children : []) {
+        if (ts.isJsxExpression(child) && !child.expression) continue;
+        if (ts.isJsxText(child) && !child.text.trim() && (kind !== "Text" || /[\r\n]/.test(child.text))) continue;
+        if (kind === "Stack") children.push(node(child));
+        else if (kind !== "Text") throw Error("unexpected children");
+        else if (ts.isJsxText(child) && !/[\r\n&]/.test(child.text)) parts.push(child.text);
+        else if (ts.isJsxExpression(child)) {
+          const expr = unwrap(child.expression);
+          if (ts.isStringLiteral(expr)) parts.push(expr.text);
+          else if (isIndex(expr)) parts.push({ index: 0 });
+          else if (ts.isBinaryExpression(expr) && isIndex(expr.left) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken
+            && ts.isNumericLiteral(expr.right) && expr.right.text === "1") parts.push({ index: 1 });
+          else {
+            const name = field(expr);
+            textFields.add(name);
+            parts.push({ field: name });
+          }
+        } else throw Error("rich text needs React");
+      }
+      if (kind === "Text") props.text = { $text: parts };
+      return { id, type: kind === "Row" ? "RowContent" : kind, props, children };
+    }
+    const template = { id: 0, type: "Stack", props: { gap: 0 }, children: [node(callback.body)] };
+    return `${prefix}Collection(${text(callback)}, ${JSON.stringify(JSON.stringify(template))}, ${JSON.stringify([...textFields])}, (${callback.parameters.map(text).join(",")}) => ({${actions.join(",")}}))`;
+  }
+  function compile(callback, collection) {
     callback = unwrap(callback);
     if (!ts.isArrowFunction(callback) || callback.parameters.length > 2 || callback.modifiers?.length || ts.isBlock(callback.body)
       || callback.parameters.some(p => !ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken)) return;
+    if (collection) {
+      try { return collectionRow(callback); } catch { return; }
+    }
     const identity = `${path}:${callback.getStart(source)}`;
     const fields = [], captures = new Set(), preludes = [];
     const aliases = new Map(), wrappers = new Set(); let next = 1;
@@ -224,13 +292,15 @@ export function compileNativeLists(ts, path, contents) {
     } catch { return; }
   }
   function visit(node) {
-    if ((ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) && imports.get(checker.getSymbolAtLocation(node.tagName)) === "List") {
+    const kind = (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) && imports.get(checker.getSymbolAtLocation(node.tagName));
+    if (kind === "List" || kind === "CollectionList") {
       const attr = node.attributes.properties.find(p => ts.isJsxAttribute(p) && p.name.text === "renderItem");
       const expression = attr?.initializer;
       if (expression && ts.isJsxExpression(expression) && expression.expression) {
-        const replacement = compile(expression.expression);
+        const replacement = compile(expression.expression, kind === "CollectionList");
         if (replacement) {
           edits.push([expression.expression.getStart(source), expression.expression.end, replacement]);
+          if (kind === "CollectionList") return;
           const key = node.attributes.properties.find(p => ts.isJsxAttribute(p) && p.name.text === "keyExtractor")?.initializer;
           const extract = key && ts.isJsxExpression(key) && key.expression && unwrap(key.expression);
           if (extract && ts.isArrowFunction(extract) && extract.parameters.length === 1
@@ -251,5 +321,5 @@ export function compileNativeLists(ts, path, contents) {
   visit(source);
   if (!edits.length) return contents;
   for (const [start, end, replacement] of edits.sort((a,b) => b[0]-a[0])) contents = contents.slice(0,start)+replacement+contents.slice(end);
-  return `import { nativeListRow as ${prefix}Row, nativeListKey as ${prefix}Key, listText as ${prefix}Text, listRowFields as ${prefix}Fields } from "ink/internal/list";\n` + contents;
+  return `import { nativeCollectionRow as ${prefix}Collection, nativeListRow as ${prefix}Row, nativeListKey as ${prefix}Key, listText as ${prefix}Text, listRowFields as ${prefix}Fields } from "ink/internal/list";\n` + contents;
 }

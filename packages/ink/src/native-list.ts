@@ -58,6 +58,23 @@ function plainData(value: unknown, cache = plainRecords, visiting?: Set<object>)
   return plain;
 }
 
+export type CollectionPlan<T> = {
+  template: string;
+  textFields: string[];
+  actions: (item: T, index: number) => Record<string, (...args: unknown[]) => void>;
+};
+const collectionPlans = /* @__PURE__ */ new WeakMap<Function, CollectionPlan<unknown>>();
+
+export function nativeCollectionRow<T>(render: (item: T, index: number) => ReactNode, template: string,
+  textFields: string[], actions: CollectionPlan<T>["actions"]) {
+  collectionPlans.set(render, { template, textFields, actions: actions as CollectionPlan<unknown>["actions"] });
+  return render;
+}
+
+export function collectionPlan<T>(render: ListProps<T>["renderItem"]): CollectionPlan<T> | undefined {
+  return collectionPlans.get(render) as CollectionPlan<T> | undefined;
+}
+
 /** @internal A compiler-proven field extractor has no captured state. */
 export function nativeListKey<T>(extract: (item: T, index: number) => string, identity: string) {
   keys.set(extract, identity);

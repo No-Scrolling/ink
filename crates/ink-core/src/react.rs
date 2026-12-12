@@ -465,6 +465,7 @@ impl ReactTree {
         let mut inputs_changed = structural;
         for operation in operations {
             match operation {
+                Operation::CollectionRows { .. } => bail!("collection rows require a native list"),
                 Operation::Create { id, r#type, props } => {
                     self.validate_create(id, r#type)?;
                     #[cfg(feature = "ui-playing")]

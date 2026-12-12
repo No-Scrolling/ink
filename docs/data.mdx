@@ -159,7 +159,9 @@ A runtime supports up to 32 collections with an estimated data budget of 16 MiB 
 
 ### Display a collection as a list
 
-`CollectionList` loads the visible rows and a small number of nearby rows as you scroll. It keeps the full search result on the Android worker. The initial load still copies the records you pass to `createCollection`.
+`CollectionList` builds the visible rows and a small number of nearby rows. On Android, Ink can scroll a list without running JavaScript when `renderItem` directly returns a supported combination of `Stack`, `Text` and `Row`. Use record fields, literal values and the row index for display. You can still use JavaScript for actions such as `onPress`.
+
+The worker shares the ordered result with the renderer. This uses extra memory for the order and avoids fetching pages as you scroll. The initial load still copies the records you pass to `createCollection`. Custom components, formatting functions and conditional layouts keep using React to render pages.
 
 This component fragment uses the open `tracks` collection from the previous example. Render it inside a screen and keep the collection open until you remove the list.
 

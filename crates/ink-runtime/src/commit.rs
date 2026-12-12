@@ -15,13 +15,19 @@ pub(crate) fn install(
     ctx: &Ctx<'_>,
     events: EventSink,
     failed: Rc<RefCell<bool>>,
+    snapshots: crate::host::Snapshots,
 ) -> Result<()> {
+    let released = snapshots.clone();
+    ctx.globals().set("__inkReleaseCollectionRows", Function::new(ctx.clone(), move |id: Id| {
+        let rows = released.lock().unwrap().remove(&(id.0 as u64));
+        drop(rows);
+    })?)?;
     ctx.globals().prop("__inkListPages", true)?;
     ctx.globals().set(
         "__inkCommit",
         Function::new(ctx.clone(), move |ctx: Ctx<'_>, batch: Array<'_>| {
             ensure_open(&ctx, &failed)?;
-            let (commit, bytes) = read(batch)?;
+            let (commit, bytes) = read(batch, &snapshots)?;
             send(&ctx, &events, &failed, commit, bytes)
         })?,
     )
@@ -58,7 +64,7 @@ fn send(
         })
 }
 
-fn read(batch: Array<'_>) -> Result<(ReactCommit, usize)> {
+fn read(batch: Array<'_>, snapshots: &crate::host::Snapshots) -> Result<(ReactCommit, usize)> {
     let ctx = batch.ctx();
     let mut bytes = batch.len().saturating_mul(32);
     let mut extra_queue_bytes = 0;
@@ -67,7 +73,7 @@ fn read(batch: Array<'_>) -> Result<(ReactCommit, usize)> {
     for item in batch.iter::<Object>() {
         let item = item?;
         let op: String = item.get("op")?;
-        operations.push(match op.as_str() {
+        let operation = match op.as_str() {
             "create" => {
                 let kind: String = item.get("type")?;
                 Operation::Create {
@@ -137,7 +143,16 @@ fn read(batch: Array<'_>) -> Result<(ReactCommit, usize)> {
                 Operation::Text { ids, values: texts }
             }
             _ => return Err(Exception::throw_type(ctx, "unknown React operation")),
-        });
+        };
+        if let Operation::Create { id, props, r#type: ink_protocol::HostKind::NativeList }
+            | Operation::Update { id, props } = &operation
+            && let Some(token) = props.get("collectionSnapshot").and_then(serde_json::Value::as_u64)
+        {
+            let rows = snapshots.lock().unwrap().get(&token).cloned()
+                .ok_or_else(|| Exception::throw_type(ctx, "collection snapshot expired"))?;
+            operations.push(Operation::CollectionRows { id: *id, rows });
+        }
+        operations.push(operation);
     }
     Ok((ReactCommit(operations), bytes + extra_queue_bytes))
 }

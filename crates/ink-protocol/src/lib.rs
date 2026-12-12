@@ -1,9 +1,28 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 pub use smol_str::SmolStr;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
+
+// A worker query shares immutable records and the collection's key index
+// with the scene. Filtered results map source positions to display positions.
+pub struct CollectionRows {
+    pub key: String,
+    pub rows: Vec<Arc<Json>>,
+    pub positions: Arc<HashMap<String, usize>>,
+    pub ranks: Option<Vec<u32>>,
+}
+
+impl CollectionRows {
+    pub fn position(&self, key: &str) -> Option<usize> {
+        let index = *self.positions.get(key)?;
+        match &self.ranks {
+            None => Some(index),
+            Some(ranks) => (ranks[index] != u32::MAX).then_some(ranks[index] as usize),
+        }
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(transparent)]
@@ -12,6 +31,12 @@ pub struct ReactCommit(pub Vec<Operation>);
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Operation {
+    #[serde(skip_deserializing)]
+    CollectionRows {
+        id: usize,
+        #[serde(skip)]
+        rows: Arc<CollectionRows>,
+    },
     Create {
         id: usize,
         r#type: HostKind,
