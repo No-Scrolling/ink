@@ -390,6 +390,7 @@ function htmlDecoder(...args) {
         const entryPage = page && fileRoutes.singlePage && path === resolve(root, "app/index.tsx");
         contents = compileNativeActions(ts, path, contents, {
           nativeSteps,
+          partial: !target && (output.endsWith("/app.js") || output.endsWith("/overlay.js")),
           routed: page && !entryPage,
           closedScreen: entryPage ? () => { nativeScreen = true; } : undefined,
         });

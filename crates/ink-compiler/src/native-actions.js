@@ -1,22 +1,81 @@
 // A closed page can replace local state when every read and update is known.
 // Explicit "use native" pages retain the live API's safe-integer arithmetic.
-export function compileNativeActions(ts, path, contents, { closedScreen, routed, nativeSteps }) {
+export function compileNativeActions(ts, path, contents, { closedScreen, routed, nativeSteps, partial }) {
   const infer = closedScreen || routed && contents.includes("useState");
-  if (!infer && !contents.includes("use native")) return contents;
+  const mixed = partial && nativeSteps && contents.includes("useState") && contents.includes("onPress");
+  if (!infer && !mixed && !contents.includes("use native")) return contents;
   const file = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true);
   if (file.parseDiagnostics.length || contents.includes("@jsx")) return contents;
   const statements = [...file.statements];
   const first = statements[0];
   const pragma = first && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression) && first.expression.text;
   const directive = pragma === "use native" ? statements.shift() : undefined;
-  if (!directive && !infer) return contents;
   if (routed && pragma === "use lazy") statements.shift();
 
-  const component = statements.pop();
-  if (!component || !ts.isFunctionDeclaration(component) || !component.body || component.parameters.length
-    || component.asteriskToken || component.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)
-    || !component.body.statements.length) return contents;
+  let prefix = "__Ink";
+  while (contents.includes(prefix)) prefix += "_";
   const imports = new Map();
+  let insertion;
+  for (const statement of statements) {
+    if (!ts.isImportDeclaration(statement)) continue;
+    insertion = statement.end;
+    const bindings = statement.importClause?.namedBindings;
+    if (statement.importClause?.isTypeOnly || !bindings || !ts.isNamedImports(bindings)) continue;
+    for (const item of bindings.elements) {
+      if (!item.isTypeOnly && !item.propertyName) imports.set(item.name.text, statement.moduleSpecifier.text);
+    }
+  }
+
+  const options = { prefix, imports, infer, directive, routed, nativeSteps, closedScreen };
+  // Prefer a closed page. A mixed component must keep its React owner alive.
+  const page = directive || infer
+    ? compileComponent(ts, file, statements.at(-1), options, statements.slice(0, -1))
+    : undefined;
+  const edits = page?.edits ?? [];
+  if (!page && mixed && !directive && imports.get("useState") === "react") {
+    for (const statement of statements) {
+      let component = statement;
+      if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const
+        && statement.declarationList.declarations.length === 1) {
+        const { name, initializer } = statement.declarationList.declarations[0];
+        if (!ts.isIdentifier(name) || !/^[A-Z]/.test(name.text) || !initializer || !ts.isArrowFunction(initializer)) continue;
+        component = initializer;
+      } else if (!ts.isFunctionDeclaration(statement) || !/^[A-Z]/.test(statement.name?.text ?? "")) continue;
+      if (!component.body?.getText(file).includes("useState")) continue;
+      const result = compileComponent(ts, file, component, options);
+      if (result) edits.push(...result.edits);
+    }
+  }
+  if (!edits.length) return contents;
+  if (page) insertion = directive?.end ?? statements.at(-1).getStart(file);
+  const actionImport = nativeSteps
+    ? `import { compiledStep as ${prefix}Step${page?.timer ? `, compiledTick as ${prefix}Tick` : ""} } from "ink/internal/live";`
+    : `import { LiveButton as ${prefix}Button } from "ink";`;
+  edits.push({ start: insertion, end: insertion, text: `\n${actionImport}\nimport { live as ${prefix}Math, useLiveValue as ${prefix}Value, LiveText as ${prefix}Text } from "ink";` });
+  for (const { start, end, text } of edits.sort((a, b) => b.start - a.start)) {
+    contents = contents.slice(0, start) + text + contents.slice(end);
+  }
+  return contents;
+}
+
+function compileComponent(ts, file, component, options, statements) {
+  const { prefix, imports, infer, directive, routed, nativeSteps, closedScreen } = options;
+  const mixed = !statements;
+  if (!component || !(ts.isFunctionDeclaration(component) || mixed && ts.isArrowFunction(component))
+    || !component.body || !ts.isBlock(component.body) || !component.body.statements.length
+    || component.asteriskToken || component.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)
+    || imports.has(component.name?.text)) return;
+  const local = new Set();
+  if (component.parameters.length) {
+    const [props] = component.parameters;
+    if (!mixed || component.parameters.length !== 1 || props.initializer || props.dotDotDotToken
+      || !ts.isObjectBindingPattern(props.name)) return;
+    for (const item of props.name.elements) {
+      if (item.initializer || item.propertyName || item.dotDotDotToken || !ts.isIdentifier(item.name)
+        || imports.has(item.name.text)) return;
+      local.add(item.name.text);
+    }
+  }
   const arrays = new Set();
   const integer = node => ts.isNumericLiteral(node) && Number.isSafeInteger(Number(node.text));
   const unwrap = node => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;
@@ -39,27 +98,19 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     return true;
   }
   let closed = true;
-  for (const statement of statements) {
+  for (const statement of statements ?? []) {
     if (infer && arrayDeclaration(statement)) continue;
-    if (!ts.isImportDeclaration(statement)) return contents;
+    if (!ts.isImportDeclaration(statement)) return;
     if (!["ink", "react"].includes(statement.moduleSpecifier.text)) closed = false;
-    const bindings = statement.importClause?.namedBindings;
-    if (statement.importClause?.isTypeOnly || !bindings || !ts.isNamedImports(bindings)) continue;
-    for (const item of bindings.elements) {
-      if (!item.isTypeOnly && !item.propertyName) imports.set(item.name.text, statement.moduleSpecifier.text);
-    }
   }
-  if (imports.has(component.name?.text)) return contents;
-  const standalone = closed && component.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword);
-  if (!directive && !standalone) return contents;
+  const standalone = !mixed && closed && component.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword);
+  if (statements && !directive && !standalone) return;
   const states = [...component.body.statements];
   const view = states.pop();
-  if (!ts.isReturnStatement(view) || !view.expression) return contents;
+  if (!ts.isReturnStatement(view) || !view.expression) return;
 
-  let prefix = "__Ink";
-  while (contents.includes(prefix)) prefix += "_";
   const edits = [];
-  const edit = (node, text) => edits.push([node.getStart(file), node.end, text]);
+  const edit = (node, text, owner) => edits.push({ start: node.getStart(file), end: node.end, text, owner });
   const operators = new Map([
     [ts.SyntaxKind.PlusToken, "add"],
     [ts.SyntaxKind.MinusToken, "subtract"],
@@ -150,59 +201,91 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
   const setters = new Map();
   const amounts = new Map();
   const handlers = new Map();
+  const retained = new Set();
+  const pressed = new Set();
+  const displayed = new Set();
+  // A callback can capture either half of a state pair. Any such reference
+  // keeps all reads and writes of that pair in React, including other buttons.
+  function collectNames(node, names) {
+    if (ts.isIdentifier(node)) names.add(node.text);
+    ts.forEachChild(node, child => collectNames(child, names));
+  }
+  function effect(statement) {
+    const call = statement.expression;
+    if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression)
+      || !["useEffect", "useLayoutEffect"].includes(call.expression.text)
+      || imports.get(call.expression.text) !== "react" || call.arguments.length !== 2) return false;
+    const [run, deps] = call.arguments;
+    // Without explicit, stable dependencies a skipped render skips the effect.
+    if (!arrow(run, 0) || !ts.isArrayLiteralExpression(deps)
+      || !deps.elements.every(dep => literal(dep) || ts.isIdentifier(dep) && local.has(dep.text))) return false;
+    collectNames(call, retained);
+    return true;
+  }
   let hasTimer = false;
   for (const state of states) {
-    if (infer && arrayDeclaration(state)) continue;
+    if (mixed && ts.isExpressionStatement(state)) {
+      if (!effect(state)) return;
+      continue;
+    }
+    if (!mixed && infer && arrayDeclaration(state)) continue;
     if (ts.isExpressionStatement(state) && interval(state)) {
       hasTimer = true;
       continue;
     }
     if (imports.get("useState") !== "react" || !ts.isVariableStatement(state)
-      || !(state.declarationList.flags & ts.NodeFlags.Const) || state.declarationList.declarations.length !== 1) return contents;
+      || !(state.declarationList.flags & ts.NodeFlags.Const) || state.declarationList.declarations.length !== 1) return;
     const { name, initializer } = state.declarationList.declarations[0];
     if (ts.isIdentifier(name) && initializer && !imports.has(name.text)) {
       const init = unwrap(initializer);
       if (integer(init)) {
-        if (!nativeSteps || directive || arrays.has(name.text)) return contents;
+        if (!nativeSteps || directive || arrays.has(name.text)) return;
         amounts.set(name.text, Number(init.text));
         continue;
       }
-      if (nativeSteps && !directive && arrow(init, 0)) {
+      if (nativeSteps && !directive && ts.isArrowFunction(init)) {
         const action = step(init);
-        if (!action || arrays.has(name.text)) return contents;
+        if (mixed && !action) {
+          collectNames(init, retained);
+          continue;
+        }
+        if (!action || arrays.has(name.text)) return;
         handlers.set(name.text, action);
-        edit(state, "");
+        edit(state, "", action.value);
         continue;
       }
+      if (mixed) return;
       if (expression(init)) derived.set(name.text, init);
       else if (nativeSteps && !directive && (ts.isTemplateExpression(init) || ts.isConditionalExpression(init))) {
         const text = label(init);
-        if (!text) return contents;
+        if (!text) return;
         labels.set(name.text, text);
       } else if (nativeSteps && !directive && ts.isCallExpression(init)) {
         const part = clockPart(init);
-        if (!part) return contents;
+        if (!part) return;
         clockParts.set(name.text, part);
-      } else return contents;
+      } else return;
       edit(state, "");
       continue;
     }
     if (!ts.isArrayBindingPattern(name) || name.elements.length !== 2
       || !name.elements.every(item => ts.isBindingElement(item) && ts.isIdentifier(item.name) && !item.initializer && !item.dotDotDotToken)
       || !initializer || !ts.isCallExpression(initializer) || initializer.expression.getText(file) !== "useState"
-      || initializer.arguments.length !== 1) return contents;
+      || initializer.arguments.length !== 1) return;
     const [value, setter] = name.elements.map(item => item.name.text);
-    if (imports.has(value) || imports.has(setter)) return contents;
+    if (imports.has(value) || imports.has(setter)) return;
     const initial = unwrap(initializer.arguments[0]);
+    local.add(value);
+    if (mixed && (ts.isStringLiteral(initial) || initial.kind === ts.SyntaxKind.NullKeyword)) continue;
     if (integer(initial)) values.add(value);
     else if (nativeSteps && !directive && (initial.kind === ts.SyntaxKind.TrueKeyword || initial.kind === ts.SyntaxKind.FalseKeyword)) {
       flags.add(value);
-    } else return contents;
+    } else return;
     setters.set(setter, value);
     const seed = flags.has(value) ? Number(initial.kind === ts.SyntaxKind.TrueKeyword) : initial.text;
-    edit(state, `const ${value} = ${prefix}Value(${seed});`);
+    edit(state, `const ${value} = ${prefix}Value(${seed});`, value);
   }
-  for (const name of arrays) if (imports.has(name)) return contents;
+  for (const name of arrays) if (imports.has(name)) return;
 
   function navigation(handler) {
     if (ts.isIdentifier(handler)) return handler.text === "back" && imports.get("back") === "ink";
@@ -356,7 +439,9 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     const opening = ts.isJsxElement(node) ? node.openingElement : ts.isJsxSelfClosingElement(node) ? node : undefined;
     if (!opening) return false;
     const kind = opening.tagName.getText(file);
-    if (imports.get(kind) !== "ink" || !["Screen", "Stack", "Text", "Button", "Row", "List", "EmptyState"].includes(kind)) return false;
+    if (imports.get(kind) !== "ink") return false;
+    if (!["Screen", "Stack", "Text", "Button"].includes(kind)
+      && (mixed || !["Row", "List", "EmptyState"].includes(kind))) return false;
     if (kind === "List" && (item || !infer)) return false;
     const seen = new Set();
     for (const prop of opening.attributes.properties) {
@@ -376,19 +461,26 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
         if (routed && navigation(handler)) continue;
         if (kind !== "Button" && !(nativeSteps && kind === "Text")) return false;
         const action = ts.isIdentifier(handler) ? handlers.get(handler.text) : step(handler);
+        if (!action && mixed && (ts.isArrowFunction(handler) || ts.isIdentifier(handler))) {
+          collectNames(handler, retained);
+          continue;
+        }
         if (!action) return false;
         const { value, change } = action;
+        pressed.add(value);
         if (flags.has(value)) {
           // Existing SDKs validate the helper's step as an integer. Reuse its
           // source binding and supply the boolean operation to the engine.
-          edit(prop, `inkAction={{...${prefix}Step(${value},0),step:${JSON.stringify(change)}}}`);
+          edit(prop, `inkAction={{...${prefix}Step(${value},0),step:${JSON.stringify(change)}}}`, value);
         } else if (nativeSteps) {
-          edit(prop, `inkAction={${prefix}Step(${value},${change})}${directive ? "" : " inkNumber"}`);
+          edit(prop, `inkAction={${prefix}Step(${value},${change})}${directive ? "" : " inkNumber"}`, value);
         } else {
           edit(opening.tagName, prefix + "Button");
           if (ts.isJsxElement(node)) edit(node.closingElement.tagName, prefix + "Button");
           edit(prop, `value={${value}} step={${change}}${directive ? "" : " inkNumber"}`);
         }
+      } else if (mixed && name !== "key" && ts.isIdentifier(attr.expression) && local.has(attr.expression.text)) {
+        collectNames(attr.expression, retained);
       } else if (!literal(attr.expression) && !field(attr.expression, item)) return false;
     }
     if (ts.isJsxSelfClosingElement(node)) return true;
@@ -398,23 +490,36 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
         if (literal(unwrap(child.expression)) || field(child.expression, item)) return true;
         if (item) return false;
         const text = label(child.expression);
-        if (!text) return false;
-        edit(child, text);
+        if (mixed) {
+          const part = unwrap(child.expression);
+          if (!text) return ts.isIdentifier(part) && local.has(part.text) && !flags.has(part.text);
+          // Only rewrite a label when one state owns the whole expression.
+          const names = new Set();
+          collectNames(part, names);
+          const owners = [...names].filter(name => local.has(name));
+          if (owners.length !== 1) return false;
+          const [owner] = owners;
+          displayed.add(owner);
+          edit(child, text, owner);
+        } else {
+          if (!text) return false;
+          edit(child, text);
+        }
         return true;
       }
       return element(child, item);
     });
   }
-  if (!element(unwrap(view.expression))) return contents;
+  if (!element(unwrap(view.expression))) return;
+  if (mixed) {
+    if (retained.has("eval")) return;
+    for (const [setter, value] of setters) if (retained.has(setter)) retained.add(value);
+    for (const [name, action] of handlers) if (retained.has(name)) retained.add(action.value);
+    const independent = ({ owner }) => pressed.has(owner) && displayed.has(owner) && !retained.has(owner);
+    return { edits: edits.filter(independent) };
+  }
   if (standalone && !hasTimer) closedScreen?.();
-  if (!edits.length) return contents;
-  const insertion = directive?.end ?? component.getStart(file);
-  const actionImport = nativeSteps
-    ? `import { compiledStep as ${prefix}Step${hasTimer ? `, compiledTick as ${prefix}Tick` : ""} } from "ink/internal/live";`
-    : `import { LiveButton as ${prefix}Button } from "ink";`;
-  edits.push([insertion, insertion, `\n${actionImport}\nimport { live as ${prefix}Math, useLiveValue as ${prefix}Value, LiveText as ${prefix}Text } from "ink";`]);
-  for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0])) contents = contents.slice(0, start) + text + contents.slice(end);
-  return contents;
+  return { edits, timer: hasTimer };
 }
 
 // Called only for the default entry of a closed, single-route app. Run the
