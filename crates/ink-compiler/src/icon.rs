@@ -21,11 +21,7 @@ pub fn generate(name: &str, resources: &Path) -> Result<()> {
         std::fs::create_dir_all(&output_directory)
             .with_context(|| format!("could not create {}", output_directory.display()))?;
 
-        let bytes = encode_png(image)?;
-        for file_name in ["ic_launcher.png", "ic_launcher_round.png"] {
-            let path = output_directory.join(file_name);
-            write_if_changed(&path, &bytes)?;
-        }
+        write_if_changed(&output_directory.join("ic_launcher.png"), &encode_png(image)?)?;
     }
 
     Ok(())
