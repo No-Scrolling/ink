@@ -349,3 +349,37 @@ test("a closed native screen keeps the router when another route is present", as
     expect(await readFile(output, "utf8")).toContain("Other route");
   });
 }, 120_000);
+
+test("analyse enforces startup budgets without changing an existing Android build", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "package.json"), JSON.stringify({
+      name: "analysis-contract", dependencies: { ink: "file:" + resolve(repository, "packages/ink") },
+    }));
+    const assets = resolve(root, ".ink/android/assets");
+    await mkdir(assets, { recursive: true });
+    await writeFile(resolve(assets, "app.js"), "existing build");
+    async function analyse(...options: string[]) {
+      const child = Bun.spawn([
+        "cargo", "run", "--quiet", "--profile", "ink-dev", "-p", "ink-cli", "--",
+        "-C", root, "analyse", "--json", "--samples", "3", ...options,
+      ], { cwd: repository, stdout: "pipe", stderr: "pipe" });
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      ]);
+      if (!stdout) throw new Error(stderr);
+      return { code, report: JSON.parse(stdout) };
+    }
+    const failed = await analyse("--max-bytes", "1", "--max-p95-ms", "0", "--require-native");
+    expect(failed.code).toBe(1);
+    expect(failed.report.runtime).toBe("quickjs");
+    expect(failed.report.failures).toHaveLength(3);
+    await writeFile(resolve(root, "app/index.tsx"), '"use native";\n' + plainPage);
+    const passed = await analyse("--max-bytes", "2048", "--require-native");
+    expect(passed.code).toBe(0);
+    expect(passed.report.runtime).toBe("native");
+    expect(passed.report.host_startup.samples_ns).toHaveLength(3);
+    expect(passed.report.max_text_runs).toBe(1);
+    expect(passed.report.failures).toEqual([]);
+    expect(await readFile(resolve(assets, "app.js"), "utf8")).toBe("existing build");
+  });
+}, 180_000);

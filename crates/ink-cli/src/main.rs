@@ -1,3 +1,4 @@
+mod analyse;
 mod apk;
 mod android;
 mod android_rust;
@@ -41,7 +42,7 @@ fn run() -> Result<()> {
         return Ok(());
     };
 
-    if matches!(&command, InkCommand::Install | InkCommand::Add { .. } | InkCommand::Check | InkCommand::Format | InkCommand::Lint | InkCommand::Build { .. } | InkCommand::Dev { .. } | InkCommand::Web { .. } | InkCommand::Export(_)) {
+    if matches!(&command, InkCommand::Install | InkCommand::Add { .. } | InkCommand::Check | InkCommand::Analyse(_) | InkCommand::Format | InkCommand::Lint | InkCommand::Build { .. } | InkCommand::Dev { .. } | InkCommand::Web { .. } | InkCommand::Export(_)) {
         let config = find_config(cli.directory.as_deref())?;
         let root = config.parent().expect("config has a parent");
         if distribution::installed_root().is_some() {
@@ -145,6 +146,10 @@ fn run() -> Result<()> {
             }
         }
         InkCommand::Devices => list_devices(),
+        InkCommand::Analyse(options) => {
+            let project = load_project(cli.directory.as_deref())?;
+            analyse::run(&project.for_analysis(), options)
+        }
         InkCommand::Check => {
             let project = load_project(cli.directory.as_deref())?;
             quality::check(&project, cli.verbose)

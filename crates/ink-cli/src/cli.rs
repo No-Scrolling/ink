@@ -60,6 +60,10 @@ pub enum InkCommand {
     /// Check formatting, lint and types without changing files
     Check,
 
+    /// Measure host startup and the size of the release entry script
+    #[command(visible_alias = "analyze")]
+    Analyse(crate::analyse::Options),
+
     /// Format the application's source files
     Format,
 

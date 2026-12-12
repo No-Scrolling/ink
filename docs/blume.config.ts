@@ -39,7 +39,7 @@ export default defineConfig({
       "/project-structure",
       {
         label: "Guides",
-        items: ["/build-app", "/web", "/design-export", "/permissions-guide"],
+        items: ["/build-app", "/performance", "/web", "/design-export", "/permissions-guide"],
       },
       {
         label: "Ink Components",

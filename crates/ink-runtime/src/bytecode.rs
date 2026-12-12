@@ -39,6 +39,10 @@ pub enum Script {
 }
 
 impl Script {
+    pub fn is_native_screen(&self) -> bool {
+        screen(self).is_some()
+    }
+
     /// Interpret a bundle file: Ink bytecode when it carries the bytecode header, otherwise UTF-8 source.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
         if bytes.starts_with(MAGIC) || bytes.starts_with(SCREEN) {

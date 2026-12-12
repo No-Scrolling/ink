@@ -49,6 +49,13 @@ impl Project {
         })
     }
 
+    /// Keep host measurements independent of the running development app.
+    pub fn for_analysis(&self) -> Self {
+        let mut project = self.clone();
+        project.work_directory = ".ink/analysis";
+        project
+    }
+
     /// Compile design exports separately, without background workers.
     pub fn for_preview(&self) -> Self {
         let mut project = self.clone();
