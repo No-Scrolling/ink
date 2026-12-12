@@ -527,8 +527,8 @@ async function run() {
       await Bun.sleep(500);
       checkErrors(gallery.pid);
       const events = records.slice(first).filter(record => record.pid === gallery.pid);
-      const { moves, steps, releaseSteps, changedMoves, deadlines, latencyNs } = displayTiming(events);
-      result.motion = { start, moves, steps, releaseSteps, changedMoves, deadlines, latencyNs, frames: frames(events), rendererPerf: perf(events) };
+      const { firstMovements, moves, steps, releaseSteps, changedMoves, deadlines, latencyNs } = displayTiming(events);
+      result.motion = { start, firstMovements, moves, steps, releaseSteps, changedMoves, deadlines, latencyNs, frames: frames(events), rendererPerf: perf(events) };
       if (values["submission-only"]) {
         // Emulators may expose no presentation timestamps. Check actual scroll work
         // and the return to the same settled pixels, without inferring display times.

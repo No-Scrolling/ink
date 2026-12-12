@@ -126,6 +126,8 @@ export function displayTiming(events: { message: string }[]) {
   }
   const submissions = new Map<number, number>();
   const moves = [];
+  const firstMovements = [];
+  let down = 0;
   const steps = [];
   const releaseSteps = [];
   let previous: { id: number; displayed: number; y: number } | undefined;
@@ -135,9 +137,12 @@ export function displayTiming(events: { message: string }[]) {
   let pending: { scene: string; y: string; queued: number; event: number; lag: number; applied: number } | undefined;
   let changedMoves = 0;
   for (const { message } of events) {
+    const touch = /^TouchDown event_ns=(\d+) ns=\d+$/.exec(message);
+    if (touch) down = Number(touch[1]);
     const up = /^InputUp ns=(\d+)$/.exec(message);
     if (up) {
       released = Number(up[1]);
+      down = 0;
       lift = previous;
       flingStep = 0;
       previous = undefined;
@@ -176,6 +181,10 @@ export function displayTiming(events: { message: string }[]) {
       // Compare positions only across consecutive, driver-confirmed drag frames.
       const y = Number(pending.y);
       if (pending.queued > released && displayed && displayed >= submitted && Number.isFinite(y)) {
+        if (down && down <= pending.queued) {
+          firstMovements.push({ id, downToDisplayNs: displayed - down });
+          down = 0;
+        }
         if (previous && id === previous.id + 1 && displayed > previous.displayed) {
           steps.push({ id, intervalNs: displayed - previous.displayed, deltaPx: y - previous.y });
         }
@@ -210,5 +219,5 @@ export function displayTiming(events: { message: string }[]) {
     samples: matched.length, eventToDispatch: timing("delivery"), dispatchToSubmit: timing("ink"),
     submitToDisplay: timing("presentation"), eventToDisplay: timing("total"), positionAge: timing("positionAge"),
   } : null;
-  return { submissions, spans, moves, steps, releaseSteps, changedMoves, latencyNs, deadlines };
+  return { submissions, spans, firstMovements, moves, steps, releaseSteps, changedMoves, latencyNs, deadlines };
 }

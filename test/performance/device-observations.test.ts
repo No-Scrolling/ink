@@ -100,3 +100,24 @@ test("lift-off timing follows the first two consecutive displayed frames into a 
   const withoutFling = messages.filter(message => !message.startsWith("FlingStarted "));
   expect(displayTiming(withoutFling.map(message => ({ message }))).releaseSteps).toEqual([]);
 });
+
+test("first movement waits for a confirmed drag and never carries a tap into the next gesture", () => {
+  const timing = displayTiming([
+    "TouchDown event_ns=1 ns=2",
+    "InputUp ns=3",
+    "TouchDown event_ns=10 ns=11",
+    "MoveQueued ns=15 event_ns=14",
+    "ScrollApplied scene=4 scroll_y=35 ns=18",
+    "Presented id=7 scene=4 scroll_y=35 ns=20",
+    "MoveQueued ns=30 event_ns=29",
+    "ScrollApplied scene=4 scroll_y=48 ns=34",
+    "Presented id=8 scene=4 scroll_y=48 ns=38",
+    "MoveQueued ns=40 event_ns=39",
+    "ScrollApplied scene=4 scroll_y=56 ns=42",
+    "Presented id=9 scene=4 scroll_y=56 ns=44",
+    "InputUp ns=45",
+    "Presentation id=8 actual_ns=50",
+    "Presentation id=9 actual_ns=67",
+  ].map(message => ({ message })));
+  expect(timing.firstMovements).toEqual([{ id: 8, downToDisplayNs: 40 }]);
+});
