@@ -48,11 +48,11 @@ function nativePreact(contents) {
   contents = contents.replace("p.__u&=-7);return u.__e=y,f", "p.__u&=-7,h!==d&&h!==p&&(h.__=null,h.__k=null));return u.__e=y,f");
   return contents + "\nl.__inkNative = true;\n";
 }
-let singlePage = false;
+let fileRoutes;
 let nativeScreen = false;
 if (routing === "routes") {
   const { generateFileRoutes } = await import("./file-routes.js");
-  singlePage = await generateFileRoutes(root, resolve(dirname(entry), "routes.tsx"), !development);
+  fileRoutes = await generateFileRoutes(root, resolve(dirname(entry), "routes.tsx"), !development);
 }
 const appMetadata = Bun.file(resolve(dirname(output), "app.js.metadata.json"));
 const sharedWorkerWeb = output.endsWith("/worker.js") && await appMetadata.exists()
@@ -130,13 +130,17 @@ if (selectedSdk) {
   }
 }
 const frameworkDirectory = dirname(frameworkEntry);
-let dataViewsAvailable = false;
-try {
-  Bun.resolveSync("ink/internal/data", root);
-  dataViewsAvailable = true;
-} catch {
-  // Older SDKs do not export the internal helpers.
+// Older SDKs may not export every internal compiler helper.
+function hasHelper(path) {
+  try {
+    Bun.resolveSync(path, root);
+    return true;
+  } catch {
+    return false;
+  }
 }
+const dataViewsAvailable = hasHelper("ink/internal/data");
+const nativeSteps = hasHelper("ink/internal/live");
 const toolingDirectory = process.env.INK_RELEASE_ROOT ?? frameworkDirectory;
 const oxc = await import(Bun.resolveSync("oxc-transform-react", toolingDirectory));
 const parser = development ? await import(Bun.resolveSync("oxc-parser", toolingDirectory)) : null;
@@ -367,9 +371,13 @@ function htmlDecoder(...args) {
         contents = compileDataViews(ts, path, contents);
       }
       if (appSource && !development) {
-        const entryPage = singlePage && path === resolve(root, "app/index.tsx")
-          && process.env.INK_DEFAULT_ENTRY === "1" && !target;
-        contents = compileNativeActions(ts, path, contents, entryPage ? () => { nativeScreen = true; } : undefined);
+        const page = fileRoutes?.pageFiles.has(path) && process.env.INK_DEFAULT_ENTRY === "1" && !target;
+        const entryPage = page && fileRoutes.singlePage && path === resolve(root, "app/index.tsx");
+        contents = compileNativeActions(ts, path, contents, {
+          nativeSteps,
+          routed: page && !entryPage,
+          closedScreen: entryPage ? () => { nativeScreen = true; } : undefined,
+        });
       }
       contents = compileNativeLists(ts, path, contents);
       const refresh = development && !bootstrap && !path.includes("/node_modules/");

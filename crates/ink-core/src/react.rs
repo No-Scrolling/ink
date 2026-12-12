@@ -73,12 +73,25 @@ impl ListProps {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum TextPress { None, Event, Live }
+
+impl TextPress {
+    fn action(self, id: usize) -> Option<Action> {
+        match self {
+            Self::None => None,
+            Self::Event => Some(event(id, "onPress", vec![])),
+            Self::Live => Some(Action::Live { id }),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 enum HostProps {
     RawText(super::SmolStr),
     Text {
         text: super::SmolStr,
-        on_press: bool,
+        on_press: TextPress,
         width: Option<f32>,
         size: Option<f32>,
         align: TextAlign,
@@ -172,7 +185,7 @@ impl HostProps {
             style: TextStyle::tabular(style & (1 << 28) != 0),
             align: TextAlign::Start,
             line_height: None,
-            on_press: false,
+            on_press: TextPress::None,
             strikethrough: false,
             scroll: false,
             double_tap: false,
@@ -229,7 +242,13 @@ impl HostProps {
                 .transpose()?;
             return Ok(Self::Text {
                 text: string(&props, "text").unwrap_or("").into(),
-                on_press: props.get("onPress") == Some(&Json::Bool(true)),
+                on_press: if props.get("inkAction").is_some() {
+                    TextPress::Live
+                } else if props.get("onPress") == Some(&Json::Bool(true)) {
+                    TextPress::Event
+                } else {
+                    TextPress::None
+                },
                 width: number(&props, "width")?,
                 size: number(&props, "size")?,
                 align,
@@ -503,7 +522,7 @@ impl ReactTree {
                 Operation::Live { id, value } => self.publish_live(id, value, &mut targets)?,
                 Operation::Create { id, r#type, mut props } => {
                     self.validate_create(id, r#type)?;
-                    if r#type == HostKind::Text { self.live.bind(id, &mut props)?; }
+                    if matches!(r#type, HostKind::Text | HostKind::Button) { self.live.bind(id, &mut props)?; }
                     #[cfg(feature = "ui-playing")]
                     if r#type == HostKind::PlayingScreen { self.prepare_playing(id, &props)?; }
                     #[cfg(feature = "ui-messages")]
@@ -551,7 +570,7 @@ impl ReactTree {
                     }
                 }
                 Operation::Update { id, mut props } => {
-                    if self.node(id)?.kind == HostKind::Text { self.live.bind(id, &mut props)?; }
+                    if matches!(self.node(id)?.kind, HostKind::Text | HostKind::Button) { self.live.bind(id, &mut props)?; }
                     #[cfg(feature = "ui-lists")]
                     let native_list = self.native_lists.contains_key(&id);
                     #[cfg(not(feature = "ui-lists"))]
@@ -1019,8 +1038,8 @@ impl ReactTree {
                 for (id, child) in self.child_nodes(node) {
                     self.append_text(id, child, depth + 1, text, links.as_deref_mut())?;
                 }
-                if *on_press && let Some(links) = links {
-                    links.push((start..text.len(), event(id, "onPress", vec![])));
+                if let Some(links) = links && let Some(action) = on_press.action(id) {
+                    links.push((start..text.len(), action));
                 }
             }
             _ => bail!("text children must be strings or Text components"),
@@ -1051,8 +1070,8 @@ impl ReactTree {
         {
             let mut text_links = Vec::new();
             let text = if host.children.first.is_none() {
-                if *on_press {
-                    text_links.push((0..content.len(), event(id, "onPress", vec![])));
+                if let Some(action) = on_press.action(id) {
+                    text_links.push((0..content.len(), action));
                 }
                 content.clone()
             } else {
@@ -1076,7 +1095,7 @@ impl ReactTree {
                 return Ok(Some(Node { identity: NodeIdentity(0), kind: NodeKind::Pressable {
                     children: vec![node], selected: false, haptic: true,
                     long_action: long_press.then(|| event(id, "onLongPress", vec![])),
-                    action: on_press.then(|| event(id, "onPress", vec![])),
+                    action: on_press.action(id),
                     gestures: super::Gestures {
                         double_action: double_tap.then(|| event(id, "onDoubleTap", vec![])),
                         swipe: swipe.then_some(NodeIdentity(id)),

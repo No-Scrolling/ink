@@ -316,7 +316,8 @@ function update(instance: Instance, type: string, _oldProps: Props, props: Props
     return;
   }
   if (isText) {
-    if (previous.inkLive !== props.inkLive || previous.strikethrough !== props.strikethrough
+    if (previous.inkLive !== props.inkLive || previous.inkAction !== props.inkAction
+      || previous.inkNumber !== props.inkNumber || previous.strikethrough !== props.strikethrough
       || previous.size !== props.size || previous.width !== props.width
       || previous.align !== props.align || previous.maxLines !== props.maxLines
       || previous.tabularNumbers !== props.tabularNumbers || previous.weight !== props.weight

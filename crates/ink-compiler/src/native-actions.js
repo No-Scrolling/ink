@@ -1,14 +1,16 @@
 // A closed page can replace local state when every read and update is known.
 // Explicit "use native" pages retain the live API's safe-integer arithmetic.
-export function compileNativeActions(ts, path, contents, closedScreen) {
-  if (!closedScreen && !contents.includes("use native")) return contents;
+export function compileNativeActions(ts, path, contents, { closedScreen, routed, nativeSteps }) {
+  const infer = closedScreen || routed && contents.includes("useState");
+  if (!infer && !contents.includes("use native")) return contents;
   const file = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true);
   if (file.parseDiagnostics.length || contents.includes("@jsx")) return contents;
   const statements = [...file.statements];
   const first = statements[0];
-  const directive = first && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression)
-    && first.expression.text === "use native" ? statements.shift() : undefined;
-  if (!directive && !closedScreen) return contents;
+  const pragma = first && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression) && first.expression.text;
+  const directive = pragma === "use native" ? statements.shift() : undefined;
+  if (!directive && !infer) return contents;
+  if (routed && pragma === "use lazy") statements.shift();
 
   const component = statements.pop();
   if (!component || !ts.isFunctionDeclaration(component) || !component.body || component.parameters.length
@@ -37,7 +39,7 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
   }
   let closed = true;
   for (const statement of statements) {
-    if (closedScreen && arrayDeclaration(statement)) continue;
+    if (infer && arrayDeclaration(statement)) continue;
     if (!ts.isImportDeclaration(statement)) return contents;
     if (!["ink", "react"].includes(statement.moduleSpecifier.text)) closed = false;
     const bindings = statement.importClause?.namedBindings;
@@ -84,7 +86,7 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
 
   const setters = new Map();
   for (const state of states) {
-    if (closedScreen && arrayDeclaration(state)) continue;
+    if (infer && arrayDeclaration(state)) continue;
     if (imports.get("useState") !== "react" || !ts.isVariableStatement(state)
       || !(state.declarationList.flags & ts.NodeFlags.Const) || state.declarationList.declarations.length !== 1) return contents;
     const { name, initializer } = state.declarationList.declarations[0];
@@ -107,6 +109,16 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
   for (const name of arrays) if (imports.has(name)) return contents;
 
   const arrow = (node, arity) => ts.isArrowFunction(node) && !node.modifiers?.length && node.parameters.length === arity;
+  function navigation(handler) {
+    if (ts.isIdentifier(handler)) return handler.text === "back" && imports.get("back") === "ink";
+    if (!arrow(handler, 0)) return false;
+    const call = unwrap(handler.body);
+    if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression)) return false;
+    const name = call.expression.text;
+    if (imports.get(name) !== "ink") return false;
+    if (name === "back") return !call.arguments.length;
+    return (name === "navigate" || name === "replace") && call.arguments.length === 1 && ts.isStringLiteral(call.arguments[0]);
+  }
   function step(handler) {
     if (!arrow(handler, 0)) return;
     const call = unwrap(handler.body);
@@ -165,26 +177,34 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
     if (!opening) return false;
     const kind = opening.tagName.getText(file);
     if (imports.get(kind) !== "ink" || !["Screen", "Stack", "Text", "Button", "Row", "List", "EmptyState"].includes(kind)) return false;
-    if (kind === "List" && (item || !closedScreen)) return false;
+    if (kind === "List" && (item || !infer)) return false;
     const seen = new Set();
     for (const prop of opening.attributes.properties) {
       if (!ts.isJsxAttribute(prop)) return false;
       const name = prop.name.text;
-      if (!name || seen.has(name) || ["ref", "href", "url", "step", "value", "children"].includes(name)) return false;
-      if (name.startsWith("on") && (item || kind !== "Button" || name !== "onPress"
+      if (!name || seen.has(name) || ["ref", "step", "value", "children", "inkAction", "inkNumber", "inkLive"].includes(name)) return false;
+      if ((name === "href" || name === "url") && (!routed || seen.has("onPress"))) return false;
+      if (name.startsWith("on") && (item || name !== "onPress" || seen.has("href") || seen.has("url")
         || !prop.initializer || !ts.isJsxExpression(prop.initializer))) return false;
       seen.add(name);
       const attr = prop.initializer;
       if (!attr || ts.isStringLiteral(attr)) continue;
       if (!ts.isJsxExpression(attr) || !attr.expression) return false;
       if (kind === "List" && listProperty(name, unwrap(attr.expression))) continue;
-      if (kind === "Button" && name === "onPress") {
-        const action = step(unwrap(attr.expression));
+      if (name === "onPress") {
+        const handler = unwrap(attr.expression);
+        if (routed && navigation(handler)) continue;
+        if (kind !== "Button" && !(nativeSteps && kind === "Text")) return false;
+        const action = step(handler);
         if (!action) return false;
         const { value, delta } = action;
-        edit(opening.tagName, prefix + "Button");
-        if (ts.isJsxElement(node)) edit(node.closingElement.tagName, prefix + "Button");
-        edit(prop, `value={${value}} step={${delta}}${directive ? "" : " inkNumber"}`);
+        if (nativeSteps) {
+          edit(prop, `inkAction={${prefix}Step(${value},${delta})}${directive ? "" : " inkNumber"}`);
+        } else {
+          edit(opening.tagName, prefix + "Button");
+          if (ts.isJsxElement(node)) edit(node.closingElement.tagName, prefix + "Button");
+          edit(prop, `value={${value}} step={${delta}}${directive ? "" : " inkNumber"}`);
+        }
       } else if (!literal(attr.expression) && !field(attr.expression, item)) return false;
     }
     if (ts.isJsxSelfClosingElement(node)) return true;
@@ -205,7 +225,10 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
   if (standalone) closedScreen?.();
   if (!edits.length) return contents;
   const insertion = directive?.end ?? component.getStart(file);
-  edits.push([insertion, insertion, `\nimport { live as ${prefix}Math, useLiveValue as ${prefix}Value, LiveButton as ${prefix}Button, LiveText as ${prefix}Text } from "ink";`]);
+  const actionImport = nativeSteps
+    ? `import { compiledStep as ${prefix}Step } from "ink/internal/live";`
+    : `import { LiveButton as ${prefix}Button } from "ink";`;
+  edits.push([insertion, insertion, `\n${actionImport}\nimport { live as ${prefix}Math, useLiveValue as ${prefix}Value, LiveText as ${prefix}Text } from "ink";`]);
   for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0])) contents = contents.slice(0, start) + text + contents.slice(end);
   return contents;
 }

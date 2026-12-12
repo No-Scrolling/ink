@@ -27,6 +27,14 @@ fn press(app: &mut SceneApp, label: &str, expected: &str) {
     app.pump_until(|app| app.labels().contains(&expected.into()));
 }
 
+fn press_counter(app: &mut SceneApp, label: &str, expected: &str) {
+    let (_, x, y) = app.visible_label(label);
+    assert!(app.engine.tap(x, y));
+    app.refresh();
+    assert!(app.engine.take_native_request().is_none());
+    assert!(app.labels().contains(&expected.into()));
+}
+
 fn back(app: &mut SceneApp, expected: &str) {
     assert!(app.engine.back(), "a pushed page must accept native back");
     dispatch_request(app);
@@ -34,9 +42,26 @@ fn back(app: &mut SceneApp, expected: &str) {
 }
 
 #[test]
+fn lazy_route_instances_keep_independent_native_state_until_popped() {
+    let mut app = navigation();
+    app.runtime
+        .send(json!({"type":"navigate", "path":"/tally"}).to_string())
+        .unwrap();
+    app.pump_until(|app| app.labels().contains(&"Remaining 0".into()));
+    press_counter(&mut app, "Add pair", "Remaining 2");
+    press(&mut app, "Start another", "Remaining 0");
+    press_counter(&mut app, "Remaining 0", "Remaining -1");
+    back(&mut app, "Remaining 2");
+    press(&mut app, "Start another", "Remaining 0");
+    back(&mut app, "Remaining 2");
+    app.runtime.stop();
+    press_counter(&mut app, "Remaining 2", "Remaining 1");
+}
+
+#[test]
 fn push_decodes_params_once_and_native_back_restores_page_state() {
     let mut app = navigation();
-    press(&mut app, "Increase home", "Home count 1");
+    press_counter(&mut app, "Increase home", "Home count 1");
     press(&mut app, "Open encoded detail", "Detail id a/b");
     assert!(
         !app.labels()
@@ -59,7 +84,7 @@ fn push_decodes_params_once_and_native_back_restores_page_state() {
 #[test]
 fn replace_removes_the_previous_detail_from_back_history() {
     let mut app = navigation();
-    press(&mut app, "Increase home", "Home count 1");
+    press_counter(&mut app, "Increase home", "Home count 1");
     press(&mut app, "Open encoded detail", "Detail id a/b");
     press(&mut app, "Replace detail", "Replacement confirmed");
     back(&mut app, "Home count 1");
@@ -70,13 +95,13 @@ fn replace_removes_the_previous_detail_from_back_history() {
 #[test]
 fn native_tab_presses_retain_each_page_state_without_creating_back_entries() {
     let mut app = navigation();
-    press(&mut app, "Increase home", "Home count 1");
+    press_counter(&mut app, "Increase home", "Home count 1");
     // The fixture fixes a 1080 x 1240 viewport; these are touches in its two bottom tab slots.
     assert!(app.engine.tap(900.0, 1200.0));
     dispatch_request(&mut app);
     app.pump_until(|app| app.labels().contains(&"Archive count 0".into()));
     assert!(!app.labels().contains(&"Home count 1".into()));
-    press(&mut app, "Increase archive", "Archive count 1");
+    press_counter(&mut app, "Increase archive", "Archive count 1");
     press(&mut app, "Open archive detail", "Detail id archive");
     back(&mut app, "Archive count 1");
     assert!(app.engine.tap(180.0, 1200.0));
@@ -95,7 +120,7 @@ fn selecting_a_tab_from_a_covering_detail_reuses_the_tab_group_and_discards_deta
     assert!(app.engine.tap(900.0, 1200.0));
     dispatch_request(&mut app);
     app.pump_until(|app| app.labels().contains(&"Archive count 0".into()));
-    press(&mut app, "Increase archive", "Archive count 1");
+    press_counter(&mut app, "Increase archive", "Archive count 1");
     press(&mut app, "Open archive detail", "Detail id archive");
     press(&mut app, "Return to archive tab", "Archive count 1");
     assert!(
@@ -130,7 +155,7 @@ fn native_notification_navigation_selects_static_routes_and_replaces_old_history
 #[test]
 fn obsolete_notification_route_shows_recovery_page_and_preserves_root_state() {
     let mut app = navigation();
-    press(&mut app, "Increase home", "Home count 1");
+    press_counter(&mut app, "Increase home", "Home count 1");
     app.runtime
         .send(json!({"type":"navigate", "path":"/deleted-page"}).to_string())
         .unwrap();

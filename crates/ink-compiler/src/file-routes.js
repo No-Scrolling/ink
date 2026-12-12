@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 export async function generateFileRoutes(root, output = resolve(root, ".ink/routes.tsx"), lazy = false) {
   const imports = ['import { FileNavigator } from "ink/file-router";'];
   const routes = new Set();
+  const pageFiles = new Set();
   const shapes = new Set();
   let nextId = 0;
   async function component(path) {
@@ -43,6 +44,7 @@ export async function generateFileRoutes(root, output = resolve(root, ".ink/rout
         if (shapes.has(shape)) throw new Error(`Ambiguous file route: ${route}`);
         shapes.add(shape);
         routes.add(route);
+        pageFiles.add(file);
         pages.push(`{ name: ${JSON.stringify(name)}, path: ${JSON.stringify(route)}, component: ${await component(file)} }`);
       }
     }
@@ -52,5 +54,5 @@ export async function generateFileRoutes(root, output = resolve(root, ".ink/rout
   if (!routes.has("/")) throw new Error("File routing requires app/index.tsx or an index.tsx inside a route group");
   const source = imports.join("\n") + `\nimport type { Destination } from "ink";\nconst tree = ${tree};\nexport default function App({ initialDestination }: { initialDestination?: Destination }) { return <FileNavigator tree={tree} initialDestination={initialDestination} />; }\n`;
   if (!await Bun.file(output).exists() || await Bun.file(output).text() !== source) await Bun.write(output, source);
-  return nextId === 1;
+  return { singlePage: nextId === 1, pageFiles };
 }

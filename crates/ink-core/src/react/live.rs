@@ -5,9 +5,13 @@ const MAX_SAFE: f64 = ((1_i64 << 53) - 1) as f64;
 #[derive(Clone, Default)]
 pub(super) struct LiveValues {
     values: FxHashMap<usize, f64>,
+    actions: FxHashMap<usize, (Step, Format)>,
     labels: FxHashMap<usize, Binding>,
     subscribers: FxHashMap<usize, FxHashSet<usize>>,
 }
+
+#[derive(Clone, Copy, Deserialize)]
+struct Step { id: usize, initial: i64, step: i64 }
 
 #[derive(Clone, Copy, Deserialize)]
 struct Source {
@@ -105,12 +109,15 @@ impl Label {
 
 impl LiveValues {
     pub(super) fn bind(&mut self, node: usize, props: &mut Map<String, Json>) -> Result<()> {
-        let Some(binding) = props.remove("inkLive") else {
-            self.remove(node);
-            return Ok(());
-        };
-        let label: Label = serde_json::from_value(binding)?;
         self.remove(node);
+        if let Some(action) = props.get_mut("inkAction") {
+            let step = Step::deserialize(action.take())?;
+            *action = Json::Bool(true);
+            let format = if props.remove("inkNumber") == Some(Json::Bool(true)) { Format::Number } else { Format::Integer };
+            self.actions.insert(node, (step, format));
+        }
+        let Some(binding) = props.remove("inkLive") else { return Ok(()); };
+        let label: Label = serde_json::from_value(binding)?;
         label.value.visit(&mut |source| {
             self.values.entry(source.id).or_insert(source.initial as f64);
             self.subscribers.entry(source.id).or_default().insert(node);
@@ -122,6 +129,7 @@ impl LiveValues {
     }
 
     pub(super) fn remove(&mut self, node: usize) {
+        self.actions.remove(&node);
         let Some(Binding { label, .. }) = self.labels.remove(&node) else { return; };
         label.value.visit(&mut |source| {
             if let Some(nodes) = self.subscribers.get_mut(&source.id) {
@@ -133,15 +141,9 @@ impl LiveValues {
 }
 
 impl ReactTree {
-    pub(super) fn step_live(&mut self, button: usize, targets: &mut FxHashSet<usize>) -> Result<()> {
-        #[derive(Deserialize)]
-        struct Step { id: usize, initial: i64, step: i64 }
-
-        let props = &self.node(button)?.props;
-        let action = props.get("inkAction").context("missing live button action")?;
-        let Step { id, initial, step } = Step::deserialize(action)?;
+    pub(super) fn step_live(&mut self, node: usize, targets: &mut FxHashSet<usize>) -> Result<()> {
+        let &(Step { id, initial, step }, format) = self.live.actions.get(&node).context("missing live action")?;
         let value = self.live.values.get(&id).copied().unwrap_or(initial as f64);
-        let format = if props.get("inkNumber") == Some(&Json::Bool(true)) { Format::Number } else { Format::Integer };
         self.set_live(id, format.apply(value + step as f64), targets)
     }
 

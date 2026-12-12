@@ -92,8 +92,12 @@ type LiveButtonProps = {
   onLongPress?: () => void;
 };
 
+export function compiledStep(value: LiveValue, step: number) {
+  return { ...value[source].source, step: integer(step) };
+}
+
 /** Apply a signed step directly on the input thread, even while JavaScript is busy. */
 export function LiveButton({ value, step = 1, ...props }: LiveButtonProps) {
-  const inkAction = useMemo(() => ({ ...value[source].source, step: integer(step) }), [value, step]);
+  const inkAction = useMemo(() => compiledStep(value, step), [value, step]);
   return createElement("Button", { ...props, inkAction });
 }
