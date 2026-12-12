@@ -37,6 +37,7 @@ mod playing;
 #[cfg(feature = "ui-messages")]
 mod message;
 mod row;
+mod live;
 
 #[cfg(feature = "ui-lists")]
 #[derive(Clone, PartialEq)]
@@ -277,6 +278,7 @@ enum ListWindow {
 pub struct ReactTree {
     nodes: FxHashMap<usize, HostNode>,
     scene_outdated: bool,
+    live: live::LiveValues,
     icons: HashMap<String, IconVariants>,
     #[cfg(feature = "text-input")]
     inputs: FxHashMap<usize, InputBinding>,
@@ -323,6 +325,7 @@ impl Default for ReactTree {
         Self {
             nodes: [(0, HostNode::default())].into_iter().collect(),
             scene_outdated: false,
+            live: live::LiveValues::default(),
             icons: HashMap::new(),
             #[cfg(feature = "text-input")]
             inputs: FxHashMap::default(),
@@ -454,7 +457,7 @@ impl ReactTree {
         let operations = self.expand_native_lists(operations, engine)?;
         let structural = operations
             .iter()
-            .any(|operation| !matches!(operation, Operation::Update { .. } | Operation::Text { .. }
+            .any(|operation| !matches!(operation, Operation::Update { .. } | Operation::Text { .. } | Operation::Live { .. }
                 | Operation::CanvasPath { create: false, .. }));
         let target_count = operations.iter().map(|operation| match operation {
             Operation::Text { ids, .. } => ids.len(),
@@ -466,8 +469,10 @@ impl ReactTree {
         for operation in operations {
             match operation {
                 Operation::CollectionRows { .. } => bail!("collection rows require a native list"),
-                Operation::Create { id, r#type, props } => {
+                Operation::Live { id, value } => self.publish_live(id, value, &mut targets)?,
+                Operation::Create { id, r#type, mut props } => {
                     self.validate_create(id, r#type)?;
+                    if r#type == HostKind::Text { self.live.bind(id, &mut props)?; }
                     #[cfg(feature = "ui-playing")]
                     if r#type == HostKind::PlayingScreen { self.prepare_playing(id, &props)?; }
                     #[cfg(feature = "ui-messages")]
@@ -500,7 +505,8 @@ impl ReactTree {
                         targets.insert(self.update_target(id)?);
                     }
                 }
-                Operation::Update { id, props } => {
+                Operation::Update { id, mut props } => {
+                    if self.node(id)?.kind == HostKind::Text { self.live.bind(id, &mut props)?; }
                     #[cfg(feature = "ui-lists")]
                     let native_list = self.native_lists.contains_key(&id);
                     #[cfg(not(feature = "ui-lists"))]
@@ -927,6 +933,7 @@ impl ReactTree {
 
     fn remove_subtree(&mut self, id: usize) -> Option<NonZeroUsize> {
         let node = self.nodes.remove(&id).unwrap();
+        self.live.remove(id);
         self.pending_scroll_to_end.remove(&id);
         self.pending_dismiss_keyboard.remove(&id);
         #[cfg(feature = "ui-lists")]

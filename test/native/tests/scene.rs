@@ -599,3 +599,18 @@ fn a_second_tap_calls_on_double_tap_instead_of_on_press() {
     assert!(!tap(&mut app, (x, y)));
     assert!(app.engine.take_native_request().is_none());
 }
+
+#[test]
+fn live_text_updates_all_subscribers_without_rendering_and_survives_remount() {
+    let mut app = SceneApp::new("live");
+    app.pump_until(|app| app.labels().iter().any(|s| s == "7 tracks"));
+    command(&app.runtime, "change");
+    app.pump_until(|app| app.labels().iter().any(|s| s == "Current -42"));
+    assert!(app.labels().contains(&"-42 tracks".into()));
+    assert!(app.labels().contains(&"Renders 1".into()));
+    command(&app.runtime, "hide");
+    app.pump_until(|app| !app.labels().contains(&"-42 tracks".into()));
+    command(&app.runtime, "show");
+    app.pump_until(|app| app.labels().contains(&"-42 tracks".into()));
+    assert!(app.labels().contains(&"Current -42".into()));
+}

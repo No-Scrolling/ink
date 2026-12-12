@@ -151,6 +151,10 @@ fn read(
                 id: item.get::<_, Id>("id")?.0,
                 parent: item.get::<_, Id>("parent")?.0,
             },
+            "live" => Operation::Live {
+                id: item.get::<_, Id>("id")?.0,
+                value: item.get("value")?,
+            },
             "hidden" => Operation::Hidden {
                 id: item.get::<_, Id>("id")?.0,
                 value: item.get("value")?,

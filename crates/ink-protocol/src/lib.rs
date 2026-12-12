@@ -58,6 +58,7 @@ pub enum Operation {
         ids: Vec<usize>,
         values: Vec<SmolStr>,
     },
+    Live { id: usize, value: Option<i64> },
     Hidden {
         id: usize,
         value: bool,

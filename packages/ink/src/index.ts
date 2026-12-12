@@ -7,6 +7,7 @@ import { createElement, useMemo, useState } from "./react";
 import { ScrollToEndContext } from "./scroll";
 import type { Destination } from "./navigation";
 import { pressHandler, type GestureProps, type PressProps } from "./press";
+export { useLiveValue, LiveText, type LiveValue } from "./live";
 export { useSnapshot, type Snapshot, type SnapshotSource } from "./snapshot";
 export { resource, type ResourceSnapshot, type ResourceSource } from "./resource";
 export { useAction, type Action } from "./action";
