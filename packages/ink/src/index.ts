@@ -10,6 +10,7 @@ import { pressHandler, type GestureProps, type PressProps } from "./press";
 export { live, useLiveValue, LiveText, LiveButton, type LiveExpression, type LiveValue } from "./live";
 export { useSnapshot, type Snapshot, type SnapshotSource } from "./snapshot";
 export { resource, type ResourceSnapshot, type ResourceSource } from "./resource";
+export { runInSlices } from "./work";
 export { useAction, type Action } from "./action";
 export { NativeError } from "./native";
 export { CollectionList, type CollectionListProps } from "./collection-list";

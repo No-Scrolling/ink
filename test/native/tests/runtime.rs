@@ -522,3 +522,24 @@ fn invalid_tree_edit_positions_reject_the_entire_commit() {
         }
     }
 }
+
+#[test]
+fn a_queued_input_can_interrupt_a_costly_promise_chain() {
+    let (runtime, events) = AppRuntime::spawn(r#"
+        globalThis.__inkReceive = () => __inkPost("input");
+        let remaining = 100;
+        function step() {
+            const end = performance.now() + 0.25;
+            while (performance.now() < end) {}
+            if (--remaining) Promise.resolve().then(step);
+            else __inkPost("complete");
+        }
+        Promise.resolve().then(step);
+    "#.into()).unwrap();
+    runtime.send("{}".into()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    assert!(matches!(next_event(&events, deadline), Event::Ready));
+    for expected in ["input", "complete"] {
+        assert!(matches!(next_event(&events, deadline), Event::Message(value) if value == expected));
+    }
+}

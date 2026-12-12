@@ -56,3 +56,12 @@ fn compute_does_not_block_input_and_cancellation_releases_the_lane() {
         assert_eq!(result(&events, "sum"), json!({"total":500500,"runs":1}));
     }
 }
+
+#[test]
+fn sliced_work_includes_the_last_short_batch_and_stops_on_abort() {
+    let (runtime, events) = foreground();
+    command(&runtime, "slice");
+    assert_eq!(result(&events, "total"), 500_500);
+    command(&runtime, "cancel-slice");
+    assert_eq!(result(&events, "cancel-slice"), json!({"reason":"cancelled", "visited":32}));
+}

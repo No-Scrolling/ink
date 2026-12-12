@@ -1,4 +1,4 @@
-import { createCollection, Screen } from "ink";
+import { createCollection, runInSlices, Screen } from "ink";
 import { onNativeMessage } from "ink/native";
 import { busy, sum } from "../workers";
 
@@ -24,6 +24,20 @@ async function catalogue() {
   try { await data.query(); } catch { report("closed", true); }
 }
 onNativeMessage("test", message => {
+  if (message.command === "slice") {
+    let total = 0;
+    void runInSlices(1001, (start, end) => {
+      for (let i = start; i < end; i++) total += i;
+    }).then(() => report("total", total));
+  }
+  if (message.command === "cancel-slice") {
+    const controller = new AbortController();
+    let visited = 0;
+    void runInSlices(1000, (start, end) => {
+      visited += end - start;
+      controller.abort("cancelled");
+    }, { batchSize: 32, signal: controller.signal }).catch(reason => report("cancel-slice", { reason, visited }));
+  }
   if (message.command === "catalogue") void catalogue();
   if (message.command === "busy") {
     void busy.run(null, { signal: abort.signal }).catch(error => report("cancelled", error));

@@ -474,12 +474,27 @@ fn run(
             return Err(anyhow!("Native commit queue is full; reload the runtime"));
         }
         // Bound each drain so messages and shutdown cannot be starved by promise chains.
-        for _ in 0..256 {
+        let mut queued = None;
+        let mut drain_started = None;
+        for job in 0..256 {
             if stopped.load(Ordering::Acquire) {
                 return Ok(());
             }
             match runtime.execute_pending_job() {
-                Ok(true) => {}
+                Ok(true) => {
+                    // Short promise chains stay on the normal path. A costly
+                    // chain gives a waiting host command a turn after 1 ms.
+                    if job % 4 == 3 && runtime.is_job_pending() {
+                        let started = drain_started.get_or_insert_with(Instant::now);
+                        if started.elapsed() >= Duration::from_millis(1) {
+                            if let Ok(command) = commands.try_recv() {
+                                queued = Some(command);
+                                break;
+                            }
+                            *started = Instant::now();
+                        }
+                    }
+                }
                 Ok(false) => break,
                 Err(error) => {
                     let message = error.0.with(|ctx| {
@@ -538,9 +553,10 @@ fn run(
             }
             None => wait,
         };
-        let command = match wait {
-            Some(wait) => commands.recv_timeout(wait),
-            None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        let command = match (queued, wait) {
+            (Some(command), _) => Ok(command),
+            (None, Some(wait)) => commands.recv_timeout(wait),
+            (None, None) => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         let message = match command {
             #[cfg(debug_assertions)]
