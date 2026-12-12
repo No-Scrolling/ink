@@ -433,12 +433,15 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
     inputs.property("inkMemoryDiagnostics", inkMemoryDiagnostics)
     inputs.property("inkBenchmarkRevision", inkBenchmarkRevision)
     environment("INK_BENCHMARK_REVISION", inkBenchmarkRevision.get())
+    // With opt-level=z, outlining tiny ARM64 sequences adds more unwind
+    // records than it saves in the compressed library. Keep the stack traces.
+    val smallScreen = variant == "release" && inkNativeScreen.get() && !inkUses("ui-lists").get()
     commandLine(buildList {
         addAll(listOf(
             "cargo", "ndk", "-t", "arm64-v8a",
             "--platform", android.defaultConfig.minSdk.toString(),
             "-o", generatedJniRoot.get().dir(variant).asFile.absolutePath,
-            "build", "--locked",
+            if (smallScreen) "rustc" else "build", "--locked",
         ))
         addAll(listOf("--manifest-path", providers.gradleProperty("inkRustManifest").get()))
         addAll(profile)
@@ -467,6 +470,7 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         )) {
             if (enabled.get()) addAll(listOf("--features", feature))
         }
+        if (smallScreen) addAll(listOf("--", "-Cllvm-args=-enable-machine-outliner=never"))
     })
     doFirst {
         delete(generatedJniRoot.get().dir(variant))
