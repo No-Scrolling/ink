@@ -8,7 +8,8 @@ import type { Destination } from "./navigation";
 import { ListData, listPatch, type ListSplice, type NativeListItem } from "./list-patch";
 
 declare const __inkListPages: boolean;
-declare const __inkCommit: (operations: Operation[]) => void;
+declare const __inkTreeEdits: boolean;
+declare const __inkCommit: (operations: Operation[], edits?: Uint32Array) => void;
 declare const __inkPost: (message: string) => void;
 
 type Props = Record<string, unknown>;
@@ -61,7 +62,7 @@ class HostNode {
     else this.lastChild = child;
     if (this.id === 0 || this.mounted) {
       publish(child);
-      queue({ op: "insert", id: child.id, parent: this.id, before: before?.id ?? null });
+      treeEdit("insert", child.id, this.id, before?.id);
     }
   }
   unlink(child: HostNode) {
@@ -74,7 +75,7 @@ class HostNode {
   removeChild(child: HostNode) {
     this.unlink(child);
     if (child.mounted) {
-      queue({ op: "remove", id: child.id, parent: this.id });
+      treeEdit("remove", child.id, this.id);
       forget(child);
     }
   }
@@ -94,6 +95,8 @@ type Operation =
 const mounted = new Map<number, Instance>();
 let nextId = 1;
 let operations: Operation[] = [];
+let edits: Uint32Array | undefined;
+let editWords = 0;
 let textChanges: (number | string)[] | undefined;
 let commitScheduled = false;
 
@@ -105,6 +108,26 @@ function allocateHostId() {
 function queue(operation: Operation, preserveTextBatch = false) {
   if (!preserveTextBatch) textChanges = undefined;
   operations.push(operation);
+}
+
+// A position in the object stream keeps tree edits ordered relative to
+// creates, text batches and updates. Root and the append sentinel are both 0.
+function treeEdit(kind: "insert" | "remove" | "hidden", id: number, parent: number, value = 0) {
+  if (typeof __inkTreeEdits !== "undefined" && nextId <= 0x100000000) {
+    textChanges = undefined;
+    if (!edits || editWords === edits.length) {
+      const expanded = new Uint32Array(editWords ? editWords * 2 : 16 * 5);
+      if (edits) expanded.set(edits);
+      edits = expanded;
+    }
+    edits[editWords++] = operations.length;
+    edits[editWords++] = kind === "insert" ? 0 : kind === "remove" ? 1 : 2;
+    edits[editWords++] = id;
+    edits[editWords++] = parent;
+    edits[editWords++] = value;
+  } else if (kind === "insert") queue({ op: kind, id, parent, before: value || null });
+  else if (kind === "remove") queue({ op: kind, id, parent });
+  else queue({ op: kind, id, value: !!value });
 }
 
 function createTextBatch() {
@@ -181,10 +204,10 @@ function publish(instance: Instance) {
   } else {
     queue({ op: "create", id: instance.id, type: instance.type, props: nativeProps(instance.props, instance.type) });
   }
-  if (instance.hidden) queue({ op: "hidden", id: instance.id, value: true });
+  if (instance.hidden) treeEdit("hidden", instance.id, 0, 1);
   for (let child = instance.firstChild; child; child = child.nextSibling) {
     publish(child);
-    queue({ op: "insert", id: child.id, parent: instance.id, before: null });
+    treeEdit("insert", child.id, instance.id);
   }
 }
 
@@ -321,7 +344,7 @@ function update(instance: Instance, type: string, _oldProps: Props, props: Props
 function hide(instance: Instance, value: boolean) {
   if (instance.hidden === value) return;
   instance.hidden = value;
-  if (instance.mounted) queue({ op: "hidden", id: instance.id, value });
+  if (instance.mounted) treeEdit("hidden", instance.id, 0, Number(value));
 }
 
 function errorMessage(error: unknown, info: { componentStack?: string | null }) {
@@ -408,7 +431,14 @@ hooks.__c = (vnode, components) => {
     operations = [];
     textChanges = undefined;
     commitScheduled = false;
-    if (committed.length) __inkCommit(committed);
+    if (edits && editWords) {
+      // The bridge snapshots the words before reading props. Retain at most
+      // 256 edits between commits, even after opening a very large screen.
+      const packed = edits.subarray(0, editWords);
+      editWords = 0;
+      if (edits.length > 256 * 5) edits = undefined;
+      __inkCommit(committed, packed);
+    } else if (committed.length) __inkCommit(committed);
   }));
 };
 

@@ -497,3 +497,28 @@ fn a_bad_second_page_cannot_publish_a_partial_list() {
         }
     }
 }
+
+#[test]
+fn invalid_tree_edit_positions_reject_the_entire_commit() {
+    let (_runtime, events) = AppRuntime::spawn(r#"
+        try {
+            // The second insert refers to a position past the last create.
+            __inkCommit([{op:"create", id:1, type:"Text", props:{}}],
+                new Uint32Array([1,0,1,0,0, 2,0,2,1,0]));
+            __inkPost("accepted");
+        } catch (error) {
+            __inkPost(error.message);
+        }
+    "#.into()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match next_event(&events, deadline) {
+            Event::Ready => continue,
+            Event::Message(error) => {
+                assert_eq!(error, "invalid tree edit position");
+                break;
+            }
+            _ => panic!("expected a validation error before any commit"),
+        }
+    }
+}

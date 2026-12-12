@@ -84,16 +84,11 @@ impl Store {
             };
             match result {
                 Ok(value) => {
-                    job.responder.resolve(id, &value);
-                    if matches!(job.call.operation.as_str(), "write" | "replace")
+                    let committed = matches!(job.call.operation.as_str(), "write" | "replace")
                         && serde_json::from_str::<serde_json::Value>(&value)
-                            .is_ok_and(|result| result["committed"] == true)
-                        && let Some(key) = job
-                            .call
-                            .payload
-                            .get("key")
-                            .and_then(serde_json::Value::as_str)
-                    {
+                            .is_ok_and(|result| result["committed"] == true);
+                    job.responder.resolve_owned(id, value);
+                    if committed && let Some(key) = job.call.payload.get("key").and_then(serde_json::Value::as_str) {
                         self.notify(job.session, key);
                     }
                 }

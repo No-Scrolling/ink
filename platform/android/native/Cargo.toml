@@ -11,6 +11,7 @@ crate-type = ["rlib"]
 path = "src/lib.rs"
 
 [features]
+collections = ["ink-runtime/collections"]
 ui-lists = ["ink-core/ui-lists"]
 ui-playing = ["ink-core/ui-playing"]
 ui-messages = ["ink-core/ui-messages"]

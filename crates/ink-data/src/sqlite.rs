@@ -129,8 +129,12 @@ impl Worker {
                         deliver(value);
                         continue;
                     }
-                    let delivered = self.responder.resolve(id, &value);
-                    (job.call.operation == "open" && !delivered).then_some(value)
+                    if job.call.operation == "open" {
+                        (!self.responder.resolve(id, &value)).then_some(value)
+                    } else {
+                        self.responder.resolve_owned(id, value);
+                        None
+                    }
                 }
                 Some(Ok(value)) => (job.call.operation == "open").then_some(value),
                 Some(Err(error)) if !job.cancellation.is_cancelled() => {

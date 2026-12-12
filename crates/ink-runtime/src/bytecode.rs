@@ -11,6 +11,8 @@ pub enum Script {
     Source(String),
     /// Output of [`compile`], produced by the same QuickJS build as this runtime.
     Bytecode(Vec<u8>),
+    /// Immutable code shared by isolated runtimes. Each runtime still owns its globals.
+    SharedBytecode(std::sync::Arc<[u8]>),
     /// Read the script on the JavaScript thread, keeping file IO off the caller's thread.
     Load(Box<dyn FnOnce() -> Result<Script> + Send>),
 }
@@ -53,14 +55,16 @@ pub(crate) fn evaluate(ctx: &Ctx<'_>, script: Script, filename: &str) -> Result<
             })
             .map_err(|error| anyhow!("{}", rquickjs::CaughtError::from_error(ctx, error)))
         }
-        Script::Bytecode(bytes) => evaluate_bytecode::<()>(ctx, &bytes).map_err(|error| {
-            anyhow!(
-                "{filename}: {}",
-                rquickjs::CaughtError::from_error(ctx, error)
-            )
-        }),
+        Script::Bytecode(bytes) => run_bytecode(ctx, &bytes, filename),
+        Script::SharedBytecode(bytes) => run_bytecode(ctx, &bytes, filename),
         Script::Load(load) => evaluate(ctx, load()?, filename),
     }
+}
+
+fn run_bytecode(ctx: &Ctx<'_>, bytes: &[u8], filename: &str) -> Result<()> {
+    evaluate_bytecode::<()>(ctx, bytes).map_err(|error| {
+        anyhow!("{filename}: {}", rquickjs::CaughtError::from_error(ctx, error))
+    })
 }
 
 pub(crate) fn evaluate_bytecode<'js, T: FromJs<'js>>(

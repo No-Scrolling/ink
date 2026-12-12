@@ -291,6 +291,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
         }
     };
     let workers = assets.clone();
+    let worker_code = std::sync::OnceLock::<std::sync::Arc<[u8]>>::new();
     let collections = assets.collection_loader(development.clone());
     let runtime = AppRuntime::spawn_bundle(
         script,
@@ -311,7 +312,13 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
             if let Some(path) = super::assets::development_file(development.as_deref(), "worker.js") {
                 return Ok(Script::Source(std::fs::read_to_string(path)?));
             }
-            workers.script("worker")
+            if let Some(bytes) = worker_code.get() {
+                return Ok(Script::SharedBytecode(bytes.clone()));
+            }
+            match workers.script("worker")? {
+                Script::Bytecode(bytes) => Ok(Script::SharedBytecode(worker_code.get_or_init(|| bytes.into()).clone())),
+                script => Ok(script),
+            }
         })),
         Some(collections),
     );

@@ -7,13 +7,13 @@ fn foreground() -> (AppRuntime, EventReceiver) {
     let assets = fixture_path("runtime", "foreground");
     let bundle =
         |name| compile(&std::fs::read_to_string(assets.join(name)).unwrap(), name).unwrap();
-    let worker = bundle("worker.js");
+    let worker: Arc<[u8]> = bundle("worker.js").into();
     AppRuntime::spawn_with_worker(
         Script::Bytecode(bundle("app.js")),
         || {},
         || anyhow::bail!("Unexpected web request"),
         None,
-        Arc::new(move || Ok(Script::Bytecode(worker.clone()))),
+        Arc::new(move || Ok(Script::SharedBytecode(worker.clone()))),
     )
     .unwrap()
 }

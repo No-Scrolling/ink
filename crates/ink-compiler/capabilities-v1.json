@@ -99,6 +99,11 @@
       ],
       "permissions": []
     },
+    "collections": {
+      "cost": "native catalogue queries, indexes and edits",
+      "dependencies": [],
+      "permissions": []
+    },
     "connectivity": {
       "cost": "network state observer",
       "dependencies": [],

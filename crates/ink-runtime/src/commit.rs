@@ -7,7 +7,7 @@ use std::{
 };
 
 use ink_protocol::{Operation, ReactCommit};
-use rquickjs::{Array, Ctx, Exception, FromJs, Function, Object, Result, TypedArray, Value};
+use rquickjs::{function::Opt, Array, Ctx, Exception, FromJs, Function, Object, Result, TypedArray, Value};
 
 use crate::{Event, EventSink, MAX_MESSAGE_BYTES};
 
@@ -23,11 +23,12 @@ pub(crate) fn install(
         drop(rows);
     })?)?;
     ctx.globals().prop("__inkListPages", true)?;
+    ctx.globals().prop("__inkTreeEdits", true)?;
     ctx.globals().set(
         "__inkCommit",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, batch: Array<'_>| {
+        Function::new(ctx.clone(), move |ctx: Ctx<'_>, batch: Array<'_>, edits: Opt<TypedArray<'_, u32>>| {
             ensure_open(&ctx, &failed)?;
-            let (commit, bytes) = read(batch, &snapshots)?;
+            let (commit, bytes) = read(batch, edits.0, &snapshots)?;
             send(&ctx, &events, &failed, commit, bytes)
         })?,
     )
@@ -64,14 +65,50 @@ fn send(
         })
 }
 
-fn read(batch: Array<'_>, snapshots: &crate::host::Snapshots) -> Result<(ReactCommit, usize)> {
+// A record names the slot before an object operation, the opcode, node,
+// parent and operand. Snapshot before JS getters can modify or detach it.
+fn tree_edits(edits: TypedArray<'_, u32>, slots: usize) -> Result<Vec<[u32; 5]>> {
+    let ctx = edits.ctx();
+    // No JS calls while borrowing the typed array.
+    let raw = unsafe { edits.as_bytes() }
+        .ok_or_else(|| Exception::throw_type(ctx, "detached tree edits"))?;
+    let (records, tail) = raw.as_chunks::<{ size_of::<[u32; 5]>() }>();
+    if !tail.is_empty() {
+        return Err(Exception::throw_type(ctx, "invalid tree edit length"));
+    }
+    check_size(ctx, slots.saturating_add(records.len()).saturating_mul(32))?;
+    Ok(records.iter().map(|record| {
+        let words = record.as_chunks::<4>().0;
+        std::array::from_fn(|i| u32::from_ne_bytes(words[i]))
+    }).collect())
+}
+
+fn read(
+    batch: Array<'_>,
+    edits: Option<TypedArray<'_, u32>>,
+    snapshots: &crate::host::Snapshots,
+) -> Result<(ReactCommit, usize)> {
     let ctx = batch.ctx();
-    let mut bytes = batch.len().saturating_mul(32);
+    let slots = batch.len();
+    let edits = edits.map(|array| tree_edits(array, slots)).transpose()?.unwrap_or_default();
+    let count = slots.saturating_add(edits.len());
+    let mut bytes = count.saturating_mul(32);
     let mut extra_queue_bytes = 0;
     check_size(ctx, bytes)?;
-    let mut operations = Vec::with_capacity(batch.len());
-    for item in batch.iter::<Object>() {
-        let item = item?;
+    let mut operations = Vec::with_capacity(count);
+    let mut edits = edits.into_iter().peekable();
+    for slot in 0..=slots {
+        while let Some([_, kind, id, parent, value]) = edits.next_if(|edit| edit[0] as usize == slot) {
+            let (id, parent) = (id as usize, parent as usize);
+            operations.push(match kind {
+                0 => Operation::Insert { id, parent, before: (value != 0).then_some(value as usize) },
+                1 if value == 0 => Operation::Remove { id, parent },
+                2 if parent == 0 && value <= 1 => Operation::Hidden { id, value: value != 0 },
+                _ => return Err(Exception::throw_type(ctx, "invalid tree edit")),
+            });
+        }
+        if slot == slots { break; }
+        let item: Object = batch.get(slot)?;
         let op: String = item.get("op")?;
         let operation = match op.as_str() {
             "create" => {
@@ -153,6 +190,9 @@ fn read(batch: Array<'_>, snapshots: &crate::host::Snapshots) -> Result<(ReactCo
             operations.push(Operation::CollectionRows { id: *id, rows });
         }
         operations.push(operation);
+    }
+    if edits.next().is_some() {
+        return Err(Exception::throw_type(ctx, "invalid tree edit position"));
     }
     Ok((ReactCommit(operations), bytes + extra_queue_bytes))
 }

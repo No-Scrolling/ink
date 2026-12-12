@@ -6,7 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["network"]
+default = ["network", "collections"]
+collections = []
 network = ["dep:idna"]
 
 [dependencies]

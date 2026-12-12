@@ -70,6 +70,19 @@ test("surviving package code keeps its declared native requirement and discarded
   });
 }, 60_000);
 
+test("a collection query keeps the native engine without any list UI", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "app/index.tsx"), `import { Button, createCollection, Screen } from "ink";
+const data = createCollection([{ id: "one" }], { key: "id" });
+export default function Page() {
+  return <Screen><Button onPress={() => void data.then(table => table.query())}>Query</Button></Screen>;
+}
+`);
+    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    expect((await manifest(root)).capabilities).toContain("collections");
+  });
+}, 60_000);
+
 test("vibration is opt-in and does not require LightOS", async () => {
   await withProject(async root => {
     await symlink(resolve(repository, "packages/vibration"), resolve(root, "node_modules/@ink/vibration"));

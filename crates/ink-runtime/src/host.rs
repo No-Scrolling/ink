@@ -37,8 +37,8 @@ pub(crate) struct NativeResult {
 }
 
 impl NativeResult {
-    fn value(id: u64, value: &str) -> Self {
-        Self { id, kind: None, message: None, retryable: None, r#type: "result", value: Some(value.into()) }
+    fn value(id: u64, value: String) -> Self {
+        Self { id, kind: None, message: None, retryable: None, r#type: "result", value: Some(value) }
     }
 
     fn error(id: u64, kind: &str, message: &str, retryable: bool) -> Self {
@@ -121,6 +121,11 @@ impl Responder {
 
     /// Resolve request `id` with a string value, or reject it when the envelope exceeds the message limit.
     pub fn resolve(&self, id: u64, value: &str) -> bool {
+        self.resolve_owned(id, value.to_owned())
+    }
+
+    /// Transfer a completed response into the runtime queue without copying its payload.
+    pub fn resolve_owned(&self, id: u64, value: String) -> bool {
         let message = NativeResult::value(id, value);
         let bytes = message.encoded_size();
         if bytes > MAX_MESSAGE_BYTES {

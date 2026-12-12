@@ -434,6 +434,7 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         addAll(profile)
         for ((feature, enabled) in listOf(
             "ui-lists" to inkUses("ui-lists"),
+            "collections" to inkUses("collections"),
             "ui-playing" to inkUses("ui-playing"),
             "ui-messages" to inkUses("ui-messages"),
             "ui-canvas" to inkUses("ui-canvas"),

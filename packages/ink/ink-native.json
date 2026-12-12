@@ -19,6 +19,9 @@
     "src/native-list.ts": [
       "ui-lists"
     ],
+    "src/collection.ts": [
+      "collections"
+    ],
     "src/collection-list.ts": [
       "ui-lists"
     ],

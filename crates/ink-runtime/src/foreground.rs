@@ -8,7 +8,6 @@ use std::{
         mpsc::{self, SyncSender},
     },
     thread,
-    time::Duration,
 };
 
 use crate::{AppRuntime, Event, NativeCall, NativeHost, NativeSession, Responder, Script};
@@ -62,6 +61,7 @@ impl NativeHost for Host {
             assets: self.assets.clone(),
             collections: None,
             compute: None,
+            compute_wake: None,
         })
     }
 }
@@ -73,6 +73,7 @@ struct Session {
     assets: Option<AssetLoader>,
     collections: Option<SyncSender<NativeCall>>,
     compute: Option<SyncSender<NativeCall>>,
+    compute_wake: Option<SyncSender<()>>,
 }
 
 fn start(
@@ -89,7 +90,7 @@ fn start(
             }
             match execute(job, &responder) {
                 Ok(result) => {
-                    responder.resolve(id, &result);
+                    responder.resolve_owned(id, result);
                 }
                 Err(error) => {
                     responder.reject(id, "invalid", &error.to_string(), false);
@@ -104,7 +105,7 @@ impl NativeSession for Session {
     fn call(&mut self, mut call: NativeCall) -> bool {
         let id = call.id;
         let queue = match call.module.as_str() {
-            "ink.collection" => {
+            "ink.collection" if cfg!(any(feature = "collections", not(target_os = "android"))) => {
                 if self.collections.is_none() {
                     let mut store = collection::Store::default();
                     let assets = self.assets.clone();
@@ -150,10 +151,13 @@ impl NativeSession for Session {
                         );
                         return true;
                     };
+                    // Results and cancellation share a single pending wake.
+                    let (wake, ready) = mpsc::sync_channel(1);
+                    self.compute_wake = Some(wake.clone());
                     self.compute = start(
                         "ink-compute",
                         self.responder.clone(),
-                        move |job, responder| compute(&loader, job, responder),
+                        move |job, responder| compute(&loader, job, responder, wake.clone(), &ready),
                     )
                     .ok();
                 }
@@ -171,19 +175,32 @@ impl NativeSession for Session {
     fn cancel(&mut self, id: u64) -> bool {
         // Requests removes the deadline before invoking cancel. Both workers
         // observe that change, including while a compute callback is running.
+        if let Some(wake) = &self.compute_wake {
+            let _ = wake.try_send(());
+        }
         self.native.as_mut().is_some_and(|host| host.cancel(id))
     }
 }
 
 // Dropping the task runtime interrupts synchronous JavaScript on cancellation.
-fn compute(loader: &WorkerLoader, job: NativeCall, responder: &Responder) -> Result<String> {
-    let (runtime, events) =
-        AppRuntime::spawn_script(loader()?, || {}, None::<fn() -> Result<Script>>, None)?;
+fn compute(
+    loader: &WorkerLoader,
+    job: NativeCall,
+    responder: &Responder,
+    wake: SyncSender<()>,
+    ready: &mpsc::Receiver<()>,
+) -> Result<String> {
+    let (runtime, events) = AppRuntime::spawn_script(
+        loader()?,
+        move || { let _ = wake.try_send(()); },
+        None::<fn() -> Result<Script>>,
+        None,
+    )?;
     runtime.send(
         json!({"type":"run-compute", "task":job.operation, "input":job.payload}).to_string(),
     )?;
     while responder.is_pending(job.id) {
-        match events.recv_timeout(Duration::from_millis(10)) {
+        match events.try_recv() {
             Ok(Event::Message(source)) => {
                 let message: Value = serde_json::from_str(&source)?;
                 match message["type"].as_str() {
@@ -198,7 +215,11 @@ fn compute(loader: &WorkerLoader, job: NativeCall, responder: &Responder) -> Res
                     _ => bail!("Foreground computations cannot use native adapters"),
                 }
             }
-            Ok(Event::Ready) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(Event::Ready) => {}
+            Err(mpsc::TryRecvError::Empty) => {
+                // Requests::expire and cancellation wake us even when JS is CPU-bound.
+                ready.recv_timeout(job.timeout)?;
+            }
             Ok(Event::Error(error)) => bail!("{error}"),
             Ok(Event::Commit(_)) => bail!("Foreground computations cannot render screens"),
             _ => bail!("Foreground computation stopped"),
