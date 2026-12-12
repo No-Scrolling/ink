@@ -372,7 +372,7 @@ internal class InkHost(
         // Each MOVE contains all active pointers. Down and up flush the previous set.
         private val pendingMoves = ArrayList<Move>(1)
         private val drag = DragSampler()
-        private var draggingContent = false
+        private var canSampleScroll = false
         private var moveCount = 0
         private var queuedNanos = 0L
         private var eventNanos = 0L
@@ -413,7 +413,7 @@ internal class InkHost(
             // the completed window before moving beyond it and requesting more rows.
             val pending = renderPending
             renderPending = false
-            val sampledY = if (draggingContent && moveCount == 1 && motionTime == frameTimeNanos) {
+            val sampledY = if (canSampleScroll && moveCount == 1 && motionTime == frameTimeNanos) {
                 drag.positionAt(sampleTime)
             } else null
             val presentBeforeMove = pending && (0 until moveCount).any { index ->
@@ -515,7 +515,7 @@ internal class InkHost(
             }
             if (action != MotionEvent.ACTION_MOVE) {
                 drag.reset()
-                draggingContent = false
+                canSampleScroll = false
             }
             val wasPinching = pinchActive
             // One-finger moves cannot start scaling with quick scale and stylus scale disabled.
@@ -614,7 +614,9 @@ internal class InkHost(
                         MotionEvent.ACTION_POINTER_UP -> MotionEvent.ACTION_UP
                         else -> action
                     }
-                    processPointerResult(InkNative.nativePointer(handle, nativeAction, id, x, y)) || moved
+                    val result = InkNative.nativePointer(handle, nativeAction, id, x, y)
+                    canSampleScroll = action == MotionEvent.ACTION_DOWN && (result and POINTER_SCROLLABLE) != 0
+                    processPointerResult(result) || moved
                 }
                 if (changed) {
                     if (action == MotionEvent.ACTION_UP && flingVelocity == 0) requestCommitFrame()
@@ -668,7 +670,7 @@ internal class InkHost(
                 val move = pendingMoves[i]
                 val result = InkNative.nativePointer(handle, MotionEvent.ACTION_MOVE, move.id, move.x, sampledY ?: move.y)
                 changed = processPointerResult(result) || changed
-                draggingContent = count == 1 && !capturedGesture && (result and POINTER_SCROLLED) != 0
+                canSampleScroll = count == 1 && !capturedGesture && (result and POINTER_SCROLLABLE) != 0
                 // Retain the raw endpoint until the next move, pause or lift.
                 if (sampledY != null && sampledY != move.y) moveCount = 1
             }
@@ -770,7 +772,7 @@ internal class InkHost(
         fun stopScrolling() {
             stopFling()
             drag.reset()
-            draggingContent = false
+            canSampleScroll = false
             velocityTracker?.recycle()
             velocityTracker = null
         }
@@ -836,7 +838,7 @@ internal class InkHost(
         const val POINTER_ACTIVATED = 1 shl 1
         const val POINTER_CAPTURED = 1 shl 2
         const val POINTER_HAPTIC = 1 shl 3
-        const val POINTER_SCROLLED = 1 shl 4
+        const val POINTER_SCROLLABLE = 1 shl 4
         const val RESOURCE_LOG_TAG = "InkResource"
         const val WINDOW_DRAW_TIMEOUT_MS = 1000L
     }

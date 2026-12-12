@@ -3437,6 +3437,12 @@ impl Engine {
         &self.scene
     }
 
+    pub fn can_sample_scroll(&self, id: i32) -> bool {
+        let Some(Pointer::Content(pointer)) = self.pointers.get(&id) else { return false; };
+        // A swipe candidate still needs the original coordinates to pick its axis.
+        self.scroll_max > 0.0 && (pointer.dragging || self.swipe_regions.is_empty())
+    }
+
     pub fn can_present_pointer_move(&self, id: i32, y: f32) -> bool {
         #[cfg(feature = "ui-canvas")]
         if matches!(self.pointers.get(&id), Some(Pointer::CanvasRange(_))) { return true; }
