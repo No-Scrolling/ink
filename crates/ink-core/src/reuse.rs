@@ -8,6 +8,8 @@ pub(super) struct Reuse {
     entries: FxHashMap<NodeIdentity, Entry>,
     output: Output,
     original_text: FxHashMap<usize, SmolStr>,
+    #[cfg(feature = "compiled-screen")]
+    patched_column: bool,
     scale: f32,
     frame: u64,
     #[cfg(test)]
@@ -197,6 +199,98 @@ impl Reuse {
 }
 
 impl Engine {
+    // A centred column of single-line labels and plain buttons can change
+    // width without moving any row vertically. The compiler guarantees that
+    // only label contents can change between layout passes.
+    #[cfg(feature = "compiled-screen")]
+    pub(super) fn patch_compiled_labels(&mut self) -> Option<()> {
+        let NodeKind::Screen(screen) = &self.root.kind else {
+            return None;
+        };
+        if self.scroll_max > 0.0 {
+            return None;
+        }
+        let (rows, shrink) = if let [child] = screen.children.as_slice()
+            && let NodeKind::Stack {
+                children,
+                axis: Axis::Vertical,
+                align: Alignment::Centre,
+                ..
+            } = &child.kind
+        {
+            (children.as_slice(), screen.centred)
+        } else if screen.centred {
+            (screen.children.as_slice(), false)
+        } else {
+            return None;
+        };
+        let inset = self.scaled(CONTENT_INSET_START);
+        let available = self.viewport.width as f32 - inset - inset;
+        let mut change = None;
+        let mut width = 0.0_f32;
+        for child in rows {
+            let paint = self.reuse.entries.get(&child.identity)?.paint.as_ref()?;
+            if paint.ranges.text.len() != 1 {
+                return None;
+            }
+            let index = paint.ranges.text.start;
+            let run = &self.scene.text[index];
+            match &child.kind {
+                NodeKind::Text { text, align, .. }
+                    if *align != TextAlign::Justify && text.len() <= 64 && !text.contains('\n') =>
+                {
+                    let display = text.trim_end();
+                    let measured = styled_text_width(display, run.font_size, run.style);
+                    if !(measured > 0.0 && measured <= available) {
+                        return None;
+                    }
+                    if run.text != display || run.rect.width != measured {
+                        if change.is_some() {
+                            return None;
+                        }
+                        change = Some((index, display, measured));
+                    }
+                    width = width.max(measured);
+                }
+                NodeKind::Button {
+                    label,
+                    underline: false,
+                    ..
+                } if run.text == *label && paint.context.rect.width < available => {
+                    width = width.max(paint.context.rect.width);
+                }
+                _ => return None,
+            }
+        }
+        let (index, display, measured) = change?;
+        self.reuse.patched_column = true;
+        self.scene.text[index].text = display.into();
+        self.scene.text[index].rect.width = measured;
+        if !shrink {
+            width = available;
+        }
+        let origin = cross_position(inset, available, width, Alignment::Centre);
+        for child in rows {
+            let paint = self.reuse.entries.get(&child.identity)?.paint.as_ref()?;
+            let run = &mut self.scene.text[paint.ranges.text.start];
+            if matches!(child.kind, NodeKind::Button { .. }) {
+                // Keep the same order of floating-point operations as layout_button.
+                // Nested centring can move a sibling by a fraction of a pixel.
+                let mut rect = paint.context.rect;
+                rect.x = cross_position(origin, width, rect.width, Alignment::Centre);
+                run.rect.x = rect.x;
+                run.rect.width = (rect.x + rect.width - rect.x).max(0.0);
+                for region in &mut self.hit_regions[paint.ranges.hits.clone()] {
+                    region.rect = rect.intersection(paint.context.clip);
+                }
+            } else {
+                run.rect.x = cross_position(origin, width, run.rect.width, Alignment::Centre);
+            }
+        }
+        self.scene.revision = self.scene.revision.wrapping_add(1);
+        Some(())
+    }
+
     // Validate the entire batch before changing any runs. A single reflow
     // can move the other labels and their hit regions.
     pub(super) fn text_patches(
@@ -273,7 +367,14 @@ impl Engine {
             cache.entries.clear();
             cache.scale = self.viewport.scale;
         }
+        #[cfg(feature = "compiled-screen")]
+        let patched = std::mem::take(&mut cache.patched_column);
         for entry in cache.entries.values_mut() {
+            #[cfg(feature = "compiled-screen")]
+            if patched {
+                // The saved output no longer describes the last measured tree.
+                entry.paint = None;
+            }
             entry.used = false;
         }
         // Two allocations per primitive family. Every ancestor records ranges

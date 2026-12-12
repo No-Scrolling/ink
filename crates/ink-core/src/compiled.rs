@@ -29,7 +29,7 @@ impl Session {
         for button in engine.pending_live.drain(..) {
             changed |= (self.press)(button, &mut self.values, &mut engine.root);
         }
-        if changed {
+        if changed && engine.patch_compiled_labels().is_none() {
             engine.relayout_scene();
         }
         Ok(())
