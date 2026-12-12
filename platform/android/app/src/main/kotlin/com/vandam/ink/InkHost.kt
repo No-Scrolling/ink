@@ -373,6 +373,7 @@ internal class InkHost(
         private val pendingMoves = ArrayList<Move>(1)
         private val drag = DragSampler()
         private var canSampleScroll = false
+        val scrolling: Boolean get() = canSampleScroll || !fling.isFinished
         private var moveCount = 0
         private var queuedNanos = 0L
         private var eventNanos = 0L

@@ -57,11 +57,11 @@ internal class InkUiRuntime(
             if (javascriptPending.get()) { handler.removeCallbacks(drainJavaScript); drainJavaScript.run() }
         }
         override fun changed() {
-            drainNativeRequests()
+            drainSceneRequests()
             modules.presentation?.changed()
         }
         override fun beforeRender() {
-            drainNativeRequests()
+            drainSceneRequests()
             modules.presentation?.beforeRender()
         }
         override fun presented() {
@@ -324,6 +324,13 @@ internal class InkUiRuntime(
             logResource("cancel $requestId  0ms")
             modules.cancelScene(requestId)
         }
+    }
+
+    private fun drainSceneRequests() {
+        // Starting the next batch of artwork can take several milliseconds.
+        // Submit the current scroll frame first, then drain once on the main loop.
+        if (!view.scrolling) drainNativeRequests()
+        else if (!handler.hasCallbacks(drainNativeRequestsLater)) handler.post(drainNativeRequestsLater)
     }
 
     private fun drainNativeRequests() {
