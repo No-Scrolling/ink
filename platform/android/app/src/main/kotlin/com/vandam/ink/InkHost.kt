@@ -355,10 +355,7 @@ internal class InkHost(
             commitFramePosted = false
             if (handle != 0L && surfaceAttached && renderPending) {
                 if (canPresentCommit() && InkNative.nativeFrameReady(handle)) {
-                    if (framePosted) {
-                        choreographer.removeFrameCallback(frameCallback)
-                        framePosted = false
-                    }
+                    cancelFrame()
                     renderPending = false
                     presentFrame()
                 } else {
@@ -369,6 +366,8 @@ internal class InkHost(
         // Each MOVE contains all active pointers. Down and up flush the previous set.
         private val pendingMoves = ArrayList<Move>(1)
         private var moveCount = 0
+        private var queuedNanos = 0L
+        private var eventNanos = 0L
         private val hasPendingMove: Boolean get() = moveCount != 0
         private var lastFlingY = 0f
         private var waitingFlingVelocity = 0
@@ -446,17 +445,44 @@ internal class InkHost(
             postFrame()
         }
 
+        // Take the latest sample just before Android's latch deadline. Keep the
+        // original vsync time for fling integration, even if the finger lifts.
+        private var motionTime = 0L
+        private val drawMotion = Runnable { frameCallback.doFrame(motionTime) }
+        private val motionCallback = Choreographer.VsyncCallback { data ->
+            val deadline = data.preferredFrameTimeline.deadlineNanos
+            motionTime = data.frameTimeNanos
+            val drawAt = deadline - MOTION_BUDGET_NS
+            if (touchActive && hasPendingMove && drawAt > System.nanoTime() && !renderInFlight) {
+                preparationHandler.postAtTime(drawMotion, drawAt / 1_000_000L)
+            } else {
+                drawMotion.run()
+            }
+        }
+
+        private fun cancelFrame() {
+            if (!framePosted) return
+            framePosted = false
+            choreographer.removeFrameCallback(frameCallback)
+            choreographer.removeVsyncCallback(motionCallback)
+            preparationHandler.removeCallbacks(drawMotion)
+        }
+
         override fun onTouchEvent(event: MotionEvent): Boolean {
             val action = event.actionMasked
             if (BuildConfig.INK_DISPLAY_TIMING && action == MotionEvent.ACTION_MOVE) {
-                Log.i("Ink", "MoveQueued ns=${System.nanoTime()} event_ns=${event.eventTimeNanos}")
+                queuedNanos = System.nanoTime()
+                eventNanos = event.eventTimeNanos
             }
             val index = event.actionIndex
             val id = event.getPointerId(index)
             val x = event.getX(index)
             val y = event.getY(index)
             when (action) {
-                MotionEvent.ACTION_DOWN -> touchActive = true
+                MotionEvent.ACTION_DOWN -> {
+                    touchActive = true
+                    requestUnbufferedDispatch(event)
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> touchActive = false
             }
             val wasPinching = pinchActive
@@ -593,6 +619,9 @@ internal class InkHost(
         private fun flushPointerMoves(): Boolean {
             var changed = false
             val count = moveCount
+            if (BuildConfig.INK_DISPLAY_TIMING && count > 0) {
+                Log.i("Ink", "MoveQueued ns=$queuedNanos event_ns=$eventNanos")
+            }
             moveCount = 0
             for (i in 0 until count) {
                 val move = pendingMoves[i]
@@ -676,10 +705,7 @@ internal class InkHost(
             }
             removeCallbacks(commitFrame)
             commitFramePosted = false
-            if (framePosted) {
-                choreographer.removeFrameCallback(frameCallback)
-                framePosted = false
-            }
+            cancelFrame()
             renderPending = false
             val before = presentedFrames
             presentFrame()
@@ -732,11 +758,13 @@ internal class InkHost(
             if (delay < 0 || (framePosted && (!frameDelayed || delay > 0))) return
             // Slow animations such as playback progress wait for their next visible step,
             // but urgent work replaces that wait with the next vsync.
-            if (framePosted) choreographer.removeFrameCallback(frameCallback)
+            cancelFrame()
             framePosted = true
             frameDelayed = delay > 0
             if (frameDelayed) {
                 choreographer.postFrameCallbackDelayed(frameCallback, delay)
+            } else if (touchActive && hasPendingMove) {
+                choreographer.postVsyncCallback(motionCallback)
             } else {
                 choreographer.postFrameCallback(frameCallback)
             }
@@ -746,10 +774,7 @@ internal class InkHost(
             waitingFlingVelocity = 0
             fling.stop()
             moveCount = 0
-            if (framePosted && !renderInFlight) {
-                choreographer.removeFrameCallback(frameCallback)
-                framePosted = false
-            }
+            if (!renderInFlight) cancelFrame()
         }
 
         override fun performClick(): Boolean {
@@ -768,6 +793,7 @@ internal class InkHost(
         const val POINTER_CAPTURED = 1 shl 2
         const val POINTER_HAPTIC = 1 shl 3
         const val RESOURCE_LOG_TAG = "InkResource"
+        const val MOTION_BUDGET_NS = 4_000_000L
         const val WINDOW_DRAW_TIMEOUT_MS = 1000L
     }
 }
