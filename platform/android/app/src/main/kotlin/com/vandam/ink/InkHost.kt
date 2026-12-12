@@ -448,11 +448,19 @@ internal class InkHost(
         // Take the latest sample just before Android's latch deadline. Keep the
         // original vsync time for fling integration, even if the finger lifts.
         private var motionTime = 0L
-        private val drawMotion = Runnable { frameCallback.doFrame(motionTime) }
+        private var motionBudget = 4_000_000L
+        private val drawMotion = Runnable {
+            val start = System.nanoTime()
+            frameCallback.doFrame(motionTime)
+            // Leave time for GPU completion after submission. Expand immediately
+            // after expensive frames and return gradually to late sampling.
+            val cost = System.nanoTime() - start + 1_500_000L
+            motionBudget = maxOf(cost, motionBudget - 250_000L).coerceIn(3_000_000L, 16_000_000L)
+        }
         private val motionCallback = Choreographer.VsyncCallback { data ->
             val deadline = data.preferredFrameTimeline.deadlineNanos
             motionTime = data.frameTimeNanos
-            val drawAt = deadline - MOTION_BUDGET_NS
+            val drawAt = deadline - motionBudget
             if (touchActive && hasPendingMove && drawAt > System.nanoTime() && !renderInFlight) {
                 preparationHandler.postAtTime(drawMotion, drawAt / 1_000_000L)
             } else {
@@ -793,7 +801,6 @@ internal class InkHost(
         const val POINTER_CAPTURED = 1 shl 2
         const val POINTER_HAPTIC = 1 shl 3
         const val RESOURCE_LOG_TAG = "InkResource"
-        const val MOTION_BUDGET_NS = 4_000_000L
         const val WINDOW_DRAW_TIMEOUT_MS = 1000L
     }
 }
