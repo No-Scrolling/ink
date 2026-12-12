@@ -93,9 +93,15 @@ export function artwork(index: number): Pixels {
   return { width: imageSize, height: imageSize, data };
 }
 
+// One opaque pixel, alternating black and white every 50 hundredths of a second.
+export const animationGif = Buffer.from("47494638396101000100800000000000ffffff21ff0b4e45545343415045322e300301000000"
+  + "21f90400320000002c0000000001000100000202440100"
+  + "21f90400320000002c00000000010001000002024c01003b", "hex");
+
 export async function prepareImages(fixture: string, directory: string) {
   await mkdir(directory, { recursive: true });
   await mkdir(resolve(fixture, ".ink"), { recursive: true });
+  await writeFile(resolve(fixture, ".ink/slow.gif"), animationGif);
   const manifest = [];
   for (let index = 0; index < imageCount; index++) {
     const bytes = encodePng(artwork(index)), file = `${index}.png`;

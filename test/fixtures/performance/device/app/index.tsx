@@ -3,11 +3,13 @@ import { files } from "@ink/files";
 import { useEffect, useState } from "react";
 import { Image, List, Screen, Stack, Text, useRouteParams } from "ink";
 import { callNative } from "ink/native";
+import animation from "../.ink/slow.gif";
 import { images } from "../.ink/device-images";
 
 const origin = "http://127.0.0.1:18766";
 // Frozen 1080-pixel viewport: 2.55 physical pixels per Ink layout unit.
 const artworkLayoutSize = 512 / 2.55;
+const animationSource = (epoch: string) => epoch === "local" ? animation : `${origin}/slow.gif`;
 type View = { mode: string; index: number; epoch: string; sequence: string };
 let prepared: Promise<void> | undefined;
 
@@ -48,7 +50,7 @@ export default function DevicePerformance() {
   useEffect(() => {
     let active = true;
     void (mode === "file" ? prepare() : Promise.resolve()).then(async () => {
-      const source = mode === "animation" ? `${origin}/slow.gif` : mode === "file" ? `ink-file://device-benchmark-${index}` : mode === "network"
+      const source = mode === "animation" ? animationSource(epoch) : mode === "file" ? `ink-file://device-benchmark-${index}` : mode === "network"
         ? `${origin}/images/${epoch}/${index}.png` : images[index];
       await callNative("device-benchmark", "mark", { version: 1, mode, index, epoch, sequence, source });
       if (active) setView({ mode, index, epoch, sequence });
@@ -71,7 +73,7 @@ export default function DevicePerformance() {
         <Text size={24} width={100} scroll>A scrolling album title that overflows even at the full screen width</Text>
       </Stack>
     ) : view.mode === "animation" ? (
-      <Image src={`${origin}/slow.gif`} width={80} height={80} />
+      <Image src={animationSource(view.epoch)} width={80} height={80} />
     ) : view.mode === "labels" ? (
       <Labels animate={view.epoch === "animate"} />
     ) : view.mode === "gallery" ? (

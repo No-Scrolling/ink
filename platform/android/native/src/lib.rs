@@ -1,5 +1,7 @@
 #[cfg(all(feature = "image", any(target_os = "android", all(test, unix))))]
 mod thumbnails;
+#[cfg(all(feature = "image", any(target_os = "android", all(test, unix))))]
+mod rgba;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(all(target_os = "android", feature = "audio"))]

@@ -1980,7 +1980,7 @@ impl Engine {
         request_id: u64,
         width: u32,
         height: u32,
-        pixels: Vec<u8>,
+        pixels: impl Into<Arc<[u8]>>,
         animation: Option<Box<dyn ImageAnimation>>,
     ) -> ImageUpdate {
         let Some(pending) = self.in_flight_requests.remove(&request_id) else {
@@ -1994,8 +1994,11 @@ impl Engine {
             Some(RemoteImageState::Loading { request_id: active }) if *active == request_id
         ) || width == 0
             || height == 0
-            || pixels.len() != width as usize * height as usize * 4
         {
+            return ImageUpdate::Unchanged;
+        }
+        let pixels = pixels.into();
+        if pixels.len() != width as usize * height as usize * 4 {
             return ImageUpdate::Unchanged;
         }
         self.decoded_image_bytes += pixels.len() * if animation.is_some() { 3 } else { 1 };
@@ -2003,7 +2006,7 @@ impl Engine {
         let id = image_id(&key);
         let generation = self.next_image_generation;
         self.next_image_generation = self.next_image_generation.wrapping_add(1).max(1);
-        let image = RemoteImage { id, generation, width, height, pixels: pixels.into() };
+        let image = RemoteImage { id, generation, width, height, pixels };
         self.remote_images.insert(
             key.clone(),
             RemoteImageState::Ready {

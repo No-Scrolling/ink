@@ -1,3 +1,4 @@
+use crate::rgba::{frame, unpremultiply, zeroed_pixels};
 use ink_core::{ImageAnimation, ImageFit};
 use std::{
     ffi::{CString, c_char, c_int, c_void},
@@ -90,7 +91,7 @@ pub(super) fn decode(
     fit: ImageFit,
     looping: bool,
     thumbnail_dir: &str,
-) -> Result<(u32, u32, Vec<u8>, Option<Box<dyn ImageAnimation>>), String> {
+) -> Result<(u32, u32, Arc<[u8]>, Option<Box<dyn ImageAnimation>>), String> {
     let input = match source {
         Source::File(path) => Input::File(std::fs::File::open(path)
             .map_err(|error| format!("Android could not open the remote image: {error}"))?),
@@ -170,26 +171,40 @@ pub(super) fn decode(
     if size > 16 * 1024 * 1024 || stride < width as usize * 4 {
         return Err("Remote image was too large".to_owned());
     }
-    let mut decoded = vec![0; size];
-    let result = unsafe {
-        AImageDecoder_decodeImage(
-            decoder.0.as_ptr(),
-            decoded.as_mut_ptr().cast(),
-            stride,
-            size,
-        )
+    let decode_into = |output: &mut [u8]| {
+        let result = unsafe {
+            AImageDecoder_decodeImage(
+                decoder.0.as_ptr(),
+                output.as_mut_ptr().cast(),
+                stride,
+                output.len(),
+            )
+        };
+        if result != IMAGE_DECODER_SUCCESS {
+            return Err(format!(
+                "Android could not decode the remote image ({result})"
+            ));
+        }
+        Ok(())
     };
-    if result != IMAGE_DECODER_SUCCESS {
-        return Err(format!(
-            "Android could not decode the remote image ({result})"
-        ));
-    }
     if !animated {
-        let pixels = rgba(decoded, stride, width);
-        if let Some(entry) = thumbnail { entry.enqueue(&pixels); }
+        let pixels = if stride == width as usize * 4 {
+            let mut pixels = zeroed_pixels(size);
+            let output = Arc::get_mut(&mut pixels).expect("a new image is unshared");
+            decode_into(output)?;
+            unpremultiply(output);
+            pixels
+        } else {
+            let mut decoded = vec![0; size];
+            decode_into(&mut decoded)?;
+            frame(&decoded, stride, width)
+        };
+        if let Some(entry) = thumbnail { entry.enqueue(pixels.clone()); }
         return Ok((width, height, pixels, None));
     }
-    let pixels = rgba(decoded.clone(), stride, width);
+    let mut decoded = vec![0; size];
+    decode_into(&mut decoded)?;
+    let pixels = frame(&decoded, stride, width);
     let info = FrameInfo(
         NonNull::new(unsafe { AImageDecoderFrameInfo_create() })
             .ok_or_else(|| "Android returned no frame information".to_owned())?,
@@ -212,44 +227,6 @@ pub(super) fn decode(
         finished: false,
     })) as Box<dyn ImageAnimation>);
     Ok((width, height, pixels, animation))
-}
-
-fn rgba(decoded: Vec<u8>, stride: usize, width: u32) -> Vec<u8> {
-    let mut pixels = if stride == width as usize * 4 {
-        decoded
-    } else {
-        let mut pixels = Vec::with_capacity(decoded.len());
-        for row in decoded.chunks_exact(stride) {
-            pixels.extend_from_slice(&row[..width as usize * 4]);
-        }
-        pixels
-    };
-    unpremultiply(&mut pixels);
-    pixels
-}
-
-// Copies one row at a time so un-premultiplying reads pixels that are already in cache.
-fn frame(decoded: &[u8], stride: usize, width: u32) -> Arc<[u8]> {
-    let row = width as usize * 4;
-    // Zeroed bytes are initialised `u8`s.
-    let mut pixels = unsafe { Arc::<[u8]>::new_zeroed_slice(decoded.len() / stride * row).assume_init() };
-    let output = Arc::get_mut(&mut pixels).expect("a new frame is unshared");
-    for (source, target) in decoded.chunks_exact(stride).zip(output.chunks_exact_mut(row)) {
-        target.copy_from_slice(&source[..row]);
-        unpremultiply(target);
-    }
-    pixels
-}
-
-fn unpremultiply(pixels: &mut [u8]) {
-    for pixel in pixels.chunks_exact_mut(4) {
-        let alpha = u32::from(pixel[3]);
-        if alpha != 0 && alpha != 255 {
-            for channel in &mut pixel[..3] {
-                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-            }
-        }
-    }
 }
 
 fn frame_delay(decoder: &ImageDecoder, info: &FrameInfo) -> Result<Duration, String> {

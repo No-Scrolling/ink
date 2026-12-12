@@ -2,7 +2,7 @@ import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile
 import { basename, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
-import { decodePng, imageCount, imageSize, prepareImages, sha256, verifyAnyArtwork, verifyArtwork } from "./device-images";
+import { animationGif, decodePng, imageCount, imageSize, prepareImages, sha256, verifyAnyArtwork, verifyArtwork } from "./device-images";
 import { collectProcess, displayTiming, cpuIntervals, energyIntervals, type ProcessSample } from "./device-observations";
 
 const { values } = parseArgs({ options: {
@@ -16,7 +16,7 @@ const { values } = parseArgs({ options: {
   "animation-only": { type: "boolean", default: false }, "startup-only": { type: "boolean", default: false }, ink: { type: "string" }, help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--display buffers|scroll | --animation-only | --startup-only | --labels-only | --motion-only [--motion-assets] [--motion-hz 60|120 [--motion-rest-ms 150] [--submission-only]]] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
+  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--display buffers|scroll | --animation-only [--motion-assets] | --startup-only | --labels-only | --motion-only [--motion-assets] [--motion-hz 60|120 [--motion-rest-ms 150] [--submission-only]]] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
   console.log("Build creates a release APK and saved bundle without touching a device. Run uses only the saved bundle, requires a booted API 34+ device and cleans up its package/reverse mapping. No emulator is started or stopped.");
   process.exit(0);
 }
@@ -27,7 +27,7 @@ const bundle = resolve(output, "bundle"), logs = resolve(output, "logs"), device
 if (values.display !== undefined && !["buffers", "scroll"].includes(values.display)) throw Error("Unknown display workload");
 if ([values.display, values["animation-only"], values["startup-only"], values["labels-only"], values["motion-only"]].filter(Boolean).length > 1) throw Error("Choose one device workload");
 const motionAssets = values["motion-assets"];
-if (motionAssets && !values["motion-only"]) throw Error("Use --motion-assets with --motion-only");
+if (motionAssets && !values["motion-only"] && !values["animation-only"]) throw Error("Use --motion-assets with --motion-only or --animation-only");
 const motionHz = values["motion-hz"] === undefined ? undefined : Number(values["motion-hz"]);
 if (motionHz !== undefined && (!values["motion-only"] || ![60, 120].includes(motionHz))) throw Error("Use --motion-hz 60 or 120 with --motion-only");
 const motionRestMs = Number(values["motion-rest-ms"] ?? 150);
@@ -96,6 +96,7 @@ async function sourceHashes() {
     "platform/android/app/src/main/kotlin/com/vandam/ink/InkHost.kt",
     "platform/android/app/src/main/kotlin/com/vandam/ink/DragSampler.kt",
     "crates/ink-core/src/lib.rs", "platform/android/native/src/image.rs",
+    "platform/android/native/src/rgba.rs", "platform/android/native/src/thumbnails.rs",
     "platform/android/native/src/android.rs", "platform/android/native/src/javascript.rs",
     "crates/ink-renderer-vulkan/src/compact.rs", "crates/ink-renderer-vulkan/src/gpu.rs",
   ]) sources[file] = await hashFile(resolve(root, file));
@@ -243,8 +244,11 @@ async function open(mode: string, index = 0, epoch = "shared", cold = false) {
   return { pid, mark, hostBeforeMs, hostAfterMs, launch };
 }
 
-async function savedScreenshot(name: string) {
-  const bytes = await command(["adb", "-s", values.serial!, "exec-out", "screencap", "-p"], `screenshot-${name}`, 15_000, process.env, true);
+async function savedScreenshot(name: string, trigger?: { pid: number; revision: number }) {
+  const capture = trigger
+    ? [`logcat -T 1 --pid=${trigger.pid} -m 1 -e 'InkImageFrame .*"image_revision":${trigger.revision}[,}]' -s Ink:I >/dev/null && sleep 0.1 && screencap -p`]
+    : ["screencap", "-p"];
+  const bytes = await command(["adb", "-s", values.serial!, "exec-out", ...capture], `screenshot-${name}`, 15_000, process.env, true);
   const file = resolve(output, `${name}.png`);
   await writeFile(file, bytes);
   const saved = await readFile(file), decoded = decodePng(saved);
@@ -387,11 +391,7 @@ async function run() {
       const observation: (typeof requests)[number] = { path: url.pathname, method: request.method, receivedHostMs: performance.now(), accept: request.headers.get("accept") };
       requests.push(observation);
       if (url.pathname === "/slow.gif") {
-        // One opaque pixel, alternating black and white every 50 hundredths of a second.
-        const gif = Buffer.from("47494638396101000100800000000000ffffff21ff0b4e45545343415045322e300301000000"
-          + "21f90400320000002c0000000001000100000202440100"
-          + "21f90400320000002c00000000010001000002024c01003b", "hex");
-        return new Response(gif, { headers: { "content-type": "image/gif", "cache-control": "no-store" } });
+        return new Response(animationGif, { headers: { "content-type": "image/gif", "cache-control": "no-store" } });
       }
       if (request.method !== "GET" || !match || Number(match[2]) >= imageCount) return new Response("Unexpected benchmark request", { status: 404 });
       const index = Number(match[2]), delayMs = match[1]!.startsWith("gallery") ? 30 + index % 5 * 20 : 60;
@@ -410,18 +410,19 @@ async function run() {
       await adb(["shell", "input", "swipe", String(x), String(up ? bottom : top), String(x), String(up ? top : bottom), "300"], `sustained-swipe-${index}`);
     };
     if (values["animation-only"]) {
-      const { pid, mark } = await open("animation", 0, "slow", true);
+      const { pid, mark } = await open("animation", 0, motionAssets ? "local" : "slow", true);
       const events = () => records.filter(event => event.pid === pid);
       const first = await waitFor("animated image", () => {
         checkErrors(pid);
-        return completions(events()).find(c => c.accepted && c.request.source === mark.source);
+        return completions(events()).find(c => c.accepted && sourceUri(c) === mark.source);
       });
       const changes = () => frames(events()).filter(f => f.ns >= first.accepted_ns && f.image_revision >= first.image_revision);
       const captures = [];
       for (let i = 1; i <= 3; i++) {
-        await waitFor("animated image change", () => changes().length >= i || undefined);
-        await Bun.sleep(100);
-        const capture = await savedScreenshot("animation-" + i);
+        // Remote ADB round trips can outlast a frame. Trigger on the phone at
+        // frames 5, 8 and 11, leaving time to transfer each PNG between samples.
+        const revision = first.image_revision + 4 + (i - 1) * 3;
+        const capture = await savedScreenshot("animation-" + i, { pid, revision });
         const { data, width } = capture.decoded;
         const center = (245 * width + 153) * 4;
         const expected = i === 2 ? 255 : 0;
