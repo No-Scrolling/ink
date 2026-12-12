@@ -96,7 +96,7 @@ impl std::hash::Hash for TextStyle {
 const PUBLIC_SANS_RASTER_SCALE: f32 = 7.0 / 6.0;
 
 // Only closed Android screens with literal ASCII text and numeric updates qualify.
-const ASCII_SCREEN: bool = cfg!(all(target_os = "android", feature = "ascii-screen", not(feature = "ui-lists")));
+pub(super) const ASCII_SCREEN: bool = cfg!(all(target_os = "android", feature = "ascii-screen", not(feature = "ui-lists")));
 
 #[cfg(not(all(target_arch = "wasm32", feature = "external-primary-font")))]
 fn bundled_font_bytes(weight: FontWeight) -> Option<&'static [u8]> {
@@ -208,9 +208,9 @@ pub fn primary_raster_scale() -> f32 {
     primary().raster_scale
 }
 
-pub fn text_graphemes(text: &str) -> impl Iterator<Item = &str> {
+pub fn text_graphemes(text: &str) -> impl DoubleEndedIterator<Item = &str> {
     enum Graphemes<'a> {
-        Ascii(&'a str),
+        Simple(&'a str),
         Unicode(unicode_segmentation::Graphemes<'a>),
     }
 
@@ -219,10 +219,12 @@ pub fn text_graphemes(text: &str) -> impl Iterator<Item = &str> {
 
         fn next(&mut self) -> Option<Self::Item> {
             match self {
-                Self::Ascii(text) => {
+                Self::Simple(text) => {
                     if text.is_empty() { return None; }
-                    // CRLF is the only multi-byte grapheme entirely within ASCII.
-                    let length = if text.starts_with("\r\n") { 2 } else { 1 };
+                    // Closed ASCII screens can also contain a truncation ellipsis.
+                    let length = if text.starts_with("\r\n") { 2 }
+                        else if ASCII_SCREEN { text.chars().next()?.len_utf8() }
+                        else { 1 };
                     let (grapheme, rest) = text.split_at(length);
                     *text = rest;
                     Some(grapheme)
@@ -232,7 +234,21 @@ pub fn text_graphemes(text: &str) -> impl Iterator<Item = &str> {
         }
     }
 
-    if text.is_ascii() { Graphemes::Ascii(text) } else { Graphemes::Unicode(text.graphemes(true)) }
+    impl DoubleEndedIterator for Graphemes<'_> {
+        fn next_back(&mut self) -> Option<Self::Item> {
+            match self {
+                Self::Simple(text) => {
+                    let length = if text.ends_with("\r\n") { 2 } else { text.chars().next_back()?.len_utf8() };
+                    let (rest, grapheme) = text.split_at(text.len() - length);
+                    *text = rest;
+                    Some(grapheme)
+                }
+                Self::Unicode(text) => text.next_back(),
+            }
+        }
+    }
+
+    if ASCII_SCREEN || text.is_ascii() { Graphemes::Simple(text) } else { Graphemes::Unicode(text.graphemes(true)) }
 }
 
 pub fn font_for_character(character: char, weight: FontWeight) -> (usize, &'static FontArc) {

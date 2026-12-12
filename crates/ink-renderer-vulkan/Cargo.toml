@@ -11,7 +11,6 @@ anyhow.workspace = true
 bytemuck.workspace = true
 ink-core = { path = "../ink-core", default-features = false }
 miniz_oxide.workspace = true
-unicode-segmentation.workspace = true
 image = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

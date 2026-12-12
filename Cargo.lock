@@ -1064,7 +1064,6 @@ dependencies = [
  "libloading",
  "miniz_oxide 0.8.9",
  "naga",
- "unicode-segmentation",
 ]
 
 [[package]]

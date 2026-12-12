@@ -12,6 +12,7 @@ use unicode_properties::emoji::{
     EmojiStatus, UnicodeEmoji, is_emoji_presentation_selector, is_regional_indicator,
     is_text_presentation_selector, is_zwj,
 };
+#[cfg(feature = "text-input")]
 use unicode_segmentation::UnicodeSegmentation;
 
 pub use ink_protocol::SmolStr;
@@ -6485,8 +6486,8 @@ impl Engine {
     ) -> (usize, f32) {
         let mut best = (start, 0.0);
         let mut measure = fonts::TextWidth::new(font_size, style);
-        for (offset, grapheme) in text[start..].grapheme_indices(true) {
-            let end = start + offset + grapheme.len();
+        for grapheme in text_graphemes(&text[start..]) {
+            let end = best.0 + grapheme.len();
             let width = if rtl {
                 styled_text_width(&text[start..end], font_size, style)
             } else { measure.push(grapheme) };
@@ -6560,10 +6561,10 @@ impl Engine {
         line.push('…');
         while styled_text_width(&line, font_size, style) > available_width {
             let prefix = &line[..line.len() - '…'.len_utf8()];
-            let Some((index, _)) = prefix.grapheme_indices(true).next_back() else {
+            let Some(last) = text_graphemes(prefix).next_back() else {
                 return String::new();
             };
-            line.replace_range(index..prefix.len(), "");
+            line.replace_range(prefix.len() - last.len()..prefix.len(), "");
         }
         line
     }
@@ -6653,7 +6654,7 @@ fn text_cursor_boundary(text: &str, cursor: usize) -> usize {
 }
 
 pub fn is_emoji_grapheme(grapheme: &str) -> bool {
-    if grapheme.is_ascii() || grapheme.chars().any(is_text_presentation_selector) {
+    if fonts::ASCII_SCREEN || grapheme.is_ascii() || grapheme.chars().any(is_text_presentation_selector) {
         return false;
     }
 

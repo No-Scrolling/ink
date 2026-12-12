@@ -2,8 +2,7 @@ use crate::gpu;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use anyhow::{Result, anyhow, ensure};
-use ink_core::{Scene, is_emoji_grapheme};
-use unicode_segmentation::UnicodeSegmentation;
+use ink_core::{Scene, is_emoji_grapheme, text_graphemes};
 
 pub(crate) const ATLAS_SIZE: u32 = 256;
 const PADDING: u32 = 1;
@@ -91,11 +90,7 @@ impl SystemGlyphAtlas {
                 continue;
             }
             let pixel_size = run.font_size.round().clamp(1.0, u16::MAX as f32) as u16;
-            for grapheme in run
-                .text
-                .graphemes(true)
-                .filter(|value| is_emoji_grapheme(value))
-            {
+            for grapheme in text_graphemes(&run.text).filter(|value| is_emoji_grapheme(value)) {
                 let key = SystemGlyphKey {
                     grapheme: grapheme.to_owned(),
                     pixel_size,
