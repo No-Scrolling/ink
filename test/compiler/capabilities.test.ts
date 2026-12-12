@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+import { compileNativeActions } from "../../crates/ink-compiler/src/native-actions.js";
 
 const repository = resolve(import.meta.dir, "../..");
 const plainPage = 'import { Screen, Text } from "ink";\nexport default function Page() { return <Screen><Text>Compiler contract</Text></Screen>; }\n';
@@ -393,6 +396,68 @@ export default function Counter() {
     expect((await analyse(root)).report.runtime).toBe("quickjs");
   });
 }, 120_000);
+
+const countdown = `import { useState } from "react";
+import { Button, Screen, Text } from "ink";
+export default function Timer() {
+  const [elapsed, setElapsed] = useState(0);
+  const left = Math.max(0, 61 - elapsed);
+  const minutes = Math.floor(left / 60);
+  const seconds = String(left % 60).padStart(2, "0");
+  const label = \`Left \${minutes}:\${seconds}\`;
+  const progress = elapsed > 61 ? 61 : elapsed;
+  return <Screen><Text>{label}</Text><Text>{\`Done \${progress}\`}</Text>
+    <Button onPress={() => setElapsed(n => n + 1)}>Tick</Button></Screen>;
+}`;
+
+test("a countdown binds the clock and capped progress to the same native button", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "app/index.tsx"), countdown);
+    const result = await compile(root);
+    expect(result.exitCode, result.output).toBe(0);
+    const bundle = await readFile(resolve(root, ".ink/android/assets/app.js"), "utf8");
+    const props: Record<string, unknown>[] = [];
+    runInNewContext(bundle, {
+      __inkCommit(batch: { props?: Record<string, unknown> }[]) {
+        for (const op of batch) if (op.props) props.push(op.props);
+      },
+    });
+    const action = props.find(p => p.inkAction)?.inkAction as { id: number };
+    expect(action).toMatchObject({ initial: 0, step: 1 });
+    const elapsed = { source: { id: action.id, initial: 0 } };
+    expect(props.filter(p => p.inkLive).map(p => p.inkLive)).toEqual([
+      { format: "clock", prefix: "Left ", suffix: "", value: {
+        binary: ["max", { constant: 0 }, { binary: ["subtract", { constant: 61 }, elapsed] }],
+      } },
+      { format: "number", prefix: "", suffix: "", value: { binary: ["min", elapsed, { constant: 61 }] } },
+    ]);
+  });
+}, 60_000);
+
+test.each([
+  ["left % 60", "elapsed % 60"],
+  ['padStart(2, "0")', 'padStart(2, " ")'],
+  ["61 : elapsed", "60 : elapsed"],
+  ["61 : elapsed", '"Done" : "Running"'],
+  ["Math.max(0,", "Math.max(Date.now(),"],
+  ["const left", "const Math = [1, 2]; const left"],
+  ["const left", "const String = [1, 2]; const left"],
+  ["n => n + 1", "elapsed + 1"],
+  ["n => n + 1", "n => n + progress"],
+  ["return <Screen>", "console.log(label); return <Screen>"],
+  ["{label}", "{minutes}"],
+  ["const left = Math.max(0, 61 - elapsed);", `const square = elapsed * elapsed;
+    const fourth = square * square;
+    const eighth = fourth * fourth;
+    const left = Math.max(0, eighth * eighth - eighth * eighth);`],
+])("keeps the countdown in React when replacing %s with %s", (original, replacement) => {
+  const source = countdown.replace(original, replacement);
+  let captured = false;
+  expect(compileNativeActions(ts, "index.tsx", source, {
+    nativeSteps: true, closedScreen: () => { captured = true; },
+  })).toBe(source);
+  expect(captured).toBe(false);
+});
 
 test("a literal list needs no JavaScript unless its rows need actions or window callbacks", async () => {
   await withProject(async root => {

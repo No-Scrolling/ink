@@ -66,21 +66,53 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
   ]);
   const values = new Set();
   const derived = new Map();
+  const labels = new Map();
+  const clockParts = new Map();
+  const shadowing = new Map();
+  // Only a comparison selecting its own two operands is a numeric clamp.
+  function clamp(node) {
+    const condition = unwrap(node.condition);
+    if (!ts.isBinaryExpression(condition)) return;
+    const kind = condition.operatorToken.kind;
+    const less = kind === ts.SyntaxKind.LessThanToken || kind === ts.SyntaxKind.LessThanEqualsToken;
+    if (!less && kind !== ts.SyntaxKind.GreaterThanToken && kind !== ts.SyntaxKind.GreaterThanEqualsToken) return;
+    const left = unwrap(condition.left), right = unwrap(condition.right);
+    if (![left, right].every(n => ts.isIdentifier(n) || integer(n))) return;
+    const same = (a, b) => a.getText(file) === unwrap(b).getText(file);
+    if (same(left, node.whenTrue) && same(right, node.whenFalse)) return [less ? "min" : "max", left, right];
+    if (same(right, node.whenTrue) && same(left, node.whenFalse)) return [less ? "max" : "min", left, right];
+  }
   // Bound the expanded tree, including aliases that refer to earlier aliases.
-  function expression(node, depth = 0, budget = { remaining: 128 }) {
+  function expression(node, depth = 0, budget = { remaining: 128, leaves: 0 }) {
     if (depth > 16 || --budget.remaining < 0) return;
     node = unwrap(node);
+    if (integer(node) || ts.isIdentifier(node) && values.has(node.text)) {
+      budget.leaves++;
+      return node.text;
+    }
     if (ts.isIdentifier(node)) {
-      if (values.has(node.text)) return node.text;
       const source = derived.get(node.text);
       if (source) return expression(source, depth + 1, budget);
+      return;
     }
-    if (integer(node)) return node.text;
-    if (!ts.isBinaryExpression(node)) return;
-    const op = operators.get(node.operatorToken.kind);
-    if (!op) return;
-    const left = expression(node.left, depth + 1, budget);
-    const right = expression(node.right, depth + 1, budget);
+    let operation;
+    if (ts.isBinaryExpression(node)) {
+      operation = [operators.get(node.operatorToken.kind), node.left, node.right];
+    } else if (nativeSteps && !directive) {
+      if (ts.isConditionalExpression(node)) operation = clamp(node);
+      if (ts.isCallExpression(node) && node.arguments.length === 2 && !node.questionDotToken && !shadowed("Math")) {
+        const method = node.expression.getText(file);
+        if (method === "Math.min" || method === "Math.max") operation = [method.slice(5), ...node.arguments];
+      }
+    }
+    if (!operation?.[0]) return;
+    const [op, a, b] = operation;
+    const start = budget.leaves;
+    const left = expression(a, depth + 1, budget);
+    const right = expression(b, depth + 1, budget);
+    // Rust min/max ignore NaN. Even repeated safe-integer steps stall below
+    // 2^108, so eight factors cannot overflow or produce Infinity - Infinity.
+    if ((op === "min" || op === "max") && budget.leaves - start > 8) return;
     if (left && right) return `${prefix}Math.${op}(${left},${right})`;
   }
 
@@ -125,8 +157,18 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
       || !(state.declarationList.flags & ts.NodeFlags.Const) || state.declarationList.declarations.length !== 1) return contents;
     const { name, initializer } = state.declarationList.declarations[0];
     if (ts.isIdentifier(name) && initializer && !imports.has(name.text)) {
-      if (integer(unwrap(initializer)) || !expression(initializer)) return contents;
-      derived.set(name.text, initializer);
+      const init = unwrap(initializer);
+      if (integer(init)) return contents;
+      if (expression(init)) derived.set(name.text, init);
+      else if (nativeSteps && !directive && ts.isTemplateExpression(init)) {
+        const text = label(init);
+        if (!text) return contents;
+        labels.set(name.text, text);
+      } else if (nativeSteps && !directive && ts.isCallExpression(init)) {
+        const part = clockPart(init);
+        if (!part) return contents;
+        clockParts.set(name.text, part);
+      } else return contents;
       edit(state, "");
       continue;
     }
@@ -175,27 +217,42 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     if (value) return `<${prefix}Text value={${value}}${directive ? "" : ' format="number"'} />`;
   }
 
-  // Only fuse the exact minutes/seconds expression. Leave other formatting
-  // and any locally rebound built-ins to the application.
+  // A clock part may only be consumed by a complete, matching clock.
+  function clockPart(node) {
+    node = unwrap(node);
+    if (ts.isIdentifier(node)) return clockParts.get(node.text);
+    if (!ts.isCallExpression(node) || node.questionDotToken) return;
+    const minutes = node.expression.getText(file) === "Math.floor";
+    let argument;
+    if (minutes) {
+      if (shadowed("Math") || node.arguments.length !== 1) return;
+      argument = unwrap(node.arguments[0]);
+    } else {
+      const pad = node.expression;
+      if (!ts.isPropertyAccessExpression(pad) || pad.questionDotToken || pad.name.text !== "padStart"
+        || node.arguments.length !== 2 || !integer(node.arguments[0]) || Number(node.arguments[0].text) !== 2
+        || !ts.isStringLiteral(node.arguments[1]) || node.arguments[1].text !== "0") return;
+      const string = unwrap(pad.expression);
+      if (!ts.isCallExpression(string) || string.questionDotToken || string.expression.getText(file) !== "String"
+        || shadowed("String") || string.arguments.length !== 1) return;
+      argument = unwrap(string.arguments[0]);
+    }
+    const operator = minutes ? ts.SyntaxKind.SlashToken : ts.SyntaxKind.PercentToken;
+    if (!ts.isBinaryExpression(argument) || argument.operatorToken.kind !== operator
+      || !integer(argument.right) || Number(argument.right.text) !== 60) return;
+    const input = unwrap(argument.left);
+    if (integer(input)) return;
+    const value = expression(input);
+    if (value) return { minutes, value };
+  }
+
   function clock(node) {
     if (directive || node.templateSpans.length !== 2) return;
     const [first, last] = node.templateSpans;
-    if (first.literal.text !== ":" || shadowed("String") || shadowed("Math")) return;
-    const minutes = unwrap(first.expression), pad = unwrap(last.expression);
-    if (!ts.isCallExpression(minutes) || minutes.expression.getText(file) !== "Math.floor"
-      || minutes.arguments.length !== 1 || !ts.isCallExpression(pad) || pad.questionDotToken
-      || !ts.isPropertyAccessExpression(pad.expression) || pad.expression.questionDotToken
-      || pad.expression.name.text !== "padStart" || pad.arguments.length !== 2
-      || !integer(pad.arguments[0]) || Number(pad.arguments[0].text) !== 2
-      || !ts.isStringLiteral(pad.arguments[1]) || pad.arguments[1].text !== "0") return;
-    const string = unwrap(pad.expression.expression);
-    if (!ts.isCallExpression(string) || string.expression.getText(file) !== "String" || string.arguments.length !== 1) return;
-    const div = unwrap(minutes.arguments[0]), mod = unwrap(string.arguments[0]);
-    if (!ts.isBinaryExpression(div) || div.operatorToken.kind !== ts.SyntaxKind.SlashToken
-      || !ts.isBinaryExpression(mod) || mod.operatorToken.kind !== ts.SyntaxKind.PercentToken
-      || ![div, mod].every(n => integer(n.right) && Number(n.right.text) === 60)
-      || !ts.isIdentifier(div.left) || !values.has(div.left.text) || div.left.getText(file) !== mod.left.getText(file)) return;
-    return `<${prefix}Text value={${div.left.text}} format="clock" prefix={${JSON.stringify(node.head.text)}} suffix={${JSON.stringify(last.literal.text)}} />`;
+    if (first.literal.text !== ":") return;
+    const mins = clockPart(first.expression), secs = clockPart(last.expression);
+    if (!mins?.minutes || !secs || secs.minutes || mins.value !== secs.value) return;
+    return `<${prefix}Text value={${mins.value}} format="clock" prefix={${JSON.stringify(node.head.text)}} suffix={${JSON.stringify(last.literal.text)}} />`;
   }
 
   function shadowed(name) {
@@ -203,11 +260,13 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
       if (!ts.isPropertyAccessExpression(node) && node.name && ts.isIdentifier(node.name) && node.name.text === name) return true;
       return ts.forEachChild(node, binds);
     }
-    return binds(file);
+    if (!shadowing.has(name)) shadowing.set(name, !!binds(file));
+    return shadowing.get(name);
   }
 
   function label(node) {
     node = unwrap(node);
+    if (ts.isIdentifier(node) && labels.has(node.text)) return labels.get(node.text);
     if (!ts.isTemplateExpression(node)) return textPart(node);
     const time = clock(node);
     if (time) return time;
