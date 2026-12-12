@@ -85,6 +85,10 @@ By default, the example opens 100,000 records. It times 20 single-record edits a
 
 The example then scrolls down 120 rows and back, one row per step. It counts requests sent to JavaScript, row render calls and commits. A late frame means that the visible rows were unavailable after the 8 ms step budget. This measures scene readiness on the host.
 
+## Measure Android presentation and animation
+
+Use the [Light Phone III display tests](display-research.md) to measure motion deadlines, compare hardware buffers with moving a layer, or count wakeups between animation frames.
+
 ## Test the Android render worker
 
 The experimental worker draws one scene at a time during a touch or fling. The default build draws synchronously. Build your app with `INK_RENDER_WORKER=1 ink build` to try the worker. Compare both builds on the same device and check frame presentation, keyboard dismissal and surface recreation.
