@@ -1,8 +1,8 @@
 use std::{collections::HashMap, sync::Arc};
 
-use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
+use ab_glyph::{Font, GlyphId, PxScale, ScaleFont};
 use anyhow::{Result, anyhow};
-use ink_core::{FontWeight, Mask, font_for_character};
+use ink_core::{FontFace, FontWeight, Mask, font_for_character};
 
 use crate::gpu;
 
@@ -48,7 +48,7 @@ pub(crate) struct GlyphRasterCache {
 #[derive(Clone, Copy)]
 pub(crate) struct CachedCharacter {
     pub font_index: usize,
-    pub font: &'static FontArc,
+    pub font: &'static FontFace,
     pub id: GlyphId,
     pub advance: f32,
     pub bitmap: Option<CachedGlyph>,

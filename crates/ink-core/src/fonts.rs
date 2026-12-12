@@ -2,7 +2,9 @@ use std::sync::OnceLock;
 #[cfg(all(target_arch = "wasm32", not(feature = "design-fonts")))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
+#[cfg(not(target_os = "android"))]
+use ab_glyph::FontArc;
+use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::is_emoji_grapheme;
@@ -151,8 +153,23 @@ pub fn install_primary_font(weight: FontWeight, bytes: Vec<u8>) -> anyhow::Resul
     Ok(())
 }
 
+// Closed ASCII screens only draw mapped or embedded faces. Keep the concrete
+// parser so unused bitmap, SVG and character enumeration code can be stripped.
+#[cfg(ink_ascii_screen)]
+pub type FontFace = FontRef<'static>;
+#[cfg(ink_ascii_screen)]
+type StoredFace = Box<FontFace>;
+#[cfg(not(ink_ascii_screen))]
+pub type FontFace = ab_glyph::FontArc;
+#[cfg(not(ink_ascii_screen))]
+type StoredFace = FontFace;
+
+fn open_face(bytes: &'static [u8], index: u32) -> Result<StoredFace, ab_glyph::InvalidFont> {
+    FontRef::try_from_slice_and_index(bytes, index).map(Into::into)
+}
+
 enum PrimarySource {
-    Bundled([OnceLock<FontArc>; PRIMARY_FACES]),
+    Bundled([OnceLock<StoredFace>; PRIMARY_FACES]),
     #[cfg(target_os = "android")]
     System(&'static android::SystemFamily),
 }
@@ -173,17 +190,18 @@ fn primary() -> &'static Primary {
             let height_per_em = height_per_em(regular);
             return Primary { source: PrimarySource::System(family), raster_scale: height_per_em, height_per_em };
         }
-        let regular = FontArc::try_from_slice(
+        let regular = open_face(
             bundled_font_bytes(FontWeight::Regular).expect("Public Sans Regular must be installed before starting the engine"),
+            0,
         ).expect("bundled Public Sans is valid");
         let height_per_em = height_per_em(&regular);
-        let mut faces: [OnceLock<FontArc>; PRIMARY_FACES] = Default::default();
+        let mut faces: [OnceLock<StoredFace>; PRIMARY_FACES] = Default::default();
         faces[FontWeight::Regular.slot()] = regular.into();
         Primary { source: PrimarySource::Bundled(faces), raster_scale: PUBLIC_SANS_RASTER_SCALE, height_per_em }
     })
 }
 
-fn height_per_em(font: &FontArc) -> f32 {
+fn height_per_em(font: &FontFace) -> f32 {
     font.height_unscaled() / font.units_per_em().unwrap_or(font.height_unscaled())
 }
 
@@ -196,13 +214,13 @@ fn system_family() -> Option<&'static android::SystemFamily> {
 
 /// The primary face for `weight` and its font index. A weight the family lacks uses the
 /// nearest face it has.
-pub fn primary_font(weight: FontWeight) -> (usize, &'static FontArc) {
+pub fn primary_font(weight: FontWeight) -> (usize, &'static FontFace) {
     match &primary().source {
         PrimarySource::Bundled(faces) => {
             let weight = if bundled_font_bytes(weight).is_some() { weight } else { FontWeight::Regular };
             let font = faces[weight.slot()].get_or_init(|| {
                 let bytes = bundled_font_bytes(weight).expect("Public Sans Regular must be installed before starting the engine");
-                FontArc::try_from_slice(bytes).expect("bundled Public Sans is valid")
+                open_face(bytes, 0).expect("bundled Public Sans is valid")
             });
             (weight.slot(), font)
         }
@@ -282,12 +300,12 @@ fn graphemes(text: &str, simple: bool) -> impl DoubleEndedIterator<Item = &str> 
     if simple { Graphemes::Simple(text) } else { Graphemes::Unicode(text.graphemes(true)) }
 }
 
-pub fn font_for_character(character: char, weight: FontWeight) -> (usize, &'static FontArc) {
+pub fn font_for_character(character: char, weight: FontWeight) -> (usize, &'static FontFace) {
     let (index, font, _) = glyph_for_character(character, weight);
     (index, font)
 }
 
-fn glyph_for_character(character: char, weight: FontWeight) -> (usize, &'static FontArc, GlyphId) {
+fn glyph_for_character(character: char, weight: FontWeight) -> (usize, &'static FontFace, GlyphId) {
     let (index, primary) = primary_font(weight);
     let glyph = if character.is_ascii() {
         static ASCII: [OnceLock<[GlyphId; 128]>; PRIMARY_FACES] = [const { OnceLock::new() }; PRIMARY_FACES];

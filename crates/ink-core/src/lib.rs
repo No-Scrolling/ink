@@ -29,7 +29,7 @@ pub use fonts::fallback_fonts_needed;
 pub use fonts::install_primary_font;
 #[cfg(all(not(target_os = "android"), not(feature = "design-fonts")))]
 pub use fonts::install_fallback_fonts;
-pub use fonts::{FontWeight, TextStyle, font_for_character, primary_font, primary_font_data, primary_raster_scale, tabular_digit_width, text_graphemes, text_width, styled_text_width, visual_text, visual_styled_text_width};
+pub use fonts::{FontFace, FontWeight, TextStyle, font_for_character, primary_font, primary_font_data, primary_raster_scale, tabular_digit_width, text_graphemes, text_width, styled_text_width, visual_text, visual_styled_text_width};
 
 mod icon_assets;
 #[cfg(feature = "ui-lists")]
@@ -1802,7 +1802,7 @@ pub struct Engine {
     next_image_generation: u64,
     back_icon: Option<Mask>,
     navigation_handler: Option<(Mask, NativeOperation)>,
-    font: &'static ab_glyph::FontArc,
+    font: &'static FontFace,
     wrapped_text: HashMap<TextWrapKey, (WrappedLines, bool), ahash::RandomState>,
     #[cfg(feature = "perf")]
     perf: CorePerfMetrics,

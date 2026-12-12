@@ -1,9 +1,9 @@
 use std::{path::Path, sync::{OnceLock, RwLock}};
 
-use ab_glyph::{Font, FontArc, FontRef, GlyphId};
+use ab_glyph::{Font, GlyphId};
 use rustc_hash::FxHashMap;
 
-use super::{FontWeight, PRIMARY_FACES};
+use super::{FontFace, FontWeight, PRIMARY_FACES, StoredFace, open_face};
 
 /// Android's font configurations, newest first. A file that reads but does not parse or
 /// select must not hide the next one.
@@ -91,7 +91,7 @@ impl SystemFamily {
 
     /// The face for `weight` and its font index. Maps it on first use. A face that fails to
     /// open uses the regular face, which keeps the family's metrics.
-    pub(super) fn face(&'static self, weight: FontWeight) -> (usize, &'static FontArc) {
+    pub(super) fn face(&'static self, weight: FontWeight) -> (usize, &'static FontFace) {
         let slot = self.slots[weight.slot()];
         if let Some(font) = self.fonts[slot].get() { return (slot, font); }
         let regular = self.slots[FontWeight::Regular.slot()];
@@ -115,20 +115,21 @@ struct SystemFont {
     path: std::path::PathBuf,
     index: u32,
     data: OnceLock<Option<memmap2::Mmap>>,
-    font: OnceLock<Option<FontArc>>,
+    font: OnceLock<Option<StoredFace>>,
 }
 
 impl SystemFont {
-    fn get(&'static self) -> Option<&'static FontArc> {
-        self.font.get_or_init(|| {
+    fn get(&'static self) -> Option<&'static FontFace> {
+        let face = self.font.get_or_init(|| {
             let data = self.data.get_or_init(|| {
                 let file = std::fs::File::open(&self.path).ok()?;
                 // System fonts are read-only. The static collection owns the mapping
                 // for the font's lifetime; the OS pages in only what is used.
                 unsafe { memmap2::Mmap::map(&file).ok() }
             }).as_ref()?;
-            FontRef::try_from_slice_and_index(data, self.index).ok().map(FontArc::new)
-        }).as_ref()
+            open_face(data, self.index).ok()
+        }).as_ref()?;
+        Some(face)
     }
 }
 
@@ -189,7 +190,7 @@ impl SystemFonts {
         Some(Self { fonts, characters: RwLock::new(FxHashMap::default()) })
     }
 
-    pub(super) fn resolve(&'static self, character: char) -> Option<(usize, &'static FontArc, GlyphId)> {
+    pub(super) fn resolve(&'static self, character: char) -> Option<(usize, &'static FontFace, GlyphId)> {
         let cached = self.characters.read().unwrap().get(&character).copied();
         let resolved = cached.unwrap_or_else(|| {
             // Cache misses too: unsupported characters must not scan the chain each frame.
@@ -279,7 +280,7 @@ mod tests {
         SystemFamily::from_xml(xml, &directory).map(|family| &*Box::leak(Box::new(family)))
     }
 
-    fn advance(font: &FontArc, character: char) -> f32 {
+    fn advance(font: &FontFace, character: char) -> f32 {
         font.h_advance_unscaled(font.glyph_id(character))
     }
 
