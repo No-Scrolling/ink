@@ -4,7 +4,7 @@ import type { DependencyList, EffectCallback, ReactNode } from "react";
 
 type Phase = "layout" | "passive";
 type Slot = { __c?: () => void; inkEffect?: Effect };
-type Scope = { visible: boolean; committed: boolean; changed: boolean; parent?: Scope };
+type Scope = { visible: boolean; committed: boolean; changed: boolean; hasEffects?: boolean; parent?: Scope };
 type Owner = Component<Record<string, unknown>> & {
   __v: Tree; __H?: { __: Slot[] }; __n: { __inkVisibility?: Scope };
   inkScope?: Scope; getChildContext?: () => { __inkVisibility: Scope };
@@ -87,6 +87,10 @@ function useScreenEffect(callback: EffectCallback, deps: DependencyList | undefi
   if (!owner) {
     owner = { component: current, effects: [], rendering: [], visible: isComponentVisible(current), mounted: true };
     owners.set(current, owner);
+    // A memoised child can reconnect without rendering. Mark its enclosing
+    // activities once so visibility commits can skip effect-free subtrees.
+    for (let scope = current.__n.__inkVisibility; scope && !scope.hasEffects; scope = scope.parent)
+      scope.hasEffects = true;
   }
   const effect = slot.inkEffect ??= { owner, slot, phase, callback, pending: true, active: false };
   effect.callback = callback;
@@ -172,6 +176,8 @@ options.diffed = vnode => {
 };
 
 function collect(tree: Tree, before: Effects[], after: Effects[]) {
+  const scope = tree.__c?.inkScope;
+  if (scope && (!scope.hasEffects || !scope.visible && !boundaries.has(tree))) return;
   const owner = tree.__c && owners.get(tree.__c);
   if (owner) before.push(owner);
   for (const child of tree.__k ?? []) if (child) collect(child, before, after);

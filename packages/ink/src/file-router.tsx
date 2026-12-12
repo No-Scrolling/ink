@@ -8,22 +8,34 @@ function paths(group: FileLayout): string[] {
   return [...group.pages.map(page => page.path), ...group.children.flatMap(paths)];
 }
 
-function LayoutBranch({ group, entries, active, selectTab, root = false }: {
+function LayoutBranch({ group, groupPaths, entries, active, selectTab, root = false }: {
   group: FileLayout;
+  groupPaths: ReadonlySet<string>;
   entries: Entry[];
   active: Entry;
   selectTab: (path: string) => void;
   root?: boolean;
 }) {
-  const groupPaths = useMemo(() => new Set(paths(group)), [group]);
+  const children = useMemo(() => group.children.map(child => ({
+    group: child, paths: new Set(paths(child)),
+  })), [group]);
   const local = entries.filter(entry => groupPaths.has(entry.path) && !entry.unavailable && !entry.page);
   const last = local.at(-1);
-  if (!root && !last) return null;
-  const renderPage = (route: FileRoute, entry: Entry) => (
-    <Activity key={entry.key} mode={entry.key === active.key ? "visible" : "hidden"}>
-      <RouteContext.Provider value={entry.params}><route.component /></RouteContext.Provider>
-    </Activity>
-  );
+  function renderPages(tabPaths?: readonly string[]) {
+    const result: ReactNode[] = [];
+    for (const route of group.pages) {
+      if (tabPaths?.includes(route.path)) continue;
+      for (const entry of local) {
+        if (entry.path !== route.path || tabPaths && (entry.key === 0 || entry.tabGroup === group)) continue;
+        result.push(
+          <Activity key={entry.key} mode={entry.key === active.key ? "visible" : "hidden"}>
+            <RouteContext.Provider value={entry.params}><route.component /></RouteContext.Provider>
+          </Activity>
+        );
+      }
+    }
+    return result;
+  }
   // Only tab layouts need elements for pages outside the navigation stack.
   let pages: Map<string, { path: string; page: ReactNode }> | undefined;
   const fallback = root && entries.filter(entry => entry.page || entry.unavailable).map(entry => (
@@ -35,18 +47,17 @@ function LayoutBranch({ group, entries, active, selectTab, root = false }: {
       </RouteContext.Provider>
     </Activity>
   ));
-  const content = <>
-    {group.pages.flatMap(route => local.filter(entry => entry.path === route.path).map(entry => renderPage(route, entry)))}
-    {group.children.map(child => <LayoutBranch key={child.name} group={child} entries={entries} active={active} selectTab={selectTab} />)}
-    {fallback}
-  </>;
-  const ordinaryPages = (tabPaths: readonly string[]) => <>
-    {group.pages.flatMap(route => local.filter(entry =>
-      entry.path === route.path && entry.key !== 0 && entry.tabGroup !== group && !tabPaths.includes(entry.path)).map(entry => renderPage(route, entry)))}
+  let content: ReactNode;
+  const renderContent = () => <>
+    {renderPages()}
+    {children.map(child => local.some(entry => child.paths.has(entry.path)) &&
+      <LayoutBranch key={child.group.name} group={child.group} groupPaths={child.paths} entries={local} active={active} selectTab={selectTab} />)}
     {fallback}
   </>;
   const value = {
-    content, group, ordinaryPages, selectTab,
+    group, selectTab,
+    get content() { return content ??= renderContent(); },
+    ordinaryPages: (tabPaths: readonly string[]) => <>{renderPages(tabPaths)}{fallback}</>,
     get pages() {
       if (pages) return pages;
       const latest = new Map(local.map(entry => [entry.path, entry]));
@@ -67,7 +78,7 @@ function LayoutBranch({ group, entries, active, selectTab, root = false }: {
   return <Activity mode={root || groupPaths.has(active.path) && !active.page && !active.unavailable ? "visible" : "hidden"}>
     <LayoutContext.Provider value={value}>
       <RouteContext.Provider value={last?.params ?? active.params}>
-        {group.layout ? createElement(group.layout) : content}
+        {group.layout ? createElement(group.layout) : value.content}
       </RouteContext.Provider>
     </LayoutContext.Provider>
   </Activity>;
@@ -76,6 +87,6 @@ function LayoutBranch({ group, entries, active, selectTab, root = false }: {
 export function FileNavigator({ tree, initialDestination }: { tree: FileLayout; initialDestination?: Destination }) {
   const routes = useMemo(() => new Set(paths(tree)), [tree]);
   return <NavigationStack routes={routes} initialDestination={initialDestination} renderEntries={(entries, selectTab) => (
-    <LayoutBranch group={tree} entries={entries} active={entries[entries.length - 1]} selectTab={selectTab} root />
+    <LayoutBranch group={tree} groupPaths={routes} entries={entries} active={entries[entries.length - 1]} selectTab={selectTab} root />
   )} />;
 }

@@ -667,6 +667,64 @@ export default function App() {
   });
 });
 
+test("nested navigation reconnects only the revealed page with current data and its own params", async () => {
+  await project(async (_root, build) => {
+    const app = runtime();
+    app.evaluate(await build(`
+import { memo, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
+import { Slot, Text, back, navigate, useRouteParams } from "ink";
+import { FileNavigator } from "ink/file-router";
+import { onNativeMessage } from "ink/native";
+const record = label => __inkPost(JSON.stringify({ label }));
+let revision = 0;
+const read = () => revision;
+const listeners = new Set();
+const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
+const Page = memo(function Page() {
+  const { id = "home" } = useRouteParams();
+  const revision = useSyncExternalStore(subscribe, read);
+  useLayoutEffect(() => { record("show " + id); return () => record("hide " + id); }, [id]);
+  return <Text>{id + " v" + revision}</Text>;
+});
+function Unvisited() { throw new Error("unvisited route rendered"); }
+const tree = {
+  name: "", pages: [{ name: "index", path: "/", component: Page }],
+  children: [
+    { name: "other", children: [], pages: [{ name: "item", path: "/[folder]/about", component: Unvisited }] },
+    { name: "notes", layout: Slot, children: [], pages: [{ name: "note", path: "/notes/[id]", component: Page }] },
+    { name: "edit", children: [], pages: [{ name: "edit", path: "/edit/[id]", component: Page }] },
+  ],
+};
+export default function App() {
+  useEffect(() => onNativeMessage("contract", ({command}) => {
+    if (command !== "back") return navigate(command);
+    revision++;
+    for (const listener of listeners) listener();
+    back();
+  }), []);
+  return <FileNavigator tree={tree} />;
+}`));
+    await app.settle();
+    for (const path of ["/notes/about", "/notes/a%2Fb", "/edit/cover"]) {
+      app.send(path);
+      await app.settle();
+    }
+    for (const expected of ["a/b v1", "about v2", "home v3"]) {
+      app.batches.splice(0);
+      app.send("back");
+      await app.settle();
+      const restored = app.batches.flat();
+      expect(restored.some(op => op.changes?.includes(expected))).toBe(true);
+      expect(restored.some(op => op.op === "create")).toBe(false);
+    }
+    expect(app.messages.map(message => message.label)).toEqual([
+      "show home", "hide home", "show about", "hide about", "show a/b",
+      "hide a/b", "show cover", "hide cover", "show a/b", "hide a/b", "show about",
+      "hide about", "show home",
+    ]);
+  });
+});
+
 test("notification navigation releases the push inbox before attaching its replacement", async () => {
   await project(async (root, build) => {
     await mkdir(resolve(root, "node_modules/@ink"));

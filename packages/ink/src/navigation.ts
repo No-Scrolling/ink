@@ -10,7 +10,11 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Params = Record<string, Json>;
 export type Destination = string | { path: string; params?: Params };
 export type Entry = { key: number; path: string; params: Params; tabGroup?: object; unavailable?: boolean; page?: ReactElement };
-type NavigationAction = { type: "back" } | { type: "push" | "replace" | "open"; destination: Destination } | { type: "present"; page: ReactElement };
+type NavigationAction =
+  | { type: "back" }
+  | { type: "push" | "replace"; destination: Destination }
+  | { type: "open"; target: { path: string; params: Params } }
+  | { type: "present"; page: ReactElement };
 let dispatch: ((action: NavigationAction) => void) | undefined;
 let beforeBack: ((proceed: () => void) => void) | undefined;
 // Counts navigation requests, so a `proceed` from before a later navigation cannot pop its page.
@@ -84,22 +88,26 @@ export function useRouteParams(decode?: string | ((value: unknown) => object)): 
   return params;
 }
 
-function resolveDestination(routes: ReadonlySet<string>, destination: Destination) {
-  const target = typeof destination === "string" ? { path: destination, params: {} } : destination;
-  if (routes.has(target.path)) {
-    const params = { ...target.params };
-    for (const name of parameterNames(target.path)) {
-      const value = params[name];
-      if ((typeof value !== "string" && typeof value !== "number") || String(value) === "") throw new Error(`Missing route parameter: ${name}`);
-      params[name] = String(value);
+function routeResolver(routes: ReadonlySet<string>) {
+  let patterns: string[] | undefined;
+  return (destination: Destination) => {
+    const target = typeof destination === "string" ? { path: destination, params: {} } : destination;
+    if (routes.has(target.path)) {
+      const params = { ...target.params };
+      for (const name of parameterNames(target.path)) {
+        const value = params[name];
+        if ((typeof value !== "string" && typeof value !== "number") || String(value) === "") throw new Error(`Missing route parameter: ${name}`);
+        params[name] = String(value);
+      }
+      return { path: target.path, params };
     }
-    return { path: target.path, params };
-  }
-  for (const pattern of [...routes.keys()].sort(comparePaths)) {
-    const params = matchPath(pattern, target.path);
-    if (params) return { path: pattern, params: { ...target.params, ...params } };
-  }
-  throw new Error(`Unknown route: ${target.path}`);
+    patterns ??= [...routes].filter(path => path.includes("[")).sort(comparePaths);
+    for (const pattern of patterns) {
+      const params = matchPath(pattern, target.path);
+      if (params) return { path: pattern, params: { ...target.params, ...params } };
+    }
+    throw new Error(`Unknown route: ${target.path}`);
+  };
 }
 
 export function NavigationStack({ routes, renderEntries, initialDestination }: {
@@ -107,10 +115,11 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
   renderEntries: (entries: Entry[], selectTab: (path: string) => void) => ReactNode;
   initialDestination?: Destination;
 }) {
+  const resolve = useMemo(() => routeResolver(routes), [routes]);
   const [entries, setEntries] = useState<Entry[]>(() => {
     const start = { key: 0, path: "/", params: {} };
     if (initialDestination === undefined) return [start];
-    const target = resolveDestination(routes, initialDestination);
+    const target = resolve(initialDestination);
     return target.path === "/" ? [{ ...start, ...target }] : [start, { key: 1, ...target }];
   });
   const nextKey = useRef(initialDestination === undefined ? 1 : 2);
@@ -138,7 +147,6 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
       return [...current.slice(0, current.indexOf(first)), { ...first, tabGroup: group, path: retained ? last.path : paths[0], params: retained ? last.params : {} }, ...current.slice(current.indexOf(last) + 1)];
     });
   }, [routes, tabGroups]);
-  const resolve = useMemo(() => (destination: Destination) => resolveDestination(routes, destination), [routes]);
   useLayoutEffect(() => {
     if (dispatch) throw new Error("An Ink app can mount one router");
     dispatch = action => {
@@ -151,7 +159,7 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
         setEntries(current => [...current, { key, path: "", params: {}, page: action.page }]);
         return;
       }
-      const target = resolve(action.destination);
+      const target = action.type === "open" ? action.target : resolve(action.destination);
       const entry = { key: nextKey.current++, ...target };
       setEntries(current => {
         const group = [...tabGroups].find(([, paths]) => paths.includes(target.path))?.[0];
@@ -164,13 +172,14 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
     };
     openNativeRoute = destination => {
       const path = typeof destination === "string" ? destination : destination.path;
-      try { resolve(destination); } catch {
+      let target;
+      try { target = resolve(destination); } catch {
         setEntries(current => [current[0], {
           key: nextKey.current++, path, params: {}, unavailable: true,
         }]);
         return;
       }
-      dispatch?.({ type: "open", destination });
+      dispatch?.({ type: "open", target });
     };
     if (pendingNativeRoute !== undefined) {
       const path = pendingNativeRoute;
