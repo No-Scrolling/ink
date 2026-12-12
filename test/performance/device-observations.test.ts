@@ -72,3 +72,31 @@ test("even display intervals can hide uneven motion during one drag", () => {
     { id: 3, intervalNs: 16, deltaPx: -57 },
   ]);
 });
+
+test("lift-off timing follows the first two consecutive displayed frames into a fling", () => {
+  const messages = [
+    "MoveQueued ns=1",
+    "ScrollApplied scene=4 scroll_y=100 ns=2",
+    "Presented id=7 scene=4 scroll_y=100 ns=3",
+    "MoveQueued ns=15",
+    "ScrollApplied scene=4 scroll_y=125 ns=16",
+    "InputUp ns=17",
+    "FlingStarted velocity=2000 distance=310 duration_ns=400000000 ns=19",
+    "Presented id=8 scene=5 scroll_y=138 ns=20",
+    "Presented id=9 scene=5 scroll_y=160 ns=33",
+    "Presented id=10 scene=5 scroll_y=197 ns=50",
+    "Presentation id=7 actual_ns=16",
+    "Presentation id=9 actual_ns=64",
+    "Presentation id=10 actual_ns=80",
+  ];
+  const measure = () => displayTiming(messages.map(message => ({ message })));
+  expect(measure().releaseSteps).toEqual([]);
+  messages.push("Presentation id=8 actual_ns=48");
+  expect(measure().releaseSteps).toEqual([
+    { id: 8, step: 1, intervalNs: 32, deltaPx: 38 },
+    { id: 9, step: 2, intervalNs: 16, deltaPx: 22 },
+  ]);
+  expect(measure().steps).toEqual([]);
+  const withoutFling = messages.filter(message => !message.startsWith("FlingStarted "));
+  expect(displayTiming(withoutFling.map(message => ({ message }))).releaseSteps).toEqual([]);
+});

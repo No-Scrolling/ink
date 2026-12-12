@@ -127,7 +127,10 @@ export function displayTiming(events: { message: string }[]) {
   const submissions = new Map<number, number>();
   const moves = [];
   const steps = [];
+  const releaseSteps = [];
   let previous: { id: number; displayed: number; y: number } | undefined;
+  let lift: typeof previous;
+  let flingStep = 0;
   let queued = 0, event = 0, lag = 0, released = 0;
   let pending: { scene: string; y: string; queued: number; event: number; lag: number; applied: number } | undefined;
   let changedMoves = 0;
@@ -135,11 +138,15 @@ export function displayTiming(events: { message: string }[]) {
     const up = /^InputUp ns=(\d+)$/.exec(message);
     if (up) {
       released = Number(up[1]);
+      lift = previous;
+      flingStep = 0;
       previous = undefined;
     }
+    if (lift && !flingStep && message.startsWith("FlingStarted ")) flingStep = 1;
     const move = /^MoveQueued ns=(\d+)(?: event_ns=(\d+)(?: lag_ns=(\d+))?)?$/.exec(message);
     if (move) {
       queued = Number(move[1]);
+      lift = undefined;
       event = Number(move[2]);
       lag = Number(move[3] ?? 0);
     }
@@ -154,6 +161,16 @@ export function displayTiming(events: { message: string }[]) {
     const id = Number(frame[1]), submitted = Number(frame[4]);
     const displayed = actual.get(id);
     if (displayed && displayed >= submitted) submissions.set(submitted, displayed);
+    // The last drag and first two fling frames expose both a missed
+    // refresh at lift-off and a shortened first step of momentum.
+    if (lift) {
+      const y = Number(frame[3]);
+      if (flingStep && id === lift.id + 1 && displayed && displayed >= submitted && displayed > lift.displayed && Number.isFinite(y)) {
+        releaseSteps.push({ id, step: flingStep, intervalNs: displayed - lift.displayed, deltaPx: y - lift.y });
+        lift = flingStep === 1 ? { id, displayed, y } : undefined;
+        flingStep++;
+      } else lift = undefined;
+    }
     if (!pending || submitted < pending.applied) continue;
     if (frame[2] === pending.scene && frame[3] === pending.y) {
       // Compare positions only across consecutive, driver-confirmed drag frames.
@@ -193,5 +210,5 @@ export function displayTiming(events: { message: string }[]) {
     samples: matched.length, eventToDispatch: timing("delivery"), dispatchToSubmit: timing("ink"),
     submitToDisplay: timing("presentation"), eventToDisplay: timing("total"), positionAge: timing("positionAge"),
   } : null;
-  return { submissions, spans, moves, steps, changedMoves, latencyNs, deadlines };
+  return { submissions, spans, moves, steps, releaseSteps, changedMoves, latencyNs, deadlines };
 }
