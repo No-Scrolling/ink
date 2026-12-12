@@ -524,12 +524,15 @@ internal class InkHost(
                 val timelines = data.frameTimelines
                 if (timelines.size > 1 && timelines[0].vsyncId == preferred.vsyncId) {
                     val period = timelines[1].deadlineNanos - deadline
-                    // If a whole refresh already elapsed, an extra submission can
-                    // leave the rest of the swipe queued one frame behind.
-                    if (motionTime - touchStartedAt in 0L until period && sampleTime > System.nanoTime()) {
+                    // The first vsync can arrive just over a refresh after DOWN.
+                    // Spend the remaining draw slack instead of waiting another
+                    // refresh. Once that slot is gone, avoid queuing an extra frame.
+                    val elapsed = motionTime - touchStartedAt
+                    val late = (elapsed - period).coerceAtLeast(0L)
+                    if (elapsed >= 0L && late < drawAt - motionTime && sampleTime > System.nanoTime()) {
                         firstMotionTime = motionTime
-                        drawAt = minOf(drawAt, maxOf(sampleTime, touchStartedAt + period))
-                        val nextSample = timelines[1].deadlineNanos - SAMPLE_LEAD_NS
+                        drawAt = minOf(drawAt, maxOf(sampleTime - late, touchStartedAt + period))
+                        val nextSample = timelines[1].deadlineNanos - SAMPLE_LEAD_NS - late
                         preparationHandler.postAtTime(resumeDrag, nextSample / 1_000_000L)
                     }
                 }

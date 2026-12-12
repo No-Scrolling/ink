@@ -127,7 +127,7 @@ export function displayTiming(events: { message: string }[]) {
   const submissions = new Map<number, number>();
   const moves = [];
   const firstMovements = [];
-  let down = 0;
+  let down: { event: number; dispatch: number } | undefined;
   const steps = [];
   const releaseSteps = [];
   let previous: { id: number; displayed: number; y: number } | undefined;
@@ -137,12 +137,12 @@ export function displayTiming(events: { message: string }[]) {
   let pending: { scene: string; y: string; queued: number; event: number; lag: number; applied: number } | undefined;
   let changedMoves = 0;
   for (const { message } of events) {
-    const touch = /^TouchDown event_ns=(\d+) ns=\d+$/.exec(message);
-    if (touch) down = Number(touch[1]);
+    const touch = /^TouchDown event_ns=(\d+) ns=(\d+)$/.exec(message);
+    if (touch) down = { event: Number(touch[1]), dispatch: Number(touch[2]) };
     const up = /^InputUp ns=(\d+)$/.exec(message);
     if (up) {
       released = Number(up[1]);
-      down = 0;
+      down = undefined;
       lift = previous;
       flingStep = 0;
       previous = undefined;
@@ -181,9 +181,9 @@ export function displayTiming(events: { message: string }[]) {
       // Compare positions only across consecutive, driver-confirmed drag frames.
       const y = Number(pending.y);
       if (pending.queued > released && displayed && displayed >= submitted && Number.isFinite(y)) {
-        if (down && down <= pending.queued) {
-          firstMovements.push({ id, downToDisplayNs: displayed - down });
-          down = 0;
+        if (down && down.event <= down.dispatch && down.dispatch <= pending.queued) {
+          firstMovements.push({ id, downToDisplayNs: displayed - down.event, dispatchToDisplayNs: displayed - down.dispatch });
+          down = undefined;
         }
         if (previous && id === previous.id + 1 && displayed > previous.displayed) {
           steps.push({ id, intervalNs: displayed - previous.displayed, deltaPx: y - previous.y });

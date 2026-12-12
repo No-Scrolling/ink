@@ -119,5 +119,5 @@ test("first movement waits for a confirmed drag and never carries a tap into the
     "Presentation id=8 actual_ns=50",
     "Presentation id=9 actual_ns=67",
   ].map(message => ({ message })));
-  expect(timing.firstMovements).toEqual([{ id: 8, downToDisplayNs: 40 }]);
+  expect(timing.firstMovements).toEqual([{ id: 8, downToDisplayNs: 40, dispatchToDisplayNs: 39 }]);
 });
