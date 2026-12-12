@@ -118,13 +118,25 @@ impl Packed {
         (value[&self.header.key].as_str()? == self.key(i)?).then_some(value)
     }
 
+    pub fn sorted_row(&self, rank: usize) -> Option<usize> {
+        if rank >= self.len() {
+            return None;
+        }
+        let row = self.word(rank, 12);
+        (row < self.len()).then_some(row)
+    }
+
     pub fn position(&self, key: &str) -> Option<usize> {
+        self.sorted_row(self.key_rank(key)?)
+    }
+
+    pub fn key_rank(&self, key: &str) -> Option<usize> {
         let (mut low, mut high) = (0, self.len());
         while low < high {
             let mid = (low + high) / 2;
             let row = self.word(mid, 12);
             match self.key(row)?.cmp(key) {
-                std::cmp::Ordering::Equal => return Some(row),
+                std::cmp::Ordering::Equal => return Some(mid),
                 std::cmp::Ordering::Less => low = mid + 1,
                 std::cmp::Ordering::Greater => high = mid,
             }
@@ -217,7 +229,8 @@ impl Table {
         let mut index = vec![[0_u32; 4]; count + 1];
         let mut cursor = data;
         let mut encoded = Vec::new();
-        let mut keys = Vec::with_capacity(count);
+        let existing = records.unchanged_keys();
+        let mut keys = Vec::with_capacity(if existing.is_some() { 0 } else { count });
         // Stream all three columns. Unchanged mapped rows never need to be decoded.
         for column in 0..3 {
             for (i, entry) in index[..count].iter_mut().enumerate() {
@@ -228,7 +241,9 @@ impl Table {
                     let key = records
                         .key(i, &self.definition.key)
                         .context("Invalid collection key")?;
-                    keys.push((key, i as u32));
+                    if existing.is_none() {
+                        keys.push((key, i as u32));
+                    }
                     key.as_bytes()
                 } else if let Some(row) = records.stored(i) {
                     if column == 1 {
@@ -260,13 +275,32 @@ impl Table {
             index[count][column] = cursor as u32;
         }
         ensure!(active(), "Cancelled");
-        keys.sort_unstable_by_key(|(key, _)| *key);
-        ensure!(
-            keys.windows(2).all(|pair| pair[0].0 != pair[1].0),
-            "Duplicate collection key"
-        );
-        for (entry, (_, i)) in index.iter_mut().zip(keys) {
-            entry[3] = i;
+        if let Some(file) = existing {
+            // Validate the permutation in linear time before reusing it. Strict
+            // ordering of count in-range entries also proves uniqueness.
+            let mut previous = None;
+            for (i, entry) in index[..count].iter_mut().enumerate() {
+                if i % 256 == 0 {
+                    ensure!(active(), "Cancelled");
+                }
+                let row = file.word(i, 12);
+                let key = file.key(row).context("Invalid collection key index")?;
+                ensure!(
+                    previous.is_none_or(|last| last < key),
+                    "Invalid collection key order"
+                );
+                previous = Some(key);
+                entry[3] = row as u32;
+            }
+        } else {
+            keys.sort_unstable_by_key(|(key, _)| *key);
+            ensure!(
+                keys.windows(2).all(|pair| pair[0].0 != pair[1].0),
+                "Duplicate collection key"
+            );
+            for (entry, (_, i)) in index.iter_mut().zip(keys) {
+                entry[3] = i;
+            }
         }
         output.seek(SeekFrom::Start(start as u64))?;
         for word in index.into_iter().flatten() {

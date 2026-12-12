@@ -34,6 +34,7 @@ struct Table {
     records: Records,
     bytes: usize,
     selection: Option<(Query, Arc<Order>)>,
+    sort_index: Option<SortIndex>,
     checked_fields: Option<Vec<String>>,
 }
 
@@ -117,6 +118,7 @@ impl Store {
                 checked_fields: None,
                 bytes: 0,
                 selection: None,
+                sort_index: None,
             };
             if let Some(path) = saved {
                 table.records.packed = Packed::restore(&path, &table.definition)?.map(Arc::new);
@@ -171,8 +173,7 @@ impl Store {
             }
             "remove" => {
                 let keys: HashSet<String> = serde_json::from_value(payload["keys"].take())?;
-                table.bytes -= table.records.remove(&keys, &table.definition.key);
-                table.selection = None;
+                table.remove(&keys);
             }
             "snapshot" => {
                 let token = payload["token"]
@@ -316,6 +317,12 @@ impl Table {
         }
     }
 
+    fn remove(&mut self, keys: &HashSet<String>) {
+        self.bytes -= self.records.remove(keys, &self.definition.key);
+        self.selection = None;
+        self.sort_index = None;
+    }
+
     fn write(&mut self, rows: Vec<Value>, insert: bool, spare: usize) -> Result<()> {
         // Validate and budget the complete patch before mutating any retained row.
         let mut keys = HashSet::new();
@@ -349,15 +356,23 @@ impl Table {
                 self.checked_fields = None;
             }
             if let Some(index) = index {
+                let old = std::cell::OnceCell::new();
+                let changed = |field: &String| {
+                    old.get_or_init(|| self.records.value(index))
+                        .as_ref()
+                        .is_none_or(|old| old[field] != row.value[field])
+                };
+                if self
+                    .sort_index
+                    .as_ref()
+                    .is_some_and(|sort| changed(&sort.field))
+                {
+                    self.sort_index = None;
+                }
                 if let Some((query, order)) = &self.selection {
-                    let was_visible = rank(Some(order), index).is_some();
+                    let was_visible = order.rank(index).is_some();
                     let visible = row.search.contains(&query.search);
-                    let sort_changed = visible
-                        && query.sort.as_ref().is_some_and(|field| {
-                            self.records
-                                .value(index)
-                                .is_none_or(|old| old[field] != row.value[field])
-                        });
+                    let sort_changed = visible && query.sort.as_ref().is_some_and(changed);
                     if was_visible != visible || sort_changed {
                         self.selection = None;
                     }
@@ -365,6 +380,7 @@ impl Table {
                 self.records.replace(index, row);
             } else {
                 self.selection = None;
+                self.sort_index = None;
                 self.records.push(key, row);
             }
         }
@@ -372,19 +388,25 @@ impl Table {
         Ok(())
     }
 
-    fn select(
-        &mut self,
-        mut query: Query,
-        active: impl Fn() -> bool,
-    ) -> Result<Option<Arc<Order>>> {
+    fn select(&mut self, mut query: Query, active: impl Fn() -> bool) -> Result<Selection> {
         query.search = query.search.to_lowercase();
-        if query.search.is_empty() && query.sort.is_none() {
-            return Ok(None);
+        if query.search.is_empty() {
+            if query.sort.is_none() {
+                return Ok(Selection::Source);
+            }
+            if query.sort.as_ref() == Some(&self.definition.key)
+                && self.records.unchanged_keys().is_some()
+            {
+                ensure!(active(), "Cancelled");
+                return Ok(Selection::ByKey {
+                    descending: query.descending,
+                });
+            }
         }
         if let Some((old, order)) = &self.selection
             && old == &query
         {
-            return Ok(Some(order.clone()));
+            return Ok(Selection::Sorted(order.clone()));
         }
         // Refining a search preserves the existing order, including stable sort ties.
         let prior = self.selection.as_ref().and_then(|(old, order)| {
@@ -408,47 +430,12 @@ impl Table {
                 indices.push(index as u32);
             }
         }
-        if let Some(field) = &query.sort
-            && prior.is_none()
-        {
-            // Decode each sort field once. In particular, don't parse mapped JSON inside comparisons.
-            let mut values = Vec::with_capacity(indices.len());
-            let mut numbers = None;
-            for &index in &indices {
-                if values.len() % 256 == 0 {
-                    ensure!(active(), "Cancelled");
-                }
-                let row = self
-                    .records
-                    .value(index as usize)
-                    .context("Invalid collection record")?;
-                let v = &row[field];
-                ensure!(
-                    v.is_string() || v.is_number(),
-                    "Sort fields must be strings or numbers"
-                );
-                ensure!(
-                    *numbers.get_or_insert(v.is_number()) == v.is_number(),
-                    "Inconsistent sort field types"
-                );
-                values.push((index, v.clone()));
+        let built = match &query.sort {
+            Some(field) if prior.is_none() => {
+                self.sort(&mut indices, field, query.descending, &active)?
             }
-            values.sort_by(|(_, a), (_, b)| {
-                let result = if let Some(a) = a.as_f64() {
-                    a.partial_cmp(&b.as_f64().unwrap()).unwrap()
-                } else {
-                    a.as_str().cmp(&b.as_str())
-                };
-                if query.descending {
-                    result.reverse()
-                } else {
-                    result
-                }
-            });
-            for (slot, (index, _)) in indices.iter_mut().zip(values) {
-                *slot = index;
-            }
-        }
+            _ => None,
+        };
         ensure!(active(), "Cancelled");
         // Short results are cheaper to scan on anchor changes than to allocate
         // a reverse index for every source row.
@@ -460,8 +447,83 @@ impl Table {
             }
         }
         let order = Arc::new(Order { indices, ranks });
+        if built.is_some() {
+            self.sort_index = built;
+        }
         self.selection = Some((query, order.clone()));
-        Ok(Some(order))
+        Ok(Selection::Sorted(order))
+    }
+
+    fn sort(
+        &self,
+        indices: &mut [u32],
+        field: &str,
+        descending: bool,
+        active: impl Fn() -> bool,
+    ) -> Result<Option<SortIndex>> {
+        if let Some(sort) = self.sort_index.as_ref().filter(|sort| sort.field == field) {
+            // Input is in source order. Stable sorting preserves ties in either direction.
+            indices.sort_by_key(|&i| {
+                let rank = sort.ranks[i as usize];
+                if descending { !rank } else { rank }
+            });
+            return Ok(None);
+        }
+        #[derive(PartialEq, PartialOrd)]
+        enum SortKey {
+            Number(f64),
+            Text(String),
+        }
+        // Decode each sort field once. In particular, don't parse mapped JSON inside comparisons.
+        let mut values = Vec::with_capacity(indices.len());
+        let mut numbers = None;
+        for &index in indices.iter() {
+            if values.len() % 256 == 0 {
+                ensure!(active(), "Cancelled");
+            }
+            let row = self
+                .records
+                .value(index as usize)
+                .context("Invalid collection record")?;
+            let v = &row[field];
+            let key = match v {
+                Value::Number(n) => SortKey::Number(n.as_f64().unwrap()),
+                Value::String(s) => SortKey::Text(s.clone()),
+                _ => bail!("Sort fields must be strings or numbers"),
+            };
+            ensure!(
+                *numbers.get_or_insert(v.is_number()) == v.is_number(),
+                "Inconsistent sort field types"
+            );
+            values.push((index, key));
+        }
+        let compare = |a: &SortKey, b: &SortKey| {
+            let result = a.partial_cmp(b).unwrap();
+            if descending { result.reverse() } else { result }
+        };
+        values.sort_by(|(_, a), (_, b)| compare(a, b));
+        // Only index a complete sort. Filtered queries may exclude rows with
+        // missing or incompatible values, which must still fail a wider sort.
+        let built = if values.len() == self.records.len() {
+            let mut ranks = vec![0; values.len()];
+            let mut rank = 0;
+            for (i, (index, value)) in values.iter().enumerate() {
+                if i > 0 && values[i - 1].1 != *value {
+                    rank = i as u32;
+                }
+                ranks[*index as usize] = if descending { !rank } else { rank };
+            }
+            Some(SortIndex {
+                field: field.to_owned(),
+                ranks,
+            })
+        } else {
+            None
+        };
+        for (slot, (index, _)) in indices.iter_mut().zip(values) {
+            *slot = index;
+        }
+        Ok(built)
     }
 
     fn snapshot(
@@ -494,9 +556,7 @@ impl Table {
         active: impl Fn() -> bool,
     ) -> Result<String> {
         let order = self.select(query, active)?;
-        let total = order
-            .as_ref()
-            .map_or(self.records.len(), |o| o.indices.len());
+        let total = order.len(&self.records);
         let start = window.as_ref().map(|window| {
             let last = total.saturating_sub(limit);
             if window.from_end {
@@ -505,8 +565,7 @@ impl Table {
             let position = window
                 .anchor
                 .as_ref()
-                .and_then(|key| self.records.position(key))
-                .and_then(|row| rank(order.as_deref(), row));
+                .and_then(|key| order.position(&self.records, key));
             position
                 .map_or(offset, |index| index.saturating_sub(window.before))
                 .min(last)
@@ -516,7 +575,9 @@ impl Table {
         let end = (first + limit).min(total);
         let mut items = Vec::with_capacity(end.saturating_sub(first));
         for index in first..end {
-            let source = order.as_ref().map_or(index, |o| o.indices[index] as usize);
+            let source = order
+                .source(&self.records, index)
+                .context("Invalid collection index")?;
             let stored = self.records.stored(source);
             if window.is_some() || stored.is_none() {
                 bytes += match stored {
@@ -567,48 +628,98 @@ fn supports_text(value: &Value) -> bool {
     }
 }
 
+// One rank per source row, shared by equal sort values. Never retain decoded JSON.
+struct SortIndex {
+    field: String,
+    ranks: Vec<u32>,
+}
+
 struct Order {
     indices: Vec<u32>,
     ranks: Vec<u32>,
 }
 
-fn rank(order: Option<&Order>, row: usize) -> Option<usize> {
-    let Some(order) = order else { return Some(row) };
-    if order.ranks.is_empty() {
-        return order.indices.iter().position(|&i| i as usize == row);
+impl Order {
+    fn rank(&self, row: usize) -> Option<usize> {
+        if self.ranks.is_empty() {
+            return self.indices.iter().position(|&i| i as usize == row);
+        }
+        let index = self.ranks[row];
+        (index != u32::MAX).then_some(index as usize)
     }
-    let index = order.ranks[row];
-    (index != u32::MAX).then_some(index as usize)
+}
+
+enum Selection {
+    Source,
+    // Saved and bundled collections already have a unique, sorted key column.
+    ByKey { descending: bool },
+    Sorted(Arc<Order>),
+}
+
+impl Selection {
+    fn len(&self, records: &Records) -> usize {
+        match self {
+            Self::Sorted(order) => order.indices.len(),
+            _ => records.len(),
+        }
+    }
+
+    fn source(&self, records: &Records, index: usize) -> Option<usize> {
+        match self {
+            Self::Source => (index < records.len()).then_some(index),
+            Self::ByKey { descending } => {
+                let file = records.unchanged_keys()?;
+                if index >= file.len() {
+                    return None;
+                }
+                file.sorted_row(if *descending {
+                    file.len() - 1 - index
+                } else {
+                    index
+                })
+            }
+            Self::Sorted(order) => Some(*order.indices.get(index)? as usize),
+        }
+    }
+
+    fn position(&self, records: &Records, key: &str) -> Option<usize> {
+        match self {
+            Self::Source => records.position(key),
+            Self::ByKey { descending } => {
+                let file = records.unchanged_keys()?;
+                let rank = file.key_rank(key)?;
+                Some(if *descending {
+                    file.len() - 1 - rank
+                } else {
+                    rank
+                })
+            }
+            Self::Sorted(order) => order.rank(records.position(key)?),
+        }
+    }
 }
 
 struct View {
     key: String,
     records: Records,
-    order: Option<Arc<Order>>,
-}
-
-impl View {
-    fn source(&self, index: usize) -> Option<usize> {
-        match &self.order {
-            Some(order) => Some(*order.indices.get(index)? as usize),
-            None => (index < self.records.len()).then_some(index),
-        }
-    }
+    order: Selection,
 }
 
 impl CollectionRows for View {
     fn len(&self) -> usize {
-        self.order
-            .as_ref()
-            .map_or(self.records.len(), |o| o.indices.len())
+        self.order.len(&self.records)
     }
     fn key(&self, index: usize) -> Option<&str> {
-        self.records.key(self.source(index)?, &self.key)
+        self.records
+            .key(self.order.source(&self.records, index)?, &self.key)
     }
     fn row(&self, index: usize) -> Option<Arc<Value>> {
-        self.records.value(self.source(index)?)
+        self.records.value(self.order.source(&self.records, index)?)
     }
     fn position(&self, key: &str) -> Option<usize> {
-        rank(self.order.as_deref(), self.records.position(key)?)
+        self.order.position(&self.records, key)
     }
 }
+
+#[cfg(test)]
+mod tests;

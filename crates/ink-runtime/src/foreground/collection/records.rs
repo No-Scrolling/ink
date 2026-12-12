@@ -23,6 +23,16 @@ impl Records {
         self.packed.as_ref().map_or(0, |file| file.len()) - self.removed.len()
     }
 
+    pub fn unchanged_keys(&self) -> Option<&Packed> {
+        // Replacements are looked up by key and cannot change it. Even a
+        // delete followed by an append of the same key moves its position.
+        if self.removed.is_empty() && self.positions.is_empty() {
+            self.packed.as_deref()
+        } else {
+            None
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.base_len() + self.positions.len()
     }
