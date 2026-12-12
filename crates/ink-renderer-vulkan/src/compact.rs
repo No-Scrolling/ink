@@ -1645,7 +1645,7 @@ impl Renderer {
     ) -> Result<(TextGeometry, Vec<Vec<MaskUpload>>)> {
         // The full-size page is only needed while rendering an oversized glyph or mask.
         if self.glyph_atlas.is_large() {
-            self.glyph_atlas.resize(&self.queue, false);
+            self.glyph_atlas.restore_pages(&self.queue);
             self.prepared.text_runs.clear();
         }
         let mut streaming = false;
@@ -1659,8 +1659,8 @@ impl Renderer {
             match geometry {
                 Ok(geometry) => return Ok((geometry, batches)),
                 Err(error) => match error.downcast_ref() {
-                    Some(AtlasSpace::LargerPage) => {
-                        self.glyph_atlas.resize(&self.queue, true);
+                    Some(AtlasSpace::LargerPage(size)) => {
+                        self.glyph_atlas.resize(&self.queue, *size);
                         streaming = false;
                     }
                     Some(AtlasSpace::AllPagesInUse) => {

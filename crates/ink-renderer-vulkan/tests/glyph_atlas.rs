@@ -63,7 +63,7 @@ fn page_mask(id: u64, pixels: &Arc<[u8]>) -> MaskRun {
 fn recycling_a_cold_page_keeps_recent_text_and_masks() {
     let opaque = Arc::from(vec![255; 2046 * 2046]);
     let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
-    let mut initial = scene(1);
+    let mut initial = scene(0);
     initial.text.push(TextRun {
         text: "Málaga".into(),
         rect: rect(12.0, 12.0, 600.0, 100.0),
@@ -74,8 +74,13 @@ fn recycling_a_cold_page_keeps_recent_text_and_masks() {
         scrolling: false,
         style: ink_core::TextStyle::default(),
     });
+    let (_, small) = render(&mut renderer, &initial);
+    assert!(renderer.memory_metrics().font_texture_bytes <= 256 * 1024);
+    initial.revision += 1;
     initial.masks = (1..=3).map(|id| page_mask(id, &opaque)).collect();
-    render(&mut renderer, &initial);
+    let (_, expanded) = render(&mut renderer, &initial);
+    let text_end = 120 * WIDTH as usize * 4;
+    assert!(small[..text_end] == expanded[..text_end]);
     assert_eq!(renderer.memory_metrics().font_texture_bytes, ATLAS_CAP);
 
     let mut recent = scene(2);

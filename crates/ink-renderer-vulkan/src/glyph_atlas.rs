@@ -6,6 +6,9 @@ use ink_core::{FontWeight, Mask, font_for_character};
 
 use crate::gpu;
 
+// One small page is enough for simple screens. On pressure switch once to
+// the normal paged atlas, retaining the CPU rasters for the retry.
+const INITIAL_SIZE: u32 = 512;
 const PAGE_SIZE: u32 = 2048;
 const MAX_SIZE: u32 = 4096;
 const PADDING: u32 = 1;
@@ -69,7 +72,7 @@ pub(crate) struct AtlasLocation {
 
 #[derive(Debug)]
 pub(crate) enum AtlasSpace {
-    LargerPage,
+    LargerPage(u32),
     AllPagesInUse,
 }
 
@@ -152,7 +155,7 @@ pub(crate) struct GlyphAtlas {
 impl GlyphAtlas {
     pub fn new() -> Result<Self> {
         Ok(Self {
-            size: PAGE_SIZE,
+            size: INITIAL_SIZE,
             rasters: GlyphRasterCache::default(),
             characters: HashMap::new(),
             pages: Vec::new(),
@@ -215,12 +218,17 @@ impl GlyphAtlas {
             ));
         }
         if side > self.size {
-            return Err(AtlasSpace::LargerPage.into());
+            let size = if side <= PAGE_SIZE { PAGE_SIZE } else { MAX_SIZE };
+            return Err(AtlasSpace::LargerPage(size).into());
         }
         Ok(())
     }
 
-    pub fn resize(&mut self, queue: &gpu::Queue, large: bool) {
+    pub fn restore_pages(&mut self, queue: &gpu::Queue) {
+        self.resize(queue, PAGE_SIZE);
+    }
+
+    pub fn resize(&mut self, queue: &gpu::Queue, size: u32) {
         queue.discard_texture_uploads(
             &self
                 .pages
@@ -232,7 +240,7 @@ impl GlyphAtlas {
         self.glyphs.clear();
         self.characters.clear();
         self.masks.clear();
-        self.size = if large { MAX_SIZE } else { PAGE_SIZE };
+        self.size = size;
     }
 
     pub fn is_large(&self) -> bool {
@@ -282,7 +290,10 @@ impl GlyphAtlas {
             }
         }
 
-        let page_limit = (MAX_SIZE / self.size).pow(2) as usize;
+        if self.size == INITIAL_SIZE && !self.pages.is_empty() {
+            return Err(AtlasSpace::LargerPage(PAGE_SIZE).into());
+        }
+        let page_limit = if self.is_large() { 1 } else { MAX_PAGES };
         let index = if self.pages.len() < page_limit {
             let texture = queue.texture(self.size, self.size, true);
             self.pages.push(Page {
