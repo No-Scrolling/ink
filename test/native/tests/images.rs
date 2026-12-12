@@ -69,20 +69,71 @@ fn open_albums() -> SceneApp {
     app
 }
 
+fn album_requests(app: &mut SceneApp) -> Vec<(usize, u64)> {
+    std::iter::from_fn(|| app.engine.take_native_request())
+        .filter(|request| request.kind() == NativeRequestKind::Image)
+        .map(|request| {
+            let payload: serde_json::Value = serde_json::from_str(request.payload()).unwrap();
+            let url = payload["url"].as_str().unwrap();
+            let row = url.strip_prefix("https://example.com/album-").unwrap().strip_suffix(".png").unwrap();
+            (row.parse().unwrap(), request.id())
+        }).collect()
+}
+
+fn album_rows(requests: &[(usize, u64)]) -> Vec<usize> {
+    requests.iter().map(|&(row, _)| row).collect()
+}
+
+#[test]
+fn album_prefetch_yields_to_visible_rows_and_follows_scroll_jumps() {
+    let mut app = open_albums();
+    let first = album_requests(&mut app);
+    // Seven covers intersect the viewport, including the partial bottom row.
+    assert_eq!(album_rows(&first), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    for &(_, id) in &first[..7] {
+        assert_eq!(app.engine.complete_native_image(id, 1, 1, vec![255; 4], None), ImageUpdate::Visible);
+    }
+    assert!(album_requests(&mut app).is_empty(), "three offscreen downloads are still active");
+    assert_eq!(app.engine.complete_native_image(first[8].1, 1, 1, vec![255; 4], None), ImageUpdate::Offscreen);
+    assert_eq!(album_rows(&album_requests(&mut app)), [10]);
+
+    assert!(app.engine.scroll_by(10_000.0));
+    app.refresh();
+    assert_eq!(album_rows(&album_requests(&mut app)), [17, 18, 19, 20, 21, 22, 23]);
+    // Finishing a prefetch frees a slot for the nearest row above the new viewport.
+    assert_eq!(app.engine.complete_native_image(first[7].1, 1, 1, vec![255; 4], None), ImageUpdate::Offscreen);
+    assert_eq!(album_rows(&album_requests(&mut app)), [16]);
+}
+
+#[test]
+fn a_short_scroll_promotes_waiting_covers_and_leaving_cancels_only_active_downloads() {
+    let mut app = open_albums();
+    let first = album_requests(&mut app);
+    for &(_, id) in &first[..7] {
+        app.engine.complete_native_image(id, 1, 1, vec![255; 4], None);
+    }
+    assert!(app.engine.scroll_by(700.0));
+    let next = album_requests(&mut app);
+    assert_eq!(album_rows(&next), [10, 11, 12, 13, 14]);
+    let mut active: Vec<_> = first[7..].iter().chain(&next).map(|&(_, id)| id).collect();
+    command(&app.runtime, "hide");
+    app.pump_until(|app| app.labels().contains(&"Hidden".into()));
+    let mut cancelled: Vec<_> = std::iter::from_fn(|| app.engine.take_native_request()).map(|request| {
+        assert_eq!(request.kind(), NativeRequestKind::Cancel);
+        request.id()
+    }).collect();
+    active.sort_unstable();
+    cancelled.sort_unstable();
+    assert_eq!(cancelled, active);
+}
+
 #[test]
 fn a_new_album_list_reveals_its_first_covers_together() {
     let mut app = open_albums();
-    let covers: HashMap<_, _> = std::iter::from_fn(|| app.engine.take_native_request())
-        .filter(|request| request.payload().contains("album-"))
-        .map(|request| {
-            let payload: serde_json::Value = serde_json::from_str(request.payload()).unwrap();
-            (payload["url"].as_str().unwrap().to_owned(), request.id())
-        }).collect();
-    // Seven covers intersect the viewport, including the partial bottom row.
-    assert!(covers.len() > 7);
+    let covers: HashMap<_, _> = album_requests(&mut app).into_iter().collect();
     for row in [6, 2, 5, 0, 4, 1, 3] {
         assert!(!app.engine.screen_images_ready());
-        let id = covers[&format!("https://example.com/album-{row}.png")];
+        let id = covers[&row];
         assert_eq!(app.engine.complete_native_image(id, 1, 1, vec![255; 4], None), ImageUpdate::Visible);
     }
     assert!(app.engine.screen_images_ready());

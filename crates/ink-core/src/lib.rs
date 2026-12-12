@@ -118,6 +118,7 @@ const CONTENT_TOP: f32 = 14.0;
 const CONTENT_BOTTOM: f32 = 20.0;
 const CONTENT_GAP: f32 = 47.0;
 const SCROLL_OVERSCAN: f32 = 2.0;
+const IMAGE_PREFETCH_LIMIT: usize = 3;
 const ACTION_BAR_HEIGHT: f32 = 56.0;
 const HEADER_TITLE_ICON_SIZE: f32 = 24.0;
 const SWIPE_DISTANCE: f32 = 40.0;
@@ -1752,6 +1753,7 @@ pub struct Engine {
     scroll_activity: Option<Instant>,
     image_animations: HashMap<RemoteImageKey, Box<dyn ImageAnimation>>,
     pending_images: Vec<PendingImage>,
+    deferred_images: bool,
     preloaded_images: BTreeSet<RemoteImageKey>,
     retained_images: HashMap<NodeIdentity, ImageData>,
     visible_retained_images: BTreeSet<NodeIdentity>,
@@ -1853,6 +1855,7 @@ impl Engine {
             scroll_activity: None,
             image_animations: HashMap::new(),
             pending_images: Vec::new(),
+            deferred_images: false,
             preloaded_images: BTreeSet::new(),
             retained_images: HashMap::new(),
             visible_retained_images: BTreeSet::new(),
@@ -1887,6 +1890,9 @@ impl Engine {
     }
 
     pub fn take_native_request(&mut self) -> Option<NativeRequest> {
+        if self.queued_requests.is_empty() && self.deferred_images {
+            self.queue_next_prefetch();
+        }
         let request = match self.queued_requests.pop_front()? {
             QueuedRequest::Start(pending) => {
                 let request = pending.request.clone();
@@ -2091,6 +2097,33 @@ impl Engine {
                     payload: String::new(),
                     controller: None,
                 }));
+        }
+    }
+
+    // A drag can bring overscan rows on screen without another layout. Choose at
+    // dispatch time so they skip the prefetch limit and stale rows never queue.
+    fn queue_next_prefetch(&mut self) {
+        let Some(clip) = self.scene.scroll_clip else { return; };
+        let mut active = 0;
+        let mut nearest = None;
+        let mut distance = f32::INFINITY;
+        for image in &self.pending_images {
+            if !image.scrolling || image.key.module != "network" { continue; }
+            let y = image.rect.y + self.scene.scroll_origin - self.scene.scroll_offset;
+            let gap = (clip.y - (y + image.rect.height)).max(y - (clip.y + clip.height));
+            match self.remote_images.get(&image.key) {
+                Some(RemoteImageState::Loading { .. }) if gap >= 0.0 => active += 1,
+                None if gap < distance => {
+                    nearest = Some(&image.key);
+                    distance = gap;
+                    if gap < 0.0 { break; }
+                }
+                _ => {}
+            }
+        }
+        let Some(key) = nearest else { self.deferred_images = false; return; };
+        if distance < 0.0 || active < IMAGE_PREFETCH_LIMIT {
+            self.queue_remote_image(key.clone());
         }
     }
 
@@ -3624,6 +3657,7 @@ impl Engine {
         self.visible_image_screens.clear();
         self.visible_retained_images.clear();
         self.pending_images.clear();
+        self.deferred_images = false;
         self.scene.camera_portal = None;
         self.scene.map_portal = None;
         self.scene.video_portal = None;
@@ -6129,8 +6163,9 @@ impl Engine {
                         _ => None,
                     };
                     if loaded.is_none() {
+                        let mut defer = false;
                         if visible.width > 0.0 && visible.height > 0.0 {
-                            self.pending_images.push(PendingImage {
+                            let slot = PendingImage {
                                 avatar,
                                 key: key.clone(),
                                 index: self.scene.images.len(),
@@ -6140,9 +6175,11 @@ impl Engine {
                                 scrolling: self.scrolling,
                                 needs_layout: zoomable || fallback.is_some() || loading == ImageLoading::Retain || rotation.is_some(),
                                 loading,
-                            });
+                            };
+                            defer = self.scrolling && module == "network" && !pending_image_on_screen(&self.scene, &slot);
+                            self.pending_images.push(slot);
                         }
-                        self.queue_remote_image(key);
+                        if defer { self.deferred_images = true; } else { self.queue_remote_image(key); }
                     }
                     loaded.or_else(|| fallback.cloned().map(ImageData::Asset))
                 }
