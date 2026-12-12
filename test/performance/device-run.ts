@@ -435,7 +435,7 @@ async function run() {
         return ns > shown[0]!.ns && ns <= shown[10]!.ns;
       }).length;
       const intervals = shown.slice(1).map((f, i) => (f.ns - shown[i]!.ns) / 1e6);
-      result.animation = { first, captures, callbacks, intervals, shown };
+      result.animation = { first, captures, callbacks, intervals, shown, rendererPerf: perf(events()) };
       if (!callbacks || callbacks > 40) throw Error("Expected at most four frame callbacks per GIF change");
       if (shown.some((frame, i) => frame.image_revision !== shown[0]!.image_revision + i)
         || captures[0] === captures[1] || captures[0] !== captures[2]

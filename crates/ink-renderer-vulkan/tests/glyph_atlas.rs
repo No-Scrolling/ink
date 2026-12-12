@@ -462,3 +462,55 @@ fn spaced_cover_uploads_share_staging_then_release_it_during_quiet_frames() {
     }
     assert_eq!(renderer.memory_metrics().retained_staging_buffer_capacity_bytes, 0);
 }
+
+#[test]
+fn replacing_and_removing_a_cover_redraws_its_old_and_new_pixels() {
+    let mut frame = scene(1);
+    let area = rect(25.5, 250., 100., 100.);
+    frame.scroll_clip = Some(rect(0., 120., 1080., 900.));
+    frame.scroll_offset = 105.25;
+    frame.scroll_max = 600.;
+    frame.scroll_bar = Some(ink_core::ScrollBar {
+        track: rect(1051., 150., 2., 840.),
+        thumb_width: 13.,
+    });
+    let cover = ink_core::ImageRun {
+        image: ink_core::ImageData::Remote(ink_core::RemoteImage {
+            id: 1, generation: 1, width: 1, height: 1, pixels: Arc::from([255, 0, 0, 255]),
+        }),
+        rect: area, clip: rect(0., 0., 1080., 1240.), fit: ink_core::ImageFit::Cover,
+        avatar: None, zoom_id: None, transform: Default::default(), scrolling: true,
+    };
+    frame.images.push(cover.clone());
+    let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    let (_, mut last) = render(&mut renderer, &frame);
+    for step in 0..5 {
+        frame.image_revision += 1;
+        match step {
+            0 => frame.images[0].image = ink_core::ImageData::Remote(ink_core::RemoteImage {
+                id: 1, generation: 2, width: 1, height: 1, pixels: Arc::from([0, 255, 0, 255]),
+            }),
+            1 => {
+                frame.revision += 1;
+                frame.images[0].rect.x += 50.;
+            }
+            2 => frame.images.clear(),
+            3 => {
+                frame.scroll_offset += 14.75;
+                frame.scroll_bar_alpha = 1.;
+                frame.images.push(cover.clone());
+            }
+            _ => {
+                frame.scroll_bar_alpha = 0.;
+                frame.images.clear();
+            }
+        }
+        let (_, expected) = render(&mut Renderer::offscreen(WIDTH, HEIGHT).unwrap(), &frame);
+        assert!(expected != last);
+        assert!(matches!(renderer.render(&frame).unwrap(), RenderOutcome::Presented));
+        assert!(renderer.pixels().unwrap() == expected, "stale artwork at step {step}");
+        let limit = if step < 3 { 20_000 } else { u64::from(WIDTH) * u64::from(HEIGHT) };
+        assert!((1..limit).contains(&renderer.take_perf_metrics().render_area_pixels));
+        last = expected;
+    }
+}

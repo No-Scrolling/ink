@@ -171,10 +171,22 @@ struct View {
     clip: Option<Rect>,
     offset: f32,
     bar: Option<ink_core::ScrollBar>,
+    bar_visible: bool,
 }
 
 impl View {
-    // Called only when the prepared scene and all image generations are unchanged.
+    fn content_damage(self, previous: Option<Self>, scene: &Scene, mut changes: Damage) -> Option<Damage> {
+        if changes.left >= changes.right || changes.top >= changes.bottom {
+            return None;
+        }
+        let previous = previous?;
+        // Include any simultaneous scroll or thumb fade, including its last frame.
+        if self != previous || self.bar_visible {
+            changes.include(self.scroll_damage(previous, scene)?);
+        }
+        Some(changes)
+    }
+
     fn scroll_damage(self, previous: Self, scene: &Scene) -> Option<Damage> {
         if self.light != previous.light || self.clip != previous.clip || self.bar != previous.bar {
             return None;
@@ -220,6 +232,22 @@ impl Damage {
         self.top = self.top.min(other.top);
         self.right = self.right.max(other.right);
         self.bottom = self.bottom.max(other.bottom);
+    }
+
+    #[cfg(any(feature = "image", not(target_os = "android")))]
+    fn image(&mut self, scene: &Scene, run: PreparedImageRun) {
+        let mut rect = if run.transform == Default::default() {
+            intersect(run.rect, run.clip)
+        } else {
+            // Zoom and rotation can move the image anywhere within its clip.
+            run.clip
+        };
+        if run.scrolling {
+            rect.y -= scene.scroll_offset - scene.scroll_origin;
+        }
+        if let Some(area) = Self::bounds(scene, rect) {
+            self.include(area);
+        }
     }
 
     fn glyph(&mut self, scene: &Scene, [left, top, right, bottom]: [f32; 4]) {
@@ -910,6 +938,7 @@ impl Renderer {
             clip: scene.scroll_clip,
             offset: scene.scroll_offset - scene.scroll_origin,
             bar: scene.scroll_bar,
+            bar_visible: scene.scroll_bar.is_some() && scene.scroll_bar_alpha > 0.,
         };
         let mut damage = None;
         // Shared buffers and cached textures cannot change until the previous draw completes.
@@ -937,8 +966,7 @@ impl Renderer {
             #[cfg(feature = "perf")]
             let prepare_trace = PerfTraceSection::new(b"Ink prepare\0");
             match self.prepare(scene) {
-                Ok(changes) if previous == Some(view) && scene.scroll_bar.is_none() => damage = changes,
-                Ok(_) => {}
+                Ok(changes) => damage = view.content_damage(previous, scene, changes),
                 Err(error) => {
                     self.prepared.ready = false;
                     return Err(error);
@@ -954,7 +982,9 @@ impl Renderer {
             let prepare_started = Instant::now();
             #[cfg(feature = "perf")]
             let prepare_trace = PerfTraceSection::new(b"Ink prepare\0");
-            self.refresh_images(scene)?;
+            let mut changes = Damage::EMPTY;
+            self.refresh_images(scene, &mut changes)?;
+            damage = view.content_damage(previous, scene, changes);
             #[cfg(feature = "perf")]
             {
                 drop(prepare_trace);
@@ -1319,7 +1349,7 @@ impl Renderer {
             .install(&self.device, &self.queue, request_id, pixels)
     }
 
-    fn prepare(&mut self, scene: &Scene) -> Result<Option<Damage>> {
+    fn prepare(&mut self, scene: &Scene) -> Result<Damage> {
         let mut other_changes = false;
         let mut damage = Damage::EMPTY;
         let viewport_changed =
@@ -1364,6 +1394,7 @@ impl Renderer {
             || viewport_changed
             || (!self.prepared.text.matches(scene) && !self.patch_text(scene, &mut damage)?)
         {
+            other_changes = true;
             self.glyph_atlas.begin_frame();
             if self.prepared.ready
                 && !viewport_changed
@@ -1403,18 +1434,7 @@ impl Renderer {
             || !self.prepared.preloaded_images.iter().copied().eq(scene.preloaded_images.iter().map(|image| (image.id(), image.generation())))
             || !prepared_images_match(&self.prepared.images, &scene.images)
         {
-            other_changes = true;
-            let (images, draws) = self.image_scene_instances(scene)?;
-            let _uploaded_bytes = self.image_buffer.write(&self.device, &self.queue, &images);
-            #[cfg(feature = "perf")]
-            {
-                self.perf.uploaded_bytes += _uploaded_bytes as u64;
-            }
-            self.prepared.image_draws = draws;
-            self.prepared.images.clear();
-            self.prepared
-                .images
-                .extend(scene.images.iter().map(PreparedImageRun::from));
+            self.refresh_images(scene, &mut damage)?;
         }
 
         self.prepared.revision = scene.revision;
@@ -1422,17 +1442,17 @@ impl Renderer {
         self.prepared.width = scene.width;
         self.prepared.height = scene.height;
         self.prepared.ready = true;
-        Ok((!other_changes && damage.right > damage.left && damage.bottom > damage.top).then_some(damage))
+        Ok(if other_changes { Damage::EMPTY } else { damage })
     }
 
     #[cfg(not(any(feature = "image", not(target_os = "android"))))]
-    fn refresh_images(&mut self, scene: &Scene) -> Result<()> {
+    fn refresh_images(&mut self, scene: &Scene, _: &mut Damage) -> Result<()> {
         self.prepared.image_revision = scene.image_revision;
         Ok(())
     }
 
     #[cfg(any(feature = "image", not(target_os = "android")))]
-    fn refresh_images(&mut self, scene: &Scene) -> Result<()> {
+    fn refresh_images(&mut self, scene: &Scene, damage: &mut Damage) -> Result<()> {
         let (images, draws) = self.image_scene_instances(scene)?;
         let _uploaded_bytes = self.image_buffer.write(&self.device, &self.queue, &images);
         #[cfg(feature = "perf")]
@@ -1440,10 +1460,22 @@ impl Renderer {
             self.perf.uploaded_bytes += _uploaded_bytes as u64;
         }
         self.prepared.image_draws = draws;
-        self.prepared.images.clear();
-        self.prepared
-            .images
-            .extend(scene.images.iter().map(PreparedImageRun::from));
+        let runs = &mut self.prepared.images;
+        for (i, next) in scene.images.iter().map(PreparedImageRun::from).enumerate() {
+            if let Some(old) = runs.get_mut(i) {
+                if *old == next {
+                    continue;
+                }
+                damage.image(scene, *old);
+                *old = next;
+            } else {
+                runs.push(next);
+            }
+            damage.image(scene, next);
+        }
+        for old in runs.drain(scene.images.len()..) {
+            damage.image(scene, old);
+        }
         self.prepared.image_revision = scene.image_revision;
         Ok(())
     }
