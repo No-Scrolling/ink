@@ -99,7 +99,7 @@ internal object InkNative {
     @JvmStatic
     external fun nativeAnimateScene(handle: Long): Boolean
     @JvmStatic
-    external fun nativeFrameReady(handle: Long): Boolean
+    external fun nativeFrameReady(handle: Long, targetNanos: Long = 0, periodNanos: Long = 0): Boolean
     @JvmStatic
     external fun nativeCollectPresentation(handle: Long)
 

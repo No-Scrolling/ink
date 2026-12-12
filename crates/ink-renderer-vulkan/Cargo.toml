@@ -25,4 +25,5 @@ naga = { version = "30.0.1", features = ["spv-out", "wgsl-in"] }
 image = []
 offscreen = ["dep:image", "dep:libloading"]
 perf = ["ink-core/perf"]
-presentation-timing = ["perf"]
+display-timing = []
+presentation-timing = ["perf", "display-timing"]

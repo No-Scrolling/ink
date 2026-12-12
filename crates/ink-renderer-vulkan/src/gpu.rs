@@ -208,7 +208,7 @@ struct SharedDevice {
     memory: vk::PhysicalDeviceMemoryProperties,
     /// The queue, and so `vkDeviceWaitIdle`, must not be used from two renderers at once.
     queue_lock: Mutex<()>,
-    #[cfg(feature = "presentation-timing")]
+    #[cfg(feature = "display-timing")]
     display_timing: bool,
     #[cfg(feature = "presentation-timing")]
     pipeline_feedback: bool,
@@ -295,9 +295,9 @@ impl SharedDevice {
             if has(ash::khr::portability_subset::NAME) {
                 extensions.push(ash::khr::portability_subset::NAME.as_ptr());
             }
-            #[cfg(feature = "presentation-timing")]
+            #[cfg(feature = "display-timing")]
             let display_timing = has(ash::google::display_timing::NAME);
-            #[cfg(feature = "presentation-timing")]
+            #[cfg(feature = "display-timing")]
             if display_timing { extensions.push(ash::google::display_timing::NAME.as_ptr()); }
             #[cfg(feature = "presentation-timing")]
             let pipeline_feedback = has(ash::ext::pipeline_creation_feedback::NAME);
@@ -323,7 +323,7 @@ impl SharedDevice {
                 physical,
                 family,
                 queue_lock: Mutex::new(()),
-                #[cfg(feature = "presentation-timing")]
+                #[cfg(feature = "display-timing")]
                 display_timing,
                 #[cfg(feature = "presentation-timing")]
                 pipeline_feedback,
@@ -1303,10 +1303,12 @@ pub struct Surface {
     pub gpu_ns: Option<u64>,
     #[cfg(feature = "perf")]
     pub upload_perf: UploadPerf,
-    #[cfg(feature = "presentation-timing")]
+    #[cfg(feature = "display-timing")]
     display_timing: Option<ash::google::display_timing::Device>,
-    #[cfg(feature = "presentation-timing")]
+    #[cfg(feature = "display-timing")]
     pub present_id: u32,
+    #[cfg(feature = "display-timing")]
+    latest_display: Option<(u32, u64)>,
 }
 /// What a surface presents to when it is created.
 #[derive(Clone, Copy)]
@@ -1426,7 +1428,7 @@ impl Surface {
             let device = shared.device.clone();
             let (physical, family, queue, memory) = (shared.physical, shared.family, shared.queue, shared.memory);
             #[cfg(feature = "presentation-timing")]
-            let (has_display_timing, pipeline_feedback) = (shared.display_timing, shared.pipeline_feedback);
+            let pipeline_feedback = shared.pipeline_feedback;
             let loader = ash::khr::surface::Instance::new(entry, &instance);
             let android = ash::khr::android_surface::Instance::new(entry, &instance);
             let surface = if let Some(window) = window {
@@ -1544,8 +1546,8 @@ impl Surface {
             )?;
             let cleanup_fence = Cleanup(Some(|| device.destroy_fence(fence, None)));
             let swap = ash::khr::swapchain::Device::new(&instance, &device);
-            #[cfg(feature = "presentation-timing")]
-            let display_timing = has_display_timing
+            #[cfg(feature = "display-timing")]
+            let display_timing = shared.display_timing
                 .then(|| ash::google::display_timing::Device::new(&instance, &device));
             let format = if window.is_some() {
                 let formats = loader.get_physical_device_surface_formats(physical, surface)?;
@@ -1630,10 +1632,12 @@ impl Surface {
                 gpu_ns: None,
                 #[cfg(feature = "perf")]
                 upload_perf: UploadPerf::default(),
-                #[cfg(feature = "presentation-timing")]
+                #[cfg(feature = "display-timing")]
                 display_timing,
-                #[cfg(feature = "presentation-timing")]
+                #[cfg(feature = "display-timing")]
                 present_id: 0,
+                #[cfg(feature = "display-timing")]
+                latest_display: None,
             };
             #[cfg(feature = "perf")]
             {
@@ -1648,19 +1652,42 @@ impl Surface {
     pub fn device(&self) -> Device {
         Device(self.core.clone(), Arc::default())
     }
-    #[cfg(feature = "presentation-timing")]
-    pub fn presentation_times(&self) -> Result<Option<Vec<(u32, u64)>>> {
+    #[cfg(feature = "display-timing")]
+    fn read_display_times(&mut self) -> Result<Option<Vec<vk::PastPresentationTimingGOOGLE>>> {
         let Some(timing) = &self.display_timing else {
             return Ok(None);
         };
         let times = unsafe { timing.get_past_presentation_timing(self.chain)? };
-        Ok(Some(
-            times
-                .into_iter()
-                .map(|time| (time.present_id, time.actual_present_time))
-                .collect(),
-        ))
+        if let Some(last) = times.last() {
+            self.latest_display = Some((last.present_id, last.actual_present_time));
+        }
+        Ok(Some(times))
     }
+
+    #[cfg(feature = "presentation-timing")]
+    pub fn presentation_times(&mut self) -> Result<Option<Vec<(u32, u64)>>> {
+        Ok(self.read_display_times()?.map(|times| {
+            times.into_iter().map(|t| (t.present_id, t.actual_present_time)).collect()
+        }))
+    }
+    #[cfg(feature = "display-timing")]
+    pub fn display_queued(&mut self, target: u64, period: u64) -> bool {
+        // Instrumented builds already collect the same reports after every submit.
+        #[cfg(not(feature = "presentation-timing"))]
+        if self.read_display_times().is_err() {
+            return false;
+        }
+        let Some((id, actual)) = self.latest_display else { return false };
+        // FIFO displays at most one queued buffer per refresh. Project only
+        // recent confirmations, since a mode switch can change the period.
+        let pending = self.present_id.wrapping_sub(id);
+        if !(1..=6).contains(&pending) || actual >= target || period == 0 {
+            return false;
+        }
+        let projected = actual.saturating_add(period.saturating_mul(u64::from(pending)));
+        projected.abs_diff(target) < period / 2
+    }
+
     pub fn format(&self) -> vk::Format {
         self.format
     }
@@ -1670,6 +1697,8 @@ impl Surface {
     }
     unsafe fn clear_chain(&mut self) {
         self.pending_damage.clear();
+        #[cfg(feature = "display-timing")]
+        { self.latest_display = None; }
         unsafe {
             for f in self.frames.drain(..) {
                 self.core.device.destroy_framebuffer(f, None)
@@ -2147,7 +2176,7 @@ impl RenderPass<'_> {
                 .wait_semaphores(&semaphores)
                 .swapchains(&chains)
                 .image_indices(&indices);
-            #[cfg(feature = "presentation-timing")]
+            #[cfg(feature = "display-timing")]
             let times = {
                 s.present_id = s.present_id.wrapping_add(1);
                 [vk::PresentTimeGOOGLE {
@@ -2155,9 +2184,9 @@ impl RenderPass<'_> {
                     desired_present_time: 0,
                 }]
             };
-            #[cfg(feature = "presentation-timing")]
+            #[cfg(feature = "display-timing")]
             let mut timing_info = vk::PresentTimesInfoGOOGLE::default().times(&times);
-            #[cfg(feature = "presentation-timing")]
+            #[cfg(feature = "display-timing")]
             let info = if s.display_timing.is_some() {
                 info.push_next(&mut timing_info)
             } else {

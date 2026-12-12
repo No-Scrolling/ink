@@ -404,7 +404,10 @@ internal class InkHost(
             }
             // A second callback can arrive before the GPU finishes the previous frame.
             // Keep pending work for the next vsync instead of blocking input dispatch.
-            if (renderInFlight || !InkNative.nativeFrameReady(handle)) {
+            val target = if (frameTimeNanos == motionTime && touchActive && canSampleScroll && hasPendingMove) {
+                displayTarget
+            } else 0L
+            if (renderInFlight || !InkNative.nativeFrameReady(handle, target, displayPeriod)) {
                 postFrame()
                 return@FrameCallback
             }
@@ -477,6 +480,9 @@ internal class InkHost(
             val cost = System.nanoTime() - start + 1_500_000L
             motionBudget = maxOf(cost, motionBudget - 250_000L).coerceIn(MIN_MOTION_BUDGET_NS, 16_000_000L)
         }
+        private var motionFrames = 0
+        private var displayTarget = 0L
+        private var displayPeriod = 0L
         private var touchStartedAt = 0L
         private var firstMotionTime = 0L
         private val resumeDrag = Runnable {
@@ -491,6 +497,17 @@ internal class InkHost(
             val budget = if (renderPending) maxOf(motionBudget, UPDATE_BUDGET_NS) else motionBudget
             val preferred = data.preferredFrameTimeline
             val deadline = preferred.deadlineNanos
+            // The LP3 driver reports presentation about four frames later.
+            // Check once it can confirm the start of this drag.
+            displayTarget = 0L
+            motionFrames++
+            if (motionFrames == 6) {
+                val timelines = data.frameTimelines
+                if (timelines.size > 1) {
+                    displayPeriod = timelines[1].deadlineNanos - timelines[0].deadlineNanos
+                    displayTarget = preferred.expectedPresentationTimeNanos
+                }
+            }
             if (BuildConfig.INK_DISPLAY_TIMING) {
                 val now = System.nanoTime()
                 val earlier = data.frameTimelines.lastOrNull { it.deadlineNanos < deadline }
@@ -552,6 +569,7 @@ internal class InkHost(
             }
             when (action) {
                 MotionEvent.ACTION_DOWN -> {
+                    motionFrames = 0
                     touchStartedAt = System.nanoTime()
                     if (BuildConfig.INK_DISPLAY_TIMING) Log.i("Ink", "TouchDown event_ns=${event.eventTimeNanos} ns=$touchStartedAt")
                     touchActive = true

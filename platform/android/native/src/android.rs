@@ -131,7 +131,7 @@ impl AttachedSurface {
     }
 
     #[cfg(feature = "presentation-timing")]
-    fn collect_presentation(&self) {
+    fn collect_presentation(&mut self) {
         match self.renderer.presentation_times() {
             Ok(Some(times)) => {
                 for (id, actual_ns) in times {
@@ -1012,7 +1012,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCollectPresentation(
     handle: jlong,
 ) {
     if let Some(engine) = engine(handle)
-        && let Some(surface) = &engine.lock().surface
+        && let Some(surface) = &mut engine.lock().surface
     {
         surface.collect_presentation();
     }
@@ -1023,18 +1023,21 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeFrameReady(
     _env: EnvUnowned<'_>,
     _class: JClass<'_>,
     handle: jlong,
+    target: jlong,
+    period: jlong,
 ) -> jboolean {
     engine(handle)
         .map(|engine| engine.lock_arc())
-        .is_some_and(|engine| {
+        .is_some_and(|mut engine| {
             #[cfg(feature = "render-worker")]
             if engine.render_worker.as_ref().is_some_and(RenderWorker::busy) {
                 return false;
             }
-            engine
-                .surface
-                .as_ref()
-                .is_none_or(|surface| surface.renderer.frame_ready())
+            engine.surface.as_mut().is_none_or(|surface| {
+                let renderer = &mut surface.renderer;
+                renderer.frame_ready()
+                    && (target <= 0 || !renderer.display_queued(target as u64, period as u64))
+            })
         }) as jboolean
 }
 

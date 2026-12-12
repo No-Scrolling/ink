@@ -1247,8 +1247,13 @@ impl Renderer {
     }
 
     #[cfg(feature = "presentation-timing")]
-    pub fn presentation_times(&self) -> Result<Option<Vec<(u32, u64)>>> {
+    pub fn presentation_times(&mut self) -> Result<Option<Vec<(u32, u64)>>> {
         self.surface.presentation_times()
+    }
+
+    #[cfg(feature = "display-timing")]
+    pub fn display_queued(&mut self, target: u64, period: u64) -> bool {
+        self.surface.display_queued(target, period)
     }
 
     #[cfg(feature = "presentation-timing")]
