@@ -128,8 +128,8 @@ export function displayTiming(events: { message: string }[]) {
   const moves = [];
   const steps = [];
   let previous: { id: number; displayed: number; y: number } | undefined;
-  let queued = 0, event = 0, released = 0;
-  let pending: { scene: string; y: string; queued: number; event: number; applied: number } | undefined;
+  let queued = 0, event = 0, lag = 0, released = 0;
+  let pending: { scene: string; y: string; queued: number; event: number; lag: number; applied: number } | undefined;
   let changedMoves = 0;
   for (const { message } of events) {
     const up = /^InputUp ns=(\d+)$/.exec(message);
@@ -137,11 +137,15 @@ export function displayTiming(events: { message: string }[]) {
       released = Number(up[1]);
       previous = undefined;
     }
-    const move = /^MoveQueued ns=(\d+)(?: event_ns=(\d+))?$/.exec(message);
-    if (move) { queued = Number(move[1]); event = Number(move[2]); }
+    const move = /^MoveQueued ns=(\d+)(?: event_ns=(\d+)(?: lag_ns=(\d+))?)?$/.exec(message);
+    if (move) {
+      queued = Number(move[1]);
+      event = Number(move[2]);
+      lag = Number(move[3] ?? 0);
+    }
     const scroll = /^ScrollApplied scene=(\d+) scroll_y=(\S+) ns=(\d+)$/.exec(message);
     if (scroll && queued) {
-      pending = { scene: scroll[1]!, y: scroll[2]!, applied: Number(scroll[3]), queued, event };
+      pending = { scene: scroll[1]!, y: scroll[2]!, applied: Number(scroll[3]), queued, event, lag };
       changedMoves++;
       queued = 0;
     }
@@ -160,7 +164,7 @@ export function displayTiming(events: { message: string }[]) {
         }
         previous = { id, displayed, y };
       }
-      moves.push({ id,
+      moves.push({ id, sampleLagNs: pending.lag,
         eventToDisplayNs: displayed && displayed >= submitted && pending.event > 0 && pending.event <= pending.queued
           ? displayed - pending.event : null,
         dispatchToSubmitNs: submitted - pending.queued,
@@ -176,6 +180,8 @@ export function displayTiming(events: { message: string }[]) {
       ink: move.dispatchToSubmitNs,
       presentation: move.dispatchToDisplayNs - move.dispatchToSubmitNs,
       total: move.eventToDisplayNs,
+      // Interpolated positions represent an earlier instant than the newest input.
+      positionAge: move.eventToDisplayNs + move.sampleLagNs,
     }];
   });
   function timing(key: keyof typeof matched[number]) {
@@ -185,7 +191,7 @@ export function displayTiming(events: { message: string }[]) {
   }
   const latencyNs = matched.length ? {
     samples: matched.length, eventToDispatch: timing("delivery"), dispatchToSubmit: timing("ink"),
-    submitToDisplay: timing("presentation"), eventToDisplay: timing("total"),
+    submitToDisplay: timing("presentation"), eventToDisplay: timing("total"), positionAge: timing("positionAge"),
   } : null;
   return { submissions, spans, moves, steps, changedMoves, latencyNs, deadlines };
 }

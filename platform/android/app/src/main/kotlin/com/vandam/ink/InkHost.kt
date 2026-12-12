@@ -663,7 +663,8 @@ internal class InkHost(
             var changed = false
             val count = moveCount
             if (BuildConfig.INK_DISPLAY_TIMING && count > 0) {
-                Log.i("Ink", "MoveQueued ns=$queuedNanos event_ns=$eventNanos")
+                val lag = if (sampledY == null) 0L else drag.lagAt(sampleTime)
+                Log.i("Ink", "MoveQueued ns=$queuedNanos event_ns=$eventNanos lag_ns=$lag")
             }
             moveCount = 0
             for (i in 0 until count) {

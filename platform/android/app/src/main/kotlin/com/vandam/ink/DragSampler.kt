@@ -24,9 +24,11 @@ internal class DragSampler {
         y = position
     }
 
+    fun lagAt(targetNanos: Long): Long =
+        if (steady) (time - targetNanos).coerceIn(0L, minOf(interval, 8_000_000L)) else 0L
+
     fun positionAt(targetNanos: Long): Float {
-        if (!steady || targetNanos >= time) return y
-        val lag = (time - targetNanos).coerceAtMost(minOf(interval, 8_000_000L))
-        return y - delta * (lag.toFloat() / interval)
+        val lag = lagAt(targetNanos)
+        return if (lag == 0L) y else y - delta * (lag.toFloat() / interval)
     }
 }

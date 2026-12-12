@@ -4,7 +4,7 @@ import { displayTiming } from "./device-observations";
 test("only the displayed scroll position counts, even with late or missing driver reports", () => {
   const timing = displayTiming([
     "MoveQueued ns=10",
-    "MoveQueued ns=15 event_ns=11",
+    "MoveQueued ns=15 event_ns=11 lag_ns=3",
     "ScrollApplied scene=4 scroll_y=35 ns=18",
     "Presented id=7 scene=4 scroll_y=35 ns=20",
     "MoveQueued ns=30",
@@ -18,12 +18,12 @@ test("only the displayed scroll position counts, even with late or missing drive
   ].map(message => ({ message })));
   expect(timing.changedMoves).toBe(3);
   expect(timing.moves).toEqual([
-    { id: 7, eventToDisplayNs: 29, dispatchToSubmitNs: 5, dispatchToDisplayNs: 25 },
-    { id: 8, eventToDisplayNs: null, dispatchToSubmitNs: 8, dispatchToDisplayNs: null },
+    { id: 7, sampleLagNs: 3, eventToDisplayNs: 29, dispatchToSubmitNs: 5, dispatchToDisplayNs: 25 },
+    { id: 8, sampleLagNs: 0, eventToDisplayNs: null, dispatchToSubmitNs: 8, dispatchToDisplayNs: null },
   ]);
   expect(timing.latencyNs).toEqual({
     samples: 1, eventToDispatch: { median: 4, p95: 4 }, dispatchToSubmit: { median: 5, p95: 5 },
-    submitToDisplay: { median: 20, p95: 20 }, eventToDisplay: { median: 29, p95: 29 },
+    submitToDisplay: { median: 20, p95: 20 }, eventToDisplay: { median: 29, p95: 29 }, positionAge: { median: 32, p95: 32 },
   });
   expect(timing.submissions.get(54)).toBe(60);
 });
