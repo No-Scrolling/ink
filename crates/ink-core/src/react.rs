@@ -14,7 +14,7 @@ use crate::ReactIcon;
 use serde_json::{Map, Value as Json, json};
 
 use super::{
-    Action, Alignment, Axis, CaptureKind, ControllerId, Engine, ImageFit, ImageSource,
+    Action, Alignment, Axis, CaptureKind, ControllerId, Engine, ImageFit, ImageLoading, ImageSource,
     FontWeight, Justification, Mask, NativeOperation, Node, NodeIdentity, NodeKind, Tab,
     TextAlign, TextStyle, Tone,
 };
@@ -1615,7 +1615,7 @@ impl ReactTree {
                     height,
                     fit,
                 );
-                if let NodeKind::Image { preload, retain_while_loading, looping, fill_width, avatar: image_avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } = &mut node.kind {
+                if let NodeKind::Image { preload, loading, looping, fill_width, avatar: image_avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } = &mut node.kind {
                     *play_icon = props.get("playIcon") == Some(&Json::Bool(true));
                     *press = (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![]));
                     *video = match props.get("videoController") {
@@ -1665,7 +1665,13 @@ impl ReactTree {
                     *image_avatar = avatar;
                     *fill_width = props.get("fillWidth") == Some(&Json::Bool(true));
                     *looping = props.get("loop") == Some(&Json::Bool(true));
-                    *retain_while_loading = props.get("retainWhileLoading") == Some(&Json::Bool(true));
+                    *loading = if props.get("retainWhileLoading") == Some(&Json::Bool(true)) {
+                        ImageLoading::Retain
+                    } else if string(props, "loading") == Some("progressive") {
+                        ImageLoading::Progressive
+                    } else {
+                        ImageLoading::Blocking
+                    };
                     if let Some(sources) = props.get("preload").and_then(Json::as_array) {
                         *preload = sources.iter().take(2).map(|source| {
                             image_source(source.as_str().context("Preloaded images require a source")?)

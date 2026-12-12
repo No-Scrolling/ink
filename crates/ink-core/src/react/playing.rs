@@ -40,8 +40,8 @@ impl ReactTree {
         if let Some(image) = image {
             let mut node = Node::image(image_source(image)?, None, false, false, 200.0, 200.0, ImageFit::Cover);
             node.identity = NodeIdentity(ids[8]);
-            if let NodeKind::Image { preload, retain_while_loading, .. } = &mut node.kind {
-                *retain_while_loading = true;
+            if let NodeKind::Image { preload, loading, .. } = &mut node.kind {
+                *loading = ImageLoading::Retain;
                 if let Some(images) = props.get("preloadImages").and_then(Json::as_array) {
                     *preload = images.iter().take(2).map(|image| image_source(image.as_str().context("invalid preload image")?)).collect::<Result<_>>()?;
                 }

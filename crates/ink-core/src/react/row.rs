@@ -19,7 +19,11 @@ impl ReactTree {
         if !subtitle.is_empty() { content.push(Node::stack(subtitle, Axis::Horizontal, Some(6.0), Alignment::Centre, Justification::Start)); }
         let mut children = Vec::new();
         let image = string(props, "image");
-        if let Some(src) = image { children.push(Node::image(image_source(src)?, None, false, false, 50.0, 50.0, ImageFit::Cover)); }
+        if let Some(src) = image {
+            let mut thumbnail = Node::image(image_source(src)?, None, false, false, 50.0, 50.0, ImageFit::Cover);
+            if let NodeKind::Image { loading, .. } = &mut thumbnail.kind { *loading = ImageLoading::Progressive; }
+            children.push(thumbnail);
+        }
         children.push(Node::stack(content, Axis::Vertical, Some(0.0), Alignment::Start, Justification::Start));
         Ok(Node { identity: NodeIdentity(id), kind: NodeKind::Row { children, has_image: image.is_some(),
             selected: props.get("selected") == Some(&Json::Bool(true)),
@@ -35,7 +39,10 @@ impl ReactTree {
         let mut image = Node::image(source, Some(fallback), false, false, 72.0, 72.0, ImageFit::Cover);
         // Image retention and zoom state use the containing host's stable identity.
         image.identity = NodeIdentity(id);
-        if let NodeKind::Image { avatar, .. } = &mut image.kind { *avatar = Some(props.get("unread") == Some(&Json::Bool(true))); }
+        if let NodeKind::Image { avatar, loading, .. } = &mut image.kind {
+            *avatar = Some(props.get("unread") == Some(&Json::Bool(true)));
+            *loading = ImageLoading::Progressive;
+        }
         Ok(Node { identity: NodeIdentity(id), kind: NodeKind::Pressable { children: vec![image], selected: false, haptic: true, gestures: Default::default(),
             action: (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![])),
             long_action: (props.get("onLongPress") == Some(&Json::Bool(true))).then(|| event(id, "onLongPress", vec![])),

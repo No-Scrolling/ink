@@ -60,3 +60,25 @@ fn idle_trim_frees_hidden_pixels_and_preserves_active_draws() {
     assert_eq!(reloads.len(), 4);
     assert!(reloads.iter().any(|r| r.payload().contains("visible.png")));
 }
+
+#[test]
+fn library_rows_are_usable_before_their_artwork_arrives() {
+    let mut app = SceneApp::new("images");
+    app.pump_until(|app| app.labels().contains(&"Images".into()));
+    command(&app.runtime, "library");
+    app.pump_until(|app| app.labels().contains(&"Album".into()));
+    let mut requests = Vec::new();
+    while let Some(request) = app.engine.take_native_request() {
+        if request.payload().contains("album.png") || request.payload().contains("badge.png") {
+            requests.push(request.id());
+        }
+    }
+    assert_eq!(requests.len(), 2);
+    assert!(app.engine.screen_images_ready());
+    assert!(app.engine.scene().images.is_empty());
+    for id in requests.into_iter().rev() {
+        assert_eq!(app.engine.complete_native_image(id, 1, 1, vec![255; 4], None), ImageUpdate::Visible);
+    }
+    assert_eq!(app.engine.scene().images.len(), 2);
+    assert!(app.engine.scene().images[0].rect.y < app.engine.scene().images[1].rect.y);
+}

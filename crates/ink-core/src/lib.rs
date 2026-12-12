@@ -653,6 +653,13 @@ pub enum ImageFit {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageLoading {
+    Blocking,
+    Progressive,
+    Retain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CameraPreviewKind {
     Photo,
     Scanner,
@@ -796,7 +803,7 @@ enum NodeKind {
         looping: bool,
         source: ImageSource,
         preload: Vec<ImageSource>,
-        retain_while_loading: bool,
+        loading: ImageLoading,
         fallback: Option<ImageAsset>,
         bleed: bool,
         fill_width: bool,
@@ -1019,7 +1026,7 @@ impl Node {
                 overlay: None,
                 looping: false,
                 preload: Vec::new(),
-                retain_while_loading: false,
+                loading: ImageLoading::Blocking,
                 source,
                 fallback,
                 bleed,
@@ -1575,8 +1582,7 @@ struct PendingImage {
     fit: ImageFit,
     scrolling: bool,
     needs_layout: bool,
-    /// The image keeps its previous source on screen while this one loads.
-    retained: bool,
+    loading: ImageLoading,
 }
 
 #[derive(Clone)]
@@ -4094,7 +4100,7 @@ impl Engine {
             #[cfg(feature = "ui-lists")]
             NodeKind::MediaCell { source, selected, dimmed, video, check, play, action, long_action } => {
                 self.layout_media_preview(source, rect);
-                self.layout_image(node.identity, source, None, ImageFit::Cover, false, false, false, None, None, None, false, rect);
+                self.layout_image(node.identity, source, None, ImageFit::Cover, false, ImageLoading::Blocking, false, None, None, None, false, rect);
                 if let Some(action) = action { self.push_press_region(rect, action.clone(), long_action.clone()); }
                 if *selected {
                     self.scene.masks.push(MaskRun {
@@ -4455,14 +4461,14 @@ impl Engine {
                     rect,
                 );
                 // A retained image loading a new source, such as a changed cover, waits like a new screen.
-                let retained = self.pending_images[pending_start..].iter().find(|image| image.retained).map(|image| image.key.clone());
+                let retained = self.pending_images[pending_start..].iter().find(|image| image.loading == ImageLoading::Retain).map(|image| image.key.clone());
                 let replacing = match retained {
                     Some(key) => self.screen_retained_waits.insert(node.identity, key.clone()) != Some(key),
                     None => { self.screen_retained_waits.remove(&node.identity); false }
                 };
                 if (waiting || replacing) && (self.scene.images.len() > image_start || self.pending_images.len() > pending_start) {
                     let blocking: Vec<_> = self.pending_images[pending_start..].iter()
-                        .filter(|image| pending_image_on_screen(&self.scene, image))
+                        .filter(|image| image.loading != ImageLoading::Progressive && pending_image_on_screen(&self.scene, image))
                         .map(|image| image.key.clone()).collect();
                     let ready = !blocking.iter().any(|key| {
                         matches!(self.remote_images.get(key), Some(RemoteImageState::Loading { .. }))
@@ -4573,7 +4579,7 @@ impl Engine {
                 colour: self.scene.colour(tone_colour(*tone)),
                 scrolling: self.scrolling,
             }),
-            NodeKind::Image { source, fallback, fit, zoomable, looping, preload, retain_while_loading, avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } => {
+            NodeKind::Image { source, fallback, fit, zoomable, looping, preload, loading, avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } => {
                 if let Some(controller) = video && rect.intersection(self.clip).width > 0.0 {
                     self.scene.video_portal = Some(MapPortal { controller: *controller, rect, clip: rect.intersection(self.clip) });
                 }
@@ -4588,7 +4594,7 @@ impl Engine {
                     });
                 }
                 if rotation.unwrap_or(0) == 0 { self.layout_media_placeholder(source, *fit, rotation.is_some(), rect); }
-                self.layout_image(node.identity, source, fallback.as_ref(), *fit, *zoomable, *retain_while_loading, *looping, *avatar, *rotation, *crop, *crop_events, rect);
+                self.layout_image(node.identity, source, fallback.as_ref(), *fit, *zoomable, *loading, *looping, *avatar, *rotation, *crop, *crop_events, rect);
                 self.layout_image_guides(horizontal_guides, rect);
                 if *play_icon { self.layout_play_icon(rect); }
                 if let Some((source, bounds)) = overlay {
@@ -4596,7 +4602,7 @@ impl Engine {
                         width: bounds.width * rect.width, height: bounds.height * rect.height };
                     let clip = self.clip;
                     self.clip = self.clip.intersection(rect);
-                    self.layout_image(node.identity, source, None, ImageFit::Contain, false, false, false, None, None, None, false, overlay_rect);
+                    self.layout_image(node.identity, source, None, ImageFit::Contain, false, ImageLoading::Progressive, false, None, None, None, false, overlay_rect);
                     self.clip = clip;
                 }
                 let visible = rect.intersection(self.clip);
@@ -5993,7 +5999,7 @@ impl Engine {
             if rect.intersection(self.clip).width > 0.0 {
                 self.pending_images.push(PendingImage {
                     avatar: None, key, index: self.scene.images.len(), rect, clip: self.clip, fit,
-                    scrolling: self.scrolling, needs_layout: true, retained: false,
+                    scrolling: self.scrolling, needs_layout: true, loading: ImageLoading::Blocking,
                 });
             }
             return;
@@ -6011,7 +6017,7 @@ impl Engine {
         fallback: Option<&ImageAsset>,
         fit: ImageFit,
         zoomable: bool,
-        retain_while_loading: bool,
+        loading: ImageLoading,
         looping: bool,
         avatar: Option<bool>,
         rotation: Option<u16>,
@@ -6057,8 +6063,8 @@ impl Engine {
                                 clip: self.clip,
                                 fit,
                                 scrolling: self.scrolling,
-                                needs_layout: zoomable || fallback.is_some() || retain_while_loading || rotation.is_some(),
-                                retained: retain_while_loading,
+                                needs_layout: zoomable || fallback.is_some() || loading == ImageLoading::Retain || rotation.is_some(),
+                                loading,
                             });
                         }
                         self.queue_remote_image(key);
@@ -6068,7 +6074,7 @@ impl Engine {
             }
         };
         if visible.width <= 0.0 || visible.height <= 0.0 { return; }
-        let image = if retain_while_loading {
+        let image = if loading == ImageLoading::Retain {
             self.visible_retained_images.insert(identity);
             if let Some(image) = &image {
                 self.retained_images.insert(identity, image.clone());
