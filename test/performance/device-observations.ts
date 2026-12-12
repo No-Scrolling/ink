@@ -126,10 +126,17 @@ export function displayTiming(events: { message: string }[]) {
   }
   const submissions = new Map<number, number>();
   const moves = [];
-  let queued = 0, event = 0;
+  const steps = [];
+  let previous: { id: number; displayed: number; y: number } | undefined;
+  let queued = 0, event = 0, released = 0;
   let pending: { scene: string; y: string; queued: number; event: number; applied: number } | undefined;
   let changedMoves = 0;
   for (const { message } of events) {
+    const up = /^InputUp ns=(\d+)$/.exec(message);
+    if (up) {
+      released = Number(up[1]);
+      previous = undefined;
+    }
     const move = /^MoveQueued ns=(\d+)(?: event_ns=(\d+))?$/.exec(message);
     if (move) { queued = Number(move[1]); event = Number(move[2]); }
     const scroll = /^ScrollApplied scene=(\d+) scroll_y=(\S+) ns=(\d+)$/.exec(message);
@@ -145,6 +152,14 @@ export function displayTiming(events: { message: string }[]) {
     if (displayed && displayed >= submitted) submissions.set(submitted, displayed);
     if (!pending || submitted < pending.applied) continue;
     if (frame[2] === pending.scene && frame[3] === pending.y) {
+      // Compare positions only across consecutive, driver-confirmed drag frames.
+      const y = Number(pending.y);
+      if (pending.queued > released && displayed && displayed >= submitted && Number.isFinite(y)) {
+        if (previous && id === previous.id + 1 && displayed > previous.displayed) {
+          steps.push({ id, intervalNs: displayed - previous.displayed, deltaPx: y - previous.y });
+        }
+        previous = { id, displayed, y };
+      }
       moves.push({ id,
         eventToDisplayNs: displayed && displayed >= submitted && pending.event > 0 && pending.event <= pending.queued
           ? displayed - pending.event : null,
@@ -172,5 +187,5 @@ export function displayTiming(events: { message: string }[]) {
     samples: matched.length, eventToDispatch: timing("delivery"), dispatchToSubmit: timing("ink"),
     submitToDisplay: timing("presentation"), eventToDisplay: timing("total"),
   } : null;
-  return { submissions, spans, moves, changedMoves, latencyNs, deadlines };
+  return { submissions, spans, moves, steps, changedMoves, latencyNs, deadlines };
 }

@@ -513,8 +513,8 @@ async function run() {
       await Bun.sleep(500);
       checkErrors(gallery.pid);
       const events = records.slice(first).filter(record => record.pid === gallery.pid);
-      const { moves, changedMoves, deadlines, latencyNs } = displayTiming(events);
-      result.motion = { start, moves, changedMoves, deadlines, latencyNs, frames: frames(events), rendererPerf: perf(events) };
+      const { moves, steps, changedMoves, deadlines, latencyNs } = displayTiming(events);
+      result.motion = { start, moves, steps, changedMoves, deadlines, latencyNs, frames: frames(events), rendererPerf: perf(events) };
       if (values["submission-only"]) {
         // Emulators may expose no presentation timestamps. Check actual scroll work
         // and the return to the same settled pixels, without inferring display times.
@@ -712,8 +712,8 @@ async function run() {
     result.postWorkIdle = await observeIdle("idle-after", idleSeconds);
     await sampleProcess("after-idle");
     const revisit = await settle(await open("network", 0, "gallery-sustained"), "cache-revisit", 0);
-    const { moves, changedMoves, deadlines, latencyNs } = displayTiming(records.filter(record => record.pid === gallery.pid && record.receivedHostMs >= began));
-    result.sustained = { moves, changedMoves, deadlines, latencyNs,
+    const { moves, steps, changedMoves, deadlines, latencyNs } = displayTiming(records.filter(record => record.pid === gallery.pid && record.receivedHostMs >= began));
+    result.sustained = { moves, steps, changedMoves, deadlines, latencyNs,
       moveBoundary: "Latest Android move through same-scene, same-offset submission. Event time includes Android delivery delay. Dispatch time starts at Ink. Display times require a matching driver presentation ID. Missing reports stay null. Coalesced moves can have no matching frame.",
       requestedSeconds: durationSeconds, elapsedSeconds: workSeconds, swipes, scrollingPixels, skippedCaptures, completedImages, distinctCompletedNativeSources: distinctCompleted.length, distinctPixelVerifiedSubmittedArtworks: distinctSubmitted.length, nativeInputUpNs: inputWindows, responseReadinessInAdbWindows,
       measuredDistinctDecodedBytes, pixelVerifiedSubmittedDecodedBytes, minimumObservedWorkingSetBytes,
