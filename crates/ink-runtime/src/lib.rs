@@ -385,6 +385,28 @@ fn run(
 ) -> Result<()> {
     #[cfg(target_os = "android")]
     let mut work_affinity = cpu_affinity::prefer_performance();
+    let source = match source {
+        Script::Load(load) => load()?,
+        script => script,
+    };
+    if let Some(screen) = bytecode::screen(&source) {
+        anyhow::ensure!(screen.len() <= MAX_MESSAGE_BYTES, "native screen is too large");
+        let commit = serde_json::from_slice(screen)?;
+        events.try_send_sized(Event::Commit(commit), screen.len())
+            .and_then(|_| events.try_send(Event::Ready))
+            .map_err(|_| anyhow!("native event queue is unavailable"))?;
+        drop(source);
+        // The host may still broadcast lifecycle events. A closed screen has
+        // no callbacks to run, so keep the channel open without creating a VM.
+        while !stopped.load(Ordering::Acquire) {
+            match commands.recv() {
+                Ok(Command::LatestMessage(id)) => { latest_messages.lock().unwrap().remove(&id); }
+                Ok(Command::Stop) | Err(_) => break,
+                _ => {}
+            }
+        }
+        return Ok(());
+    }
     let runtime = Runtime::new()?;
     runtime.set_memory_limit(64 * 1024 * 1024);
     runtime.set_max_stack_size(if cfg!(target_os = "android") { 512 * 1024 } else { 1024 * 1024 });

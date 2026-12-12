@@ -3,13 +3,34 @@ use rquickjs::{Ctx, Exception, FromJs, Value, qjs};
 
 mod compiler;
 use compiler::MAGIC;
-pub use compiler::compile;
+const SCREEN: &[u8; 8] = b"INKUI\x01\0\0";
+
+/// Package closed screens as data. All other scripts keep their QuickJS bytecode.
+pub fn compile(source: &str, filename: &str) -> Result<Vec<u8>> {
+    if filename == "app.js"
+        && let Some(plan) = source.strip_prefix("/*ink-screen-v1*/__inkCommit(")
+            .and_then(|body| body.strip_suffix(");globalThis.__inkReceive=()=>{};"))
+        && plan.len() <= crate::MAX_MESSAGE_BYTES
+        && serde_json::from_str::<ink_protocol::ReactCommit>(plan).is_ok()
+    {
+        return Ok([SCREEN.as_slice(), plan.as_bytes()].concat());
+    }
+    compiler::compile(source, filename)
+}
+
+pub(crate) fn screen(script: &Script) -> Option<&[u8]> {
+    match script {
+        Script::Bytecode(bytes) => bytes.strip_prefix(SCREEN),
+        Script::SharedBytecode(bytes) => bytes.strip_prefix(SCREEN),
+        _ => None,
+    }
+}
 
 /// JavaScript to evaluate when a runtime starts.
 pub enum Script {
     /// JavaScript source for development and host runtimes. Android releases reject it.
     Source(String),
-    /// Output of [`compile`], produced by the same QuickJS build as this runtime.
+    /// Output of [`compile`], produced by the same Ink build as this runtime.
     Bytecode(Vec<u8>),
     /// Immutable code shared by isolated runtimes. Each runtime still owns its globals.
     SharedBytecode(std::sync::Arc<[u8]>),
@@ -20,7 +41,7 @@ pub enum Script {
 impl Script {
     /// Interpret a bundle file: Ink bytecode when it carries the bytecode header, otherwise UTF-8 source.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
-        if bytes.starts_with(MAGIC) {
+        if bytes.starts_with(MAGIC) || bytes.starts_with(SCREEN) {
             return Ok(Self::Bytecode(bytes));
         }
         Ok(Self::Source(

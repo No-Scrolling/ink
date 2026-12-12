@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises";
 import { parseEnv } from "node:util";
 import { collectIconSizes } from "./icon-usage.js";
 import { compileDataViews } from "./data-views.js";
-import { compileNativeActions } from "./native-actions.js";
+import { compileNativeActions, captureNativeScreen } from "./native-actions.js";
 import { compileNativeLists } from "./native-lists.js";
 const [root, entry, output, profile = "release", routing, target] = Bun.argv.slice(2);
 const development = profile === "development";
@@ -48,9 +48,11 @@ function nativePreact(contents) {
   contents = contents.replace("p.__u&=-7);return u.__e=y,f", "p.__u&=-7,h!==d&&h!==p&&(h.__=null,h.__k=null));return u.__e=y,f");
   return contents + "\nl.__inkNative = true;\n";
 }
+let singlePage = false;
+let nativeScreen = false;
 if (routing === "routes") {
   const { generateFileRoutes } = await import("./file-routes.js");
-  await generateFileRoutes(root, resolve(dirname(entry), "routes.tsx"), !development);
+  singlePage = await generateFileRoutes(root, resolve(dirname(entry), "routes.tsx"), !development);
 }
 const appMetadata = Bun.file(resolve(dirname(output), "app.js.metadata.json"));
 const sharedWorkerWeb = output.endsWith("/worker.js") && await appMetadata.exists()
@@ -364,7 +366,12 @@ function htmlDecoder(...args) {
         && packageName !== "ink-framework" && !packageName?.startsWith("ink-framework-")) {
         contents = compileDataViews(ts, path, contents);
       }
-      if (appSource && !development) contents = compileNativeActions(ts, path, contents);
+      if (appSource && !development) {
+        contents = compileNativeActions(ts, path, contents, () => {
+          nativeScreen = singlePage && path === resolve(root, "app/index.tsx")
+            && process.env.INK_DEFAULT_ENTRY === "1" && !target;
+        });
+      }
       contents = compileNativeLists(ts, path, contents);
       const refresh = development && !bootstrap && !path.includes("/node_modules/");
       if (appSource || refresh) {
@@ -552,6 +559,13 @@ if (development) {
   for (const artifact of result.outputs) await Bun.write(artifact.kind === "sourcemap" ? output + ".map" : output, artifact);
 }
 let bundledCode = await Bun.file(output).text();
+if (nativeScreen && !inlineWeb) {
+  const screen = await captureNativeScreen(bundledCode);
+  if (screen) {
+    bundledCode = screen;
+    await Bun.write(output, bundledCode);
+  }
+}
 if (inlineWeb) {
   bundledCode = inlineWeb + bundledCode;
   await Bun.write(output, bundledCode);

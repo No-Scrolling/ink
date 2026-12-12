@@ -69,6 +69,7 @@ pub(super) fn bundle_entry(project: &Project, development: bool, entry_source: O
     run(Command::new("bun")
         .current_dir(project.root())
         .env("INK_APP", &app)
+        .env("INK_DEFAULT_ENTRY", if entry_source.is_none() { "1" } else { "0" })
         .arg("--no-env-file")
         .arg(&builder)
         .arg(project.root())

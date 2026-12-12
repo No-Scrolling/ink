@@ -638,6 +638,33 @@ fn playback_expressions_follow_both_inputs_and_clamp_at_safe_integer_limits() {
 }
 
 #[test]
+fn packaged_counter_opens_with_a_small_native_screen_and_accepts_input() {
+    let source = std::fs::read_to_string(ink_test::fixture_path("scene", "native-action").join("app.js")).unwrap();
+    let bytes = ink_runtime::compile(&source, "app.js").unwrap();
+    assert!(bytes.len() < 4096, "counter should not carry the React runtime");
+    let script = ink_runtime::Script::Load(Box::new(move || ink_runtime::Script::from_bytes(bytes)));
+    let (runtime, events) = ink_runtime::AppRuntime::spawn_bundle(script, || {}, None, None, None, None).unwrap();
+    let deadline = Instant::now() + WAIT;
+    let Event::Commit(commit) = next_event(&events, deadline) else { panic!("expected initial screen"); };
+    let mut tree = ink_core::ReactTree::default();
+    let mut engine = ink_core::Engine::new();
+    engine.set_viewport(1080, 1240);
+    tree.apply(commit, &mut engine).unwrap();
+    assert!(matches!(next_event(&events, deadline), Event::Ready));
+    runtime.send(r#"{"type":"resume"}"#.into()).unwrap();
+    assert!(engine.scene().text.iter().any(|run| run.text == "Count: 0"));
+    let rect = engine.scene().text.iter().find(|run| run.text == "Increase").unwrap().rect;
+    assert!(engine.tap(rect.x + rect.width / 2., rect.y + rect.height / 2.));
+    assert!(tree.viewport_events(&mut engine).unwrap().is_empty());
+    assert!(engine.scene().text.iter().any(|run| run.text == "Count: 1"));
+    assert!(engine.scene().text.iter().any(|run| run.text == "Total: 7"));
+    let rect = engine.scene().text.iter().find(|run| run.text == "Discount").unwrap().rect;
+    assert!(engine.tap(rect.x + rect.width / 2., rect.y + rect.height / 2.));
+    assert!(tree.viewport_events(&mut engine).unwrap().is_empty());
+    assert!(engine.scene().text.iter().any(|run| run.text == "Total: 6"));
+}
+
+#[test]
 fn compiled_counter_does_not_wait_for_a_javascript_callback() {
     let mut app = SceneApp::new("native-action");
     app.pump_until(|app| app.labels().contains(&"Count: 0".into()));

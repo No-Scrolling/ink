@@ -332,3 +332,20 @@ test("an unknown overlay host is rejected", async () => {
     expect(result.output).toContain("unknown variant `keyguard`");
   });
 }, 60_000);
+
+test("a closed native screen keeps the router when another route is present", async () => {
+  await withProject(async root => {
+    const source = '"use native";\n' + plainPage;
+    await writeFile(resolve(root, "app/index.tsx"), source);
+    const output = resolve(root, ".ink/android/assets/app.js");
+    const single = await compile(root);
+    expect(single.exitCode, single.output).toBe(0);
+    const screen = await readFile(output, "utf8");
+    expect(screen).toContain("Compiler contract");
+    expect(screen.length).toBeLessThan(2048);
+    await writeFile(resolve(root, "app/other.tsx"), plainPage.replace("Compiler contract", "Other route"));
+    const multiple = await compile(root);
+    expect(multiple.exitCode, multiple.output).toBe(0);
+    expect(await readFile(output, "utf8")).toContain("Other route");
+  });
+}, 120_000);

@@ -52,4 +52,5 @@ export async function generateFileRoutes(root, output = resolve(root, ".ink/rout
   if (!routes.has("/")) throw new Error("File routing requires app/index.tsx or an index.tsx inside a route group");
   const source = imports.join("\n") + `\nimport type { Destination } from "ink";\nconst tree = ${tree};\nexport default function App({ initialDestination }: { initialDestination?: Destination }) { return <FileNavigator tree={tree} initialDestination={initialDestination} />; }\n`;
   if (!await Bun.file(output).exists() || await Bun.file(output).text() !== source) await Bun.write(output, source);
+  return nextId === 1;
 }
