@@ -436,6 +436,11 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
     // With opt-level=z, outlining tiny ARM64 sequences adds more unwind
     // records than it saves in the compressed library. Keep the stack traces.
     val smallScreen = variant == "release" && inkNativeScreen.get() && !inkUses("ui-lists").get()
+    val screenToolchain = providers.gradleProperty("inkScreenToolchain").orNull?.takeIf { smallScreen }
+    if (screenToolchain != null) {
+        environment("RUSTUP_TOOLCHAIN", screenToolchain)
+        environment("CARGO_TARGET_DIR", repositoryRoot.dir("target/screen").asFile.absolutePath)
+    }
     commandLine(buildList {
         addAll(listOf(
             "cargo", "ndk", "-t", "arm64-v8a",
@@ -445,6 +450,11 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         ))
         addAll(listOf("--manifest-path", providers.gradleProperty("inkRustManifest").get()))
         addAll(profile)
+        if (screenToolchain != null) {
+            // Keep the panic hook and Android unwind tables. A stripped app
+            // doesn't need to parse ELF debug information on the phone.
+            addAll(listOf("-Zbuild-std=std,panic_abort", "-Zbuild-std-features=optimize_for_size"))
+        }
         for ((feature, enabled) in listOf(
             "ui-lists" to inkUses("ui-lists"),
             "collections" to inkUses("collections"),

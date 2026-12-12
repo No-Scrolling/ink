@@ -229,6 +229,26 @@ async function prerequisites(install) {
     targets?.includes("aarch64-linux-android") ? "aarch64-linux-android" : "not installed",
     `Run rustup target add --toolchain ${sdk.rust} aarch64-linux-android`,
   );
+  if (install && rust && sdk.screenRust && process.stdin.isTTY) {
+    const root = capture(["rustup", "run", sdk.screenRust, "rustc", "--print", "sysroot"]);
+    if (
+      !(root && (await exists(join(root, "lib/rustlib/src/rust/library/std/Cargo.toml")))) &&
+      (await confirm(`Install Rust ${sdk.screenRust} and rust-src for smaller native screens?`))
+    ) {
+      run([
+        "rustup",
+        "toolchain",
+        "install",
+        sdk.screenRust,
+        "--profile",
+        "minimal",
+        "--component",
+        "rust-src",
+        "--target",
+        "aarch64-linux-android",
+      ]);
+    }
+  }
   let ndkTool = capture(["cargo", "ndk", "--version"]);
   if (
     !ndkTool &&

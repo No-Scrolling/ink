@@ -259,6 +259,9 @@ fn gradle_command(project: &Project, profile: Profile, light_server: &str) -> Re
         ));
 
     gradle.arg(format!("-PinkNativeScreen={native_screen}"));
+    if app_rust.compiled_screen && let Some(toolchain) = screen_toolchain(&framework) {
+        gradle.arg(format!("-PinkScreenToolchain={toolchain}"));
+    }
     gradle.arg(format!("-PinkRustManifest={}", app_rust.manifest.display()));
     gradle.arg(format!("-PinkRustLibraryName={}", app_rust.library));
     if let Some(signing) = release_signing {
@@ -269,6 +272,20 @@ fn gradle_command(project: &Project, profile: Profile, light_server: &str) -> Re
     }
     gradle.arg(profile.gradle_task());
     Ok(gradle)
+}
+
+// Only self-contained screens can rebuild the standard library without
+// changing the toolchain of an app's own Rust code. Never download on build.
+fn screen_toolchain(sdk: &Path) -> Option<String> {
+    let metadata: serde_json::Value = serde_json::from_slice(&fs::read(sdk.join("sdk.json")).ok()?).ok()?;
+    let channel = metadata.get("screenRust")?.as_str()?;
+    let output = Command::new("rustup")
+        .args(["run", channel, "rustc", "--print", "sysroot"])
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .output().ok()?;
+    let root = Path::new(std::str::from_utf8(&output.stdout).ok()?.trim());
+    (output.status.success() && root.join("lib/rustlib/src/rust/library/std/Cargo.toml").is_file())
+        .then(|| channel.to_owned())
 }
 
 fn compile(project: &Project, profile: Profile) -> Result<()> {
