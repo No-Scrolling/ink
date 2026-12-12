@@ -477,6 +477,15 @@ internal class InkHost(
             val cost = System.nanoTime() - start + 1_500_000L
             motionBudget = maxOf(cost, motionBudget - 250_000L).coerceIn(MIN_MOTION_BUDGET_NS, 16_000_000L)
         }
+        private var touchStartedAt = 0L
+        private var firstMotionTime = 0L
+        private val resumeDrag = Runnable {
+            // A real vsync takes precedence. Never repeat a position or advance a fling.
+            if (motionTime == firstMotionTime && framePosted && touchActive && canSampleScroll && hasPendingMove) {
+                cancelFrame()
+                frameCallback.doFrame(System.nanoTime())
+            }
+        }
         private val motionCallback = Choreographer.VsyncCallback { data ->
             // A pending scene or image update can add a texture upload to this frame.
             val budget = if (renderPending) maxOf(motionBudget, 9_000_000L) else motionBudget
@@ -488,10 +497,26 @@ internal class InkHost(
                 val slack = earlier?.let { it.deadlineNanos - now }
                 Log.i("Ink", "MotionTimeline earlier_ns=$slack preferred_ns=${deadline - now} budget_ns=$budget")
             }
+            val idle = data.frameTimeNanos - motionTime > 1_000_000_000L
             motionTime = data.frameTimeNanos
-            // Keep the touch sample aligned even when the drawing budget changes.
-            sampleTime = deadline - 12_000_000L
-            val drawAt = deadline - budget
+            sampleTime = deadline - SAMPLE_LEAD_NS
+            var drawAt = deadline - budget
+            // After idle the LP3 can deliver its second vsync almost two refreshes
+            // after the first. Use the next advertised timeline if that callback is late.
+            if (idle && touchActive && canSampleScroll && hasPendingMove && !renderInFlight) {
+                val timelines = data.frameTimelines
+                if (timelines.size > 1 && timelines[0].vsyncId == preferred.vsyncId) {
+                    val period = timelines[1].deadlineNanos - deadline
+                    // If a whole refresh already elapsed, an extra submission can
+                    // leave the rest of the swipe queued one frame behind.
+                    if (motionTime - touchStartedAt in 0L until period && sampleTime > System.nanoTime()) {
+                        firstMotionTime = motionTime
+                        drawAt = minOf(drawAt, maxOf(sampleTime, touchStartedAt + period))
+                        val nextSample = timelines[1].deadlineNanos - SAMPLE_LEAD_NS
+                        preparationHandler.postAtTime(resumeDrag, nextSample / 1_000_000L)
+                    }
+                }
+            }
             if (touchActive && drawAt > System.nanoTime() && !renderInFlight) {
                 motionDrawAtMillis = drawAt / 1_000_000L
                 preparationHandler.postAtTime(drawMotion, motionDrawAtMillis)
@@ -506,6 +531,7 @@ internal class InkHost(
             choreographer.removeFrameCallback(frameCallback)
             choreographer.removeVsyncCallback(motionCallback)
             preparationHandler.removeCallbacks(drawMotion)
+            preparationHandler.removeCallbacks(resumeDrag)
             motionDrawAtMillis = 0L
         }
 
@@ -517,6 +543,8 @@ internal class InkHost(
             }
             when (action) {
                 MotionEvent.ACTION_DOWN -> {
+                    touchStartedAt = System.nanoTime()
+                    if (BuildConfig.INK_DISPLAY_TIMING) Log.i("Ink", "TouchDown event_ns=${event.eventTimeNanos} ns=$touchStartedAt")
                     touchActive = true
                     requestUnbufferedDispatch(event)
                 }
@@ -855,7 +883,7 @@ internal class InkHost(
         const val POINTER_HAPTIC = 1 shl 3
         const val POINTER_SCROLLABLE = 1 shl 4
         const val RESOURCE_LOG_TAG = "InkResource"
-        // A late submission can leave the entire drag one refresh behind on the LP3.
+        const val SAMPLE_LEAD_NS = 12_000_000L
         const val MIN_MOTION_BUDGET_NS = 6_000_000L
         const val WINDOW_DRAW_TIMEOUT_MS = 1000L
     }
