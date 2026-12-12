@@ -1,6 +1,7 @@
 import { createElement, useMemo, useState } from "./react";
 import { useLayoutEffect } from "preact/hooks";
-import type { TextProps } from "./index";
+import type { ReactNode } from "react";
+import type { IconAsset, TextProps } from "./index";
 
 declare const __inkCommit: (operations: { op: "live"; id: number; value: number | null }[]) => void;
 let nextId = 1;
@@ -79,4 +80,20 @@ type LiveTextProps = Pick<TextProps, "width" | "size" | "align" | "maxLines" | "
 export function LiveText({ value, prefix = "", suffix = "", format = "integer", ...style }: LiveTextProps) {
   const inkLive = useMemo(() => ({ value: value[source], prefix, suffix, format }), [value, prefix, suffix, format]);
   return createElement("Text", { ...style, inkLive });
+}
+
+type LiveButtonProps = {
+  value: LiveValue;
+  step?: number;
+  children?: ReactNode;
+  disabled?: boolean;
+  selected?: boolean;
+  icon?: IconAsset;
+  onLongPress?: () => void;
+};
+
+/** Apply a signed step directly on the input thread, even while JavaScript is busy. */
+export function LiveButton({ value, step = 1, ...props }: LiveButtonProps) {
+  const inkAction = useMemo(() => ({ ...value[source].source, step: integer(step) }), [value, step]);
+  return createElement("Button", { ...props, inkAction });
 }

@@ -402,8 +402,15 @@ impl ReactTree {
     #[cfg(not(feature = "ui-lists"))]
     pub fn scroll_pending(&self, _engine: &Engine) -> bool { false }
 
-    #[cfg(not(feature = "ui-lists"))]
-    pub fn viewport_events(&mut self, _engine: &mut Engine) -> Result<Vec<Json>> { Ok(vec![]) }
+    pub fn viewport_events(&mut self, engine: &mut Engine) -> Result<Vec<Json>> {
+        if !engine.pending_live.is_empty() {
+            self.apply(ReactCommit(Vec::new()), engine)?;
+        }
+        #[cfg(feature = "ui-lists")]
+        return self.list_events(engine);
+        #[cfg(not(feature = "ui-lists"))]
+        Ok(vec![])
+    }
 
     #[cfg(not(feature = "ui-lists"))]
     pub fn refresh_native_lists(&mut self, _engine: &mut Engine) -> Result<()> { Ok(()) }
@@ -486,6 +493,9 @@ impl ReactTree {
             _ => 0,
         }).sum();
         let mut targets = FxHashSet::with_capacity_and_hasher(target_count, Default::default());
+        for button in engine.pending_live.drain(..) {
+            self.step_live(button, &mut targets)?;
+        }
         let mut inputs_changed = structural;
         for operation in operations {
             match operation {
@@ -802,7 +812,7 @@ impl ReactTree {
     }
 
     #[cfg(feature = "ui-lists")]
-    pub fn viewport_events(&mut self, engine: &mut Engine) -> Result<Vec<Json>> {
+    fn list_events(&mut self, engine: &mut Engine) -> Result<Vec<Json>> {
         self.refresh_native_lists(engine)?;
         self.list_windows
             .retain(|id, _| self.nodes.contains_key(id));
@@ -1711,9 +1721,13 @@ impl ReactTree {
                 for (id, child) in self.child_nodes(host) {
                     self.append_text(id, child, depth + 1, &mut label, None)?;
                 }
-                let action = (props.get("onPress") == Some(&Json::Bool(true))
-                    && props.get("disabled") != Some(&Json::Bool(true)))
-                .then(|| event(id, "onPress", vec![]));
+                let action = if props.get("disabled") == Some(&Json::Bool(true)) {
+                    None
+                } else if host.kind == HostKind::Button && props.get("inkAction").is_some() {
+                    Some(Action::Live { id })
+                } else {
+                    (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![]))
+                };
                 if host.kind == HostKind::Field {
                     let mut field = Node::field(
                         string(props, "label").context("Field requires a label")?,

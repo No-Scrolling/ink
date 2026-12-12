@@ -119,6 +119,17 @@ impl LiveValues {
 }
 
 impl ReactTree {
+    pub(super) fn step_live(&mut self, button: usize, targets: &mut FxHashSet<usize>) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Step { id: usize, initial: i64, step: i64 }
+
+        let props = self.node(button)?.props.get("inkAction").context("missing live button action")?;
+        let Step { id, initial, step } = Step::deserialize(props)?;
+        let value = self.live.values.get(&id).copied().unwrap_or(initial);
+        let next = value.saturating_add(step).clamp(-MAX_SAFE, MAX_SAFE);
+        self.publish_live(id, Some(next), targets)
+    }
+
     pub(super) fn publish_live(
         &mut self,
         id: usize,

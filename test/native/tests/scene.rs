@@ -638,6 +638,44 @@ fn playback_expressions_follow_both_inputs_and_clamp_at_safe_integer_limits() {
 }
 
 #[test]
+fn compiled_counter_does_not_wait_for_a_javascript_callback() {
+    let mut app = SceneApp::new("native-action");
+    app.pump_until(|app| app.labels().contains(&"Count: 0".into()));
+    app.runtime.stop();
+    for expected in ["Count: 1", "Count: 2"] {
+        let (_, x, y) = app.visible_label("Increase");
+        app.engine.pointer_down(1, x, y);
+        assert!(app.engine.pointer_up(1, x, y).changed);
+        app.refresh();
+        assert!(app.engine.take_native_request().is_none());
+        assert!(app.labels().contains(&expected.into()));
+    }
+}
+
+#[test]
+fn native_buttons_update_the_scene_with_javascript_stopped() {
+    let mut app = SceneApp::new("live");
+    app.pump_until(|app| app.labels().contains(&"Back two".into()));
+    command(&app.runtime, "seek");
+    app.pump_until(|app| app.labels().contains(&"Current 71".into()));
+    app.runtime.stop();
+    let (_, x, y) = app.visible_label("Disabled");
+    app.engine.pointer_down(1, x, y);
+    assert!(!app.engine.pointer_up(1, x, y).activated);
+    for expected in ["Current 69", "Current 67"] {
+        let (_, x, y) = app.visible_label("Back two");
+        app.engine.pointer_down(1, x, y);
+        let outcome = app.engine.pointer_up(1, x, y);
+        assert!(outcome.changed && outcome.activated);
+        app.refresh();
+        assert!(app.engine.take_native_request().is_none());
+        assert!(app.labels().contains(&expected.into()));
+    }
+    assert!(app.labels().contains(&"Left 0:58".into()));
+    assert!(app.labels().contains(&"Renders 1".into()));
+}
+
+#[test]
 fn live_text_updates_all_subscribers_without_rendering_and_survives_remount() {
     let mut app = SceneApp::new("live");
     app.pump_until(|app| app.labels().iter().any(|s| s == "7 tracks"));

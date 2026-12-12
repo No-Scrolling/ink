@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { live, LiveText, Screen, Text, useLiveValue } from "ink";
+import { live, LiveButton, LiveText, Screen, Text, useLiveValue } from "ink";
 import { onNativeMessage } from "ink/native";
 
 export default function App() {
@@ -16,6 +16,8 @@ export default function App() {
     if (message.command === "show") show(true);
   }), [value, duration]);
   return <Screen title="Live">
+    <LiveButton value={value} step={-2}>Back two</LiveButton>
+    <LiveButton value={value} disabled>Disabled</LiveButton>
     <Text>Renders {++renders.current}</Text>
     <Text width={120} size={shown ? 20 : 18.5} maxLines={1} tabularNumbers={shown} align={shown ? undefined : "end"}>
       {shown ? "12:03" : "Later"}

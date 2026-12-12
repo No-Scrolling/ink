@@ -748,3 +748,29 @@ export default function App() {
     expect(app.batches.flat().some(op => op.changes?.includes("Invalid shared file"))).toBe(true);
   });
 });
+
+test("a native screen keeps React state when a press has side effects", async () => {
+  await project(async (_root, build) => {
+    const app = runtime();
+    app.evaluate(await build(`
+"use native";
+import { useState } from "react";
+import { Screen, Button, Text } from "ink";
+export default function App() {
+  const [count, setCount] = useState(0);
+  return <Screen><Text>{count}</Text>
+    <Button onPress={() => setCount(n => n + 1)}>Add</Button>
+    <Button onPress={() => { __inkPost(JSON.stringify({ count })); setCount(n => n - 1); }}>Record</Button>
+  </Screen>;
+}`));
+    await app.settle();
+    const buttons = app.batches.flat().filter(op => op.type === "Button");
+    expect(buttons).toHaveLength(2);
+    for (const { id } of buttons) {
+      const event = JSON.stringify({ type: "event", id, name: "onPress", args: [] });
+      app.evaluate(`__inkReceive(${JSON.stringify(event)})`);
+      await app.settle();
+    }
+    expect(app.messages).toEqual([{ count: 1 }]);
+  });
+});

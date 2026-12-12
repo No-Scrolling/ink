@@ -374,6 +374,7 @@ pub enum TextInputAction {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    Live { id: usize },
     CanvasRange { id: usize },
     Seek { id: usize, left: f32, width: f32, duration: f32 },
     ClearInput {
@@ -393,7 +394,7 @@ impl Action {
     fn changes_layout(&self) -> bool {
         match self {
             Self::ClearInput { .. } | Self::FocusTextInput { .. } => true,
-            Self::Native { .. } | Self::Back | Self::Seek { .. } | Self::CanvasRange { .. } => false,
+            Self::Live { .. } | Self::Native { .. } | Self::Back | Self::Seek { .. } | Self::CanvasRange { .. } => false,
         }
     }
 }
@@ -1715,6 +1716,7 @@ pub struct Engine {
     focused_input_cursor: usize,
     auto_focus_node: Option<NodeIdentity>,
     queued_requests: VecDeque<QueuedRequest>,
+    pending_live: Vec<usize>,
     in_flight_requests: HashMap<u64, PendingRequest>,
     remote_images: HashMap<RemoteImageKey, RemoteImageState>,
     decoded_image_bytes: usize,
@@ -1816,6 +1818,7 @@ impl Engine {
             focused_input_cursor: 0,
             auto_focus_node: None,
             queued_requests: VecDeque::new(),
+            pending_live: Vec::new(),
             in_flight_requests: HashMap::new(),
             remote_images: HashMap::new(),
             decoded_image_bytes: 0,
@@ -2468,7 +2471,7 @@ impl Engine {
             if (x - pointer.start_x).abs() <= slop && (y - pointer.start_y).abs() <= slop {
                 let revision = self.scene.revision;
                 let activated = self.tap(x, y);
-                return PointerOutcome { changed: self.scene.revision != revision, activated, haptic: false, captured: true };
+                return PointerOutcome { changed: self.scene.revision != revision || !self.pending_live.is_empty(), activated, haptic: false, captured: true };
             }
         }
 
@@ -2497,7 +2500,7 @@ impl Engine {
                 let haptic = region.is_some_and(|region| region.haptic);
                 let activated = self.tap(x, y);
                 PointerOutcome {
-                    changed: self.scene.revision != revision,
+                    changed: self.scene.revision != revision || !self.pending_live.is_empty(),
                     activated,
                     haptic: activated && haptic,
                     captured: false,
@@ -3382,6 +3385,10 @@ impl Engine {
             #[cfg(feature = "text-input")]
             Action::FocusTextInput { state, action } => {
                 self.focus_text_input_at_end(state, action);
+                true
+            }
+            Action::Live { id } => {
+                self.pending_live.push(id);
                 true
             }
             Action::Native { operation } => self.queue_native_action(Arc::unwrap_or_clone(operation)),
@@ -6401,6 +6408,7 @@ impl Engine {
 
     fn press_target(&self, action: &Action) -> PressTarget {
         let (node, role) = match action {
+            Action::Live { id } => (NodeIdentity(*id), PressRole::Event("onPress")),
             Action::CanvasRange { id } => (NodeIdentity(*id), PressRole::CanvasRange),
             Action::Native { operation } => match operation.event_target {
                 Some((id, name)) => (NodeIdentity(id), PressRole::Event(name)),

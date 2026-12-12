@@ -3,6 +3,7 @@ import { realpath } from "node:fs/promises";
 import { parseEnv } from "node:util";
 import { collectIconSizes } from "./icon-usage.js";
 import { compileDataViews } from "./data-views.js";
+import { compileNativeActions } from "./native-actions.js";
 import { compileNativeLists } from "./native-lists.js";
 const [root, entry, output, profile = "release", routing, target] = Bun.argv.slice(2);
 const development = profile === "development";
@@ -363,6 +364,7 @@ function htmlDecoder(...args) {
         && packageName !== "ink-framework" && !packageName?.startsWith("ink-framework-")) {
         contents = compileDataViews(ts, path, contents);
       }
+      if (appSource && !development) contents = compileNativeActions(ts, path, contents);
       contents = compileNativeLists(ts, path, contents);
       const refresh = development && !bootstrap && !path.includes("/node_modules/");
       if (appSource || refresh) {
