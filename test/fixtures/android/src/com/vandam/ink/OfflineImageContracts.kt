@@ -7,6 +7,7 @@ import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -42,17 +43,21 @@ internal class OfflineImageContracts(private val context: Context) {
     private fun offlineImages() {
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val requests = ConcurrentHashMap<String, Int>()
+        val releaseAlbum = CountDownLatch(1)
         val serverThread = thread {
             while (true) {
                 val socket = try { server.accept() } catch (_: Exception) { break }
-                socket.use {
-                    val reader = it.getInputStream().bufferedReader()
-                    val path = reader.readLine().split(" ")[1]
-                    while (!reader.readLine().isNullOrEmpty()) Unit
-                    requests.merge(path, 1) { count, _ -> count + 1 }
-                    val body = if (path == "/missing") ByteArray(0) else path.toByteArray()
-                    val status = if (path == "/missing") "404 Not Found" else "200 OK"
-                    it.getOutputStream().write("HTTP/1.1 $status\r\nContent-Type: image/png\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray() + body)
+                thread {
+                    socket.use {
+                        val reader = it.getInputStream().bufferedReader()
+                        val path = reader.readLine().split(" ")[1]
+                        while (!reader.readLine().isNullOrEmpty()) Unit
+                        requests.merge(path, 1) { count, _ -> count + 1 }
+                        if (path == "/album") releaseAlbum.await(15, TimeUnit.SECONDS)
+                        val body = if (path == "/missing") ByteArray(0) else path.toByteArray()
+                        val status = if (path == "/missing") "404 Not Found" else "200 OK"
+                        it.getOutputStream().write("HTTP/1.1 $status\r\nContent-Type: image/png\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray() + body)
+                    }
                 }
             }
         }
@@ -64,7 +69,10 @@ internal class OfflineImageContracts(private val context: Context) {
             success(call(adapter, "images-clear", JSONObject()))
             success(call(adapter, "images-keep", JSONObject().put("group", "album").put("urls", JSONArray(listOf("$base/album", "$base/shared", "$base/shared")))))
             success(call(adapter, "images-keep", JSONObject().put("group", "playlist").put("urls", JSONArray(listOf("$base/shared")))))
-            waitFor { images.file("$base/album") != null && images.file("$base/shared") != null }
+            waitFor { images.file("$base/shared") != null }
+            equal(null, images.file("$base/album"))
+            releaseAlbum.countDown()
+            waitFor { images.file("$base/album") != null }
             equal(1, requests["/shared"])
             val image = call(adapter, "image", JSONObject().put("url", "$base/shared"))
             check(image is NativeResult.File && !image.deleteAfterRead && File(image.path).readBytes().contentEquals("/shared".toByteArray())) { "Expected the kept file, got $image" }
@@ -90,6 +98,7 @@ internal class OfflineImageContracts(private val context: Context) {
             success(call(restarted, "images-release", JSONObject().put("group", "saved")))
             equal(listOf<String>(), directory.list()?.toList())
         } finally {
+            releaseAlbum.countDown()
             call(adapter, "images-clear", JSONObject())
             adapter.stop()
             server.close()

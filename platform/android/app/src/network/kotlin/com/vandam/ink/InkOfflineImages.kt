@@ -27,12 +27,12 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val index = AtomicFile(File(directory, INDEX))
     private val operations = Executors.newSingleThreadExecutor { Thread(it, "ink-offline-images").apply { isDaemon = true } }
-    private val fetcher = Executors.newSingleThreadScheduledExecutor { Thread(it, "ink-offline-fetch").apply { isDaemon = true } }
+    private val fetcher = Executors.newScheduledThreadPool(MAX_FETCHES) { Thread(it, "ink-offline-fetch").apply { isDaemon = true } }
     private var groups: MutableMap<String, Set<String>>? = null
     private val counts = HashMap<String, Int>()
     private val missing = LinkedHashSet<String>()
     private val failed = LinkedHashSet<String>()
-    private var fetching = false
+    private val fetching = HashSet<String>()
     private var watching = false
     private var retry: ScheduledFuture<*>? = null
     private var retryDelay = RETRY_MS
@@ -64,6 +64,7 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
 
     @Synchronized private fun replace(group: String, urls: Set<String>) {
         val previous = load()[group].orEmpty()
+        if (previous == urls) { fetch(); return }
         val next = LinkedHashMap(load()).apply { if (urls.isEmpty()) remove(group) else put(group, urls) }
         save(next)
         groups = next
@@ -80,7 +81,7 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
     }
 
     private fun pin(url: String) {
-        if (counts.merge(url, 1) { count, _ -> count + 1 } == 1 && !target(url).isFile) missing.add(url)
+        if (counts.merge(url, 1) { count, _ -> count + 1 } == 1 && url !in fetching && !target(url).isFile) missing.add(url)
     }
 
     private fun unpin(url: String) {
@@ -115,27 +116,31 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
     }
 
     @Synchronized private fun fetch() {
-        if (fetching || missing.isEmpty()) return
-        fetching = true
-        fetcher.execute(::drain)
+        if (missing.isNotEmpty() && connectivity?.activeNetwork == null) {
+            failed.addAll(missing)
+            missing.clear()
+        }
+        while (fetching.size < MAX_FETCHES && missing.isNotEmpty()) {
+            val url = missing.first()
+            missing.remove(url)
+            fetching.add(url)
+            fetcher.execute { fetchImage(url) }
+        }
+        if (fetching.isEmpty()) scheduleRetry()
     }
 
-    private fun drain() {
-        while (true) {
-            val url = synchronized(this) {
-                if (connectivity?.activeNetwork == null) { failed.addAll(missing); missing.clear() }
-                missing.firstOrNull()?.also(missing::remove) ?: run { fetching = false; scheduleRetry(); return }
+    private fun fetchImage(url: String) {
+        val partial = File(directory, "${name(url)}.part")
+        val result = download(url, partial)
+        synchronized(this) {
+            fetching.remove(url)
+            if (url in counts) when (result) {
+                true -> if (partial.renameTo(target(url))) retryDelay = RETRY_MS else failed.add(url)
+                false -> failed.add(url)
+                null -> Unit
             }
-            val partial = File(directory, "${name(url)}.part")
-            val result = download(url, partial)
-            synchronized(this) {
-                if (url in counts) when (result) {
-                    true -> if (partial.renameTo(target(url))) retryDelay = RETRY_MS else failed.add(url)
-                    false -> failed.add(url)
-                    null -> Unit
-                }
-                partial.delete()
-            }
+            partial.delete()
+            fetch()
         }
     }
 
@@ -208,6 +213,7 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
         MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
 
     companion object {
+        private const val MAX_FETCHES = 3
         private const val INDEX = "pins.json"
         private const val TIMEOUT_MS = 20_000
         private const val RETRY_MS = 30_000L
