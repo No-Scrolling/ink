@@ -1,10 +1,10 @@
 use super::*;
 
-const MAX_SAFE: i64 = (1 << 53) - 1;
+const MAX_SAFE: f64 = ((1_i64 << 53) - 1) as f64;
 
 #[derive(Clone, Default)]
 pub(super) struct LiveValues {
-    values: FxHashMap<usize, i64>,
+    values: FxHashMap<usize, f64>,
     labels: FxHashMap<usize, Binding>,
     subscribers: FxHashMap<usize, FxHashSet<usize>>,
 }
@@ -39,28 +39,40 @@ impl Expression {
         }
     }
 
-    fn evaluate(&self, values: &FxHashMap<usize, i64>) -> i64 {
+    fn evaluate(&self, values: &FxHashMap<usize, f64>, format: Format) -> f64 {
         match self {
-            Self::Source(source) => values.get(&source.id).copied().unwrap_or(source.initial),
-            Self::Constant(value) => *value,
+            Self::Source(source) => values.get(&source.id).copied().unwrap_or(source.initial as f64),
+            Self::Constant(value) => *value as f64,
             Self::Binary(op, left, right) => {
-                let a = left.evaluate(values);
-                let b = right.evaluate(values);
-                match op {
-                    Operator::Add => a.saturating_add(b),
-                    Operator::Subtract => a.saturating_sub(b),
-                    Operator::Multiply => a.saturating_mul(b),
+                let a = left.evaluate(values, format);
+                let b = right.evaluate(values, format);
+                let result = match op {
+                    Operator::Add => a + b,
+                    Operator::Subtract => a - b,
+                    Operator::Multiply => a * b,
                     Operator::Min => a.min(b),
                     Operator::Max => a.max(b),
-                }.clamp(-MAX_SAFE, MAX_SAFE)
+                };
+                format.apply(result)
             }
         }
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Format { Integer, Duration }
+enum Format { Integer, Duration, Number }
+
+impl Format {
+    // Compiler-generated React state uses JS Number semantics. Public live
+    // expressions still clamp after each operation, before the next one.
+    fn apply(self, value: f64) -> f64 {
+        match self {
+            Self::Number => value,
+            Self::Integer | Self::Duration => value.clamp(-MAX_SAFE, MAX_SAFE),
+        }
+    }
+}
 
 #[derive(Clone, Deserialize)]
 struct Label {
@@ -73,14 +85,16 @@ struct Label {
 #[derive(Clone)]
 struct Binding {
     label: Label,
-    last: i64,
+    last: f64,
 }
 
 impl Label {
-    fn text(&self, value: i64) -> String {
+    fn text(&self, value: f64) -> String {
         match self.format {
-            Format::Integer => format!("{}{value}{}", self.prefix, self.suffix),
+            Format::Number => format!("{}{}{}", self.prefix, ryu_js::Buffer::new().format(value), self.suffix),
+            Format::Integer => format!("{}{}{}", self.prefix, value as i64, self.suffix),
             Format::Duration => {
+                let value = value as i64;
                 let sign = if value < 0 { "-" } else { "" };
                 let seconds = value.unsigned_abs();
                 format!("{}{sign}{}:{:02}{}", self.prefix, seconds / 60, seconds % 60, self.suffix)
@@ -98,10 +112,10 @@ impl LiveValues {
         let label: Label = serde_json::from_value(binding)?;
         self.remove(node);
         label.value.visit(&mut |source| {
-            self.values.entry(source.id).or_insert(source.initial);
+            self.values.entry(source.id).or_insert(source.initial as f64);
             self.subscribers.entry(source.id).or_default().insert(node);
         });
-        let last = label.value.evaluate(&self.values);
+        let last = label.value.evaluate(&self.values, label.format);
         props.insert("text".into(), Json::String(label.text(last)));
         self.labels.insert(node, Binding { label, last });
         Ok(())
@@ -123,11 +137,12 @@ impl ReactTree {
         #[derive(Deserialize)]
         struct Step { id: usize, initial: i64, step: i64 }
 
-        let props = self.node(button)?.props.get("inkAction").context("missing live button action")?;
-        let Step { id, initial, step } = Step::deserialize(props)?;
-        let value = self.live.values.get(&id).copied().unwrap_or(initial);
-        let next = value.saturating_add(step).clamp(-MAX_SAFE, MAX_SAFE);
-        self.publish_live(id, Some(next), targets)
+        let props = &self.node(button)?.props;
+        let action = props.get("inkAction").context("missing live button action")?;
+        let Step { id, initial, step } = Step::deserialize(action)?;
+        let value = self.live.values.get(&id).copied().unwrap_or(initial as f64);
+        let format = if props.get("inkNumber") == Some(&Json::Bool(true)) { Format::Number } else { Format::Integer };
+        self.set_live(id, format.apply(value + step as f64), targets)
     }
 
     pub(super) fn publish_live(
@@ -140,13 +155,17 @@ impl ReactTree {
             self.live.values.remove(&id);
             return Ok(());
         };
+        self.set_live(id, value as f64, targets)
+    }
+
+    fn set_live(&mut self, id: usize, value: f64, targets: &mut FxHashSet<usize>) -> Result<()> {
         if self.live.values.insert(id, value) == Some(value) {
             return Ok(());
         }
         let Some(nodes) = self.live.subscribers.get(&id) else { return Ok(()); };
         for &node in nodes {
             let binding = self.live.labels.get_mut(&node).unwrap();
-            let next = binding.label.value.evaluate(&self.live.values);
+            let next = binding.label.value.evaluate(&self.live.values, binding.label.format);
             if binding.last == next { continue; }
             binding.last = next;
             let HostProps::Text { text, .. } = &mut self.nodes.get_mut(&node).unwrap().props else {

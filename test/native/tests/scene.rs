@@ -680,6 +680,21 @@ fn compiled_counter_does_not_wait_for_a_javascript_callback() {
 }
 
 #[test]
+fn ordinary_counter_preserves_javascript_number_rounding_and_formatting() {
+    let mut app = SceneApp::new("native-action");
+    app.pump_until(|app| app.labels().contains(&"9007199254740991".into()));
+    app.runtime.stop();
+    // At 2^53 a second increment rounds back to the same representable number.
+    for _ in 0..2 {
+        let (_, x, y) = app.visible_label("Add one");
+        assert!(app.engine.tap(x, y));
+        app.refresh();
+        assert!(app.labels().contains(&"9007199254740992".into()));
+        assert!(app.labels().contains(&"9.007199254740992e+21".into()));
+    }
+}
+
+#[test]
 fn native_buttons_update_the_scene_with_javascript_stopped() {
     let mut app = SceneApp::new("live");
     app.pump_until(|app| app.labels().contains(&"Back two".into()));

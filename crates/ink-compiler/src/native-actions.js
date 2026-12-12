@@ -1,5 +1,5 @@
-// Literal pages can start without a JS runtime. Changing React state into
-// native integer actions still requires an explicit opt-in.
+// A closed page can replace local state when every read and update is known.
+// Explicit "use native" pages retain the live API's safe-integer arithmetic.
 export function compileNativeActions(ts, path, contents, closedScreen) {
   if (!closedScreen && !contents.includes("use native")) return contents;
   const file = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true);
@@ -47,6 +47,8 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
     }
   }
   if (imports.has(component.name?.text)) return contents;
+  const standalone = closed && component.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword);
+  if (!directive && !standalone) return contents;
   const states = [...component.body.statements];
   const view = states.pop();
   if (!ts.isReturnStatement(view) || !view.expression) return contents;
@@ -59,7 +61,7 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
   const setters = new Map();
   for (const state of states) {
     if (closedScreen && arrayDeclaration(state)) continue;
-    if (!directive || imports.get("useState") !== "react" || !ts.isVariableStatement(state)
+    if (imports.get("useState") !== "react" || !ts.isVariableStatement(state)
       || !(state.declarationList.flags & ts.NodeFlags.Const) || state.declarationList.declarations.length !== 1) return contents;
     const { name, initializer } = state.declarationList.declarations[0];
     if (!ts.isArrayBindingPattern(name) || name.elements.length !== 2
@@ -137,7 +139,8 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
       if (!ts.isJsxAttribute(prop)) return false;
       const name = prop.name.text;
       if (!name || seen.has(name) || ["ref", "href", "url", "step", "value", "children"].includes(name)) return false;
-      if (name.startsWith("on") && (!directive || item || kind !== "Button" || name !== "onPress")) return false;
+      if (name.startsWith("on") && (item || kind !== "Button" || name !== "onPress"
+        || !prop.initializer || !ts.isJsxExpression(prop.initializer))) return false;
       seen.add(name);
       const attr = prop.initializer;
       if (!attr || ts.isStringLiteral(attr)) continue;
@@ -149,7 +152,7 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
         const { value, delta } = action;
         edit(opening.tagName, prefix + "Button");
         if (ts.isJsxElement(node)) edit(node.closingElement.tagName, prefix + "Button");
-        edit(prop, `value={${value}} step={${delta}}`);
+        edit(prop, `value={${value}} step={${delta}}${directive ? "" : " inkNumber"}`);
       } else if (!literal(attr.expression) && !field(attr.expression, item)) return false;
     }
     if (ts.isJsxSelfClosingElement(node)) return true;
@@ -157,19 +160,20 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
       if (ts.isJsxText(child)) return true;
       if (kind === "Text" && ts.isJsxExpression(child) && child.expression && !child.dotDotDotToken) {
         if (literal(unwrap(child.expression)) || field(child.expression, item)) return true;
-        if (!directive || item) return false;
+        if (item) return false;
         const value = expression(child.expression);
         if (!value) return false;
-        edit(child, `<${prefix}Text value={${value}} />`);
+        edit(child, `<${prefix}Text value={${value}}${directive ? "" : ' format="number"'} />`);
         return true;
       }
       return element(child, item);
     });
   }
   if (!element(unwrap(view.expression))) return contents;
-  if (closed && component.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) closedScreen?.();
+  if (standalone) closedScreen?.();
   if (!edits.length) return contents;
-  edits.push([directive.end, directive.end, `\nimport { live as ${prefix}Math, useLiveValue as ${prefix}Value, LiveButton as ${prefix}Button, LiveText as ${prefix}Text } from "ink";`]);
+  const insertion = directive?.end ?? component.getStart(file);
+  edits.push([insertion, insertion, `\nimport { live as ${prefix}Math, useLiveValue as ${prefix}Value, LiveButton as ${prefix}Button, LiveText as ${prefix}Text } from "ink";`]);
   for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0])) contents = contents.slice(0, start) + text + contents.slice(end);
   return contents;
 }

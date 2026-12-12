@@ -362,6 +362,30 @@ async function analyse(root: string, ...options: string[]) {
   return { code, report: JSON.parse(stdout) };
 }
 
+test("an ordinary counter skips QuickJS only when all its state and actions stay local", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "package.json"), JSON.stringify({
+      name: "counter-contract", dependencies: { ink: "file:" + resolve(repository, "packages/ink") },
+    }));
+    const page = resolve(root, "app/index.tsx");
+    const counter = (step: string) => `import { useState } from "react";
+import { Button, Screen, Text } from "ink";
+export default function Counter() {
+  const [count, setCount] = useState(0);
+  return <Screen><Text>{count}</Text>
+    <Button onPress={() => setCount(value => value + ${step})}>Next</Button>
+  </Screen>;
+}`;
+    await writeFile(page, counter("1"));
+    expect((await analyse(root, "--require-native")).code).toBe(0);
+    await writeFile(page, counter("Date.now()"));
+    expect((await analyse(root)).report.runtime).toBe("quickjs");
+    await writeFile(page, counter("1"));
+    await writeFile(resolve(root, "app/other.tsx"), plainPage);
+    expect((await analyse(root)).report.runtime).toBe("quickjs");
+  });
+}, 120_000);
+
 test("a literal list needs no JavaScript unless its rows need actions or window callbacks", async () => {
   await withProject(async root => {
     await writeFile(resolve(root, "package.json"), JSON.stringify({
