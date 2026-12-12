@@ -19,6 +19,7 @@ mod system {
     pub(super) struct Backend {
         vm: JavaVM,
         factory: Global<JObject<'static>>,
+        collections: std::path::PathBuf,
     }
 
     impl Backend {
@@ -44,11 +45,16 @@ mod system {
             Ok(Self {
                 vm: env.get_java_vm()?,
                 factory: env.new_global_ref(factory)?,
+                collections: std::path::Path::new(files_path).join("ink-collections"),
             })
         }
     }
 
     impl DatabaseBackend for Backend {
+        fn collection_directory(&self) -> Option<std::path::PathBuf> {
+            Some(self.collections.clone())
+        }
+
         fn connect(&self, store: bool) -> Result<Box<dyn DatabaseConnection>, Failure> {
             let object = self
                 .vm

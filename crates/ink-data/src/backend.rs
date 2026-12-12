@@ -13,6 +13,8 @@ use ink_runtime::NativeCall;
 use crate::Failure;
 
 pub trait DatabaseBackend: Send + Sync {
+    fn collection_directory(&self) -> Option<std::path::PathBuf> { None }
+
     fn connect(&self, store: bool) -> Result<Box<dyn DatabaseConnection>, Failure>;
 
     fn cancellation(&self) -> Result<Cancellation, Failure> {

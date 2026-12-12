@@ -415,3 +415,103 @@ fn store_rejects_invalid_requests_without_changing_the_entry() {
     }
     assert_eq!(report["unknown"]["kind"], "protocol");
 }
+
+#[test]
+fn saved_collections_reopen_in_order_and_replace_without_invalidating_readers() {
+    let mut fixture = Fixture::new("saved");
+    {
+        let (_runtime, events) = fixture.run(r#"
+(async () => {
+  const run = (operation, payload) => call("ink.collection", operation, { id: 1, ...payload });
+  await run("open", { saved: "albums", key: "id", fields: ["title"] });
+  await run("write", { rows: [
+    { id: "z", title: "Été" }, { id: "🎵", title: "Autumn" }, { id: "a", title: "Winter" }
+  ] });
+  report(await run("save", { name: "albums" }));
+})();
+"#);
+        assert_eq!(next(&events, "report")["value"]["value"], "null");
+    }
+    fixture.host = Fixture::host(&fixture.directory);
+    let (_runtime, events) = fixture.run(r#"
+(async () => {
+  const run = (operation, payload) => call("ink.collection", operation, payload);
+  const open = id => run("open", { id, saved: "albums", key: "id", fields: ["title"] });
+  const page = async (id, search = "") => JSON.parse((await run("query", {
+    id, search, descending: false, offset: 0, limit: 4
+  })).value);
+  await open(1);
+  await open(2);
+  await run("remove", { id: 2, keys: ["🎵"] });
+  await run("write", { id: 2, rows: [{ id: "a", title: "Spring" }, { id: "🎵", title: "May" }] });
+  await run("save", { id: 2, name: "albums" });
+  await open(3);
+  await run("deleteSaved", { name: "albums" });
+  await open(4);
+  report({ original: await page(1), changed: await page(3), search: await page(3, "ÉTÉ"), empty: await page(4) });
+})();
+"#);
+    let report = &next(&events, "report")["value"];
+    assert_eq!(report["original"]["items"], json!([
+        {"id":"z","title":"Été"}, {"id":"🎵","title":"Autumn"}, {"id":"a","title":"Winter"}
+    ]));
+    assert_eq!(report["changed"]["items"], json!([
+        {"id":"z","title":"Été"}, {"id":"a","title":"Spring"}, {"id":"🎵","title":"May"}
+    ]));
+    assert_eq!(report["search"], json!({"total":1, "items":[{"id":"z","title":"Été"}]}));
+    assert_eq!(report["empty"], json!({"total":0, "items":[]}));
+}
+
+#[test]
+fn saved_collection_rejects_unsafe_names_and_retains_the_last_complete_save() {
+    let fixture = Fixture::new("saved-invalid");
+    let (_runtime, events) = fixture.run(r#"
+(async () => {
+  const run = (operation, payload) => call("ink.collection", operation, { id: 1, ...payload });
+  await run("open", { key: "id", fields: [] });
+  await run("write", { rows: [{ id: "one", title: "Original" }] });
+  await run("save", { name: "tracks" });
+  const outside = await run("save", { name: "../tracks" });
+  const changed = await run("write", { rows: [{ id: "one", title: "x".repeat(550000) }] });
+  const failed = await run("save", { name: "tracks" });
+  const mismatch = await run("open", { id: 2, key: "title", fields: [], saved: "tracks" });
+  await run("open", { id: 2, key: "id", fields: [], saved: "tracks" });
+  const page = await run("query", { id: 2, search: "", descending: false, offset: 0, limit: 1 });
+  report({ outside, changed, failed, mismatch, page: JSON.parse(page.value) });
+})();
+"#);
+    let report = &next(&events, "report")["value"];
+    assert_eq!(report["outside"]["kind"], "invalid");
+    assert_eq!(report["changed"]["value"], "null");
+    assert_eq!(report["failed"]["kind"], "invalid");
+    assert_eq!(report["mismatch"]["kind"], "invalid");
+    assert_eq!(report["page"], json!({"total":1, "items":[{"id":"one","title":"Original"}]}));
+}
+
+#[test]
+fn saved_collection_only_decodes_requested_rows_and_reports_damaged_data() {
+    let fixture = Fixture::new("saved-lazy");
+    {
+        let (_runtime, events) = fixture.run(r#"
+(async () => {
+  await call("ink.collection", "open", { id: 1, key: "id", fields: [] });
+  await call("ink.collection", "write", { id: 1, rows: [{ id: "first" }, { id: "last" }] });
+  report(await call("ink.collection", "save", { id: 1, name: "songs" }));
+})();
+"#);
+        assert_eq!(next(&events, "report")["value"]["value"], "null");
+    }
+    let path = fixture.directory.join("files/ink-collections/songs.inkcol");
+    let size = path.metadata().unwrap().len();
+    std::fs::OpenOptions::new().write(true).open(path).unwrap().set_len(size - 1).unwrap();
+    let (_runtime, events) = fixture.run(r#"
+(async () => {
+  await call("ink.collection", "open", { id: 2, key: "id", fields: [], saved: "songs" });
+  const page = offset => call("ink.collection", "query", { id: 2, search: "", descending: false, offset, limit: 1 });
+  report({ first: JSON.parse((await page(0)).value), last: await page(1) });
+})();
+"#);
+    let report = &next(&events, "report")["value"];
+    assert_eq!(report["first"], json!({"total":2, "items":[{"id":"first"}]}));
+    assert_eq!(report["last"]["kind"], "invalid");
+}

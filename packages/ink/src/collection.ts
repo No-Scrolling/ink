@@ -32,7 +32,7 @@ const sources = /* @__PURE__ */ new WeakMap<object, Source>();
 
 export function collectionSource(collection: object) {
   const source = sources.get(collection);
-  if (!source) throw new TypeError("CollectionList requires a collection from createCollection or openCollection");
+  if (!source) throw new TypeError("Expected an Ink collection");
   return source;
 }
 
@@ -65,9 +65,15 @@ export function databaseCollection<T extends object>(database: object, options: 
   return initialise(options, { database });
 }
 
+/** @internal Read a private snapshot without transferring its records to JavaScript. */
+export function savedCollection<T extends object>(saved: string, options: CollectionOptions<T>) {
+  if (typeof saved !== "string") throw new TypeError("Expected a collection name");
+  return initialise(options, { saved });
+}
+
 async function initialise<T extends object>(
   options: CollectionOptions<T>,
-  source: { items: readonly T[] } | { asset: string } | { database: object },
+  source: { items: readonly T[] } | { asset: string } | { database: object } | { saved: string },
 ): Promise<Collection<T>> {
   if (options.signal?.aborted) throw options.signal.reason;
   const id = __inkNextId();

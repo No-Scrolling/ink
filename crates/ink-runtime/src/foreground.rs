@@ -60,6 +60,7 @@ impl NativeHost for Host {
             loader: self.loader.clone(),
             assets: self.assets.clone(),
             collections: None,
+            collection_directory: self.native.as_deref().and_then(NativeHost::collection_directory),
             compute: None,
             compute_wake: None,
         })
@@ -72,6 +73,7 @@ struct Session {
     loader: Option<WorkerLoader>,
     assets: Option<AssetLoader>,
     collections: Option<SyncSender<NativeCall>>,
+    collection_directory: Option<std::path::PathBuf>,
     compute: Option<SyncSender<NativeCall>>,
     compute_wake: Option<SyncSender<()>>,
 }
@@ -107,7 +109,7 @@ impl NativeSession for Session {
         let queue = match call.module.as_str() {
             "ink.collection" if cfg!(any(feature = "collections", not(target_os = "android"))) => {
                 if self.collections.is_none() {
-                    let mut store = collection::Store::default();
+                    let mut store = collection::Store::new(self.collection_directory.clone());
                     let assets = self.assets.clone();
                     self.collections = start(
                         "ink-collections",

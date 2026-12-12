@@ -1,6 +1,7 @@
 {
   "version": 1,
   "modules": {
-    "*": ["store"]
+    "*": ["store"],
+    "src/collection.ts": ["collections"]
   }
 }

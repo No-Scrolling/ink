@@ -198,6 +198,9 @@ impl Drop for Requests {
 
 /// Process-wide provider of Rust native modules.
 pub trait NativeHost: Send + Sync {
+    /// Private directory for app-managed collection snapshots, if storage is enabled.
+    fn collection_directory(&self) -> Option<std::path::PathBuf> { None }
+
     fn connect(&self, responder: Responder) -> Box<dyn NativeSession>;
 }
 

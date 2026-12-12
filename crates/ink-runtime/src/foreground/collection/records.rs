@@ -27,7 +27,7 @@ impl Records {
         self.base_len() + self.positions.len()
     }
 
-    fn physical(&self, index: usize) -> usize {
+    pub(super) fn physical(&self, index: usize) -> usize {
         // Binary search for the number of holes preceding this logical row.
         let (mut low, mut high) = (0, self.removed.len());
         while low < high {
@@ -135,14 +135,16 @@ impl Records {
         released
     }
 
+    pub fn stored_rows(&self) -> impl Iterator<Item = &Row> {
+        self.changes
+            .values()
+            .chain(self.pages.iter().flat_map(|page| page.iter()))
+    }
+
     pub fn supports(&self, fields: &[String]) -> bool {
         self.packed
             .as_ref()
             .is_none_or(|file| file.supports(fields))
-            && self
-                .changes
-                .values()
-                .chain(self.pages.iter().flat_map(|p| p.iter()))
-                .all(|row| row.supports(fields))
+            && self.stored_rows().all(|row| row.supports(fields))
     }
 }

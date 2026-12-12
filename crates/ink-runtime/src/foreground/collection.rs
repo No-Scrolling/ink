@@ -18,8 +18,8 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 // Reserve room for a result envelope and escaping the JSON inside a string.
 const PAGE_BYTES: usize = (crate::MAX_MESSAGE_BYTES - 1024) / 2;
 
-#[derive(Default)]
 pub(super) struct Store {
+    directory: Option<std::path::PathBuf>,
     tables: HashMap<u64, Table>,
 }
 
@@ -67,6 +67,13 @@ struct Page {
 }
 
 impl Store {
+    pub fn new(directory: Option<std::path::PathBuf>) -> Self {
+        Self {
+            directory,
+            tables: HashMap::new(),
+        }
+    }
+
     pub fn run(
         &mut self,
         call: NativeCall,
@@ -74,12 +81,25 @@ impl Store {
         assets: Option<&AssetLoader>,
     ) -> Result<String> {
         let mut payload = call.payload;
+        if call.operation == "deleteSaved" {
+            let path = packed::path(self.directory.as_deref(), &payload["name"])?;
+            match std::fs::remove_file(path) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+            return Ok("null".into());
+        }
         let id = payload["id"]
             .as_u64()
             .context("Invalid collection handle")?;
         if call.operation == "open" {
             let asset: Option<String> = serde_json::from_value(payload["asset"].take())?;
             let database_rows = payload.get_mut("databaseRows").map(Value::take);
+            let saved = payload
+                .get("saved")
+                .map(|name| packed::path(self.directory.as_deref(), name))
+                .transpose()?;
             let definition: Definition = serde_json::from_value(payload)?;
             ensure!(
                 definition.fields.len() <= 32
@@ -98,7 +118,9 @@ impl Store {
                 bytes: 0,
                 selection: None,
             };
-            if let Some(Value::String(rows)) = database_rows {
+            if let Some(path) = saved {
+                table.records.packed = Packed::restore(&path, &table.definition)?.map(Arc::new);
+            } else if let Some(Value::String(rows)) = database_rows {
                 table.write(serde_json::from_str(&rows)?, true, self.spare_bytes())?;
                 ensure!(responder.is_pending(call.id), "Cancelled");
             } else if let Some(asset) = asset {
@@ -137,6 +159,10 @@ impl Store {
         let spare = self.spare_bytes();
         let table = self.tables.get_mut(&id).context("Collection is closed")?;
         match call.operation.as_str() {
+            "save" => {
+                let path = packed::path(self.directory.as_deref(), &payload["name"])?;
+                table.save(&path, || responder.is_pending(call.id))?;
+            }
             "write" => {
                 let Value::Array(rows) = payload["rows"].take() else {
                     bail!("Expected rows")
@@ -526,14 +552,18 @@ impl Table {
 
 impl Row {
     fn supports(&self, fields: &[String]) -> bool {
-        // Rich text and JS-specific number formatting need the React renderer.
-        fields.iter().all(|field| match &self.value[field] {
-            Value::Number(n) => n
-                .as_i64()
-                .is_some_and(|v| v.unsigned_abs() <= 9_007_199_254_740_991),
-            Value::Object(_) | Value::Array(_) => false,
-            _ => true,
-        })
+        fields.iter().all(|field| supports_text(&self.value[field]))
+    }
+}
+
+// Rich text and JS-specific number formatting need the React renderer.
+fn supports_text(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => n
+            .as_i64()
+            .is_some_and(|v| v.unsigned_abs() <= 9_007_199_254_740_991),
+        Value::Object(_) | Value::Array(_) => false,
+        _ => true,
     }
 }
 

@@ -72,6 +72,10 @@ struct EmbeddedBackend(Config);
 
 #[cfg(all(feature = "store", not(target_os = "android")))]
 impl DatabaseBackend for EmbeddedBackend {
+    fn collection_directory(&self) -> Option<PathBuf> {
+        Some(self.0.files_directory.join("ink-collections"))
+    }
+
     fn connect(&self, store: bool) -> Result<Box<dyn DatabaseConnection>, Failure> {
         if store {
             store::embedded::Store::new(&self.0.store_path)
@@ -85,6 +89,11 @@ impl DatabaseBackend for EmbeddedBackend {
 }
 
 impl NativeHost for DataHost {
+    #[cfg(feature = "store")]
+    fn collection_directory(&self) -> Option<PathBuf> {
+        self.backend.collection_directory()
+    }
+
     fn connect(&self, responder: Responder) -> Box<dyn NativeSession> {
         #[cfg(feature = "store")]
         let id = self.sessions.fetch_add(1, Ordering::Relaxed) + 1;
