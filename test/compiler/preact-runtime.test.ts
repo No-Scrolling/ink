@@ -667,6 +667,42 @@ export default function App() {
   });
 });
 
+test("registering the selected startup tab commits it once and reuses its history entry", async () => {
+  await project(async (_root, build) => {
+    const app = runtime();
+    app.evaluate(await build(`
+import { useEffect, useLayoutEffect } from "react";
+import { Tabs, Text, back, navigate } from "ink";
+import { FileNavigator } from "ink/file-router";
+import { onNativeMessage } from "ink/native";
+function Layout() {
+  return <Tabs><Tabs.Screen name="index" icon="outlined:home" /><Tabs.Screen name="search" icon="outlined:search" /></Tabs>;
+}
+function page(label) {
+  return function Page() {
+    useLayoutEffect(() => { __inkPost(JSON.stringify({ label })); });
+    return <Text>{label}</Text>;
+  };
+}
+const tree = { name: "app", pages: [],
+  children: [{ name: "(tabs)", layout: Layout, children: [], pages: [
+    { name: "index", path: "/", component: page("home") },
+    { name: "search", path: "/search", component: page("search") },
+  ] }] };
+export default function App() {
+  useEffect(() => onNativeMessage("contract", ({ command }) => command === "back" ? back() : navigate(command)), []);
+  return <FileNavigator tree={tree} />;
+}`));
+    await app.settle();
+    expect(app.messages.map(message => message.label)).toEqual(["home"]);
+    for (const command of ["/search", "back"]) {
+      app.send(command);
+      await app.settle();
+    }
+    expect(app.messages.map(message => message.label)).toEqual(["home", "search"]);
+  });
+});
+
 test("nested navigation reconnects only the revealed page with current data and its own params", async () => {
   await project(async (_root, build) => {
     const app = runtime();

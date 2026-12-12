@@ -144,6 +144,9 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
       const first = members[0];
       const last = members[members.length - 1];
       const retained = paths.includes(last.path);
+      // FileNavigator already renders entry zero as the selected tab. Registering
+      // its owner alone must not commit the entire visible tree a second time.
+      if (first === last && retained && (first.key === 0 || first.tabGroup === group)) return current;
       return [...current.slice(0, current.indexOf(first)), { ...first, tabGroup: group, path: retained ? last.path : paths[0], params: retained ? last.params : {} }, ...current.slice(current.indexOf(last) + 1)];
     });
   }, [routes, tabGroups]);
@@ -162,9 +165,11 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
       const target = action.type === "open" ? action.target : resolve(action.destination);
       const entry = { key: nextKey.current++, ...target };
       setEntries(current => {
-        const group = [...tabGroups].find(([, paths]) => paths.includes(target.path))?.[0];
-        const index = group ? current.findIndex(entry => entry.tabGroup === group) : -1;
-        if (index >= 0) return [...current.slice(0, index), { ...current[index], path: entry.path, params: entry.params }];
+        const [group, paths] = [...tabGroups].find(([, paths]) => paths.includes(target.path)) ?? [];
+        const index = paths ? current.findIndex(entry =>
+          entry.tabGroup === group || entry.key === 0 && paths.includes(entry.path)
+        ) : -1;
+        if (index >= 0) return [...current.slice(0, index), { ...current[index], tabGroup: group, path: entry.path, params: entry.params }];
         const next = { ...entry, tabGroup: group };
         if (action.type === "open") return current[0].path === next.path ? [next] : [current[0], next];
         return action.type === "replace" ? [...current.slice(0, -1), next] : [...current, next];
