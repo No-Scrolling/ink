@@ -581,13 +581,14 @@ if (development) {
   for (const artifact of result.outputs) await Bun.write(artifact.kind === "sourcemap" ? output + ".map" : output, artifact);
 }
 let bundledCode = await Bun.file(output).text();
-if (nativeScreen && !inlineWeb) {
-  const screen = await captureNativeScreen(bundledCode);
-  if (screen) {
-    bundledCode = screen;
-    await Bun.write(output, bundledCode);
-  }
+const screen = nativeScreen && !inlineWeb && await captureNativeScreen(bundledCode);
+if (screen) {
+  bundledCode = screen.code;
+  await Bun.write(output, bundledCode);
 }
+// The engine supplies these controls even when the app never imports their icons.
+if (!screen || screen.back) icons.set("native:back", { name: "arrow_back_ios", size: 52, filled: false });
+if (!screen || screen.input) icons.set("native:clear", { name: "close", size: 52, filled: false });
 if (inlineWeb) {
   bundledCode = inlineWeb + bundledCode;
   await Bun.write(output, bundledCode);

@@ -1,9 +1,35 @@
 use anyhow::{Result, anyhow};
+use ink_protocol::{HostKind, Operation, ReactCommit};
 use rquickjs::{Ctx, Exception, FromJs, Persistent, Value, qjs};
 
 mod compiler;
 use compiler::MAGIC;
-const SCREEN: &[u8; 8] = b"INKUI\x01\0\0";
+const SCREEN: &[u8; 8] = b"INKUI\x02\0\0";
+
+// Closed screens only construct the initial tree. Externally tagged tuples can be
+// decoded in one pass without buffering the general React update protocol.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum ScreenOp {
+    Create(usize, HostKind, serde_json::Map<String, serde_json::Value>),
+    Insert(usize, usize, Option<usize>),
+}
+
+impl ScreenOp {
+    fn pack(op: Operation) -> Option<Self> {
+        Some(match op {
+            Operation::Create { id, r#type, props } => Self::Create(id, r#type, props),
+            Operation::Insert { id, parent, before } => Self::Insert(id, parent, before),
+            _ => return None,
+        })
+    }
+
+    fn unpack(self) -> Operation {
+        match self {
+            Self::Create(id, r#type, props) => Operation::Create { id, r#type, props },
+            Self::Insert(id, parent, before) => Operation::Insert { id, parent, before },
+        }
+    }
+}
 
 /// Package closed screens as data. All other scripts keep their QuickJS bytecode.
 pub fn compile(source: &str, filename: &str) -> Result<Vec<u8>> {
@@ -11,9 +37,14 @@ pub fn compile(source: &str, filename: &str) -> Result<Vec<u8>> {
         && let Some(plan) = source.strip_prefix("/*ink-screen-v1*/__inkCommit(")
             .and_then(|body| body.strip_suffix(");globalThis.__inkReceive=()=>{};"))
         && plan.len() <= crate::MAX_MESSAGE_BYTES
-        && serde_json::from_str::<ink_protocol::ReactCommit>(plan).is_ok()
+        && let Ok(ReactCommit(ops)) = serde_json::from_str(plan)
+        && let Some(ops) = ops.into_iter().map(ScreenOp::pack).collect::<Option<Vec<_>>>()
     {
-        return Ok([SCREEN.as_slice(), plan.as_bytes()].concat());
+        let mut bytes = SCREEN.to_vec();
+        serde_json::to_writer(&mut bytes, &ops)?;
+        if bytes.len() - SCREEN.len() <= crate::MAX_MESSAGE_BYTES {
+            return Ok(bytes);
+        }
     }
     compiler::compile(source, filename)
 }
@@ -46,7 +77,8 @@ impl Script {
     pub fn native_commit(&self) -> Result<Option<(ink_protocol::ReactCommit, usize)>> {
         let Some(bytes) = screen(self) else { return Ok(None); };
         anyhow::ensure!(bytes.len() <= crate::MAX_MESSAGE_BYTES, "native screen is too large");
-        Ok(Some((serde_json::from_slice(bytes)?, bytes.len())))
+        let ops: Vec<ScreenOp> = serde_json::from_slice(bytes)?;
+        Ok(Some((ReactCommit(ops.into_iter().map(ScreenOp::unpack).collect()), bytes.len())))
     }
 
     /// Interpret a bundle file: Ink bytecode when it carries the bytecode header, otherwise UTF-8 source.

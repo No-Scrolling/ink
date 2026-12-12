@@ -185,8 +185,6 @@ pub(super) fn bundle_entry(project: &Project, development: bool, entry_source: O
             .or_insert(size);
         Ok(())
     };
-    add("arrow_back_ios".into(), 52.0, false)?;
-    add("close".into(), 52.0, false)?;
     let mut svg_icons = BTreeMap::new();
     for icon in uses.icons {
         if let Some(path) = icon.svg {

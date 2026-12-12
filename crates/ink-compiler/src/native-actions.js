@@ -424,7 +424,11 @@ export async function captureNativeScreen(code) {
     }
     const plan = JSON.stringify(ops);
     if (Buffer.byteLength(plan) > 1024 * 1024) return;
-    return `/*ink-screen-v1*/__inkCommit(${plan});globalThis.__inkReceive=()=>{};`;
+    return {
+      code: `/*ink-screen-v1*/__inkCommit(${plan});globalThis.__inkReceive=()=>{};`,
+      back: ops.some(op => op.type === "Navigator" && op.props.onBack),
+      input: ops.some(op => op.type === "TextInput"),
+    };
   } catch {
     // Environment-dependent code still runs in the normal runtime.
     return;
