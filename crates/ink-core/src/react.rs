@@ -868,7 +868,7 @@ impl ReactTree {
                     let previous = self.list_windows.get(id).copied();
                     if previous == Some(Rows(start, end, revision)) { continue; }
                     if previous == Some(Rows(mounted.start, mounted.end, revision))
-                        && metrics.has_scroll_buffer(offset, clip.height) { continue; }
+                        && metrics.covers_viewport(offset, clip.height, 1.0) { continue; }
                     self.list_windows.insert(*id, Rows(start, end, revision));
                 }
                 json!([start, end, revision])

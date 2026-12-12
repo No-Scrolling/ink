@@ -122,6 +122,25 @@ fn a_batch_can_insert_and_update_the_same_row_before_layout() {
 }
 
 #[test]
+fn a_short_scroll_reuses_the_scene_and_reversals_keep_rows_in_order() {
+    let (mut tree, mut engine, _) = fixture();
+    let revision = engine.scene().revision;
+    engine.scroll_by(180.0);
+    assert!(tree.viewport_events(&mut engine).unwrap().is_empty());
+    assert_eq!(engine.scene().revision, revision);
+    for delta in [1400.0, 1000.0, 1500.0, -1600.0, -800.0, -1900.0, f32::MAX, -f32::MAX] {
+        engine.scroll_by(delta);
+        assert!(tree.viewport_events(&mut engine).unwrap().is_empty());
+        let rows: Vec<usize> = engine.scene().text.iter()
+            .filter_map(|run| run.text.strip_prefix("Row ").map(|n| n.parse().unwrap()))
+            .collect();
+        assert!(rows.len() > 1 && rows.windows(2).all(|pair| pair[1] == pair[0] + 1), "{rows:?}");
+        assert!(engine.list_viewports_ready());
+    }
+    assert_eq!(engine.scene().text[0].text, "Row 0");
+}
+
+#[test]
 fn native_window_is_bounded_and_scroll_needs_no_javascript() {
     let (mut tree, mut engine, _) = fixture();
     for _ in 0..100 {

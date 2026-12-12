@@ -525,11 +525,10 @@ impl ReactTree {
                     r#type: template.kind,
                     props,
                 });
-                operations.push(Operation::Insert {
-                    id,
-                    parent,
-                    before: None,
-                });
+                // The window owns root placement, including inserts before retained rows.
+                if depth != 0 {
+                    operations.push(Operation::Insert { id, parent, before: None });
+                }
                 if hidden {
                     operations.push(Operation::Hidden { id, value: true });
                 }
@@ -551,6 +550,48 @@ impl ReactTree {
             )?;
         }
         Ok(id)
+    }
+
+    // Scrolling leaves the data and order intact. Only the two exposed edges
+    // need host edits, even when the window moves by several rows.
+    fn slide_window(
+        &mut self,
+        id: usize,
+        list: &mut NativeList,
+        start: usize,
+        end: usize,
+        operations: &mut Vec<Operation>,
+    ) -> Result<()> {
+        let overlap = start.max(list.start)..end.min(list.start + list.rows.len());
+        list.rows.retain(|_, row| {
+            if overlap.contains(&row.index) { return true; }
+            operations.push(Operation::Remove { id: row.root, parent: id });
+            false
+        });
+        let first = if overlap.is_empty() {
+            None
+        } else {
+            let key = list.key(overlap.start).context("Missing retained row")?;
+            Some(list.rows.get(key).context("Missing retained row")?.root)
+        };
+        for index in (start..end).filter(|index| !overlap.contains(index)) {
+            let (key, item) = match &list.collection {
+                Some(view) => (
+                    Arc::from(view.key(index).context("Invalid collection key")?),
+                    view.row(index).context("Invalid collection record")?,
+                ),
+                None => {
+                    let key = list.order.get(index).context("Missing native row")?.key.clone();
+                    let item = list.items[&key].clone();
+                    (key, item)
+                }
+            };
+            let root = self.update_row(id, list, &key, index, item, operations)?;
+            let before = if index < overlap.start { first } else { None };
+            operations.push(Operation::Insert { id: root, parent: id, before });
+        }
+        list.start = start;
+        Ok(())
     }
 
     fn mount_window(
@@ -629,7 +670,7 @@ impl ReactTree {
         index: usize,
         item: Arc<Json>,
         operations: &mut Vec<Operation>,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let mut nodes = Vec::new();
         let root = self.row_operations(
             &list.template,
@@ -654,7 +695,7 @@ impl ReactTree {
                 revision: list.revision,
             },
         );
-        Ok(())
+        Ok(root)
     }
 
     pub(super) fn expand_native_lists(
@@ -676,6 +717,7 @@ impl ReactTree {
             };
             batches.entry(*id).or_default().last_update = index;
         }
+        if batches.is_empty() { return Ok(operations); }
         let mut expanded = Vec::with_capacity(operations.len());
         let mut snapshot = None;
         for (index, mut operation) in operations.into_iter().enumerate() {
@@ -896,7 +938,10 @@ impl ReactTree {
                 let list = self.native_lists.get(id)?;
                 let metrics = engine.list_metrics.get(id)?;
                 let offset = clip.y + engine.scroll_offset - top;
-                if list.collection.is_some() && metrics.has_scroll_buffer(offset, clip.height) { return None; }
+                // Fetch collection pages in larger chunks. Smaller in-memory steps spread
+                // row creation across frames during a fast fling.
+                let buffer = if list.collection.is_some() { 1.0 } else { 1.75 };
+                if metrics.covers_viewport(offset, clip.height, buffer) { return None; }
                 let (start, end) = metrics.window(offset, clip.height);
                 (list.start != start || list.rows.len() != end - start).then_some((*id, start, end))
             }).collect();
@@ -904,7 +949,7 @@ impl ReactTree {
             let mut operations = Vec::new();
             for (id, start, end) in windows {
                 let mut list = self.native_lists.remove(&id).unwrap();
-                self.mount_window(id, &mut list, start, end, &mut operations)?;
+                self.slide_window(id, &mut list, start, end, &mut operations)?;
                 self.native_lists.insert(id, list);
             }
             self.apply(ReactCommit(operations), engine)?;

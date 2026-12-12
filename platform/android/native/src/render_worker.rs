@@ -13,7 +13,7 @@ pub(crate) struct RenderWorker<S, R> {
 impl<S: Send + 'static, R: Send + 'static> RenderWorker<S, R> {
     pub fn start(draw: fn(&mut S, &Scene) -> R) -> std::io::Result<Self> {
         let (jobs, frames) = mpsc::sync_channel::<(S, Box<Scene>)>(1);
-        let (results, completed) = mpsc::channel();
+        let (results, completed) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("Ink Render".into())
             .spawn(move || {
@@ -59,7 +59,19 @@ impl<S: Send + 'static, R: Send + 'static> RenderWorker<S, R> {
                 saved.scroll_bar_alpha = scene.scroll_bar_alpha;
                 saved
             }
-            _ => Box::new(scene.clone()),
+            Some(mut saved) => {
+                *saved = Scene {
+                    quads: reuse(&mut saved.quads, &scene.quads),
+                    lines: reuse(&mut saved.lines, &scene.lines),
+                    text: reuse(&mut saved.text, &scene.text),
+                    masks: reuse(&mut saved.masks, &scene.masks),
+                    images: reuse(&mut saved.images, &scene.images),
+                    preloaded_images: reuse(&mut saved.preloaded_images, &scene.preloaded_images),
+                    ..*scene
+                };
+                saved
+            }
+            None => Box::new(scene.clone()),
         };
         if let Err(error) = self.jobs.try_send((owned, snapshot)) {
             let (owned, _) = match error {
@@ -91,6 +103,11 @@ impl<S: Send + 'static, R: Send + 'static> RenderWorker<S, R> {
         self.snapshot = Some(snapshot);
         Ok(Some((surface, result)))
     }
+}
+
+fn reuse<T: Clone>(saved: &mut Vec<T>, current: &Vec<T>) -> Vec<T> {
+    saved.clone_from(current);
+    std::mem::take(saved)
 }
 
 #[cfg(all(test, not(target_os = "android")))]
@@ -136,6 +153,30 @@ mod tests {
         let (_, offset) = worker.receive(true).unwrap().unwrap();
         assert_eq!(offset, 84.0);
         assert!(worker.receive(false).unwrap().is_none());
+    }
+
+    #[test]
+    fn changed_frames_replace_geometry_and_keep_the_snapshot_storage() {
+        use ink_core::{Colour, Quad, Rect};
+
+        let mut worker = RenderWorker::start(|_: &mut (), scene| {
+            (scene.quads.as_ptr() as usize, scene.clone())
+        }).unwrap();
+        let mut surface = Some(());
+        let rect = Rect { x: 0., y: 0., width: 96., height: 96. };
+        let quad = Quad { rect, clip: rect, colour: Colour::WHITE, scrolling: false };
+        let mut scene = Scene { revision: 1, quads: vec![quad; 3], ..Scene::default() };
+        assert!(worker.submit(&mut surface, &scene));
+        let (returned, (storage, _)) = worker.receive(true).unwrap().unwrap();
+        surface = Some(returned);
+        scene.quads.pop();
+        scene.quads[0].rect.x = 40.;
+        scene.light = true;
+        scene.revision += 1;
+        assert!(worker.submit(&mut surface, &scene));
+        let (_, (next_storage, rendered)) = worker.receive(true).unwrap().unwrap();
+        assert_eq!(rendered, scene);
+        assert_eq!(next_storage, storage);
     }
 
     #[test]

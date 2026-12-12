@@ -410,10 +410,9 @@ impl ListMetrics {
             .min(self.rows.len().saturating_sub(1))
     }
 
-    // Refill the two-screen window only when less than one screen remains.
-    pub fn has_scroll_buffer(&self, offset: f32, height: f32) -> bool {
-        (self.mounted.start == 0 || self.offset(self.mounted.start) <= offset - height)
-            && (self.mounted.end == self.rows.len() || self.offset(self.mounted.end) >= offset + 2.0 * height)
+    pub fn covers_viewport(&self, offset: f32, height: f32, buffer: f32) -> bool {
+        (self.mounted.start == 0 || self.offset(self.mounted.start) <= offset - buffer * height)
+            && (self.mounted.end == self.rows.len() || self.offset(self.mounted.end) >= offset + (1.0 + buffer) * height)
     }
 
     pub fn window(&self, offset: f32, height: f32) -> (usize, usize) {
