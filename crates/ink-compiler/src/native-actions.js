@@ -142,12 +142,14 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     if (!ts.isCallExpression(stop) || stop.expression.getText(file) !== "clearInterval"
       || stop.arguments.length !== 1 || stop.arguments[0].getText(file) !== name.text) return false;
     const task = unwrap(call.arguments[0]);
-    const action = step(task);
+    const action = step(task, name.text);
     if (!action || flags.has(action.value)) return false;
     edit(task.body, `${prefix}Tick(${action.value},${action.change})`);
     return true;
   }
   const setters = new Map();
+  const amounts = new Map();
+  const handlers = new Map();
   let hasTimer = false;
   for (const state of states) {
     if (infer && arrayDeclaration(state)) continue;
@@ -160,7 +162,18 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     const { name, initializer } = state.declarationList.declarations[0];
     if (ts.isIdentifier(name) && initializer && !imports.has(name.text)) {
       const init = unwrap(initializer);
-      if (integer(init)) return contents;
+      if (integer(init)) {
+        if (!nativeSteps || directive || arrays.has(name.text)) return contents;
+        amounts.set(name.text, Number(init.text));
+        continue;
+      }
+      if (nativeSteps && !directive && arrow(init, 0)) {
+        const action = step(init);
+        if (!action || arrays.has(name.text)) return contents;
+        handlers.set(name.text, action);
+        edit(state, "");
+        continue;
+      }
       if (expression(init)) derived.set(name.text, init);
       else if (nativeSteps && !directive && (ts.isTemplateExpression(init) || ts.isConditionalExpression(init))) {
         const text = label(init);
@@ -201,10 +214,18 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     if (name === "back") return !call.arguments.length;
     return (name === "navigate" || name === "replace") && call.arguments.length === 1 && ts.isStringLiteral(call.arguments[0]);
   }
-  function step(handler) {
+  // A setter may be a standalone statement. An updater must return its result.
+  function bodyExpression(body, statementAllowed) {
+    if (!ts.isBlock(body)) return unwrap(body);
+    if (body.statements.length !== 1) return;
+    const [statement] = body.statements;
+    if (ts.isReturnStatement(statement) && statement.expression
+      || statementAllowed && ts.isExpressionStatement(statement)) return unwrap(statement.expression);
+  }
+  function step(handler, timerName) {
     if (!arrow(handler, 0)) return;
-    const call = unwrap(handler.body);
-    if (!ts.isCallExpression(call) || call.arguments.length !== 1) return;
+    const call = bodyExpression(handler.body, true);
+    if (!call || !ts.isCallExpression(call) || call.arguments.length !== 1) return;
     const value = setters.get(call.expression.getText(file));
     if (!value) return;
     const update = unwrap(call.arguments[0]);
@@ -216,15 +237,21 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
     }
     if (!arrow(update, 1)) return;
     const [parameter] = update.parameters;
-    const body = unwrap(update.body);
+    const body = bodyExpression(update.body, false);
+    if (!body) return;
     if (!ts.isIdentifier(parameter.name) || parameter.dotDotDotToken || parameter.initializer) return;
     if (flags.has(value)) {
       if (negated(body) && unwrap(body.operand).getText(file) === parameter.name.text) return { value, change: "toggle" };
       return;
     }
-    if (!ts.isBinaryExpression(body) || body.left.getText(file) !== parameter.name.text || !integer(body.right)) return;
-    if (body.operatorToken.kind === ts.SyntaxKind.PlusToken) return { value, change: Number(body.right.text) };
-    if (body.operatorToken.kind === ts.SyntaxKind.MinusToken) return { value, change: -Number(body.right.text) };
+    if (!ts.isBinaryExpression(body) || body.left.getText(file) !== parameter.name.text) return;
+    const right = unwrap(body.right);
+    const amount = integer(right) ? Number(right.text)
+      : ts.isIdentifier(right) && right.text !== parameter.name.text && right.text !== timerName
+        ? amounts.get(right.text) : undefined;
+    if (amount === undefined) return;
+    if (body.operatorToken.kind === ts.SyntaxKind.PlusToken) return { value, change: amount };
+    if (body.operatorToken.kind === ts.SyntaxKind.MinusToken) return { value, change: -amount };
   }
 
   function textPart(node) {
@@ -348,7 +375,7 @@ export function compileNativeActions(ts, path, contents, { closedScreen, routed,
         const handler = unwrap(attr.expression);
         if (routed && navigation(handler)) continue;
         if (kind !== "Button" && !(nativeSteps && kind === "Text")) return false;
-        const action = step(handler);
+        const action = ts.isIdentifier(handler) ? handlers.get(handler.text) : step(handler);
         if (!action) return false;
         const { value, change } = action;
         if (flags.has(value)) {

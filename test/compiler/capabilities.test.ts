@@ -397,6 +397,51 @@ export default function Counter() {
   });
 }, 120_000);
 
+async function compiledProps(root: string) {
+  const result = await compile(root);
+  expect(result.exitCode, result.output).toBe(0);
+  const bundle = await readFile(resolve(root, ".ink/android/assets/app.js"), "utf8");
+  const props: Record<string, unknown>[] = [];
+  runInNewContext(bundle, {
+    __inkCommit(batch: { props?: Record<string, unknown> }[]) {
+      for (const op of batch) if (op.props) props.push(op.props);
+    },
+  });
+  return props;
+}
+
+const namedCounter = `import { useState } from "react";
+import { Button, Screen, Text } from "ink";
+export default function Counter() {
+  const [count, setCount] = useState(12);
+  const amount = 3;
+  const decrease = () => { setCount(n => { return n - amount; }); };
+  return <Screen centered><Text>{count}</Text><Button onPress={decrease}>Less</Button></Screen>;
+}`;
+
+test("a named handler keeps the signed step and its label's state binding", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "app/index.tsx"), namedCounter);
+    const props = await compiledProps(root);
+    const action = props.find(p => p.inkAction)?.inkAction as { id: number };
+    expect(action).toMatchObject({ initial: 12, step: -3 });
+    expect(props.find(p => p.inkLive)?.inkLive).toMatchObject({ value: { source: { id: action.id, initial: 12 } } });
+  });
+}, 60_000);
+
+test.each([
+  ["setCount(n", "console.log(count); setCount(n"],
+  ["return n - amount;", "n - amount;"],
+  ["return n - amount;", "console.log(n); return n - amount;"],
+  ["n => { return n - amount;", "amount => { return amount - amount;"],
+  ["const amount", "let amount"],
+])("preserves React when a named callback uses %s as %s", (original, replacement) => {
+  const source = namedCounter.replace(original, replacement);
+  expect(compileNativeActions(ts, "index.tsx", source, {
+    nativeSteps: true, closedScreen: () => { throw new Error("unsafe native callback"); },
+  })).toBe(source);
+});
+
 const toggle = `import { useState } from "react";
 import { Button, Screen, Text } from "ink";
 export default function Page() {
@@ -457,15 +502,7 @@ export default function Timer() {
 test("a countdown binds the clock and capped progress to the same native button", async () => {
   await withProject(async root => {
     await writeFile(resolve(root, "app/index.tsx"), countdown);
-    const result = await compile(root);
-    expect(result.exitCode, result.output).toBe(0);
-    const bundle = await readFile(resolve(root, ".ink/android/assets/app.js"), "utf8");
-    const props: Record<string, unknown>[] = [];
-    runInNewContext(bundle, {
-      __inkCommit(batch: { props?: Record<string, unknown> }[]) {
-        for (const op of batch) if (op.props) props.push(op.props);
-      },
-    });
+    const props = await compiledProps(root);
     const action = props.find(p => p.inkAction)?.inkAction as { id: number };
     expect(action).toMatchObject({ initial: 0, step: 1 });
     const elapsed = { source: { id: action.id, initial: 0 } };
