@@ -190,6 +190,8 @@ internal class InkHost(
     private fun renderFrame(interactive: Boolean = false) {
         val polling = renderInFlight
         if (!polling) {
+            // A newer draw supersedes any delayed retry for a busy window.
+            handler.removeCallbacks(retryRender)
             handler.removeCallbacks(revealImages)
             val imageWait = InkNative.nativeImageWaitRemaining(handle)
             if (imageWait > 0) handler.postDelayed(revealImages, imageWait)

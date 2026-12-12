@@ -1826,13 +1826,18 @@ impl Surface {
             let (index, suboptimal) = if self.surface == vk::SurfaceKHR::null() {
                 (0, false)
             } else {
+                // On Android the caller may be the input thread, or a worker
+                // that surface teardown must join. Defer a busy window and let
+                // the next draw use the latest scene.
+                let timeout_ns = if cfg!(target_os = "android") { 1_000_000 } else { u64::MAX };
                 match self.swap.acquire_next_image(
                     self.chain,
-                    u64::MAX,
+                    timeout_ns,
                     self.acquired,
                     vk::Fence::null(),
                 ) {
                     Ok(v) => v,
+                    Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => return Ok(None),
                     Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                         self.dirty = true;
                         return Ok(None);
