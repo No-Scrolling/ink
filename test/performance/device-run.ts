@@ -525,7 +525,7 @@ async function run() {
     const revisit = await settle(await open("network", 0, "gallery-sustained"), "cache-revisit", 0);
     const { moves, changedMoves } = displayTiming(records.filter(record => record.pid === gallery.pid && record.receivedHostMs >= began));
     result.sustained = { moves, changedMoves,
-      moveBoundary: "Latest Android move delivered to Ink through same-scene, same-offset submission. Display times require a matching driver presentation ID. Missing reports stay null. Coalesced moves can have no matching frame.",
+      moveBoundary: "Latest Android move through same-scene, same-offset submission. Event time includes Android delivery delay. Dispatch time starts at Ink. Display times require a matching driver presentation ID. Missing reports stay null. Coalesced moves can have no matching frame.",
       requestedSeconds: durationSeconds, elapsedSeconds: workSeconds, swipes, scrollingPixels, skippedCaptures, completedImages, distinctCompletedNativeSources: distinctCompleted.length, distinctPixelVerifiedSubmittedArtworks: distinctSubmitted.length, nativeInputUpNs: inputWindows, responseReadinessInAdbWindows,
       measuredDistinctDecodedBytes, pixelVerifiedSubmittedDecodedBytes, minimumObservedWorkingSetBytes,
       frames: frames(workRecords), rendererPerf: perf(workRecords), rendererMemory: memory(workRecords), revisit,

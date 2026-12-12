@@ -8,6 +8,7 @@ import android.util.Log
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.VelocityTracker
@@ -52,6 +53,20 @@ internal class InkHost(
     private val preparationHandler = Handler.createAsync(Looper.getMainLooper())
     private var presentedFrames = 0L
     private var renderInFlight = false
+    private class Move(var id: Int, var x: Float, var y: Float)
+    private var motionRate = 0f
+    private var requestingMotionRate = false
+
+    private fun setMotionRate(active: Boolean) {
+        if (motionRate == 0f || active == requestingMotionRate) return
+        val surface = surfaceHolder?.surface ?: return
+        if (surface.isValid) {
+            surface.setFrameRate(if (active) motionRate else 0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)
+            requestingMotionRate = active
+        }
+    }
+
     private val systemGlyphRasterizer by lazy(LazyThreadSafetyMode.NONE) { SystemGlyphRasterizer() }
     val view = InkView(context).apply {
         setOnApplyWindowInsetsListener { _, insets ->
@@ -93,6 +108,8 @@ internal class InkHost(
             return
         }
         if (scale > 0f) InkNative.nativeSetViewportScale(handle, scale)
+        val mode = view.display?.mode
+        motionRate = mode?.alternativeRefreshRates?.maxOrNull()?.takeIf { it > mode.refreshRate } ?: 0f
         surfaceRetryDelay = 16L
         handler.removeCallbacks(recoverSurface)
         // A commit may already be ready while the renderer was preparing.
@@ -144,6 +161,9 @@ internal class InkHost(
         finishWindowDraw.run()
         renderInFlight = false
         presentedFrames = 0L
+        setMotionRate(false)
+        requestingMotionRate = false
+        motionRate = 0f
         view.stopScrolling()
         // Also cancel a window-specific worker whose result has not reached the UI thread.
         if (handle != 0L) InkNative.nativeDetachSurface(handle)
@@ -293,7 +313,7 @@ internal class InkHost(
                     )
                     pinchActive = (result and POINTER_CAPTURED) != 0
                     if (pinchActive) {
-                        pendingMoves.clear()
+                        moveCount = 0
                         InkNative.nativePointer(handle, MotionEvent.ACTION_CANCEL, 0, 0f, 0f)
                         capturedGesture = true
                         stopFling()
@@ -346,8 +366,10 @@ internal class InkHost(
                 }
             }
         }
-        private val pendingMoves = mutableMapOf<Int, Pair<Float, Float>>()
-        private val hasPendingMove: Boolean get() = pendingMoves.isNotEmpty()
+        // Each MOVE contains all active pointers. Down and up flush the previous set.
+        private val pendingMoves = ArrayList<Move>(1)
+        private var moveCount = 0
+        private val hasPendingMove: Boolean get() = moveCount != 0
         private var lastFlingY = 0f
         private var waitingFlingVelocity = 0
         private var capturedGesture = false
@@ -384,8 +406,9 @@ internal class InkHost(
             // the completed window before moving beyond it and requesting more rows.
             val pending = renderPending
             renderPending = false
-            val presentBeforeMove = pending && hasPendingMove && pendingMoves.any { (id, position) ->
-                !InkNative.nativeCanPresentPointerMove(handle, id, position.second)
+            val presentBeforeMove = pending && (0 until moveCount).any { index ->
+                val move = pendingMoves[index]
+                !InkNative.nativeCanPresentPointerMove(handle, move.id, move.y)
             }
             if (presentBeforeMove) presentFrame()
             var changed = InkNative.nativeAnimateScene(handle) || (pending && !presentBeforeMove)
@@ -426,7 +449,7 @@ internal class InkHost(
         override fun onTouchEvent(event: MotionEvent): Boolean {
             val action = event.actionMasked
             if (BuildConfig.INK_DISPLAY_TIMING && action == MotionEvent.ACTION_MOVE) {
-                Log.i("Ink", "MoveQueued ns=${System.nanoTime()}")
+                Log.i("Ink", "MoveQueued ns=${System.nanoTime()} event_ns=${event.eventTimeNanos}")
             }
             val index = event.actionIndex
             val id = event.getPointerId(index)
@@ -445,7 +468,7 @@ internal class InkHost(
             }
             if (wasPinching || pinchActive) {
                 cancelLongPresses()
-                pendingMoves.clear()
+                moveCount = 0
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) capturedGesture = false
                 postFrame()
                 return true
@@ -532,11 +555,16 @@ internal class InkHost(
             }
             if (handle != 0L && surfaceAttached) {
                 val changed = if ((imageDoubleTap and POINTER_CAPTURED) != 0) {
-                    pendingMoves.clear()
+                    moveCount = 0
                     processPointerResult(imageDoubleTap)
                 } else if (action == MotionEvent.ACTION_MOVE) {
-                    for (pointerIndex in 0 until event.pointerCount) {
-                        pendingMoves[event.getPointerId(pointerIndex)] = event.getX(pointerIndex) to event.getY(pointerIndex)
+                    moveCount = event.pointerCount
+                    for (i in 0 until moveCount) {
+                        if (i == pendingMoves.size) pendingMoves.add(Move(0, 0f, 0f))
+                        val move = pendingMoves[i]
+                        move.id = event.getPointerId(i)
+                        move.x = event.getX(i)
+                        move.y = event.getY(i)
                     }
                     false
                 } else {
@@ -564,11 +592,12 @@ internal class InkHost(
 
         private fun flushPointerMoves(): Boolean {
             var changed = false
-            val moves = pendingMoves.toList()
-            pendingMoves.clear()
-            for ((id, position) in moves) {
+            val count = moveCount
+            moveCount = 0
+            for (i in 0 until count) {
+                val move = pendingMoves[i]
                 changed = processPointerResult(InkNative.nativePointer(
-                    handle, MotionEvent.ACTION_MOVE, id, position.first, position.second,
+                    handle, MotionEvent.ACTION_MOVE, move.id, move.x, move.y,
                 )) || changed
             }
             return changed
@@ -694,6 +723,7 @@ internal class InkHost(
         }
 
         private fun postFrame() {
+            if (motionRate > 0f) setMotionRate(hasPendingMove || !fling.isFinished || (touchActive && requestingMotionRate))
             val delay = when {
                 renderInFlight || renderPending || hasPendingMove || !fling.isFinished -> 0L
                 surfaceAttached && handle != 0L -> InkNative.nativeNextSceneFrame(handle)
@@ -715,7 +745,7 @@ internal class InkHost(
         private fun stopFling() {
             waitingFlingVelocity = 0
             fling.stop()
-            pendingMoves.clear()
+            moveCount = 0
             if (framePosted && !renderInFlight) {
                 choreographer.removeFrameCallback(frameCallback)
                 framePosted = false

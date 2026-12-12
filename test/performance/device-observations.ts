@@ -116,15 +116,15 @@ export function displayTiming(events: { message: string }[]) {
   }
   const submissions = new Map<number, number>();
   const moves = [];
-  let queued = 0;
-  let pending: { scene: string; y: string; queued: number; applied: number } | undefined;
+  let queued = 0, event = 0;
+  let pending: { scene: string; y: string; queued: number; event: number; applied: number } | undefined;
   let changedMoves = 0;
   for (const { message } of events) {
-    const move = /^MoveQueued ns=(\d+)$/.exec(message);
-    if (move) queued = Number(move[1]);
+    const move = /^MoveQueued ns=(\d+)(?: event_ns=(\d+))?$/.exec(message);
+    if (move) { queued = Number(move[1]); event = Number(move[2]); }
     const scroll = /^ScrollApplied scene=(\d+) scroll_y=(\S+) ns=(\d+)$/.exec(message);
     if (scroll && queued) {
-      pending = { scene: scroll[1]!, y: scroll[2]!, applied: Number(scroll[3]), queued };
+      pending = { scene: scroll[1]!, y: scroll[2]!, applied: Number(scroll[3]), queued, event };
       changedMoves++;
       queued = 0;
     }
@@ -135,7 +135,10 @@ export function displayTiming(events: { message: string }[]) {
     if (displayed && displayed >= submitted) submissions.set(submitted, displayed);
     if (!pending || submitted < pending.applied) continue;
     if (frame[2] === pending.scene && frame[3] === pending.y) {
-      moves.push({ id, dispatchToSubmitNs: submitted - pending.queued,
+      moves.push({ id,
+        eventToDisplayNs: displayed && displayed >= submitted && pending.event > 0 && pending.event <= pending.queued
+          ? displayed - pending.event : null,
+        dispatchToSubmitNs: submitted - pending.queued,
         dispatchToDisplayNs: displayed && displayed >= submitted ? displayed - pending.queued : null });
     }
     pending = undefined;
