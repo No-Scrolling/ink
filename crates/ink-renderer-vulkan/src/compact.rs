@@ -145,6 +145,11 @@ impl<T: Pod + PartialEq> InstanceBuffer<T> {
                 .rposition(|(current, next)| current != next)
                 .map_or(start, |index| index + 1)
         };
+        self.write_range(queue, instances, start..end)
+    }
+
+    fn write_range(&mut self, queue: &gpu::Queue, instances: &[T], range: Range<usize>) -> usize {
+        let Range { start, end } = range;
         queue.write_buffer(
             self.buffer(),
             (start * size_of::<T>()) as u64,
@@ -1205,7 +1210,10 @@ impl Renderer {
             self.prepared.lines.clone_from(&scene.lines);
         }
 
-        if !self.prepared.ready || viewport_changed || !self.prepared.text.matches(scene) {
+        if !self.prepared.ready
+            || viewport_changed
+            || (!self.prepared.text.matches(scene) && !self.patch_fixed_text(scene)?)
+        {
             self.glyph_atlas.begin_frame();
             if self.prepared.ready
                 && !viewport_changed
@@ -1311,6 +1319,79 @@ impl Renderer {
         self.image_cache
             .trim(&draws.iter().map(|draw| draw.id).chain(scene.preloaded_images.iter().map(ImageData::id)).collect::<HashSet<_>>());
         Ok((images, draws))
+    }
+
+    // Fixed text precedes masks and scrolling text. When a few labels keep
+    // their glyph slots and atlas bindings, the entire draw plan still fits.
+    fn patch_fixed_text(&mut self, scene: &Scene) -> Result<bool> {
+        let plan = &self.prepared.text;
+        if scene.text.len() != plan.runs.len()
+            || scene.text.len() != self.prepared.text_runs.len()
+            || !plan.atlas_batches.is_empty()
+            || self.glyph_atlas.is_large()
+            || !prepared_masks_match(&plan.masks, &scene.masks)
+        {
+            return Ok(false);
+        }
+        let mut changed = Vec::new();
+        let mut offset = 0;
+        for (index, old) in self.prepared.text_runs.iter().enumerate() {
+            // A cached screen can have a different set of reusable runs.
+            if old.run != plan.runs[index] {
+                return Ok(false);
+            }
+            let next = &scene.text[index];
+            if old.run != *next {
+                if old.run.scrolling
+                    || next.scrolling
+                    || !old.system_glyphs.is_empty()
+                    || changed.len() >= scene.text.len() / 2
+                {
+                    return Ok(false);
+                }
+                changed.push((index, offset));
+            }
+            if !old.run.scrolling {
+                offset += old.text.len();
+            }
+        }
+
+        self.glyph_atlas.begin_frame();
+        if !self.glyph_atlas.reuse(&plan.pages) {
+            return Ok(false);
+        }
+        // Validate every edit before changing the retained plan or its buffers.
+        let mut replacements = Vec::with_capacity(changed.len());
+        for (index, start) in changed {
+            let next = match self.prepare_text_run(scene, &scene.text[index]) {
+                Ok(next) => next,
+                Err(error) if error.is::<AtlasSpace>() => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            let old = &self.prepared.text_runs[index];
+            let bindings = old.text.iter().map(|g| g.location);
+            if !next.system_glyphs.is_empty() || !bindings.eq(next.text.iter().map(|g| g.location)) {
+                return Ok(false);
+            }
+            replacements.push((index, start, next));
+        }
+        for (index, start, next) in replacements {
+            let range = start..start + next.text.len();
+            let instances = &mut self.prepared.text.instances;
+            for (instance, glyph) in instances[range.clone()].iter_mut().zip(&next.text) {
+                *instance = glyph.instance;
+            }
+            if self.text_buffer.instances[range.clone()] != instances[range.clone()] {
+                let _bytes = self.text_buffer.write_range(&self.queue, instances, range);
+                #[cfg(feature = "perf")]
+                {
+                    self.perf.uploaded_bytes += _bytes as u64;
+                }
+            }
+            self.prepared.text.runs[index].clone_from(&next.run);
+            self.prepared.text_runs[index] = next;
+        }
+        Ok(true)
     }
 
     fn prepare_text(&mut self, scene: &Scene) -> Result<TextPlan> {
@@ -1435,7 +1516,9 @@ impl Renderer {
 
     fn prepare_text_runs(&mut self, scene: &Scene) -> Result<Vec<PreparedTextRun>> {
         let mut previous = HashMap::<SmolStr, Vec<PreparedTextRun>>::new();
-        for prepared in std::mem::take(&mut self.prepared.text_runs) {
+        // Consume duplicates from the tail in their original order. Swapping a
+        // distant label into the next slot adds rounding to unchanged glyphs.
+        for prepared in std::mem::take(&mut self.prepared.text_runs).into_iter().rev() {
             previous
                 .entry(prepared.run.text.clone())
                 .or_default()
@@ -1446,7 +1529,7 @@ impl Renderer {
             .iter()
             .map(|run| {
                 if let Some(candidates) = previous.get_mut(&run.text)
-                    && let Some(index) = candidates.iter().position(|prepared| {
+                    && let Some(index) = candidates.iter().rposition(|prepared| {
                         let old = &prepared.run;
                         old == run
                             || (old.font_size == run.font_size

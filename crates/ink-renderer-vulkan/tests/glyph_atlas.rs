@@ -217,6 +217,51 @@ fn weighted_run(weight: ink_core::FontWeight) -> TextRun {
     }
 }
 
+#[test]
+fn updating_distant_labels_preserves_intervening_text_without_reuploading_it() {
+    let mut frame = scene(1);
+    for i in 0..24 {
+        let rect = rect(12.0, 12.0 + i as f32 * 48.0, 1040.0, 48.0);
+        frame.text.push(TextRun {
+            rect,
+            clip: rect,
+            font_size: 32.0,
+            text: if i == 0 || i == 23 {
+                "11".into()
+            } else {
+                "123456789012345678901234567890".into()
+            },
+            scrolling: i == 1,
+            ..weighted_run(ink_core::FontWeight::Regular)
+        });
+    }
+    let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    let (_, first) = render(&mut renderer, &frame);
+    frame.revision += 1;
+    frame.text[0].text = "22".into();
+    frame.text[23].text = "33".into();
+    let (_, expected) = render(&mut Renderer::offscreen(WIDTH, HEIGHT).unwrap(), &frame);
+    let top = 60 * WIDTH as usize * 4;
+    let bottom = 1116 * WIDTH as usize * 4;
+    assert!(first[..top] != expected[..top]);
+    assert!(first[bottom..] != expected[bottom..]);
+    assert!(first[top..bottom] == expected[top..bottom]);
+    assert!(matches!(
+        renderer.render(&frame).unwrap(),
+        RenderOutcome::Presented
+    ));
+    assert!(renderer.pixels().unwrap() == expected);
+    let bytes = renderer.take_perf_metrics().uploaded_bytes;
+    assert!(bytes < 1024, "two two-digit updates uploaded {bytes} bytes");
+
+    // A longer second edit moves subsequent instances and requires a new draw plan.
+    frame.revision += 1;
+    frame.text[0].text = "44".into();
+    frame.text[23].text = "555".into();
+    let (_, expected) = render(&mut Renderer::offscreen(WIDTH, HEIGHT).unwrap(), &frame);
+    assert!(render(&mut renderer, &frame).1 == expected);
+}
+
 fn inked(pixels: &[u8]) -> usize {
     (0..300)
         .flat_map(|y| (0..300).map(move |x| (x + 12, y + 12)))
