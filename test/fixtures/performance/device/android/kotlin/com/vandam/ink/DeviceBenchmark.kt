@@ -109,6 +109,9 @@ private class DeviceBenchmark(private val activity: MainActivity) : NativeAdapte
                     .put("ns", System.nanoTime()).put("bootAfterNs", SystemClock.elapsedRealtimeNanos())
                     .also {
                         Log.i("Ink", "InkDeviceMark $it")
+                        if (it.optString("mode") == "labels" && it.optString("epoch") == "buffers") {
+                            DisplayProbe(activity).start()
+                        }
                         if (it.optString("mode") == "gallery") MotionBenchmark.onGallery?.invoke()
                     }
                 else -> error("Unknown device benchmark operation")

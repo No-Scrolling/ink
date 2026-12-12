@@ -9,11 +9,11 @@ const { values } = parseArgs({ options: {
   phase: { type: "string", default: "run" }, serial: { type: "string" }, output: { type: "string" },
   samples: { type: "string", default: "5" }, "duration-seconds": { type: "string", default: "120" },
   "idle-seconds": { type: "string", default: "30" }, "sample-interval-seconds": { type: "string", default: "5" },
-  "motion-hz": { type: "string" }, "motion-only": { type: "boolean", default: false }, "labels-only": { type: "boolean", default: false },
+  display: { type: "string" }, "motion-hz": { type: "string" }, "motion-only": { type: "boolean", default: false }, "labels-only": { type: "boolean", default: false },
   "startup-only": { type: "boolean", default: false }, ink: { type: "string" }, help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--startup-only | --labels-only | --motion-only [--motion-hz 60|120]] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
+  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--display buffers | --startup-only | --labels-only | --motion-only [--motion-hz 60|120]] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
   console.log("Build creates a release APK and saved bundle without touching a device. Run uses only the saved bundle, requires a booted API 34+ device and cleans up its package/reverse mapping. No emulator is started or stopped.");
   process.exit(0);
 }
@@ -21,7 +21,8 @@ const root = resolve(import.meta.dir, "../.."), fixtureSource = resolve(root, "t
 const packageName = "com.vandam.ink.deviceperformance", activity = `${packageName}/com.vandam.ink.MainActivity`;
 const output = resolve(values.output ?? resolve(root, ".test-output/performance-device", new Date().toISOString().replaceAll(":", "-") + `-${process.pid}`));
 const bundle = resolve(output, "bundle"), logs = resolve(output, "logs"), devicePort = 18766;
-if ([values["startup-only"], values["labels-only"], values["motion-only"]].filter(Boolean).length > 1) throw Error("Choose one device workload");
+if (values.display !== undefined && values.display !== "buffers") throw Error("Unknown display workload");
+if ([values.display, values["startup-only"], values["labels-only"], values["motion-only"]].filter(Boolean).length > 1) throw Error("Choose one device workload");
 const motionHz = values["motion-hz"] === undefined ? undefined : Number(values["motion-hz"]);
 if (motionHz !== undefined && (!values["motion-only"] || ![60, 120].includes(motionHz))) throw Error("Use --motion-hz 60 or 120 with --motion-only");
 const samples = Number(values.samples), durationSeconds = Number(values["duration-seconds"]);
@@ -99,6 +100,16 @@ async function build() {
       recursive: true, filter: file => !["build", ".gradle"].includes(basename(file)),
     });
   }
+  if (values.display) {
+    const ndk = process.env.ANDROID_NDK_HOME;
+    if (!ndk) throw Error("Set ANDROID_NDK_HOME to build the display probe");
+    const prebuilt = resolve(ndk, "toolchains/llvm/prebuilt");
+    const clang = resolve(prebuilt, (await readdir(prebuilt))[0]!, "bin/aarch64-linux-android34-clang");
+    const lib = resolve(fixture, "android/src/main/jniLibs/arm64-v8a");
+    await mkdir(lib, { recursive: true });
+    await textCommand([clang, "-shared", "-fPIC", "-O2", "-Wall", "-Werror", resolve(fixture, "android/display.c"),
+      "-landroid", "-llog", "-lsync", "-ljnigraphics", "-o", resolve(lib, "libink_display_probe.so")], "display-probe");
+  }
   const images = await prepareImages(fixture, resolve(bundle, "images"));
   const modules = resolve(fixture, "node_modules");
   await mkdir(resolve(modules, "@ink"), { recursive: true });
@@ -137,7 +148,7 @@ async function build() {
   await json("build.json", { version: 1, status: "built", createdAt: new Date().toISOString(), revision,
     apk: "bundle/device.apk", apkSha256: await hashFile(resolve(bundle, "device.apk")), images,
     sources: await sourceHashes(), dirty: (await textCommand(["git", "status", "--porcelain"], "source-status")).trim(),
-    configuration: { apk: "release", rust: "release", javascript: "production QuickJS bytecode", features: ["benchmark", "bridge-timing", "presentation-timing", "memory-diagnostics", ...(process.env.INK_RENDER_WORKER === "1" ? ["render-worker"] : [])], presentationTiming: true, signing: "local public benchmark key" } });
+    configuration: { displayProbe: Boolean(values.display), apk: "release", rust: "release", javascript: "production QuickJS bytecode", features: ["benchmark", "bridge-timing", "presentation-timing", "memory-diagnostics", ...(process.env.INK_RENDER_WORKER === "1" ? ["render-worker"] : [])], presentationTiming: true, signing: "local public benchmark key" } });
   await writeFile(resolve(output, "tracked-changes.patch"), await textCommand(["git", "diff", "--binary", "HEAD"], "source-patch"));
   console.log(`Built ${resolve(bundle, "device.apk")}`);
 }
@@ -318,6 +329,7 @@ async function run() {
   if (await Bun.file(resolve(output, "result.json")).exists()) throw Error("Output already has run evidence; retain it and choose another build directory");
   const built = await Bun.file(resolve(output, "build.json")).json();
   if (built.version !== 1 || built.status !== "built" || await hashFile(resolve(output, built.apk)) !== built.apkSha256) throw Error("Saved build is missing or APK hash differs");
+  if (values.display && !built.configuration.displayProbe) throw Error("Build the benchmark with --display first");
   const replayFile = Bun.file(resolve(output, "replay.json"));
   const replay = await replayFile.exists() ? await replayFile.json() : undefined;
   const expectedSources = { ...built.sources };
@@ -331,7 +343,7 @@ async function run() {
   if (JSON.stringify(current) !== JSON.stringify(expectedSources)) throw Error("Device workload sources differ from the saved build or recorded host-runner replay");
   for (const image of built.images) if (await hashFile(resolve(bundle, "images", image.file)) !== image.sha256) throw Error(`Encoded fixture hash differs: ${image.file}`);
   const lock = resolve(root, ".test-output", `android-${values.serial}.lock`);
-  const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, motionHz, motionOnly: values["motion-only"], startupOnly: values["startup-only"], labelsOnly: values["labels-only"], durationSeconds, idleSeconds, intervalSeconds }, errors: [],
+  const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, display: values.display, motionHz, motionOnly: values["motion-only"], startupOnly: values["startup-only"], labelsOnly: values["labels-only"], durationSeconds, idleSeconds, intervalSeconds }, errors: [],
     ...(replay ? { runnerReplay: replay } : {}),
     boundaries: {
       imageLatency: "Fixture native monotonic mark before React view update to final settled Vulkan queue submission; request-ID/source provenance and accepted native decoder completion identify the image. Saved pixels verify that submitted scene contains it. Encoded, actual decoded and displayed dimensions are separate. Includes JS reply/React, source loading, Android AImageDecoder, upload and submission. Intentionally delayed loopback HTTP transport is included. Host response readiness is only transport evidence; no display presentation endpoint.",
@@ -375,6 +387,41 @@ async function run() {
       const x = Math.floor(view.width / 2), top = Math.floor(view.height * 0.3), bottom = Math.floor(view.height * 0.85);
       await adb(["shell", "input", "swipe", String(x), String(up ? bottom : top), String(x), String(up ? top : bottom), "300"], `sustained-swipe-${index}`);
     };
+    if (values.display) {
+      const opened = await open("labels", 0, values.display, true);
+      const start = await settle(opened, "layer-start");
+      const wait = (name: string) => waitFor(name, () => {
+        checkErrors(opened.pid);
+        return records.find(event => event.pid === opened.pid && event.message === name);
+      });
+      await wait("LayerReady");
+      await Bun.sleep(150);
+      const shifted = await savedScreenshot("layer-visible");
+      await wait("LayerRemoved");
+      await Bun.sleep(150);
+      const restored = await savedScreenshot("layer-removed");
+      const { data, width } = restored.decoded;
+      const offset = 64 * width * 4;
+      const expected = sha256(Buffer.concat([data.subarray(offset), data.subarray(0, offset)]));
+      const messages = records.filter(event => event.pid === opened.pid).map(event => event.message);
+      const fences = new Map<number, number>();
+      for (const message of messages) {
+        const m = /^LayerFence id=(\d+) latch_ns=(\d+) display_ns=(\d+)$/.exec(message);
+        if (m) fences.set(Number(m[1]), Number(m[3]));
+      }
+      const frames = messages.flatMap(message => {
+        const m = /^LayerSubmit id=(\d+) start_ns=(\d+) submitted_ns=(\d+)$/.exec(message);
+        if (!m) return [];
+        const id = Number(m[1]), start = Number(m[2]), submitted = Number(m[3]), displayed = fences.get(id);
+        return [{ id, targeted: id % 4 < 2, submitNs: submitted - start,
+          submitToDisplayNs: displayed && displayed > submitted ? displayed - submitted : null }];
+      });
+      result.display = { start, frames, expected, visible: shifted.rgbaSha256, restored: restored.rgbaSha256 };
+      if (start.screenshot.rgbaSha256 !== restored.rgbaSha256 || expected !== shifted.rgbaSha256 || expected === restored.rgbaSha256) throw Error("Layer pixels differ");
+      if (frames.filter(frame => frame.submitToDisplayNs).length < 100) throw Error("Insufficient presentation fences");
+      result.status = "passed";
+      return;
+    }
     if (values["motion-only"]) {
       if (motionHz) {
         await adb(["shell", "am", "instrument", "-e", "count", String(samples), "-e", "hz", String(motionHz),
