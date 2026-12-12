@@ -38,6 +38,18 @@ fn with_gestures(node: &Value, target: &str) -> Value {
 fn text(label: &str) -> Value { json!(["Text", {"text": label}, []]) }
 
 #[test]
+fn a_drag_includes_the_distance_between_the_last_move_and_lift() {
+    let rows = vec![text("Album"); 80];
+    let (mut engine, _) = layout(json!(["Screen", {}, rows]));
+    engine.pointer_down(1, 540.0, 900.0);
+    assert!(engine.pointer_move(1, 540.0, 800.0).changed);
+    let before_lift = engine.scene().scroll_offset;
+    let lift = engine.pointer_up(1, 540.0, 762.0);
+    assert_eq!(engine.scene().scroll_offset, before_lift + 38.0);
+    assert!(lift.changed && !lift.activated);
+}
+
+#[test]
 fn a_long_press_on_a_stack_does_not_also_press() {
     let case = json!(["Stack", {"id":"target", "justify":"center", "align":"center"}, [text("middle")]]);
     let (mut engine, _) = layout(with_gestures(&case, "target"));

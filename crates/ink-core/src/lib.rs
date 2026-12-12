@@ -1493,6 +1493,12 @@ struct ContentPointer {
     cancelled: bool,
 }
 
+impl ContentPointer {
+    fn offset_at(&self, y: f32, scroll_max: f32) -> f32 {
+        (self.start_offset + self.start_y - y).clamp(0.0, scroll_max)
+    }
+}
+
 #[cfg(feature = "text-input")]
 #[derive(Clone, Copy, Debug)]
 struct TextInputPointer {
@@ -2663,6 +2669,9 @@ impl Engine {
                     PointerOutcome::default().captured()
                 }
             }
+            Pointer::Content(pointer) if pointer.dragging => {
+                PointerOutcome::changed(self.set_scroll_offset(pointer.offset_at(y, self.scroll_max)))
+            }
             Pointer::Content(_) => PointerOutcome::default(),
         }
     }
@@ -3119,7 +3128,7 @@ impl Engine {
         }
         self.pointers.insert(id, Pointer::Content(pointer));
         self.claim_pointer(id);
-        let next = (pointer.start_offset + pointer.start_y - y).clamp(0.0, self.scroll_max);
+        let next = pointer.offset_at(y, self.scroll_max);
         PointerOutcome::changed(self.set_scroll_offset(next))
     }
 
@@ -3449,7 +3458,7 @@ impl Engine {
         let Some(Pointer::Content(pointer)) = self.pointers.get(&id) else { return false; };
         // Before dragging starts this includes touch slop, so checking both
         // endpoints conservatively covers the viewport the move can produce.
-        let offset = (pointer.start_offset + pointer.start_y - y).clamp(0.0, self.scroll_max);
+        let offset = pointer.offset_at(y, self.scroll_max);
         self.list_viewports_ready() && self.list_viewports_ready_at(offset)
     }
 
