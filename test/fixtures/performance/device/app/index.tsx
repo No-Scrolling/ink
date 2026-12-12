@@ -61,7 +61,10 @@ export default function DevicePerformance() {
 
   const src = view?.mode === "file" ? `ink-file://device-benchmark-${view.index}` : view?.mode === "network"
     ? `${origin}/images/${view.epoch}/${view.index}.png` : images[view?.index ?? 0];
-  const items = images.map((_, item) => ({ id: String(item), index: item, source: `${origin}/images/${view?.epoch ?? "initial"}/${item}.png` }));
+  const items = images.map((asset, item) => ({
+    id: String(item), index: item,
+    source: view?.epoch === "gallery-assets" ? asset : `${origin}/images/${view?.epoch ?? "initial"}/${item}.png`,
+  }));
   return <Screen title="Device performance" wide>
     {!view ? <Text>Preparing encoded fixtures</Text> : view.mode === "marquee" ? (
       <Stack align="start">

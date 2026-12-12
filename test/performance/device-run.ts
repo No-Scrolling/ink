@@ -9,12 +9,13 @@ const { values } = parseArgs({ options: {
   phase: { type: "string", default: "run" }, serial: { type: "string" }, output: { type: "string" },
   samples: { type: "string", default: "5" }, "duration-seconds": { type: "string", default: "120" },
   "idle-seconds": { type: "string", default: "30" }, "sample-interval-seconds": { type: "string", default: "5" },
+  "motion-assets": { type: "boolean", default: false },
   "submission-only": { type: "boolean", default: false },
   display: { type: "string" }, "motion-hz": { type: "string" }, "motion-only": { type: "boolean", default: false }, "labels-only": { type: "boolean", default: false },
   "animation-only": { type: "boolean", default: false }, "startup-only": { type: "boolean", default: false }, ink: { type: "string" }, help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--display buffers|scroll | --animation-only | --startup-only | --labels-only | --motion-only [--motion-hz 60|120 [--submission-only]]] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
+  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--display buffers|scroll | --animation-only | --startup-only | --labels-only | --motion-only [--motion-assets] [--motion-hz 60|120 [--submission-only]]] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
   console.log("Build creates a release APK and saved bundle without touching a device. Run uses only the saved bundle, requires a booted API 34+ device and cleans up its package/reverse mapping. No emulator is started or stopped.");
   process.exit(0);
 }
@@ -24,6 +25,8 @@ const output = resolve(values.output ?? resolve(root, ".test-output/performance-
 const bundle = resolve(output, "bundle"), logs = resolve(output, "logs"), devicePort = 18766;
 if (values.display !== undefined && !["buffers", "scroll"].includes(values.display)) throw Error("Unknown display workload");
 if ([values.display, values["animation-only"], values["startup-only"], values["labels-only"], values["motion-only"]].filter(Boolean).length > 1) throw Error("Choose one device workload");
+const motionAssets = values["motion-assets"];
+if (motionAssets && !values["motion-only"]) throw Error("Use --motion-assets with --motion-only");
 const motionHz = values["motion-hz"] === undefined ? undefined : Number(values["motion-hz"]);
 if (motionHz !== undefined && (!values["motion-only"] || ![60, 120].includes(motionHz))) throw Error("Use --motion-hz 60 or 120 with --motion-only");
 const samples = Number(values.samples), durationSeconds = Number(values["duration-seconds"]);
@@ -304,7 +307,7 @@ async function settle(opened: Awaited<ReturnType<typeof open>>, name: string, im
     }
     const regions = imageIndex === undefined ? undefined : verifyArtwork(capture.decoded, imageIndex);
     const nativeCompletions = completions(events).filter(completed => completed.accepted && completed.accepted_ns <= frame.ns);
-    const selectedSource = mark.mode === "gallery" ? `http://127.0.0.1:${devicePort}/images/${mark.epoch}/${imageIndex}.png` : mark.source;
+    const selectedSource = mark.mode === "gallery" && !motionAssets ? `http://127.0.0.1:${devicePort}/images/${mark.epoch}/${imageIndex}.png` : mark.source;
     const imageCompletion = imageIndex === undefined ? undefined : nativeCompletions.findLast(completed => sourceUri(completed) === selectedSource && completed.image_revision <= frame.image_revision);
     if (imageIndex !== undefined && (!imageCompletion || imageCompletion.width !== 512 || imageCompletion.height !== 512 || imageCompletion.decoded_bytes !== 512 * 512 * 4)) throw Error(`No accepted full-size native image completion corresponds to the saved artwork: ${selectedSource}`);
     const diagnostics = memory(events).at(-1);
@@ -346,7 +349,7 @@ async function run() {
   if (JSON.stringify(current) !== JSON.stringify(expectedSources)) throw Error("Device workload sources differ from the saved build or recorded host-runner replay");
   for (const image of built.images) if (await hashFile(resolve(bundle, "images", image.file)) !== image.sha256) throw Error(`Encoded fixture hash differs: ${image.file}`);
   const lock = resolve(root, ".test-output", `android-${values.serial}.lock`);
-  const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, submissionOnly: values["submission-only"], display: values.display, animationOnly: values["animation-only"], motionHz, motionOnly: values["motion-only"], startupOnly: values["startup-only"], labelsOnly: values["labels-only"], durationSeconds, idleSeconds, intervalSeconds }, errors: [],
+  const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, submissionOnly: values["submission-only"], display: values.display, animationOnly: values["animation-only"], motionHz, motionAssets, motionOnly: values["motion-only"], startupOnly: values["startup-only"], labelsOnly: values["labels-only"], durationSeconds, idleSeconds, intervalSeconds }, errors: [],
     ...(replay ? { runnerReplay: replay } : {}),
     boundaries: {
       imageLatency: "Fixture native monotonic mark before React view update to final settled Vulkan queue submission; request-ID/source provenance and accepted native decoder completion identify the image. Saved pixels verify that submitted scene contains it. Encoded, actual decoded and displayed dimensions are separate. Includes JS reply/React, source loading, Android AImageDecoder, upload and submission. Intentionally delayed loopback HTTP transport is included. Host response readiness is only transport evidence; no display presentation endpoint.",
@@ -363,7 +366,7 @@ async function run() {
     if ((await adb(["shell", "getprop", "sys.boot_completed"], "boot")).trim() !== "1") throw Error("Device has not completed boot");
     const packages = await adb(["shell", "pm", "list", "packages", packageName], "existing-package");
     if (packages.split(/\r?\n/).includes(`package:${packageName}`)) throw Error(`Refusing to replace existing fixture ${packageName}`);
-    if ((await adb(["reverse", "--list"], "existing-reverse")).split("\n").some(line => line.trim().split(/\s+/)[1] === `tcp:${devicePort}`)) throw Error(`Device port ${devicePort} already has a reverse mapping`);
+    if (!motionAssets && (await adb(["reverse", "--list"], "existing-reverse")).split("\n").some(line => line.trim().split(/\s+/)[1] === `tcp:${devicePort}`)) throw Error(`Device port ${devicePort} already has a reverse mapping`);
     const properties = await shell("getprop", "device-properties");
     const property = (name: string) => properties.split("\n").find(line => line.startsWith(`[${name}]: [`))?.split("]: [")[1]?.slice(0, -1) ?? "";
     const emulator = values.serial!.startsWith("emulator-") || property("ro.kernel.qemu") === "1" || property("ro.boot.qemu") === "1";
@@ -373,7 +376,7 @@ async function run() {
       display: await shell("wm size; wm density", "display"), kernel: await shell("uname -a", "kernel") };
     if (Number(property("ro.build.version.sdk")) < 34) throw Error("API 34+ is required for the production network/image loader");
     const bytes = await Promise.all(built.images.map((image: { file: string }) => readFile(resolve(bundle, "images", image.file))));
-    server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (!motionAssets) server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
       const url = new URL(request.url), match = url.pathname.match(/^\/images\/([\w-]+)\/(\d+)\.png$/);
       const observation: (typeof requests)[number] = { path: url.pathname, method: request.method, receivedHostMs: performance.now(), accept: request.headers.get("accept") };
       requests.push(observation);
@@ -390,7 +393,10 @@ async function run() {
       Object.assign(observation, { index, delayMs, respondedHostMs: performance.now(), bytes: bytes[index]!.length, sha256: sha256(bytes[index]!) });
       return new Response(bytes[index]!, { headers: { "content-type": "image/png", "cache-control": "no-store", "content-length": String(bytes[index]!.length) } });
     } });
-    await adb(["reverse", `tcp:${devicePort}`, `tcp:${server.port}`], "reverse"); reversed = true;
+    if (server) {
+      await adb(["reverse", `tcp:${devicePort}`, `tcp:${server.port}`], "reverse");
+      reversed = true;
+    }
     await adb(["install", resolve(output, built.apk)], "install"); installed = true;
     startLogcat();
     const swipeGallery = async (view: { width: number; height: number }, up: boolean, index: number) => {
@@ -488,7 +494,7 @@ async function run() {
         await adb(["shell", "am", "instrument", "-e", "count", String(samples), "-e", "hz", String(motionHz),
           `${packageName}/com.vandam.ink.MotionBenchmark`], "start-input-test");
       }
-      const gallery = await open("gallery", 0, "gallery-motion", !motionHz);
+      const gallery = await open("gallery", 0, motionAssets ? "gallery-assets" : "gallery-motion", !motionHz);
       const start = await settle(gallery, "gallery-start", 0);
       const first = records.length;
       if (motionHz) {
