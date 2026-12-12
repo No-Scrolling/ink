@@ -1615,7 +1615,7 @@ impl ReactTree {
                     height,
                     fit,
                 );
-                if let NodeKind::Image { preload, loading, looping, fill_width, avatar: image_avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } = &mut node.kind {
+                if let NodeKind::Image { source, zoomable, preload, loading, looping, fill_width, avatar: image_avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } = &mut node.kind {
                     *play_icon = props.get("playIcon") == Some(&Json::Bool(true));
                     *press = (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![]));
                     *video = match props.get("videoController") {
@@ -1667,10 +1667,15 @@ impl ReactTree {
                     *looping = props.get("loop") == Some(&Json::Bool(true));
                     *loading = if props.get("retainWhileLoading") == Some(&Json::Bool(true)) {
                         ImageLoading::Retain
-                    } else if string(props, "loading") == Some("progressive") {
-                        ImageLoading::Progressive
                     } else {
-                        ImageLoading::Blocking
+                        match string(props, "loading") {
+                            Some("progressive") => ImageLoading::Progressive,
+                            None if !*zoomable && press.is_none() && swipe.is_none() && video.is_none()
+                                && rotation.is_none() && overlay.is_none() && !*play_icon && !*looping
+                                && !matches!(source, ImageSource::Native(module, _) if module == "camera") =>
+                                ImageLoading::Automatic,
+                            _ => ImageLoading::Blocking,
+                        }
                     };
                     if let Some(sources) = props.get("preload").and_then(Json::as_array) {
                         *preload = sources.iter().take(2).map(|source| {

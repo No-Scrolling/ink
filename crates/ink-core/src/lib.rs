@@ -654,6 +654,7 @@ pub enum ImageFit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ImageLoading {
+    Automatic,
     Blocking,
     Progressive,
     Retain,
@@ -5007,6 +5008,8 @@ impl Engine {
         };
         if let Some(visible) = visible_content { self.clip = self.clip.intersection(visible); }
         self.scrolling = !overlay_bars;
+        let first_image = self.pending_images.len();
+        let first_text = self.scene.text.len();
         self.layout_vertical_children_with_sizes(
             children,
             sizes,
@@ -5025,6 +5028,25 @@ impl Engine {
         );
         self.scrolling = false;
         self.clip = previous_clip;
+
+        // A thumbnail can arrive after the content it illustrates. Exclude
+        // screen chrome and offscreen rows so a photo page never opens blank.
+        let pending = &mut self.pending_images[first_image..];
+        if !pending.is_empty() && self.scene.text[first_text..].iter().any(|run| {
+            let mut rect = run.rect;
+            if run.scrolling { rect.y += self.scroll_origin - self.scroll_offset; }
+            let visible = rect.intersection(run.clip).intersection(scroll_clip);
+            visible.width > 0.0 && visible.height > 0.0 && !run.text.trim().is_empty()
+        }) {
+            for image in pending {
+                if image.loading == ImageLoading::Automatic
+                    && image.rect.width <= content.width / 3.0
+                    && image.rect.height <= content.height / 3.0
+                {
+                    image.loading = ImageLoading::Progressive;
+                }
+            }
+        }
 
         if self.scroll_max > 0.0 {
             let track_width = self.scaled(SCROLL_TRACK_WIDTH);

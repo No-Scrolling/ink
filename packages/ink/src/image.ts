@@ -40,7 +40,7 @@ export function Image(props: {
   width: number;
   height: number;
   fit?: "contain" | "cover";
-  /** Show the screen while this image loads. Defaults to waiting up to one second. */
+  /** Override automatic loading. Small illustrations beside visible content load progressively. */
   loading?: "blocking" | "progressive";
   /** Clockwise quarter turns. Reuses one decoded texture across rotation and fit changes. */
   rotation?: 0 | 90 | 180 | 270;

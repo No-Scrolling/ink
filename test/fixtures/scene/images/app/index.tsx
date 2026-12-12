@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { onNativeMessage } from "ink/native";
-import { Image, Row, Screen } from "ink";
+import { Image, Row, Screen, Text } from "ink";
 
 // The first image fills the viewport; the rest sit below it, inside the scroll overscan.
 export default function App() {
@@ -10,6 +10,13 @@ export default function App() {
     <Row title="Album" image="https://example.com/album.png" />
     <Image loading="progressive" src="https://example.com/badge.png" width={24} height={24} />
   </Screen>;
+  if (mode === "thumbnail" || mode === "required" || mode === "alone") {
+    return <Screen title="Profile">
+      <Image src="https://example.com/profile.png" width={48} height={48}
+        loading={mode === "required" ? "blocking" : undefined} />
+      {mode !== "alone" && <Text>Listener</Text>}
+    </Screen>;
+  }
   if (mode !== "show") return <Screen title="Hidden" />;
   return (
     <Screen title="Images">

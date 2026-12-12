@@ -82,3 +82,19 @@ fn library_rows_are_usable_before_their_artwork_arrives() {
     assert_eq!(app.engine.scene().images.len(), 2);
     assert!(app.engine.scene().images[0].rect.y < app.engine.scene().images[1].rect.y);
 }
+
+#[test]
+fn only_secondary_thumbnails_reveal_automatically() {
+    for (mode, ready) in [("thumbnail", true), ("required", false), ("alone", false)] {
+        let mut app = SceneApp::new("images");
+        app.pump_until(|app| app.labels().contains(&"Images".into()));
+        command(&app.runtime, mode);
+        app.pump_until(|app| app.labels().contains(&"Profile".into()));
+        let image = std::iter::from_fn(|| app.engine.take_native_request())
+            .find(|request| request.payload().contains("profile.png")).unwrap();
+        assert_eq!(app.engine.screen_images_ready(), ready, "{mode}");
+        assert_eq!(app.engine.complete_native_image(image.id(), 1, 1, vec![255; 4], None), ImageUpdate::Visible);
+        assert!(app.engine.screen_images_ready());
+        assert_eq!(app.engine.scene().images.len(), 1);
+    }
+}
