@@ -1,13 +1,21 @@
-import { createElement, useState } from "./react";
+import { createElement, useMemo, useState } from "./react";
 import { useLayoutEffect } from "preact/hooks";
 import type { TextProps } from "./index";
 
 declare const __inkCommit: (operations: { op: "live"; id: number; value: number | null }[]) => void;
 let nextId = 1;
-const source = Symbol("ink.live");
+const source = /* @__PURE__ */ Symbol("ink.live");
 
-export interface LiveValue {
-  readonly [source]: { id: number; initial: number };
+type Source = { id: number; initial: number };
+type Operator = "add" | "subtract" | "multiply" | "min" | "max";
+type Expression = { source: Source } | { constant: number } | { binary: [Operator, Expression, Expression] };
+
+export interface LiveExpression {
+  readonly [source]: Expression;
+}
+
+export interface LiveValue extends LiveExpression {
+  readonly [source]: { source: Source };
   /** Publish a safe integer without scheduling a component render. */
   set(value: number): void;
 }
@@ -17,13 +25,31 @@ function integer(value: number) {
   return value;
 }
 
+function operand(value: LiveExpression | number): Expression {
+  return typeof value === "number" ? { constant: integer(value) } : value[source];
+}
+
+function binary(op: Operator) {
+  return (left: LiveExpression | number, right: LiveExpression | number): LiveExpression =>
+    ({ [source]: { binary: [op, operand(left), operand(right)] } });
+}
+
+/** Integer expressions evaluated by Ink. Each operation clamps to the safe integer range. */
+export const live = {
+  add: /* @__PURE__ */ binary("add"),
+  subtract: /* @__PURE__ */ binary("subtract"),
+  multiply: /* @__PURE__ */ binary("multiply"),
+  min: /* @__PURE__ */ binary("min"),
+  max: /* @__PURE__ */ binary("max"),
+};
+
 /** A native integer shared by the owner's labels. Its initial value is read once. */
 export function useLiveValue(initial: number): LiveValue {
   const [state] = useState(() => {
     const id = nextId++;
     let disposed = false;
     const value: LiveValue = {
-      [source]: { id, initial: integer(initial) },
+      [source]: { source: { id, initial: integer(initial) } },
       set(value) {
         if (!disposed) __inkCommit([{ op: "live", id, value: integer(value) }]);
       },
@@ -43,11 +69,14 @@ export function useLiveValue(initial: number): LiveValue {
 }
 
 type LiveTextProps = Pick<TextProps, "width" | "size" | "align" | "maxLines" | "tabularNumbers" | "weight" | "letterSpacing" | "lineHeight" | "strikethrough"> & {
-  value: LiveValue;
+  value: LiveExpression;
+  /** Render seconds as minutes and two-digit seconds. */
+  format?: "integer" | "duration";
   prefix?: string;
   suffix?: string;
 };
 
-export function LiveText({ value, prefix = "", suffix = "", ...style }: LiveTextProps) {
-  return createElement("Text", { ...style, inkLive: { ...value[source], prefix, suffix } });
+export function LiveText({ value, prefix = "", suffix = "", format = "integer", ...style }: LiveTextProps) {
+  const inkLive = useMemo(() => ({ value: value[source], prefix, suffix, format }), [value, prefix, suffix, format]);
+  return createElement("Text", { ...style, inkLive });
 }

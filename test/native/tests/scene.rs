@@ -622,6 +622,22 @@ fn switching_label_styles_restores_width_alignment_and_number_spacing() {
 }
 
 #[test]
+fn playback_expressions_follow_both_inputs_and_clamp_at_safe_integer_limits() {
+    let mut app = SceneApp::new("live");
+    app.pump_until(|app| app.labels().contains(&"Left 1:58".into()));
+    command(&app.runtime, "shorten");
+    app.pump_until(|app| app.labels().contains(&"Left 1:03".into()));
+    assert!(app.labels().contains(&"0 over".into()));
+    assert!(app.labels().contains(&"Double 140".into()));
+    command(&app.runtime, "seek");
+    app.pump_until(|app| app.labels().contains(&"Left -0:01".into()));
+    assert!(app.labels().contains(&"1 over".into()));
+    command(&app.runtime, "large");
+    app.pump_until(|app| app.labels().join(" ").contains("Double 9007199254740991"));
+    assert!(app.labels().contains(&"Renders 1".into()));
+}
+
+#[test]
 fn live_text_updates_all_subscribers_without_rendering_and_survives_remount() {
     let mut app = SceneApp::new("live");
     app.pump_until(|app| app.labels().iter().any(|s| s == "7 tracks"));
