@@ -9,11 +9,11 @@ const { values } = parseArgs({ options: {
   phase: { type: "string", default: "run" }, serial: { type: "string" }, output: { type: "string" },
   samples: { type: "string", default: "5" }, "duration-seconds": { type: "string", default: "120" },
   "idle-seconds": { type: "string", default: "30" }, "sample-interval-seconds": { type: "string", default: "5" },
-  "labels-only": { type: "boolean", default: false },
+  "motion-only": { type: "boolean", default: false }, "labels-only": { type: "boolean", default: false },
   "startup-only": { type: "boolean", default: false }, ink: { type: "string" }, help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--startup-only | --labels-only] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
+  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--startup-only | --labels-only | --motion-only] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
   console.log("Build creates a release APK and saved bundle without touching a device. Run uses only the saved bundle, requires a booted API 34+ device and cleans up its package/reverse mapping. No emulator is started or stopped.");
   process.exit(0);
 }
@@ -21,7 +21,7 @@ const root = resolve(import.meta.dir, "../.."), fixtureSource = resolve(root, "t
 const packageName = "com.vandam.ink.deviceperformance", activity = `${packageName}/com.vandam.ink.MainActivity`;
 const output = resolve(values.output ?? resolve(root, ".test-output/performance-device", new Date().toISOString().replaceAll(":", "-") + `-${process.pid}`));
 const bundle = resolve(output, "bundle"), logs = resolve(output, "logs"), devicePort = 18766;
-if (values["startup-only"] && values["labels-only"]) throw Error("Choose one device workload");
+if ([values["startup-only"], values["labels-only"], values["motion-only"]].filter(Boolean).length > 1) throw Error("Choose one device workload");
 const samples = Number(values.samples), durationSeconds = Number(values["duration-seconds"]);
 const idleSeconds = Number(values["idle-seconds"]), intervalSeconds = Number(values["sample-interval-seconds"]);
 if (!["build", "run"].includes(values.phase!)) throw Error("Phase must be build or run");
@@ -329,7 +329,7 @@ async function run() {
   if (JSON.stringify(current) !== JSON.stringify(expectedSources)) throw Error("Device workload sources differ from the saved build or recorded host-runner replay");
   for (const image of built.images) if (await hashFile(resolve(bundle, "images", image.file)) !== image.sha256) throw Error(`Encoded fixture hash differs: ${image.file}`);
   const lock = resolve(root, ".test-output", `android-${values.serial}.lock`);
-  const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, startupOnly: values["startup-only"], labelsOnly: values["labels-only"], durationSeconds, idleSeconds, intervalSeconds }, errors: [],
+  const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, motionOnly: values["motion-only"], startupOnly: values["startup-only"], labelsOnly: values["labels-only"], durationSeconds, idleSeconds, intervalSeconds }, errors: [],
     ...(replay ? { runnerReplay: replay } : {}),
     boundaries: {
       imageLatency: "Fixture native monotonic mark before React view update to final settled Vulkan queue submission; request-ID/source provenance and accepted native decoder completion identify the image. Saved pixels verify that submitted scene contains it. Encoded, actual decoded and displayed dimensions are separate. Includes JS reply/React, source loading, Android AImageDecoder, upload and submission. Intentionally delayed loopback HTTP transport is included. Host response readiness is only transport evidence; no display presentation endpoint.",
@@ -369,6 +369,27 @@ async function run() {
     await adb(["reverse", `tcp:${devicePort}`, `tcp:${server.port}`], "reverse"); reversed = true;
     await adb(["install", resolve(output, built.apk)], "install"); installed = true;
     startLogcat();
+    const swipeGallery = async (view: { width: number; height: number }, up: boolean, index: number) => {
+      const x = Math.floor(view.width / 2), top = Math.floor(view.height * 0.3), bottom = Math.floor(view.height * 0.85);
+      await adb(["shell", "input", "swipe", String(x), String(up ? bottom : top), String(x), String(up ? top : bottom), "300"], `sustained-swipe-${index}`);
+    };
+    if (values["motion-only"]) {
+      const gallery = await open("gallery", 0, "gallery-motion", true);
+      const start = await settle(gallery, "gallery-start", 0);
+      const first = records.length;
+      for (let i = 0; i < samples; i++) {
+        checkErrors(gallery.pid);
+        await swipeGallery(start.screenshot, Math.floor(i / 8) % 2 === 0, i);
+      }
+      await Bun.sleep(500);
+      checkErrors(gallery.pid);
+      const events = records.slice(first).filter(record => record.pid === gallery.pid);
+      const { moves, changedMoves } = displayTiming(events);
+      result.motion = { start, moves, changedMoves, frames: frames(events), rendererPerf: perf(events) };
+      if (!moves.some(move => move.eventToDisplayNs !== null)) throw Error("No scroll moves matched driver display times");
+      result.status = "passed";
+      return;
+    }
     if (values["labels-only"]) {
       const reference = await settle(await open("labels", 0, "reference", true), "labels-reference");
       const animation = await settle(await open("labels", 0, "animate", true), "labels-animation");
@@ -493,9 +514,8 @@ async function run() {
     while (performance.now() - began < durationSeconds * 1000) {
       checkErrors(gallery.pid);
       const up = Math.floor(swipe / 48) % 2 === 0;
-      const x = Math.floor(galleryView.width / 2), top = Math.floor(galleryView.height * 0.3), bottom = Math.floor(galleryView.height * 0.85);
       const at = performance.now();
-      await adb(["shell", "input", "swipe", String(x), String(up ? bottom : top), String(x), String(up ? top : bottom), "300"], `sustained-swipe-${swipe}`);
+      await swipeGallery(galleryView, up, swipe);
       swipes.push({ index: swipe++, direction: up ? "forward" : "back", hostBeforeMs: at, hostAfterMs: performance.now() });
       if (performance.now() >= nextSample) { await sampleProcess(`sustained-${swipe}`); nextSample = performance.now() + intervalSeconds * 1000; }
       if (swipe % (new Set(scrollingPixels.map(capture => capture.artwork.index)).size < 12 ? 2 : 8) === 0) {
