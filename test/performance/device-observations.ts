@@ -143,5 +143,24 @@ export function displayTiming(events: { message: string }[]) {
     }
     pending = undefined;
   }
-  return { submissions, spans, moves, changedMoves };
+  // Compare all stages on the same set of driver-confirmed samples.
+  const matched = moves.flatMap(move => {
+    if (move.eventToDisplayNs === null || move.dispatchToDisplayNs === null) return [];
+    return [{
+      delivery: move.eventToDisplayNs - move.dispatchToDisplayNs,
+      ink: move.dispatchToSubmitNs,
+      presentation: move.dispatchToDisplayNs - move.dispatchToSubmitNs,
+      total: move.eventToDisplayNs,
+    }];
+  });
+  function timing(key: keyof typeof matched[number]) {
+    const ns = matched.map(sample => sample[key]).sort((a, b) => a - b);
+    const mid = Math.floor(ns.length / 2);
+    return { median: ns.length % 2 ? ns[mid]! : (ns[mid - 1]! + ns[mid]!) / 2, p95: ns[Math.ceil(ns.length * 0.95) - 1]! };
+  }
+  const latencyNs = matched.length ? {
+    samples: matched.length, eventToDispatch: timing("delivery"), dispatchToSubmit: timing("ink"),
+    submitToDisplay: timing("presentation"), eventToDisplay: timing("total"),
+  } : null;
+  return { submissions, spans, moves, changedMoves, latencyNs };
 }

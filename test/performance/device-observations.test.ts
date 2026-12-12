@@ -21,5 +21,9 @@ test("only the displayed scroll position counts, even with late or missing drive
     { id: 7, eventToDisplayNs: 29, dispatchToSubmitNs: 5, dispatchToDisplayNs: 25 },
     { id: 8, eventToDisplayNs: null, dispatchToSubmitNs: 8, dispatchToDisplayNs: null },
   ]);
+  expect(timing.latencyNs).toEqual({
+    samples: 1, eventToDispatch: { median: 4, p95: 4 }, dispatchToSubmit: { median: 5, p95: 5 },
+    submitToDisplay: { median: 20, p95: 20 }, eventToDisplay: { median: 29, p95: 29 },
+  });
   expect(timing.submissions.get(54)).toBe(60);
 });
