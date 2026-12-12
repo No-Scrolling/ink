@@ -285,6 +285,10 @@ android {
         buildConfigField("boolean", "INK_MEDIA_LIBRARY_ENABLED", inkUses("media-library").get().toString())
         buildConfigField("boolean", "INK_WINDOW_SURFACE", inkUsesWindowSurface.get().toString())
         buildConfigField("boolean", "INK_NATIVE_SCREEN", inkNativeScreen.get().toString())
+        // The router imports external links even for a single screen with no callbacks.
+        val localScreen = inkNativeScreen.get() && inkUsesWindowSurface.get() &&
+            inkAuthRedirectUri.get().isEmpty() && inkCapabilities.get().all { it == "external" }
+        buildConfigField("boolean", "INK_LOCAL_SCREEN", localScreen.toString())
         buildConfigField("boolean", "INK_RENDER_WORKER", inkRenderWorker.get().toString())
         buildConfigField("boolean", "INK_DISPLAY_TIMING", inkPresentationTiming.get().toString())
         buildConfigField("boolean", "INK_PRESENTATION_TIMING", (inkBridgeTiming.get() || inkPresentationTiming.get()).toString())

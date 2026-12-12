@@ -6,7 +6,10 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.util.Log
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.SurfaceHolder
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -16,7 +19,9 @@ import java.io.File
 
 class MainActivity : Activity() {
     private lateinit var runtime: InkUiRuntime
-    private lateinit var bindings: InkActivityBindings
+    private var bindings: InkActivityBindings? = null
+    private lateinit var screen: InkHost
+    private var screenHandle = 0L
     private var developmentError: AlertDialog? = null
     private val backCallback = OnBackInvokedCallback { handleBack() }
 
@@ -30,16 +35,39 @@ class MainActivity : Activity() {
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
 
+        if (BuildConfig.INK_LOCAL_SCREEN) {
+            startLocalScreen()
+            return
+        }
         runtime = InkUiRuntime(this, InkBundle(this, "app"), { runtime ->
             InkActivityBindings(this, runtime) { createAppNativeAdapters(this) }.also { bindings = it }
         }, windowSurface = BuildConfig.INK_WINDOW_SURFACE, onFailure = ::runtimeFailed)
-        if (BuildConfig.INK_WINDOW_SURFACE) window.takeSurface(runtime.surfaceCallback)
-        setContentView(bindings.root)
-        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
-        enterFullscreen()
+        showContent(checkNotNull(bindings).root, runtime.surfaceCallback)
         startBundle(null)
         if (BuildConfig.DEBUG) intent.getStringExtra("ink.dev.generation")?.let(::activateBundle)
-        bindings.intent(intent)
+        bindings?.intent(intent)
+    }
+
+    private fun showContent(content: View, surface: SurfaceHolder.Callback2) {
+        if (BuildConfig.INK_WINDOW_SURFACE) window.takeSurface(surface)
+        setContentView(content)
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
+        enterFullscreen()
+    }
+
+    // This screen handles input inside the engine and never needs an Android request queue.
+    private fun startLocalScreen() {
+        screenHandle = InkNative.nativeCreate(codeCacheDir.absolutePath, false)
+        screen = InkHost(this, screenHandle, object : InkHost.Callbacks {
+            override fun haptic(view: View) { view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
+        }, windowSurface = true)
+        showContent(screen.content, screen)
+        check(InkNative.nativeStartScreen(screenHandle, assets)) { "Ink could not load the native screen" }
+        if (InkNative.nativeIsLightAppearance(screenHandle)) {
+            window.statusBarColor = Color.WHITE
+            window.navigationBarColor = Color.WHITE
+        }
+        screen.view.requestFrame()
     }
 
     private fun startBundle(directory: File?) {
@@ -86,7 +114,12 @@ class MainActivity : Activity() {
         runtime.updatePlaybackClock(controller, position, duration, playing, speed)
     internal fun removePlaybackClock(controller: Long) = runtime.removePlaybackClock(controller)
 
-    private fun handleBack() { if (!bindings.back()) finish() }
+    private fun handleBack() {
+        if (BuildConfig.INK_LOCAL_SCREEN) {
+            screen.view.stopScrolling()
+            if (InkNative.nativeBack(screenHandle)) screen.view.requestFrame() else finish()
+        } else if (bindings?.back() != true) finish()
+    }
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() = handleBack()
@@ -94,7 +127,7 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         onUserInteraction()
         if (window.superDispatchKeyEvent(event)) return true
-        if (bindings.forwardDeviceKey(event)) return true
+        if (bindings?.forwardDeviceKey(event) == true) return true
         return event.dispatch(this, window.decorView.keyDispatcherState, this)
     }
 
@@ -102,28 +135,28 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (BuildConfig.DEBUG) intent.getStringExtra("ink.dev.generation")?.let(::activateBundle)
-        bindings.intent(intent)
+        bindings?.intent(intent)
     }
 
     override fun onResume() {
         super.onResume()
-        bindings.resume()
+        bindings?.resume()
     }
 
     override fun onPause() {
-        bindings.pause()
+        bindings?.pause()
         super.onPause()
     }
 
     @Deprecated("Android activity result callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        bindings.activityResult(requestCode, resultCode, data)
+        bindings?.activityResult(requestCode, resultCode, data)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        bindings.permissionResult(requestCode)
+        bindings?.permissionResult(requestCode)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -141,7 +174,10 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         developmentError?.dismiss()
         onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback)
-        runtime.close()
+        if (BuildConfig.INK_LOCAL_SCREEN) {
+            screen.close()
+            InkNative.nativeDestroy(screenHandle)
+        } else runtime.close()
         super.onDestroy()
     }
 }
