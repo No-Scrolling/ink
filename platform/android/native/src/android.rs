@@ -691,6 +691,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrewarm(
     mut env: EnvUnowned<'_>,
     _class: JClass<'_>,
     cache_directory: JString<'_>,
+    manager: JObject<'_>,
 ) {
     let cache = env
         .with_env(|env| cache_directory.try_to_string(env))
@@ -701,6 +702,12 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrewarm(
         && prewarm.preparation.is_none()
     {
         prewarm.preparation = Some((cache.clone(), RendererPreparation::start(cache, None)));
+    }
+    if let Some(assets) = env
+        .with_env(|env| assets::BundleAssets::new(env, &manager).map(Some))
+        .resolve::<jni::errors::LogErrorAndDefault>()
+    {
+        javascript::prewarm_app(assets);
     }
     // The first graphics buffer a process allocates looks up the allocator and mapper services.
     // Doing that here keeps it out of the window's first swapchain.
@@ -727,6 +734,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDiscardPrewarm(_env: 
         prewarm.closed = true;
         prewarm.preparation = None;
     }
+    javascript::take_prewarmed_app();
 }
 
 /// Ink's regular primary face: the system sans-serif when Ink draws it, otherwise Public Sans.

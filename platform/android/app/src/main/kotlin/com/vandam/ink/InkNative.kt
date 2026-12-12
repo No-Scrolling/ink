@@ -1,5 +1,6 @@
 package com.vandam.ink
 
+import android.content.res.AssetManager
 import android.view.Surface
 import java.nio.ByteBuffer
 
@@ -12,9 +13,9 @@ internal object InkNative {
         System.loadLibrary("ink_android")
     }
 
-    /** Start preparing Vulkan before an engine exists. The next engine with this cache directory adopts it. */
+    /** Prepare Vulkan and the installed app while Android creates its activity. */
     @JvmStatic
-    external fun nativePrewarm(cacheDirectory: String)
+    external fun nativePrewarm(cacheDirectory: String, assets: AssetManager)
 
     /** Release a prepared renderer that no engine adopted. */
     @JvmStatic

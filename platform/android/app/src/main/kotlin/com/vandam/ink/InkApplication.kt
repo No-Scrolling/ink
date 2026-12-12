@@ -20,7 +20,7 @@ class InkApplication : Application() {
         Thread({
             // The first frame waits for this, so it runs just below the UI thread.
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
-            InkNative.nativePrewarm(cache)
+            InkNative.nativePrewarm(cache, assets)
         }, "Ink prewarm").start()
         Handler(Looper.getMainLooper()).postDelayed(InkNative::nativeDiscardPrewarm, PREWARM_LIFETIME_MS)
     }

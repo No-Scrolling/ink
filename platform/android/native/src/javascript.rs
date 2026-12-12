@@ -239,6 +239,32 @@ pub(super) fn state_json(value: StateValue) -> Value {
     }
 }
 
+// Only the installed app can consume this slot. An overlay or a development
+// generation may start first and uses its own bundle.
+struct AppPrewarm {
+    claimed: bool,
+    ready: Option<(Script, ReactTree)>,
+}
+
+static APP: parking_lot::Mutex<AppPrewarm> = parking_lot::Mutex::new(AppPrewarm { claimed: false, ready: None });
+
+pub(super) fn prewarm_app(assets: super::assets::BundleAssets) {
+    if APP.lock().claimed { return; }
+    let _span = ink_renderer_vulkan::StartupSpan::new("app_assets");
+    // Keep all IO and decoding outside the lock. A racing launch always has
+    // the normal loader available, including its original error reporting.
+    let Ok(script) = assets.script("app") else { return; };
+    let Ok(tree) = assets.read(c"ink-icons-v1.bin").and_then(|icons| ReactTree::with_icons(&icons)) else { return; };
+    let mut app = APP.lock();
+    if !app.claimed { app.ready = Some((script, tree)); }
+}
+
+pub(super) fn take_prewarmed_app() -> Option<(Script, ReactTree)> {
+    let mut app = APP.lock();
+    app.claimed = true;
+    app.ready.take()
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
     mut env: EnvUnowned<'_>,
@@ -283,12 +309,20 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
     let activity = std::sync::Arc::new(activity);
     #[cfg(feature = "audio")]
     let (audio_vm, audio_activity) = (vm.clone(), activity.clone());
-    let script = match source {
-        Some(source) => Script::Source(source),
-        None => {
-            let assets = assets.clone();
-            Script::Load(Box::new(move || assets.script(&bundle)))
-        }
+    let prepared = (bundle == "app" && source.is_none() && icons.is_none())
+        .then(take_prewarmed_app).flatten();
+    let (script, prepared_tree) = if let Some((script, tree)) = prepared {
+        ink_renderer_vulkan::startup_marker("app_assets_reused");
+        (script, Some(tree))
+    } else {
+        let script = match source {
+            Some(source) => Script::Source(source),
+            None => {
+                let assets = assets.clone();
+                Script::Load(Box::new(move || assets.script(&bundle)))
+            }
+        };
+        (script, None)
     };
     let workers = assets.clone();
     let worker_code = std::sync::OnceLock::<std::sync::Arc<[u8]>>::new();
@@ -326,9 +360,10 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
         Ok((runtime, events)) => {
             // The JS thread can initialise and evaluate while this thread prepares icons.
             // Install the tree before draining any queued commits.
-            let tree = match icons.map_or_else(|| icon_assets.read(c"ink-icons-v1.bin"), Ok)
-                .and_then(|icons| ReactTree::with_icons(&icons))
-            {
+            let tree = match prepared_tree.map_or_else(|| {
+                icons.map_or_else(|| icon_assets.read(c"ink-icons-v1.bin"), Ok)
+                    .and_then(|icons| ReactTree::with_icons(&icons))
+            }, Ok) {
                 Ok(tree) => tree,
                 Err(error) => {
                     android_log(ANDROID_LOG_ERROR, &format!("could not prepare icon assets: {error:#}"));
