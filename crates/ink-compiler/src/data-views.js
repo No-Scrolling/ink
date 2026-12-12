@@ -1,7 +1,7 @@
 // Recognise only fixed field operations. Runtime guards retain responsibility
 // for data descriptors, builtins and the original method's observable behaviour.
 export function compileDataViews(ts, path, contents) {
-  if (!/\.(?:filter|sort)\s*\(/.test(contents)) return contents;
+  if (!/\.(?:filter|sort|toSorted)\s*\(/.test(contents)) return contents;
   const source = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true);
   if (source.parseDiagnostics.length) return contents;
   const host = { getSourceFile: name => name === path ? source : undefined, getDefaultLibFileName: () => "",
@@ -78,12 +78,19 @@ export function compileDataViews(ts, path, contents) {
     const value = method(lowered, "toLowerCase", 0);
     if (!value) return;
     const joined = method(value, "join", 1);
-    if (!joined || !ts.isArrayLiteralExpression(unwrap(joined))) return;
-    const join = unwrap(value), delimiter = unwrap(join.arguments[0]);
-    if (!string(delimiter)) return;
-    const elements = unwrap(joined).elements.map(element => field(element, arrow.symbols));
-    if (elements.length < 2 || elements.some(element => !element)) return;
-    const fields = elements.map(element => element.name), separator = delimiter.text;
+    let fields, separator = null;
+    if (joined && ts.isArrayLiteralExpression(unwrap(joined))) {
+      const delimiter = unwrap(unwrap(value).arguments[0]);
+      if (!string(delimiter)) return;
+      const elements = unwrap(joined).elements.map(element => field(element, arrow.symbols));
+      if (elements.length < 2 || elements.some(element => !element)) return;
+      fields = elements.map(element => element.name);
+      separator = delimiter.text;
+    } else {
+      const column = field(value, arrow.symbols);
+      if (!column) return;
+      fields = [column.name];
+    }
     const query = unwrap(arrow.body.arguments[0]);
     let capture, queryLower = false;
     if (string(query)) capture = text(query);
@@ -94,6 +101,38 @@ export function compileDataViews(ts, path, contents) {
     }
     if (capture === undefined) return;
     return { plan: { fields, separator, ...(queryLower ? { queryLower: true } : {}) }, capture };
+  }
+  function order(argument, copy) {
+    const arrow = callback(argument, 2);
+    if (!arrow) return;
+    const keys = [];
+    function compare(node) {
+      node = unwrap(node);
+      if (binary(node, ts.SyntaxKind.BarBarToken)) return compare(node.left) && compare(node.right);
+      let first, second, mode;
+      if (binary(node, ts.SyntaxKind.MinusToken)) {
+        first = node.left;
+        second = node.right;
+        mode = "number";
+      } else {
+        first = method(node, "localeCompare", 1);
+        if (!first) return false;
+        second = node.arguments[0];
+        mode = "text";
+        const lower = method(first, "toLowerCase", 0);
+        if (lower) {
+          first = lower;
+          second = method(second, "toLowerCase", 0);
+          if (!second) return false;
+          mode = "lower";
+        }
+      }
+      const a = field(first, arrow.symbols), b = field(second, arrow.symbols);
+      if (!a || !b || a.name !== b.name || a.symbol === b.symbol) return false;
+      keys.push({ field: a.name, mode, descending: a.symbol === arrow.symbols[1] });
+      return true;
+    }
+    if (compare(arrow.body) && keys.length <= 8) return { copy, keys };
   }
   function dateKey(node, symbols) {
     node = unwrap(node);
@@ -144,10 +183,13 @@ export function compileDataViews(ts, path, contents) {
   function visit(node) {
     ts.forEachChild(node, visit);
     if (!ts.isCallExpression(node)) return;
-    for (const [name, recognise, helper] of [["filter", search, "Search"], ["sort", sort, "Sort"]]) {
+    for (const name of ["filter", "sort", "toSorted"]) {
       const receiver = method(node, name, 1);
       if (!receiver || unwrap(receiver).kind === ts.SyntaxKind.SuperKeyword) continue;
-      const plan = recognise(node.arguments[0]);
+      const argument = node.arguments[0];
+      const date = name === "sort" && sort(argument);
+      const helper = name === "filter" ? "Search" : date ? "Sort" : "Order";
+      const plan = name === "filter" ? search(argument) : date || order(argument, name === "toSorted");
       if (!plan) return;
       const arguments_ = [render(receiver), JSON.stringify(JSON.stringify(helper === "Search" ? plan.plan : plan))];
       if (helper === "Search") arguments_.push(`() => ${plan.capture}`);

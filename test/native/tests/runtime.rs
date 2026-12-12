@@ -543,3 +543,64 @@ fn a_queued_input_can_interrupt_a_costly_promise_chain() {
         assert!(matches!(next_event(&events, deadline), Event::Message(value) if value == expected));
     }
 }
+
+#[test]
+fn compiled_views_preserve_unicode_order_stable_ties_and_row_identity() {
+    // Observe the real native calls so silently dropping a compiler transform
+    // cannot pass by producing identical results through the JS fallback.
+    let assets = ink_test::fixture_path("runtime", "bridge");
+    let bundle = std::fs::read_to_string(assets.join("app.js")).unwrap();
+    let observed = bundle
+        .replace("__inkOrderRows", "__observeOrder")
+        .replace("__inkPrepareDataSearch", "__observeWarm")
+        .replace("__inkDataSearch", "__observeSearch");
+    let observer = r#"
+        function watch(fn, label, applied) {
+            return (...args) => {
+                const out = fn(...args);
+                if (applied(out)) __inkPost(JSON.stringify({label}));
+                return out;
+            };
+        }
+        const __observeOrder = watch(__inkOrderRows, "ordered", out => !!out);
+        const __observeWarm = watch(__inkPrepareDataSearch, "ready", out => out?.complete);
+        const __observeSearch = watch(__inkDataSearch, "filtered", out => !!out?.items);
+    "#;
+    let (runtime, events) = AppRuntime::spawn_bundle(
+        format!("{observer}\n{observed}").into(),
+        || {},
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        command(&runtime, "views");
+        message(&events, |value| value["label"] == "views");
+    }
+    message(&events, |value| value["label"] == "ready");
+    command(&runtime, "views");
+    for expected in ["ordered", "filtered", "ordered"] {
+        assert_eq!(message(&events, |_| true)["label"], expected);
+    }
+    // Lowercased NFC makes the two spellings of é equal. The private-use
+    // character precedes emoji in QuickJS localeCompare, unlike UTF-16 order.
+    assert_eq!(
+        message(&events, |value| value["label"] == "views")["value"],
+        json!({
+            "ordered": [15,21,3,9, 13,19,1,7, 12,14,18,20,0,2,6,8, 17,23,5,11, 16,22,4,10],
+            "matching": [19,13,7,1], "original": true, "inPlace": true
+        })
+    );
+}
+
+#[test]
+fn compiled_views_respect_overridden_methods_and_preserve_sparse_holes() {
+    let (runtime, events) = compiled_runtime("runtime", "bridge");
+    command(&runtime, "custom-views");
+    assert_eq!(
+        message(&events, |value| value["label"] == "views")["value"],
+        json!({"reads": 1, "custom": [4], "sparse": [23, 0, false], "stable": true})
+    );
+}

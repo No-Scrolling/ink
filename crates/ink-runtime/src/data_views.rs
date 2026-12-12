@@ -13,6 +13,8 @@ pub(crate) fn install(ctx: &Ctx<'_>) -> Result<()> {
     )?;
     ctx.globals().prop("__inkDataIntrinsics", intrinsics)?;
     ctx.globals()
+        .prop("__inkOrderRows", Function::new(ctx.clone(), order_rows)?)?;
+    ctx.globals()
         .prop("__inkDataFields", Function::new(ctx.clone(), data_fields)?)?;
     ctx.globals()
         .prop("__inkDataSearch", Function::new(ctx.clone(), data_search)?)?;
@@ -20,6 +22,146 @@ pub(crate) fn install(ctx: &Ctx<'_>) -> Result<()> {
         "__inkPrepareDataSearch",
         Function::new(ctx.clone(), prepare_data_search)?,
     )
+}
+
+#[derive(serde::Deserialize)]
+struct Order {
+    copy: bool,
+    keys: Vec<OrderField>,
+}
+
+#[derive(serde::Deserialize)]
+struct OrderField {
+    field: String,
+    mode: OrderMode,
+    descending: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum OrderMode {
+    Number,
+    Text,
+    Lower,
+}
+
+#[derive(PartialEq, PartialOrd)]
+enum OrderKey {
+    Number(f64),
+    Text(String),
+}
+
+fn order_rows<'js>(ctx: Ctx<'js>, items: Value<'js>, plan: Value<'js>) -> Result<Value<'js>> {
+    let fallback = Value::new_undefined(ctx.clone());
+    let guard = Guard::new(ctx)?;
+    let Some(count) = guard.array_length(items.as_raw())?.filter(|&n| n >= 16) else {
+        return Ok(fallback);
+    };
+    let Some(source) = plan.as_string() else {
+        return Ok(fallback);
+    };
+    let Ok(Order { copy, keys }) = serde_json::from_str(&source.to_string()?) else {
+        return Ok(fallback);
+    };
+    let method = if copy { "toSorted" } else { "sort" };
+    if keys.is_empty()
+        || keys.len() > 8
+        || count > MAX_CELLS / keys.len() as u32
+        || !guard.inherited_original(items.as_raw(), method, method)?
+        || !guard.original(guard.string.as_raw(), "localeCompare", "localeCompare")?
+        || !guard.original(guard.string.as_raw(), "toLowerCase", "lower")?
+    {
+        return Ok(fallback);
+    }
+
+    let lower = guard.intrinsics.get("lower")?;
+    let normalize = guard.intrinsics.get("normalize")?;
+    let fields = keys
+        .iter()
+        .map(|key| guard.atom(&key.field))
+        .collect::<Result<Vec<_>>>()?;
+
+    // Finish validation before the first write. Retain references to the original
+    // rows, so in-place sorting never loses a value when two indices swap.
+    let mut rows = Vec::with_capacity(count as usize);
+    let mut values = Vec::with_capacity(count as usize * keys.len());
+    let mut bytes = 0;
+    for index in 0..count {
+        let Some((row, _)) = guard.record(items.as_raw(), index, !copy)? else {
+            return Ok(fallback);
+        };
+        for (field, key) in fields.iter().zip(&keys) {
+            let Some(value) = guard.own(row.raw.value, field.raw)? else {
+                return Ok(fallback);
+            };
+            if !value.is_data() {
+                return Ok(fallback);
+            }
+            let value = value.into_value();
+            let key = match key.mode {
+                OrderMode::Number => {
+                    let Some(n) = value.as_number().filter(|n| n.is_finite()) else {
+                        return Ok(fallback);
+                    };
+                    OrderKey::Number(n)
+                }
+                OrderMode::Text | OrderMode::Lower => {
+                    if !value.is_string() {
+                        return Ok(fallback);
+                    }
+                    let text = if matches!(key.mode, OrderMode::Lower) {
+                        guard.call(&lower, value.as_raw(), &mut [])?
+                    } else {
+                        value
+                    };
+                    // QuickJS localeCompare orders NFC strings by code point.
+                    // Keep its own Unicode tables, and reject unpaired surrogates.
+                    let normalized = guard.call(&normalize, text.as_raw(), &mut [])?;
+                    let Ok(text) = normalized.as_string().unwrap().to_string() else {
+                        return Ok(fallback);
+                    };
+                    bytes += text.len();
+                    if bytes > 16 * 1024 * 1024 {
+                        return Ok(fallback);
+                    }
+                    OrderKey::Text(text)
+                }
+            };
+            values.push(key);
+        }
+        rows.push(row.into_value());
+    }
+    let mut indices: Vec<_> = (0..count as usize).collect();
+    indices.sort_by(|a, b| {
+        for (i, key) in keys.iter().enumerate() {
+            let first = &values[a * keys.len() + i];
+            let second = &values[b * keys.len() + i];
+            let order = first.partial_cmp(second).unwrap();
+            if !order.is_eq() {
+                return if key.descending {
+                    order.reverse()
+                } else {
+                    order
+                };
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
+    if copy {
+        let result = guard.new_snapshot()?;
+        for (i, index) in indices.into_iter().enumerate() {
+            guard.append(&result, i as u32, rows[index].as_raw())?;
+        }
+        Ok(result)
+    } else {
+        let array = items.as_array().unwrap();
+        for (i, index) in indices.into_iter().enumerate() {
+            if i != index {
+                array.set(i, &rows[index])?;
+            }
+        }
+        Ok(items)
+    }
 }
 
 fn data_fields<'js>(
@@ -328,11 +470,14 @@ impl<'js> Guard<'js> {
         }
     }
 
+    fn atom(&self, name: &str) -> Result<Atom<'_, 'js>> {
+        Atom::new(&self.ctx, unsafe {
+            qjs::JS_NewAtomLen(self.raw_ctx(), name.as_ptr().cast(), name.len() as _)
+        })
+    }
+
     fn named(&self, object: qjs::JSValue, name: &str) -> Result<Option<Descriptor<'_, 'js>>> {
-        let atom =
-            unsafe { qjs::JS_NewAtomLen(self.raw_ctx(), name.as_ptr().cast(), name.len() as _) };
-        let atom = Atom::new(&self.ctx, atom)?;
-        self.own(object, atom.raw)
+        self.own(object, self.atom(name)?.raw)
     }
 
     fn index(&self, object: qjs::JSValue, index: u32) -> Result<Option<Descriptor<'_, 'js>>> {
@@ -375,6 +520,33 @@ impl<'js> Guard<'js> {
             return Err(Error::Exception);
         }
         Ok(u32::try_from(count).ok())
+    }
+
+    fn record(
+        &self,
+        items: qjs::JSValue,
+        index: u32,
+        writable: bool,
+    ) -> Result<Option<(Descriptor<'_, 'js>, bool)>> {
+        let Some(row) = self.index(items, index)? else {
+            return Ok(None);
+        };
+        if !row.is_data() || (writable && row.raw.flags & qjs::JS_PROP_WRITABLE as i32 == 0) {
+            return Ok(None);
+        }
+        let value = row.raw.value;
+        // Derive the ordinary-object class ID through the public API.
+        if unsafe {
+            qjs::JS_IsProxy(value)
+                || qjs::JS_GetClassID(value) != qjs::JS_GetClassID(self.object.as_raw())
+        } {
+            return Ok(None);
+        }
+        let prototype = self.prototype(value)?;
+        if !prototype.is_null() && !self.same(prototype.as_raw(), self.object.as_raw()) {
+            return Ok(None);
+        }
+        Ok(Some((row, prototype.is_null())))
     }
 
     fn methods(&self, items: qjs::JSValue, sort: bool) -> Result<bool> {
@@ -609,33 +781,17 @@ impl<'js> Guard<'js> {
                 None
             };
             let mut row_changed = old_text.is_none();
-            let Some(row) = self.index(items, index)? else {
+            let Some((row, null_prototype)) = self.record(items, index, sort)? else {
                 return Ok(None);
             };
-            if !row.is_data() || (sort && row.raw.flags & qjs::JS_PROP_WRITABLE as i32 == 0) {
-                return Ok(None);
-            }
             let value = row.raw.value;
-            // Derive the ordinary-object class ID through the public API.
-            if unsafe {
-                qjs::JS_IsProxy(value)
-                    || qjs::JS_GetClassID(value) != qjs::JS_GetClassID(self.object.as_raw())
-            } {
-                return Ok(None);
-            }
-            let prototype = self.prototype(value)?;
-            if !prototype.is_null() && !self.same(prototype.as_raw(), self.object.as_raw()) {
-                return Ok(None);
-            }
             for (column, atom) in atoms.iter().enumerate() {
                 let field = self.own(value, atom.raw)?;
                 let value = match &field {
                     Some(d) if d.is_data() && is_primitive(d.raw.value) => d.raw.value,
                     Some(_) => return Ok(None),
                     None => {
-                        if !prototype.is_null()
-                            && self.own(self.object.as_raw(), atom.raw)?.is_some()
-                        {
+                        if !null_prototype && self.own(self.object.as_raw(), atom.raw)?.is_some() {
                             return Ok(None);
                         }
                         qjs::JS_UNDEFINED
@@ -795,7 +951,13 @@ struct Descriptor<'a, 'js> {
     raw: qjs::JSPropertyDescriptor,
 }
 
-impl Descriptor<'_, '_> {
+impl<'js> Descriptor<'_, 'js> {
+    fn into_value(mut self) -> Value<'js> {
+        // Move the owned data value out of the descriptor before dropping it.
+        let raw = std::mem::replace(&mut self.raw.value, qjs::JS_UNDEFINED);
+        unsafe { Value::from_raw(self.ctx.clone(), raw) }
+    }
+
     fn is_data(&self) -> bool {
         self.raw.flags & qjs::JS_PROP_GETSET as i32 == 0
     }

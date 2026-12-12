@@ -4,8 +4,8 @@
     return Object.freeze({
         arrayPrototype: a, objectPrototype: Object.prototype,
         arrayConstructor: Array, stringPrototype: s, dateConstructor: Date,
-        filter: a.filter, sort: a.sort, map: a.map, join: a.join,
-        lower: s.toLowerCase, includes: s.includes, localeCompare: s.localeCompare,
+        filter: a.filter, sort: a.sort, toSorted: a.toSorted, map: a.map, join: a.join,
+        lower: s.toLowerCase, normalize: s.normalize, includes: s.includes, localeCompare: s.localeCompare,
         dateParse: Date.parse,
         speciesGet: Object.getOwnPropertyDescriptor(Array, Symbol.species).get,
         apply: Reflect.apply, jsonParse: JSON.parse,

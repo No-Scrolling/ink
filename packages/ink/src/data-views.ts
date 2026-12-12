@@ -21,6 +21,7 @@ type Intrinsics = {
   clearTimeout?: (timer: number) => void;
 };
 
+declare const __inkOrderRows: (<T>(items: readonly T[], plan: string) => T[] | undefined) | undefined;
 declare const __inkDataIntrinsics: Intrinsics | undefined;
 declare const __inkDataFields: ((items: unknown, fields: readonly string[], previous: readonly unknown[] | undefined,
   mode: "search" | "sort") => readonly unknown[] | undefined) | undefined;
@@ -222,6 +223,12 @@ export function compiledSearch<T>(items: readonly T[], source: string, query: ()
   if (changes >= 2) disableSearch(plan, items);
   else calls.weakMapSet(plan.cache, items, { snapshot: prepared.snapshot, text: prepared.text, changes });
   return result;
+}
+
+/** @internal Guarded native sort and toSorted for ordinary record arrays. */
+export function compiledOrder<T>(items: T[], source: string, fallback: (items: T[]) => T[]): T[] {
+  if (typeof __inkOrderRows === "function") return __inkOrderRows(items, source) ?? fallback(items);
+  return fallback(items);
 }
 
 /** @internal Sort date keys once per invocation while retaining Array.sort's source identity. */

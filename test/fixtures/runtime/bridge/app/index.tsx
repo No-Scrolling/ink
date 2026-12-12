@@ -1,5 +1,6 @@
 import { Screen, Text } from "ink";
 import { callNative, callNativeBytes, NativeError, onNativeMessage } from "ink/native";
+import { customViews, dataViews } from "./data-views";
 
 declare const __inkPost: (source: string) => void;
 const report = (label: string, value: unknown) =>
@@ -8,7 +9,9 @@ let controller: AbortController | undefined;
 let retained: Uint8Array | undefined;
 onNativeMessage("test", (message) => {
   const command = message.command;
-  if (command === "call") {
+  if (command === "views") report("views", dataViews());
+  else if (command === "custom-views") report("views", customViews());
+  else if (command === "call") {
     controller = new AbortController();
     if (message.preAborted) controller.abort("before-send");
     callNative(
