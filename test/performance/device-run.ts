@@ -9,13 +9,14 @@ const { values } = parseArgs({ options: {
   phase: { type: "string", default: "run" }, serial: { type: "string" }, output: { type: "string" },
   samples: { type: "string", default: "5" }, "duration-seconds": { type: "string", default: "120" },
   "idle-seconds": { type: "string", default: "30" }, "sample-interval-seconds": { type: "string", default: "5" },
+  "motion-rest-ms": { type: "string" },
   "motion-assets": { type: "boolean", default: false },
   "submission-only": { type: "boolean", default: false },
   display: { type: "string" }, "motion-hz": { type: "string" }, "motion-only": { type: "boolean", default: false }, "labels-only": { type: "boolean", default: false },
   "animation-only": { type: "boolean", default: false }, "startup-only": { type: "boolean", default: false }, ink: { type: "string" }, help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--display buffers|scroll | --animation-only | --startup-only | --labels-only | --motion-only [--motion-assets] [--motion-hz 60|120 [--submission-only]]] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
+  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--display buffers|scroll | --animation-only | --startup-only | --labels-only | --motion-only [--motion-assets] [--motion-hz 60|120 [--motion-rest-ms 150] [--submission-only]]] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
   console.log("Build creates a release APK and saved bundle without touching a device. Run uses only the saved bundle, requires a booted API 34+ device and cleans up its package/reverse mapping. No emulator is started or stopped.");
   process.exit(0);
 }
@@ -29,6 +30,10 @@ const motionAssets = values["motion-assets"];
 if (motionAssets && !values["motion-only"]) throw Error("Use --motion-assets with --motion-only");
 const motionHz = values["motion-hz"] === undefined ? undefined : Number(values["motion-hz"]);
 if (motionHz !== undefined && (!values["motion-only"] || ![60, 120].includes(motionHz))) throw Error("Use --motion-hz 60 or 120 with --motion-only");
+const motionRestMs = Number(values["motion-rest-ms"] ?? 150);
+if (values["motion-rest-ms"] !== undefined && (!motionHz || !Number.isInteger(motionRestMs) || motionRestMs < 150 || motionRestMs > 30_000)) {
+  throw Error("Use --motion-rest-ms 150–30000 with --motion-hz");
+}
 const samples = Number(values.samples), durationSeconds = Number(values["duration-seconds"]);
 const idleSeconds = Number(values["idle-seconds"]), intervalSeconds = Number(values["sample-interval-seconds"]);
 if (!["build", "run"].includes(values.phase!)) throw Error("Phase must be build or run");
@@ -350,7 +355,7 @@ async function run() {
   if (JSON.stringify(current) !== JSON.stringify(expectedSources)) throw Error("Device workload sources differ from the saved build or recorded host-runner replay");
   for (const image of built.images) if (await hashFile(resolve(bundle, "images", image.file)) !== image.sha256) throw Error(`Encoded fixture hash differs: ${image.file}`);
   const lock = resolve(root, ".test-output", `android-${values.serial}.lock`);
-  const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, submissionOnly: values["submission-only"], display: values.display, animationOnly: values["animation-only"], motionHz, motionAssets, motionOnly: values["motion-only"], startupOnly: values["startup-only"], labelsOnly: values["labels-only"], durationSeconds, idleSeconds, intervalSeconds }, errors: [],
+  const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, submissionOnly: values["submission-only"], display: values.display, animationOnly: values["animation-only"], motionHz, motionRestMs, motionAssets, motionOnly: values["motion-only"], startupOnly: values["startup-only"], labelsOnly: values["labels-only"], durationSeconds, idleSeconds, intervalSeconds }, errors: [],
     ...(replay ? { runnerReplay: replay } : {}),
     boundaries: {
       imageLatency: "Fixture native monotonic mark before React view update to final settled Vulkan queue submission; request-ID/source provenance and accepted native decoder completion identify the image. Saved pixels verify that submitted scene contains it. Encoded, actual decoded and displayed dimensions are separate. Includes JS reply/React, source loading, Android AImageDecoder, upload and submission. Intentionally delayed loopback HTTP transport is included. Host response readiness is only transport evidence; no display presentation endpoint.",
@@ -492,7 +497,7 @@ async function run() {
     }
     if (values["motion-only"]) {
       if (motionHz) {
-        await adb(["shell", "am", "instrument", "-e", "count", String(samples), "-e", "hz", String(motionHz),
+        await adb(["shell", "am", "instrument", "-e", "count", String(samples), "-e", "hz", String(motionHz), "-e", "rest_ms", String(motionRestMs),
           `${packageName}/com.vandam.ink.MotionBenchmark`], "start-input-test");
       }
       const gallery = await open("gallery", 0, motionAssets ? "gallery-assets" : "gallery-motion", !motionHz);
@@ -500,17 +505,19 @@ async function run() {
       const first = records.length;
       if (motionHz) {
         if (records.some(record => record.pid === gallery.pid && record.message.startsWith("MoveQueued "))) throw Error("Input began before the gallery settled");
+        const extraRestMs = (samples - 1) * (motionRestMs - 150);
         const report = await waitFor("paced input", () => {
           checkErrors(gallery.pid);
           return records.find(record => record.pid === gallery.pid && record.message.startsWith("PacedInput "));
-        });
+        }, 30_000 + extraRestMs);
         const times = /^PacedInput elapsed_ms=(\d+) cpu_ms=(\d+)$/.exec(report.message);
         if (!times) throw Error("Invalid paced input measurement");
         const elapsedMs = Number(times[1]);
         result.pacedInput = { elapsedMs, processCpuMs: Number(times[2]) };
-        // Each swipe takes 300 ms plus a 150 ms pause. Synchronous Android
-        // dispatch can stretch the gesture when input is batched at vsync.
-        if (elapsedMs > samples * 500) throw Error("Input dispatch could not sustain the requested cadence");
+        // Each gesture takes 300 ms. Keep the last 150 ms settling period
+        // separate so long rests cannot hide slow synchronous input dispatch.
+        const activeMs = elapsedMs - (samples - 1) * motionRestMs - 150;
+        if (activeMs < samples * 300 || activeMs > samples * 350) throw Error("Input dispatch could not sustain the requested cadence");
       } else {
         for (let i = 0; i < samples; i++) {
           checkErrors(gallery.pid);

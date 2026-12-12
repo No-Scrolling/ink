@@ -20,13 +20,14 @@ class MotionBenchmark : Instrumentation() {
         super.onCreate(arguments)
         val count = requireNotNull(arguments.getString("count")).toInt()
         val hz = requireNotNull(arguments.getString("hz")).toInt()
+        val restMs = arguments.getString("rest_ms")?.toLong() ?: 150L
         onGallery = {
             onGallery = null
             Thread({
                 try {
                     // Give the host time to verify two stable gallery captures.
                     SystemClock.sleep(5000)
-                    swipe(count, hz)
+                    swipe(count, hz, restMs)
                 } catch (error: Exception) {
                     Log.e("Ink", "INK_DEVICE_ERROR $error")
                 }
@@ -41,7 +42,7 @@ class MotionBenchmark : Instrumentation() {
 
     // Send through Android's input dispatcher, including normal batching. The
     // caller and target share a process, so CPU time includes the injector.
-    private fun swipe(count: Int, hz: Int) {
+    private fun swipe(count: Int, hz: Int, restMs: Long) {
         require(count in 1..48 && (hz == 60 || hz == 120))
         val start = SystemClock.uptimeMillis()
         val cpu = Process.getElapsedCpuTime()
@@ -62,7 +63,7 @@ class MotionBenchmark : Instrumentation() {
                 val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 540f, y, 0)
                 try { sendPointerSync(event) } finally { event.recycle() }
             }
-            SystemClock.sleep(150)
+            SystemClock.sleep(if (index + 1 < count) restMs else 150L)
         }
         Log.i("Ink", "PacedInput elapsed_ms=${SystemClock.uptimeMillis() - start} cpu_ms=${Process.getElapsedCpuTime() - cpu}")
     }
