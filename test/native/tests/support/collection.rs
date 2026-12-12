@@ -24,7 +24,7 @@ fn open_collection(mode: &str) -> SceneApp {
 
 #[test]
 fn collection_window_jumps_to_distant_rows_and_tracks_keyed_edits() {
-    for mode in ["variable", "compiled", "asset"] {
+    for mode in ["variable", "compiled", "asset", "packed"] {
         let mut app = open_collection(mode);
         assert!(app.engine.scroll_by(f32::MAX));
         if mode != "variable" {
@@ -49,7 +49,7 @@ fn collection_window_jumps_to_distant_rows_and_tracks_keyed_edits() {
 
 #[test]
 fn collection_window_replaces_search_results_and_recovers_from_an_empty_page() {
-    for mode in ["variable", "compiled", "asset"] {
+    for mode in ["variable", "compiled", "asset", "packed"] {
         let mut app = open_collection(mode);
         command(&app.runtime, "even");
         command(&app.runtime, "odd");
@@ -79,7 +79,7 @@ fn collection_window_replaces_search_results_and_recovers_from_an_empty_page() {
 
 #[test]
 fn collection_window_joins_large_records_from_separate_ingestion_batches() {
-    for mode in ["variable", "compiled", "asset"] {
+    for mode in ["variable", "compiled", "asset", "packed"] {
         let mut app = open_collection(mode);
         command(&app.runtime, "large");
         expect_row(&mut app, "Large 4032 at 0", "4032", 0);
@@ -90,7 +90,7 @@ fn collection_window_joins_large_records_from_separate_ingestion_batches() {
 
 #[test]
 fn collection_window_keeps_the_visible_row_when_surrounding_rows_disappear() {
-    for mode in ["variable", "compiled", "asset"] {
+    for mode in ["variable", "compiled", "asset", "packed"] {
         let mut app = open_collection(mode);
         let stride = app.visible_label("Odd 1 at 1").2 - app.visible_label("Even 0 at 0").2;
         assert!(app.engine.scroll_by(997.0 * stride + 4.0));
@@ -113,7 +113,7 @@ fn collection_window_keeps_the_visible_row_when_surrounding_rows_disappear() {
 
 #[test]
 fn collection_window_opens_at_the_end_and_follows_new_records() {
-    for mode in ["variable", "compiled", "asset"] {
+    for mode in ["variable", "compiled", "asset", "packed"] {
         let mut app = open_collection(mode);
         command(&app.runtime, "remove");
         app.pump_until(|app| app.labels().iter().any(|s| s == "Odd 3 at 1"));
@@ -121,5 +121,7 @@ fn collection_window_opens_at_the_end_and_follows_new_records() {
         expect_row(&mut app, "Odd 99999 at 99997", "99999", 99997);
         command(&app.runtime, "append");
         expect_row(&mut app, "New at 99998", "100000", 99998);
+        command(&app.runtime, "reinsert");
+        expect_row(&mut app, "Reinserted at 99999", "1", 99999);
     }
 }

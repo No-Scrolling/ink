@@ -10,6 +10,7 @@ default = ["network"]
 network = ["dep:idna"]
 
 [dependencies]
+memmap2 = "0.9.11"
 ink-protocol = { path = "../ink-protocol" }
 anyhow.workspace = true
 rquickjs = { version = "=0.14.0", features = ["bindgen", "disable-assertions"] }

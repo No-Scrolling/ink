@@ -1,7 +1,12 @@
 //! The serial worker returns pages to JavaScript or shares an immutable
 //! query result with the renderer for compiled collection rows.
-use crate::{AssetLoader, NativeCall, Responder};
+mod packed;
+mod records;
+use crate::{AssetLoader, CollectionAsset, NativeCall, Responder};
 use anyhow::{Context, Result, bail, ensure};
+use ink_protocol::CollectionRows;
+use packed::{MAX_PACKED, Packed};
+use records::Records;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -26,12 +31,13 @@ struct Definition {
 
 struct Table {
     definition: Definition,
-    rows: Vec<Row>,
-    positions: Arc<HashMap<String, usize>>,
+    records: Records,
     bytes: usize,
-    selection: Option<(Query, Vec<usize>)>,
+    selection: Option<(Query, Arc<Order>)>,
+    checked_fields: Option<Vec<String>>,
 }
 
+#[derive(Clone)]
 struct Row {
     value: Arc<Value>,
     search: String,
@@ -53,8 +59,8 @@ struct Window {
 }
 
 #[derive(Serialize)]
-struct Page<'a> {
-    items: Vec<&'a Value>,
+struct Page {
+    items: Vec<Arc<Value>>,
     total: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     offset: Option<usize>,
@@ -73,6 +79,7 @@ impl Store {
             .context("Invalid collection handle")?;
         if call.operation == "open" {
             let asset: Option<String> = serde_json::from_value(payload["asset"].take())?;
+            let database_rows = payload.get_mut("databaseRows").map(Value::take);
             let definition: Definition = serde_json::from_value(payload)?;
             ensure!(
                 definition.fields.len() <= 32
@@ -86,27 +93,38 @@ impl Store {
             );
             let mut table = Table {
                 definition,
-                rows: Vec::new(),
-                positions: Arc::default(),
+                records: Records::default(),
+                checked_fields: None,
                 bytes: 0,
                 selection: None,
             };
-            if let Some(asset) = asset {
+            if let Some(Value::String(rows)) = database_rows {
+                table.write(serde_json::from_str(&rows)?, true, self.spare_bytes())?;
+                ensure!(responder.is_pending(call.id), "Cancelled");
+            } else if let Some(asset) = asset {
                 let path = asset
                     .strip_prefix("asset://")
                     .context("Expected an imported collection asset")?;
                 let hash = path
                     .strip_prefix("ink-assets/")
-                    .and_then(|s| s.strip_suffix(".jsonl"))
+                    .and_then(|s| {
+                        s.strip_suffix(".jsonl")
+                            .or_else(|| s.strip_suffix(".inkcol"))
+                    })
                     .context("Expected an imported collection asset")?;
                 ensure!(
                     hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
                     "Invalid collection asset"
                 );
                 let open = assets.context("Collection assets unavailable in this runtime")?;
-                table.load(open(path)?, self.spare_bytes(), || {
-                    responder.is_pending(call.id)
-                })?;
+                match open(path)? {
+                    CollectionAsset::Stream(stream) => {
+                        table.load(stream, self.spare_bytes(), || responder.is_pending(call.id))?
+                    }
+                    CollectionAsset::Mapped(map) => {
+                        table.records.packed = Some(Arc::new(Packed::open(map, &table.definition)?))
+                    }
+                }
                 ensure!(responder.is_pending(call.id), "Cancelled");
             }
             self.tables.insert(id, table);
@@ -127,17 +145,7 @@ impl Store {
             }
             "remove" => {
                 let keys: HashSet<String> = serde_json::from_value(payload["keys"].take())?;
-                let mut positions = HashMap::with_capacity(table.rows.len());
-                table.rows.retain(|row| {
-                    let key = row.value[&table.definition.key].as_str().unwrap();
-                    if keys.contains(key) {
-                        table.bytes -= row.bytes;
-                        return false;
-                    }
-                    positions.insert(key.to_owned(), positions.len());
-                    true
-                });
-                table.positions = Arc::new(positions);
+                table.bytes -= table.records.remove(&keys, &table.definition.key);
                 table.selection = None;
             }
             "snapshot" => {
@@ -152,7 +160,7 @@ impl Store {
                 else {
                     return Ok("react".into());
                 };
-                let total = snapshot.rows.len();
+                let total = snapshot.len();
                 let mut snapshots = responder.snapshots.lock().unwrap();
                 ensure!(responder.is_pending(call.id), "Cancelled");
                 ensure!(
@@ -169,7 +177,7 @@ impl Store {
                 let limit = payload["limit"].as_u64().context("Invalid page length")?;
                 let offset = payload["offset"].as_u64().context("Invalid page offset")?;
                 ensure!(
-                    (1..=512).contains(&limit) && offset <= MAX_ROWS as u64,
+                    (1..=512).contains(&limit) && offset <= table.max_rows() as u64,
                     "Invalid collection page"
                 );
                 let window = serde_json::from_value(payload["window"].take())?;
@@ -231,7 +239,7 @@ impl Table {
         let mut line = Vec::new();
         let mut encoded = Vec::new();
         let mut bytes = 0;
-        let positions = Arc::make_mut(&mut self.positions);
+
         for number in 1usize.. {
             if number % 128 == 1 {
                 ensure!(active(), "Cancelled");
@@ -262,99 +270,172 @@ impl Table {
             );
             self.bytes += row.bytes;
             ensure!(
-                self.rows.len() < MAX_ROWS && self.bytes <= budget,
+                self.records.len() < MAX_ROWS && self.bytes <= budget,
                 "Collection capacity exceeded"
             );
             ensure!(
-                positions.insert(key, self.rows.len()).is_none(),
+                self.records.position(&key).is_none(),
                 "Duplicate collection key on line {number}"
             );
-            self.rows.push(row);
+            self.records.push(key, row);
         }
         Ok(())
+    }
+
+    fn max_rows(&self) -> usize {
+        if self.records.packed.is_some() {
+            MAX_PACKED
+        } else {
+            MAX_ROWS
+        }
     }
 
     fn write(&mut self, rows: Vec<Value>, insert: bool, spare: usize) -> Result<()> {
         // Validate and budget the complete patch before mutating any retained row.
         let mut keys = HashSet::new();
         let mut next_size = self.bytes;
-        let mut count = self.rows.len();
+        let mut count = self.records.len();
         let mut changes = Vec::with_capacity(rows.len());
         let mut encoded = Vec::new();
         for value in rows {
             let (key, row) = self.definition.record(value, &mut encoded)?;
             ensure!(keys.insert(key.clone()), "Duplicate collection key");
-            if let Some(&index) = self.positions.get(&key) {
+            let index = self.records.position(&key);
+            if let Some(index) = index {
                 ensure!(!insert, "Duplicate collection key");
-                next_size -= self.rows[index].bytes;
+                next_size -= self.records.stored(index).map_or(0, |row| row.bytes);
             } else {
                 count += 1;
             }
             next_size += row.bytes;
             ensure!(
-                count <= MAX_ROWS && next_size <= self.bytes + spare,
+                count <= self.max_rows() && next_size <= self.bytes + spare,
                 "Collection capacity exceeded"
             );
-            changes.push((key, row));
+            changes.push((key, index, row));
         }
-        for (key, row) in changes {
-            if let Some(&index) = self.positions.get(&key) {
-                self.rows[index] = row;
+        for (key, index, row) in changes {
+            if self
+                .checked_fields
+                .as_ref()
+                .is_some_and(|fields| !row.supports(fields))
+            {
+                self.checked_fields = None;
+            }
+            if let Some(index) = index {
+                if let Some((query, order)) = &self.selection {
+                    let was_visible = rank(Some(order), index).is_some();
+                    let visible = row.search.contains(&query.search);
+                    let sort_changed = visible
+                        && query.sort.as_ref().is_some_and(|field| {
+                            self.records
+                                .value(index)
+                                .is_none_or(|old| old[field] != row.value[field])
+                        });
+                    if was_visible != visible || sort_changed {
+                        self.selection = None;
+                    }
+                }
+                self.records.replace(index, row);
             } else {
-                Arc::make_mut(&mut self.positions).insert(key, self.rows.len());
-                self.rows.push(row);
+                self.selection = None;
+                self.records.push(key, row);
             }
         }
         self.bytes = next_size;
-        self.selection = None;
         Ok(())
     }
 
-    fn select(&mut self, mut query: Query, active: impl Fn() -> bool) -> Result<bool> {
+    fn select(
+        &mut self,
+        mut query: Query,
+        active: impl Fn() -> bool,
+    ) -> Result<Option<Arc<Order>>> {
         query.search = query.search.to_lowercase();
-        let natural = query.search.is_empty() && query.sort.is_none();
-        if !natural && self.selection.as_ref().is_none_or(|(old, _)| old != &query) {
-            let mut order = Vec::new();
-            for (index, row) in self.rows.iter().enumerate() {
-                if index % 256 == 0 {
+        if query.search.is_empty() && query.sort.is_none() {
+            return Ok(None);
+        }
+        if let Some((old, order)) = &self.selection
+            && old == &query
+        {
+            return Ok(Some(order.clone()));
+        }
+        // Refining a search preserves the existing order, including stable sort ties.
+        let prior = self.selection.as_ref().and_then(|(old, order)| {
+            (query.sort == old.sort
+                && query.descending == old.descending
+                && query.search.contains(&old.search))
+            .then_some(&order.indices)
+        });
+        let mut indices = Vec::new();
+        for offset in 0..prior.map_or(self.records.len(), Vec::len) {
+            let index = prior.map_or(offset, |indices| indices[offset] as usize);
+            if offset % 256 == 0 {
+                ensure!(active(), "Cancelled");
+            }
+            if query.search.is_empty()
+                || self
+                    .records
+                    .matches(index, &query.search)
+                    .context("Invalid collection search data")?
+            {
+                indices.push(index as u32);
+            }
+        }
+        if let Some(field) = &query.sort
+            && prior.is_none()
+        {
+            // Decode each sort field once. In particular, don't parse mapped JSON inside comparisons.
+            let mut values = Vec::with_capacity(indices.len());
+            let mut numbers = None;
+            for &index in &indices {
+                if values.len() % 256 == 0 {
                     ensure!(active(), "Cancelled");
                 }
-                if query.search.is_empty() || row.search.contains(&query.search) {
-                    order.push(index);
-                }
+                let row = self
+                    .records
+                    .value(index as usize)
+                    .context("Invalid collection record")?;
+                let v = &row[field];
+                ensure!(
+                    v.is_string() || v.is_number(),
+                    "Sort fields must be strings or numbers"
+                );
+                ensure!(
+                    *numbers.get_or_insert(v.is_number()) == v.is_number(),
+                    "Inconsistent sort field types"
+                );
+                values.push((index, v.clone()));
             }
-            if let Some(field) = &query.sort {
-                let mut numbers = None;
-                for &index in &order {
-                    let v = &self.rows[index].value[field];
-                    ensure!(
-                        v.is_string() || v.is_number(),
-                        "Sort fields must be strings or numbers"
-                    );
-                    ensure!(
-                        *numbers.get_or_insert(v.is_number()) == v.is_number(),
-                        "Inconsistent sort field types"
-                    );
+            values.sort_by(|(_, a), (_, b)| {
+                let result = if let Some(a) = a.as_f64() {
+                    a.partial_cmp(&b.as_f64().unwrap()).unwrap()
+                } else {
+                    a.as_str().cmp(&b.as_str())
+                };
+                if query.descending {
+                    result.reverse()
+                } else {
+                    result
                 }
-                order.sort_by(|&a, &b| {
-                    let a = &self.rows[a].value[field];
-                    let b = &self.rows[b].value[field];
-                    let result = if let Some(a) = a.as_f64() {
-                        a.partial_cmp(&b.as_f64().unwrap()).unwrap()
-                    } else {
-                        a.as_str().cmp(&b.as_str())
-                    };
-                    if query.descending {
-                        result.reverse()
-                    } else {
-                        result
-                    }
-                });
+            });
+            for (slot, (index, _)) in indices.iter_mut().zip(values) {
+                *slot = index;
             }
-            ensure!(active(), "Cancelled");
-            self.selection = Some((query, order));
         }
-        Ok(natural)
+        ensure!(active(), "Cancelled");
+        // Short results are cheaper to scan on anchor changes than to allocate
+        // a reverse index for every source row.
+        let mut ranks = Vec::new();
+        if indices.len() >= self.records.len().div_ceil(8) {
+            ranks.resize(self.records.len(), u32::MAX);
+            for (rank, &index) in indices.iter().enumerate() {
+                ranks[index as usize] = rank as u32;
+            }
+        }
+        let order = Arc::new(Order { indices, ranks });
+        self.selection = Some((query, order.clone()));
+        Ok(Some(order))
     }
 
     fn snapshot(
@@ -362,42 +443,19 @@ impl Table {
         query: Query,
         text_fields: &[String],
         active: impl Fn() -> bool,
-    ) -> Result<Option<ink_protocol::CollectionRows>> {
-        let natural = self.select(query, &active)?;
-        let order = if natural {
-            None
-        } else {
-            self.selection.as_ref().map(|(_, rows)| rows)
-        };
-        let total = order.map_or(self.rows.len(), Vec::len);
-        let mut rows = Vec::with_capacity(total);
-        let mut ranks = order.map(|_| vec![u32::MAX; self.rows.len()]);
-        for index in 0..total {
-            if index % 256 == 0 {
-                ensure!(active(), "Cancelled");
-            }
-            let source = order.map_or(index, |indices| indices[index]);
-            let row = &self.rows[source];
-            // Rich text and JS-specific number formatting need the React renderer.
-            if text_fields.iter().any(|field| match &row.value[field] {
-                Value::Number(n) => n
-                    .as_i64()
-                    .is_none_or(|v| v.unsigned_abs() > 9_007_199_254_740_991),
-                Value::Object(_) | Value::Array(_) => true,
-                _ => false,
-            }) {
+    ) -> Result<Option<View>> {
+        let order = self.select(query, &active)?;
+        if self.checked_fields.as_deref() != Some(text_fields) {
+            if self.records.supports(text_fields) {
+                self.checked_fields = Some(text_fields.to_vec());
+            } else {
                 return Ok(None);
             }
-            if let Some(ranks) = &mut ranks {
-                ranks[source] = index as u32;
-            }
-            rows.push(row.value.clone());
         }
-        Ok(Some(ink_protocol::CollectionRows {
+        Ok(Some(View {
             key: self.definition.key.clone(),
-            rows,
-            positions: self.positions.clone(),
-            ranks,
+            records: self.records.clone(),
+            order,
         }))
     }
 
@@ -409,45 +467,118 @@ impl Table {
         window: Option<Window>,
         active: impl Fn() -> bool,
     ) -> Result<String> {
-        let order = if self.select(query, active)? {
-            None
-        } else {
-            self.selection.as_ref().map(|(_, rows)| rows)
-        };
-        let total = order.map_or(self.rows.len(), Vec::len);
+        let order = self.select(query, active)?;
+        let total = order
+            .as_ref()
+            .map_or(self.records.len(), |o| o.indices.len());
         let start = window.as_ref().map(|window| {
             let last = total.saturating_sub(limit);
             if window.from_end {
                 return last;
             }
-            let anchor = window
+            let position = window
                 .anchor
                 .as_ref()
-                .and_then(|key| self.positions.get(key));
-            let position = anchor.and_then(|&row| match order {
-                Some(indices) => indices.iter().position(|&i| i == row),
-                None => Some(row),
-            });
+                .and_then(|key| self.records.position(key))
+                .and_then(|row| rank(order.as_deref(), row));
             position
                 .map_or(offset, |index| index.saturating_sub(window.before))
                 .min(last)
         });
         let first = start.unwrap_or(offset);
-        // A sort can bring large rows from separate writes together.
         let mut bytes = 0;
-        let items = (first..(first + limit).min(total))
-            .map(|index| &self.rows[order.map_or(index, |indices| indices[index])])
-            .take_while(|row| {
-                let first = bytes == 0;
-                bytes += row.bytes;
-                window.is_none() || first || bytes <= PAGE_BYTES
-            })
-            .map(|row| row.value.as_ref())
-            .collect();
+        let end = (first + limit).min(total);
+        let mut items = Vec::with_capacity(end.saturating_sub(first));
+        for index in first..end {
+            let source = order.as_ref().map_or(index, |o| o.indices[index] as usize);
+            let stored = self.records.stored(source);
+            if window.is_some() || stored.is_none() {
+                bytes += match stored {
+                    Some(row) => row.bytes,
+                    None => self
+                        .records
+                        .packed_bytes(source)
+                        .context("Invalid collection record")?,
+                };
+                if window.is_some() && !items.is_empty() && bytes > PAGE_BYTES {
+                    break;
+                }
+                ensure!(
+                    bytes <= crate::MAX_MESSAGE_BYTES,
+                    "Collection page too large"
+                );
+            }
+            items.push(match stored {
+                Some(row) => row.value.clone(),
+                None => self
+                    .records
+                    .mapped_value(source)
+                    .context("Invalid collection record")?,
+            });
+        }
         Ok(serde_json::to_string(&Page {
             items,
             total,
             offset: start,
         })?)
+    }
+}
+
+impl Row {
+    fn supports(&self, fields: &[String]) -> bool {
+        // Rich text and JS-specific number formatting need the React renderer.
+        fields.iter().all(|field| match &self.value[field] {
+            Value::Number(n) => n
+                .as_i64()
+                .is_some_and(|v| v.unsigned_abs() <= 9_007_199_254_740_991),
+            Value::Object(_) | Value::Array(_) => false,
+            _ => true,
+        })
+    }
+}
+
+struct Order {
+    indices: Vec<u32>,
+    ranks: Vec<u32>,
+}
+
+fn rank(order: Option<&Order>, row: usize) -> Option<usize> {
+    let Some(order) = order else { return Some(row) };
+    if order.ranks.is_empty() {
+        return order.indices.iter().position(|&i| i as usize == row);
+    }
+    let index = order.ranks[row];
+    (index != u32::MAX).then_some(index as usize)
+}
+
+struct View {
+    key: String,
+    records: Records,
+    order: Option<Arc<Order>>,
+}
+
+impl View {
+    fn source(&self, index: usize) -> Option<usize> {
+        match &self.order {
+            Some(order) => Some(*order.indices.get(index)? as usize),
+            None => (index < self.records.len()).then_some(index),
+        }
+    }
+}
+
+impl CollectionRows for View {
+    fn len(&self) -> usize {
+        self.order
+            .as_ref()
+            .map_or(self.records.len(), |o| o.indices.len())
+    }
+    fn key(&self, index: usize) -> Option<&str> {
+        self.records.key(self.source(index)?, &self.key)
+    }
+    fn row(&self, index: usize) -> Option<Arc<Value>> {
+        self.records.value(self.source(index)?)
+    }
+    fn position(&self, key: &str) -> Option<usize> {
+        rank(self.order.as_deref(), self.records.position(key)?)
     }
 }

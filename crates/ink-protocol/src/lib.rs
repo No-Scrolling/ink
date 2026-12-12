@@ -1,27 +1,17 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 pub use smol_str::SmolStr;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
-// A worker query shares immutable records and the collection's key index
-// with the scene. Filtered results map source positions to display positions.
-pub struct CollectionRows {
-    pub key: String,
-    pub rows: Vec<Arc<Json>>,
-    pub positions: Arc<HashMap<String, usize>>,
-    pub ranks: Option<Vec<u32>>,
-}
-
-impl CollectionRows {
-    pub fn position(&self, key: &str) -> Option<usize> {
-        let index = *self.positions.get(key)?;
-        match &self.ranks {
-            None => Some(index),
-            Some(ranks) => (ranks[index] != u32::MAX).then_some(ranks[index] as usize),
-        }
-    }
+/// Immutable, random-access result. Mapped catalogues decode only mounted records.
+pub trait CollectionRows: Send + Sync {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool { self.len() == 0 }
+    fn key(&self, index: usize) -> Option<&str>;
+    fn row(&self, index: usize) -> Option<Arc<Json>>;
+    fn position(&self, key: &str) -> Option<usize>;
 }
 
 #[derive(Deserialize, Serialize)]
@@ -35,7 +25,7 @@ pub enum Operation {
     CollectionRows {
         id: usize,
         #[serde(skip)]
-        rows: Arc<CollectionRows>,
+        rows: Arc<dyn CollectionRows>,
     },
     Create {
         id: usize,

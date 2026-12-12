@@ -123,7 +123,7 @@ impl NativeSession for Session {
             }
             #[cfg(feature = "store")]
             "sqlite" => {
-                self.sqlite.call(call);
+                self.sqlite.call(call, None);
                 true
             }
             #[cfg(feature = "crypto")]
@@ -133,6 +133,12 @@ impl NativeSession for Session {
             }
             _ => false,
         }
+    }
+
+    #[cfg(feature = "store")]
+    fn query_collection(&mut self, query: NativeCall, deliver: Box<dyn FnOnce(String) + Send>) -> bool {
+        self.sqlite.call(query, Some(deliver));
+        true
     }
 
     fn cancel(&mut self, _id: u64) -> bool {

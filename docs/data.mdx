@@ -149,6 +149,38 @@ The Android worker reads and indexes the file before the promise resolves. JavaS
 
 The file can contain up to 32 MiB of JSON Lines. Each line and its encoded record must fit within 523,776 bytes. The collection limits below also apply. Pass an `AbortSignal` as `signal` to cancel loading. A failed or cancelled load leaves no partial collection. Edits stay in memory. Reopening the asset restores its original records.
 
+### Index a catalogue at build time
+
+For a large, bundled catalogue, create a file named `tracks.inkcollection`. Point `source` to a JSON array relative to that file. Each record must have a unique string key.
+
+```json
+{
+  "source": "./tracks.json",
+  "key": "id",
+  "searchFields": ["title", "artist"]
+}
+```
+
+Import that file and pass the same key and search fields in the same order.
+
+```ts
+import { openCollection } from "ink";
+import catalogue from "./tracks.inkcollection";
+
+type Track = { id: string; title: string; artist: string };
+
+const tracks = await openCollection<Track>(catalogue, {
+  key: "id",
+  searchFields: ["title", "artist"],
+});
+```
+
+Ink builds the key index and searchable text once. Android maps the uncompressed file into memory. A list in file order decodes only the records it needs to display. The file takes more space in the APK. Searching can read the entire search index, and sorting can decode every matching record.
+
+An indexed catalogue supports up to 1,000,000 records. The combined keys, search text and encoded records can occupy up to 512 MiB. Each encoded record must fit within 523,776 bytes. Edits stay in memory and count toward the runtime's data budget. Reopening the file restores the original records.
+
+For records in a bundled SQLite database, use [a query result as a collection](/store#use-a-query-result-as-a-collection).
+
 ### Create a collection from JavaScript
 
 Use `createCollection` when you already have an array in JavaScript.
@@ -177,9 +209,9 @@ The search matches text within the selected fields and ignores case. A sort fiel
 
 A page contains up to 64 records by default. Set `limit` from 1 to 512 and increase `offset` to request another page. Pass an `AbortSignal` as `signal` when loading or querying to cancel a request.
 
-Use `upsert` to replace existing records by key or append new ones. Pass an array of keys to `remove`. Either change clears the previous search result. Call `close` when you finish using the collection.
+Use `upsert` to replace existing records by key or append new ones. Pass an array of keys to `remove`. Call `close` when you finish using the collection.
 
-A runtime supports up to 32 collections with an estimated data budget of 16 MiB across them. Each collection holds up to 100,000 records. The 1 MiB native message limit applies to each load batch of 128 records, each update and each result page. Use smaller pages for large records.
+A runtime supports up to 32 collections with an estimated data budget of 16 MiB across them. This budget excludes memory-mapped files. Collections created from JavaScript arrays or JSON Lines hold up to 100,000 records. The 1 MiB native message limit applies to each load batch of 128 records, each update and each result page. Use smaller pages for large records.
 
 ### Display a collection as a list
 

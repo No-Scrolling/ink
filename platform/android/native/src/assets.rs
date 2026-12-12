@@ -1,7 +1,7 @@
 use std::{ffi::{CStr, CString}, io::Read, path::{Path, PathBuf}, ptr::NonNull, sync::Arc};
 
 use anyhow::{Context, Result};
-use ink_runtime::Script;
+use ink_runtime::{CollectionAsset, Script};
 use jni::{Env, objects::JObject, refs::Global};
 use ndk::asset::AssetManager;
 
@@ -45,10 +45,16 @@ impl BundleAssets {
         let assets = self.clone();
         Arc::new(move |name| {
             if let Some(path) = development_file(development.as_deref(), name) {
-                return Ok(Box::new(std::fs::File::open(path)?));
+                return CollectionAsset::open(&path);
             }
             let asset = assets.open(&CString::new(name)?).with_context(|| format!("missing asset {name}"))?;
-            Ok(Box::new(asset))
+            if name.ends_with(".inkcol") {
+                let region = asset.open_file_descriptor().context("Expected an uncompressed catalogue")?;
+                // The APK stays immutable even if Android replaces the installed package.
+                unsafe { CollectionAsset::map(&region.fd.into(), region.offset as u64, region.size) }
+            } else {
+                Ok(CollectionAsset::Stream(Box::new(asset)))
+            }
         })
     }
 

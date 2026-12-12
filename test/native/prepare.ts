@@ -38,10 +38,15 @@ for (const suite of suites) {
       }
     }
     if (fixture === "collection") {
-      const rows = Array.from({ length: 100_000 }, (_, number) => ({
+      const generate = (length: number) => Array.from({ length }, (_, number) => ({
         id: String(number), number, title: (number % 2 ? "Odd " : "Even ") + number,
       }));
-      await Bun.write(resolve(fixtureRoot, ".ink/catalogue.json"), JSON.stringify(rows));
+      await Bun.write(resolve(fixtureRoot, ".ink/catalogue.json"), JSON.stringify(generate(100_000)));
+      const million = process.env.INK_BENCH_MILLION === "1";
+      if (million) await Bun.write(resolve(fixtureRoot, ".ink/million.json"), JSON.stringify(generate(1_000_000)));
+      await Bun.write(resolve(fixtureRoot, ".ink/catalogue.inkcollection"), JSON.stringify({
+        source: million ? "million.json" : "catalogue.json", key: "id", searchFields: ["title"],
+      }));
     }
     const configuration = resolve(fixtureRoot, "ink.toml");
     for (const splitWeb of fixture === "split-web" ? ["0", "1"] : ["0"]) {

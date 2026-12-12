@@ -32,7 +32,7 @@ pub fn compiled_runtime(suite: &str, fixture: &str) -> (AppRuntime, EventReceive
         None,
         None,
         Some(std::sync::Arc::new(move |name| {
-            Ok(Box::new(std::fs::File::open(directory.join(name))?))
+            ink_runtime::CollectionAsset::open(&directory.join(name))
         })),
     )
     .unwrap()

@@ -36,7 +36,7 @@ export function collectionSource(collection: object) {
   return source;
 }
 
-type CollectionOptions<T> = {
+export type CollectionOptions<T> = {
   key: Field<T>;
   searchFields?: readonly Field<T>[];
   signal?: AbortSignal;
@@ -48,7 +48,7 @@ export async function openCollection<T extends object>(
   options: CollectionOptions<T>,
 ): Promise<Collection<T>> {
   if (typeof asset !== "string") throw new TypeError("Expected an imported collection asset");
-  return initialise(options, [], asset);
+  return initialise(options, { asset });
 }
 
 /** Copy JSON records into a foreground worker. Search matches lowercased text
@@ -57,23 +57,32 @@ export function createCollection<T extends object>(
   items: readonly T[],
   options: CollectionOptions<T>,
 ): Promise<Collection<T>> {
-  return initialise(options, items);
+  return initialise(options, { items });
+}
+
+/** @internal Keep SQL results on the native side of the bridge. */
+export function databaseCollection<T extends object>(database: object, options: CollectionOptions<T>) {
+  return initialise(options, { database });
 }
 
 async function initialise<T extends object>(
   options: CollectionOptions<T>,
-  items: readonly T[],
-  asset?: string,
+  source: { items: readonly T[] } | { asset: string } | { database: object },
 ): Promise<Collection<T>> {
   if (options.signal?.aborted) throw options.signal.reason;
   const id = __inkNextId();
   const request = (operation: string, params: object, signal?: AbortSignal) =>
     callNative("ink.collection", operation, { id, ...params }, { signal });
   try {
-    await request("open", { key: options.key, fields: options.searchFields ?? [], asset }, options.signal);
-    // Await each page so input and cancellation can run between transfers.
-    for (let start = 0; start < items.length; start += 128) {
-      await request("write", { insert: true, rows: items.slice(start, start + 128) }, options.signal);
+    const definition = { key: options.key, fields: options.searchFields ?? [] };
+    if ("items" in source) {
+      await request("open", definition, options.signal);
+      // Await each page so input and cancellation can run between transfers.
+      for (let start = 0; start < source.items.length; start += 128) {
+        await request("write", { insert: true, rows: source.items.slice(start, start + 128) }, options.signal);
+      }
+    } else {
+      await request("open", { ...definition, ...source }, options.signal);
     }
   } catch (error) {
     await request("close", {}).catch(() => {});

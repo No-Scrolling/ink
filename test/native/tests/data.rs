@@ -229,6 +229,40 @@ fn sqlite_queries_imported_assets_read_only_in_column_order() {
 }
 
 #[test]
+fn sqlite_collection_keeps_filtered_records_after_the_database_closes() {
+    let fixture = Fixture::new("sql-collection");
+    rusqlite::Connection::open(fixture.directory.join("assets/ink-assets/tracks.db")).unwrap()
+        .execute_batch("CREATE TABLE tracks (id TEXT, title TEXT, plays INTEGER);
+            INSERT INTO tracks VALUES ('a', 'Rain', 4), ('b', 'Rainfall', 9), ('c', 'Sun', 10);").unwrap();
+    let (_runtime, events) = fixture.run(r#"
+(async () => {
+  const db = (await call("sqlite", "open", { asset: "asset://ink-assets/tracks.db" })).value;
+  const open = sql => call("ink.collection", "open", {
+    id: 42, key: "id", fields: ["title"], database: { id: db, sql, parameters: [3] }
+  });
+  const bad = await open("SELECT 'same' AS id FROM tracks WHERE plays > ?");
+  const opened = await open("SELECT * FROM tracks WHERE plays > ? ORDER BY plays DESC");
+  await call("sqlite", "close", { id: db });
+  const search = async search => JSON.parse((await call("ink.collection", "query", {
+    id: 42, search, sort: "plays", descending: true, limit: 4, offset: 0
+  })).value);
+  const first = await search("rai");
+  const refined = await search("RAINF");
+  await call("ink.collection", "write", { id: 42, rows: [{ id: "b", title: "Snow", plays: 9 }] });
+  const after = await search("rainf");
+  report({ bad, opened, first, refined, after });
+})();
+"#);
+    let report = &next(&events, "report")["value"];
+    assert_eq!(report["bad"]["message"], "Duplicate collection key");
+    assert_eq!(report["opened"]["value"], "null");
+    assert_eq!(report["first"]["total"], 2);
+    assert_eq!(report["first"]["items"][1]["id"], "a");
+    assert_eq!(report["refined"], json!({"total":1, "items":[{"id":"b", "title":"Rainfall", "plays":9}]}));
+    assert_eq!(report["after"], json!({"total":0, "items":[]}));
+}
+
+#[test]
 fn cancelled_sqlite_queries_stop_and_never_resolve() {
     let fixture = Fixture::new("cancel");
     rusqlite::Connection::open(fixture.directory.join("assets/ink-assets/slow.db")).unwrap()

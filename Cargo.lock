@@ -1072,6 +1072,7 @@ dependencies = [
  "anyhow",
  "idna",
  "ink-protocol",
+ "memmap2",
  "rquickjs",
  "serde",
  "serde_json",

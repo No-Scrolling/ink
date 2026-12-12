@@ -27,6 +27,7 @@ struct Row {
     index: usize,
     nodes: Vec<usize>,
     item: Arc<Json>,
+    revision: u64,
 }
 
 #[derive(Clone)]
@@ -36,7 +37,7 @@ pub(super) struct NativeList {
     indexed_events: bool,
     items: FxHashMap<Arc<str>, Arc<Json>>,
     order: NativeOrder,
-    collection: Option<Arc<CollectionRows>>,
+    collection: Option<Arc<dyn CollectionRows>>,
     legacy_positions: Option<FxHashMap<Arc<str>, usize>>,
     revision: u64,
     start: usize,
@@ -64,12 +65,12 @@ impl NativeList {
     }
 
     fn len(&self) -> usize {
-        self.collection.as_ref().map_or_else(|| self.order.len(), |view| view.rows.len())
+        self.collection.as_ref().map_or_else(|| self.order.len(), |view| view.len())
     }
 
     fn key(&self, index: usize) -> Option<&str> {
         match &self.collection {
-            Some(view) => view.rows.get(index)?[&view.key].as_str(),
+            Some(view) => view.key(index),
             None => self.order.get(index).map(|row| &*row.key),
         }
     }
@@ -526,10 +527,10 @@ impl ReactTree {
         let end = end.min(list.len()).max(start);
         let wanted: Vec<Arc<str>> = (start..end)
             .map(|index| match &list.collection {
-                Some(_) => Arc::from(list.key(index).unwrap()),
-                None => list.order.get(index).unwrap().key.clone(),
+                Some(view) => view.key(index).map(Arc::from).context("Invalid collection key"),
+                None => Ok(list.order.get(index).unwrap().key.clone()),
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let already_ordered = wanted.len() == list.rows.len()
             && wanted
                 .first()
@@ -553,19 +554,22 @@ impl ReactTree {
             false
         });
         for (index, key) in (start..end).zip(wanted) {
-            let item = match &list.collection {
-                Some(view) => view.rows[index].clone(),
-                None => list.items[&key].clone(),
-            };
             let previous = list.rows.get_mut(&*key);
-            if let Some(previous) = previous.filter(|row| {
-                (list.collection.is_none() || row.index == index)
-                    && (Arc::ptr_eq(&row.item, &item) || row.item == item)
-            })
-            {
-                previous.index = index;
-            } else {
-                self.update_row(id, list, &key, index, item, operations)?;
+            let item = match &list.collection {
+                Some(_) if previous.as_ref().is_some_and(|row| row.index == index && row.revision == list.revision) => None,
+                Some(view) => Some(view.row(index).context("Invalid collection record")?),
+                None => Some(list.items[&key].clone()),
+            };
+            if let Some(item) = item {
+                if let Some(previous) = previous.filter(|row| {
+                    (list.collection.is_none() || row.index == index)
+                        && (Arc::ptr_eq(&row.item, &item) || row.item == item)
+                }) {
+                    previous.index = index;
+                    previous.revision = list.revision;
+                } else {
+                    self.update_row(id, list, &key, index, item, operations)?;
+                }
             }
             if !already_ordered {
                 operations.push(Operation::Insert {
@@ -609,6 +613,7 @@ impl ReactTree {
                 index,
                 nodes,
                 item,
+                revision: list.revision,
             },
         );
         Ok(())
@@ -826,10 +831,11 @@ impl ReactTree {
                 start: list.start,
                 rows: if let Some(view) = &list.collection {
                     ListRows::Window {
-                        total: view.rows.len(),
+                        total: view.len(),
                         start: list.start,
-                        keys: view.rows[list.start..list.start + list.rows.len()].iter()
-                            .map(|row| row[&view.key].as_str().unwrap().to_owned()).collect(),
+                        keys: (list.start..list.start + list.rows.len())
+                            .map(|i| view.key(i).map(str::to_owned).context("Invalid collection key"))
+                            .collect::<Result<_>>()?,
                     }
                 } else {
                     ListRows::Native(list.order.clone())

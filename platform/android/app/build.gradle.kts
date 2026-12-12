@@ -271,6 +271,7 @@ val generateInkPermissionManifest by tasks.registering {
 }
 
 android {
+    androidResources.noCompress += "inkcol"
     namespace = "com.vandam.ink"
     compileSdk = 36
     ndkVersion = "29.0.14206865"

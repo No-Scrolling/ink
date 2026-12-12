@@ -42,7 +42,7 @@ pub(super) fn capture(project: &Project, marker: &str, args: &ExportArgs) -> Res
         None,
         None,
         Some(std::sync::Arc::new(move |name| {
-            Ok(Box::new(fs::File::open(directory.join(name))?))
+            ink_runtime::CollectionAsset::open(&directory.join(name))
         })),
     )?;
     let mut engine = Engine::new();

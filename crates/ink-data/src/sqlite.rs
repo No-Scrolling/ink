@@ -10,6 +10,7 @@ use std::{
 
 struct Job {
     call: NativeCall,
+    deliver: Option<Box<dyn FnOnce(String) + Send>>,
     cancellation: Cancellation,
     deadline: Instant,
 }
@@ -29,7 +30,7 @@ impl Sqlite {
             pending: Arc::default(),
         }
     }
-    pub(crate) fn call(&mut self, call: NativeCall) {
+    pub(crate) fn call(&mut self, call: NativeCall, deliver: Option<Box<dyn FnOnce(String) + Send>>) {
         let cancellation = match self.backend.cancellation() {
             Ok(cancellation) => cancellation,
             Err(error) => {
@@ -59,6 +60,7 @@ impl Sqlite {
         if jobs
             .send(Job {
                 call,
+                deliver,
                 cancellation,
                 deadline,
             })
@@ -123,6 +125,10 @@ impl Worker {
             self.pending.lock().unwrap().remove(&id);
             let opened = match result {
                 Some(Ok(value)) if !job.cancellation.is_cancelled() => {
+                    if let Some(deliver) = job.deliver {
+                        deliver(value);
+                        continue;
+                    }
                     let delivered = self.responder.resolve(id, &value);
                     (job.call.operation == "open" && !delivered).then_some(value)
                 }

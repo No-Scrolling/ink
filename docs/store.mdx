@@ -137,6 +137,32 @@ try {
 }
 ```
 
+### Use a query result as a collection
+
+Use `database.collection()` to pass a query result directly to [CollectionList](/data#display-a-collection-as-a-list). The database worker sends the rows to the collection worker. JavaScript receives a handle. Use a unique string key and cast numeric IDs to text.
+
+```ts
+import { openDatabase } from "@ink/store";
+import stops from "./stops.db";
+
+type Stop = { id: string; name: string };
+
+async function loadStops() {
+  const database = await openDatabase(stops);
+  try {
+    return await database.collection<Stop>(
+      "SELECT CAST(id AS TEXT) AS id, name FROM stops WHERE name LIKE ? ORDER BY name",
+      ["Central%"],
+      { key: "id", searchFields: ["name"] },
+    );
+  } finally {
+    await database.close();
+  }
+}
+```
+
+The collection keeps a snapshot after you close the database. Edits affect only the snapshot. Call `close()` on the collection when you finish using it. The query limits below still apply.
+
 ### Queries and results
 
 Queries must start with `SELECT`, `WITH` or `EXPLAIN`. The database prevents writes. Pass strings, finite numbers or `null` as parameters instead of inserting values into SQL text.

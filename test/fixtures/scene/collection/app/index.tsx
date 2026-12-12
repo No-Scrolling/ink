@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { CollectionList, createCollection, openCollection, Row, Screen, Stack, Text, type Collection } from "ink";
+import packed from "../.ink/catalogue.inkcollection";
 import catalogue from "../.ink/catalogue.json?collection";
 import { onNativeMessage } from "ink/native";
 
@@ -12,12 +13,13 @@ export default function App() {
   const [mode, setMode] = useState("variable");
   const [atEnd, setAtEnd] = useState(false);
   useEffect(() => onNativeMessage("test", ({ command }) => {
-    if (command === "asset" || command === "compiled" || command === "plain" || command === "variable") {
+    if (command === "packed" || command === "asset" || command === "compiled" || command === "plain" || command === "variable") {
       const options = { key: "id", searchFields: ["title"] } as const;
-      setMode(command === "asset" ? "compiled" : command);
-      if (command === "asset") {
-        void openCollection<Item>(catalogue, options).then(setData);
+      if (command === "asset" || command === "packed") {
+        setMode("compiled");
+        void openCollection<Item>(command === "packed" ? packed : catalogue, options).then(setData);
       } else {
+        setMode(command);
         const rows = Array.from({ length: 100_000 }, (_, number) => ({
           id: String(number), number, title: (number % 2 ? "Odd " : "Even ") + number,
         }));
@@ -36,12 +38,18 @@ export default function App() {
     }
     if (command === "open-end") setAtEnd(true);
     if (command === "append") void data?.upsert([{ id: "100000", title: "New", number: 100000 }]);
+    if (command === "first" || command === "restore") {
+      void data?.upsert([{ id: "0", number: 0, title: command === "first" ? "Edited" : "Even 0" }]);
+    }
     if (command === "edit") void data?.upsert([{ id: "99999", title: "Changed", number: 99999 }]);
     if (command === "prune") {
       void data?.remove([
         ...Array.from({ length: 200 }, (_, i) => String(800 + i)),
         ...Array.from({ length: 80 }, (_, i) => String(1005 + i)),
       ]);
+    }
+    if (command === "reinsert") {
+      void data?.upsert([{ id: "1", title: "Reinserted", number: 1 }]);
     }
     if (command === "remove") void data?.remove(["1", "2"]);
     if (command === "even") setSearch("EVEN");

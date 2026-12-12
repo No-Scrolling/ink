@@ -73,19 +73,26 @@ fn main() {
     let started = Instant::now();
     let mut app = SceneApp::new("collection");
     let mode = match std::env::args().nth(1).as_deref() {
+        Some("--packed") => "packed",
         Some("--asset") => "asset",
         Some("--compiled") => "compiled",
         Some("--plain") => "plain",
         None => "variable",
-        _ => panic!("expected --plain, --compiled or --asset"),
+        _ => panic!("expected --plain, --compiled, --packed or --asset"),
     };
     command(&app.runtime, mode);
     let first = "Even 0 at 0";
-    let last = "Odd 99999 at 99999";
+    let million = mode == "packed" && std::env::var("INK_BENCH_MILLION").as_deref() == Ok("1");
+    // The six-digit index wraps onto a second line at the phone's width.
+    let (last, last_index) = if million {
+        ("Odd 999999 at", "999999")
+    } else {
+        ("Odd 99999 at 99999", "99999")
+    };
     wait_for(&mut app, first);
     assert_eq!(
         app.native_list_creates,
-        usize::from(matches!(mode, "compiled" | "asset"))
+        usize::from(matches!(mode, "compiled" | "asset" | "packed"))
     );
     let open_ns = started.elapsed().as_nanos();
     if std::env::args().any(|arg| arg == "--open-only") {
@@ -95,10 +102,20 @@ fn main() {
     let (_, x, y) = app.visible_label(first);
     let initial = app.tap(x, y);
     assert_eq!(initial["key"], "0");
+    let mut edits = Vec::new();
+    for i in 0..24 {
+        let started = Instant::now();
+        let edit = i % 2 == 0;
+        command(&app.runtime, if edit { "first" } else { "restore" });
+        wait_for(&mut app, if edit { "Edited at 0" } else { first });
+        if i >= 4 {
+            edits.push(started.elapsed().as_nanos());
+        }
+    }
     let mut jumps = Vec::new();
     for i in 0..54 {
         let (delta, label, key) = if i % 2 == 0 {
-            (f32::MAX, last, "99999")
+            (f32::MAX, last, last_index)
         } else {
             (-f32::MAX, first, "0")
         };
@@ -107,7 +124,9 @@ fn main() {
         wait_for(&mut app, label);
         let elapsed = started.elapsed().as_nanos();
         let (_, x, y) = app.visible_label(label);
-        assert_eq!(app.tap(x, y)["key"], key);
+        let selected = app.tap(x, y);
+        assert_eq!(selected["key"], key);
+        assert_eq!(selected["index"], key.parse::<usize>().unwrap());
         if i >= 4 {
             jumps.push(elapsed);
         }
@@ -118,6 +137,7 @@ fn main() {
             "open_ns": open_ns,
             "native_lists": app.native_list_creates,
             "initial_render_calls": initial["rendered"],
+            "edit_ns": edits,
             "jump_to_ready_ns": jumps,
             "scroll": scroll(&mut app),
         })

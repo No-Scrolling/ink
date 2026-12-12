@@ -53,7 +53,7 @@ impl ListProps {
             let total = total.as_u64().context("List requires a window size")?;
             let start = props.get("start").and_then(Json::as_u64).context("List requires start")?;
             let keys: Vec<String> = serde_json::from_value(props.remove("keys").context("List requires window keys")?)?;
-            ensure!(total <= 100_000 && start <= total && keys.len() as u64 <= total - start, "invalid List window");
+            ensure!(total <= 1_000_000 && start <= total && keys.len() as u64 <= total - start, "invalid List window");
             ensure!(keys.iter().collect::<HashSet<_>>().len() == keys.len(), "List keys must be unique");
             ListRows::Window { total: total as usize, start: start as usize, keys: keys.into() }
         } else if !props.contains_key("keys") && !props.contains_key("contentVersions") {

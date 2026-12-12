@@ -1,3 +1,7 @@
+declare module "*.inkcollection" {
+  const source: string;
+  export default source;
+}
 declare module "*.jsonl" {
   const source: string;
   export default source;

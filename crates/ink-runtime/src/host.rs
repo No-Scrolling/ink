@@ -71,7 +71,7 @@ impl NativeResult {
     }
 }
 
-pub(crate) type Snapshots = Arc<Mutex<HashMap<u64, Arc<ink_protocol::CollectionRows>>>>;
+pub(crate) type Snapshots = Arc<Mutex<HashMap<u64, Arc<dyn ink_protocol::CollectionRows>>>>;
 
 /// Delivers results to one runtime. Safe to use from worker threads after the runtime stops.
 #[derive(Clone)]
@@ -200,6 +200,10 @@ pub trait NativeHost: Send + Sync {
 pub trait NativeSession {
     /// Handle `call` and return true, or return false to forward it to the platform.
     fn call(&mut self, call: NativeCall) -> bool;
+    /// Run a read-only database query and hand its JSON result to the collection worker.
+    fn query_collection(&mut self, _query: NativeCall, _deliver: Box<dyn FnOnce(String) + Send>) -> bool {
+        false
+    }
     /// Cancel a request this session accepted. Returns false for requests it does not own.
     fn cancel(&mut self, id: u64) -> bool;
 }

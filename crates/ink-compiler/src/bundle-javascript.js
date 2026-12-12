@@ -198,6 +198,13 @@ async function addAsset(path) {
   assets.set(name, path);
   return `${/\.(?:mp3|mp4|mov|webm)$/i.test(path) ? "asset:///" : "asset://"}ink-assets/${name}`;
 }
+async function generatedAsset(bytes, extension) {
+  const name = new Bun.CryptoHasher("sha256").update(bytes).digest("hex") + extension;
+  const file = resolve(dirname(output), name);
+  await Bun.write(file, bytes);
+  assets.set(name, file);
+  return { contents: `export default ${JSON.stringify("asset://ink-assets/" + name)}`, loader: "js" };
+}
 async function svgReference(path) {
   path = await realpath(path);
   if (svgReferences.has(path)) return svgReferences.get(path);
@@ -229,12 +236,12 @@ function buildOptions(bootstrap = false) { return {
         throw new Error(`Expected an array of collection records in ${path}`);
       }
       const lines = rows.map(row => JSON.stringify(row)).join("\n");
-      const name = new Bun.CryptoHasher("sha256").update(lines).digest("hex") + ".jsonl";
-      const file = resolve(dirname(output), name);
-      await Bun.write(file, lines);
       inputs.add(path);
-      assets.set(name, file);
-      return { contents: `export default ${JSON.stringify("asset://ink-assets/" + name)}`, loader: "js" };
+      return generatedAsset(lines, ".jsonl");
+    });
+    build.onLoad({ filter: /\.inkcollection$/ }, async ({ path }) => {
+      const { packCollection } = await import("./collection.js");
+      return generatedAsset(await packCollection(path, inputs), ".inkcol");
     });
     build.onResolve({ filter: /.*/ }, async ({ path, importer }) => {
       if (path === "tr46" && networkEntry && importer?.endsWith("/whatwg-url/lib/url-state-machine.js")) {

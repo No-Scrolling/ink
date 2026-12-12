@@ -16,7 +16,35 @@ use crate::{AppRuntime, Event, NativeCall, NativeHost, NativeSession, Responder,
 mod collection;
 
 /// Opens a validated, bundle-relative path on the collection worker.
-pub type AssetLoader = Arc<dyn Fn(&str) -> Result<Box<dyn std::io::Read>> + Send + Sync>;
+pub type AssetLoader = Arc<dyn Fn(&str) -> Result<CollectionAsset> + Send + Sync>;
+
+pub enum CollectionAsset {
+    Stream(Box<dyn std::io::Read>),
+    Mapped(memmap2::Mmap),
+}
+
+impl CollectionAsset {
+    /// Open a content-addressed file in an immutable bundle generation.
+    pub fn open(path: &std::path::Path) -> Result<Self> {
+        let file = std::fs::File::open(path)?;
+        if path.extension().is_some_and(|ext| ext == "inkcol") {
+            let size = file.metadata()?.len() as usize;
+            // Bundle assets change names when their content changes.
+            unsafe { Self::map(&file, 0, size) }
+        } else {
+            Ok(Self::Stream(Box::new(file)))
+        }
+    }
+
+    /// # Safety
+    /// The file region must not change while any collection view is alive.
+    pub unsafe fn map(file: &std::fs::File, offset: u64, size: usize) -> Result<Self> {
+        anyhow::ensure!((28..=540 * 1024 * 1024).contains(&size), "Invalid catalogue size");
+        let map = unsafe { memmap2::MmapOptions::new().offset(offset).len(size).map(file)? };
+        Ok(Self::Mapped(map))
+    }
+}
+
 pub type WorkerLoader = Arc<dyn Fn() -> Result<Script> + Send + Sync>;
 
 pub(super) struct Host {
@@ -73,7 +101,7 @@ fn start(
 }
 
 impl NativeSession for Session {
-    fn call(&mut self, call: NativeCall) -> bool {
+    fn call(&mut self, mut call: NativeCall) -> bool {
         let id = call.id;
         let queue = match call.module.as_str() {
             "ink.collection" => {
@@ -86,6 +114,28 @@ impl NativeSession for Session {
                         move |job, responder| store.run(job, responder, assets.as_ref()),
                     )
                     .ok();
+                }
+                if call.operation == "open" && call.payload.get("database").is_some()
+                    && let Some(queue) = self.collections.clone()
+                {
+                    let query = NativeCall {
+                        id,
+                        module: "sqlite".into(),
+                        operation: "query".into(),
+                        payload: call.payload["database"].take(),
+                        timeout: call.timeout,
+                    };
+                    let responder = self.responder.clone();
+                    let deliver = Box::new(move |rows: String| {
+                        call.payload["databaseRows"] = Value::String(rows);
+                        if queue.try_send(call).is_err() {
+                            responder.reject(id, "busy", "Collection queue full", true);
+                        }
+                    });
+                    if !self.native.as_mut().is_some_and(|native| native.query_collection(query, deliver)) {
+                        self.responder.reject(id, "unavailable", "Database adapter unavailable", false);
+                    }
+                    return true;
                 }
                 &self.collections
             }

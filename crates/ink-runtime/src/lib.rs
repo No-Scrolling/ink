@@ -42,7 +42,7 @@ impl EventReceiver {
     }
 }
 pub use bytecode::{Script, compile};
-pub use foreground::{AssetLoader, WorkerLoader};
+pub use foreground::{AssetLoader, CollectionAsset, WorkerLoader};
 pub use host::{NativeCall, NativeHost, NativeSession, Responder};
 
 use std::{

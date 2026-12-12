@@ -63,16 +63,25 @@ cargo run --release -p ink-test --example collection_window -- --plain
 cargo run --release -p ink-test --example collection_window -- --compiled
 ```
 
-To compare initial loading with the same native layout, run both commands. The first constructs the records in JavaScript. The second opens the same records from a bundled file.
+Compare the same native layout with a JavaScript array, a JSON Lines asset and a catalogue indexed at build time.
 
 ```sh
 cargo run --release -p ink-test --example collection_window -- --compiled --open-only
 cargo run --release -p ink-test --example collection_window -- --asset --open-only
+cargo run --release -p ink-test --example collection_window -- --packed --open-only
 ```
 
-Both modes measure `open_ns` from runtime startup until the first row is ready in the scene. Omit `--open-only` to check jumps, taps and scrolling. Both native modes check that the scroll sends no viewport events to JavaScript. The default run uses variable-height rows.
+Each mode measures `open_ns` from runtime startup until the first row is ready in the scene. Omit `--open-only` to check edits, jumps, taps and scrolling. The native modes check that the scroll sends no viewport events to JavaScript. The default run uses variable-height rows.
 
-The example opens 100,000 records, warms up with four jumps and times 50 jumps between the first and last rows. It checks that each destination responds to a tap. The output separates initial loading from the time to prepare the destination in the scene. It excludes the tap, GPU work and Android presentation.
+To test a million indexed records, prepare the larger fixture and run the example with the same environment variable. The last command restores the standard fixture.
+
+```sh
+INK_BENCH_MILLION=1 bun test/native/prepare.ts scene --profile release
+INK_BENCH_MILLION=1 cargo run --release -p ink-test --example collection_window -- --packed
+bun test/native/prepare.ts scene --profile release
+```
+
+By default, the example opens 100,000 records. It times 20 single-record edits after four warm-ups, warms up with four jumps and times 50 jumps between the first and last rows. It checks that each destination responds to a tap. The output separates initial loading from the time to prepare the destination in the scene. It excludes the tap, GPU work and Android presentation.
 
 The example then scrolls down 120 rows and back, one row per step. It counts requests sent to JavaScript, row render calls and commits. A late frame means that the visible rows were unavailable after the 8 ms step budget. This measures scene readiness on the host.
 
