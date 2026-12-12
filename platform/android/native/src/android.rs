@@ -525,12 +525,6 @@ impl AndroidEngine {
         }
         #[cfg(feature = "render-worker")]
         if _interactive {
-            if self.render_worker.is_none() {
-                match RenderWorker::start(AttachedSurface::draw) {
-                    Ok(worker) => self.render_worker = Some(worker),
-                    Err(error) => android_log(ANDROID_LOG_WARN, &format!("render worker unavailable: {error}")),
-                }
-            }
             if let Some(worker) = &mut self.render_worker {
                 #[cfg(feature = "benchmark")]
                 let _trace = PerfTraceSection::new(b"Ink snapshot and dispatch\0");
@@ -1153,21 +1147,46 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeScrollBy(
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRender<'local>(
     env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong,
 ) -> JString<'local> {
-    render_frame(env, handle, false)
+    render_frame(env, handle, None)
+}
+
+#[cfg(feature = "render-worker")]
+jni::bind_java_type! {
+    RenderReady => java.lang.Runnable,
+    methods { fn run { sig = (), } },
 }
 
 #[cfg(feature = "render-worker")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRenderInteractive<'local>(
-    env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong,
+    env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong, ready: JObject<'local>,
 ) -> JString<'local> {
-    render_frame(env, handle, true)
+    render_frame(env, handle, Some(ready))
 }
 
-fn render_frame<'local>(mut env: EnvUnowned<'local>, handle: jlong, interactive: bool) -> JString<'local> {
+fn render_frame<'local>(mut env: EnvUnowned<'local>, handle: jlong, ready: Option<JObject<'local>>) -> JString<'local> {
     let outcome = if let Some(engine) = engine(handle)
         && let mut engine = engine.lock_arc()
     {
+        let interactive = ready.is_some();
+        #[cfg(feature = "render-worker")]
+        if engine.render_worker.is_none() && let Some(callback) = ready {
+            let target = env.with_env(|env| -> jni::errors::Result<_> {
+                let vm = env.get_java_vm()?;
+                let callback = env.new_global_ref(env.cast_local::<RenderReady>(callback)?)?;
+                Ok(Some((vm, callback)))
+            }).resolve::<jni::errors::LogErrorAndDefault>();
+            if let Some((vm, callback)) = target {
+                match RenderWorker::start(AttachedSurface::draw, move || {
+                    if let Err(error) = vm.attach_current_thread(|env| callback.run(env)) {
+                        android_log(ANDROID_LOG_WARN, &error.to_string());
+                    }
+                }) {
+                    Ok(worker) => engine.render_worker = Some(worker),
+                    Err(error) => android_log(ANDROID_LOG_WARN, &format!("render worker unavailable: {error}")),
+                }
+            }
+        }
         engine.render(interactive)
     } else {
         Some(RenderOutcome::Skipped)

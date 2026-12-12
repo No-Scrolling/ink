@@ -179,6 +179,14 @@ internal class InkHost(
         if (handle != 0L && surfaceAttached) view.requestFrame()
     }
 
+    private val reclaimFrame = Runnable {
+        if (renderInFlight && surfaceAttached && handle != 0L) {
+            renderFrame()
+            if (!renderInFlight && view.renderPending) view.requestCommitFrame()
+        }
+    }
+    private val renderReady = Runnable { handler.post(reclaimFrame) }
+
     private fun renderFrame(interactive: Boolean = false) {
         val polling = renderInFlight
         if (!polling) {
@@ -194,7 +202,7 @@ internal class InkHost(
                 return
             }
             val request = if (BuildConfig.INK_RENDER_WORKER && interactive && glyphs == 0) {
-                InkNative.nativeRenderInteractive(handle)
+                InkNative.nativeRenderInteractive(handle, renderReady)
             } else InkNative.nativeRender(handle)
             renderInFlight = request == "pending"
             if (renderInFlight) return
@@ -538,7 +546,10 @@ internal class InkHost(
                     }
                     processPointerResult(InkNative.nativePointer(handle, nativeAction, id, x, y)) || moved
                 }
-                if (changed) requestFrame()
+                if (changed) {
+                    if (action == MotionEvent.ACTION_UP && flingVelocity == 0) requestCommitFrame()
+                    else requestFrame()
+                }
                 postFrame()
             }
             if (flingVelocity != 0 && !capturedGesture) startFling(flingVelocity)

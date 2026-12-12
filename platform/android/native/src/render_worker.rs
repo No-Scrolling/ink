@@ -11,7 +11,7 @@ pub(crate) struct RenderWorker<S, R> {
 }
 
 impl<S: Send + 'static, R: Send + 'static> RenderWorker<S, R> {
-    pub fn start(draw: fn(&mut S, &Scene) -> R) -> std::io::Result<Self> {
+    pub fn start(draw: fn(&mut S, &Scene) -> R, ready: impl Fn() + Send + 'static) -> std::io::Result<Self> {
         let (jobs, frames) = mpsc::sync_channel::<(S, Box<Scene>)>(1);
         let (results, completed) = mpsc::sync_channel(1);
         std::thread::Builder::new()
@@ -22,6 +22,7 @@ impl<S: Send + 'static, R: Send + 'static> RenderWorker<S, R> {
                     if results.send((surface, result, scene)).is_err() {
                         break;
                     }
+                    ready();
                 }
             })?;
         Ok(Self {
@@ -113,15 +114,16 @@ fn reuse<T: Clone>(saved: &mut Vec<T>, current: &Vec<T>) -> Vec<T> {
 #[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[test]
     fn input_can_change_while_drawing_without_queuing_stale_scenes() {
         let (release, gate) = mpsc::channel();
+        let (ready, wake) = mpsc::channel();
         let mut worker = RenderWorker::start(|gate: &mut Receiver<()>, scene| {
             gate.recv_timeout(Duration::from_secs(5)).unwrap();
             scene.scroll_offset
-        })
+        }, move || ready.send(()).unwrap())
         .unwrap();
         let mut surface = Some(gate);
         let mut scene = Scene {
@@ -135,14 +137,8 @@ mod tests {
         assert!(worker.receive(false).unwrap().is_none());
         assert!(worker.busy());
         release.send(()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let (returned, offset) = loop {
-            if let Some(result) = worker.receive(false).unwrap() {
-                break result;
-            }
-            assert!(Instant::now() < deadline, "frame never returned");
-            std::thread::yield_now();
-        };
+        wake.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (returned, offset) = worker.receive(false).unwrap().expect("wake must follow publication");
         assert_eq!(offset, 12.0);
         assert!(!worker.busy());
 
@@ -151,6 +147,8 @@ mod tests {
         assert!(worker.submit(&mut surface, &scene));
         release.send(()).unwrap();
         let (_, offset) = worker.receive(true).unwrap().unwrap();
+        wake.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(wake.try_recv().is_err());
         assert_eq!(offset, 84.0);
         assert!(worker.receive(false).unwrap().is_none());
     }
@@ -161,7 +159,7 @@ mod tests {
 
         let mut worker = RenderWorker::start(|_: &mut (), scene| {
             (scene.quads.as_ptr() as usize, scene.clone())
-        }).unwrap();
+        }, || {}).unwrap();
         let mut surface = Some(());
         let rect = Rect { x: 0., y: 0., width: 96., height: 96. };
         let quad = Quad { rect, clip: rect, colour: Colour::WHITE, scrolling: false };
@@ -187,7 +185,7 @@ mod tests {
 
         let mut worker = RenderWorker::start(|surface: &mut AttachedSurface, scene| {
             surface.renderer.render(scene).unwrap()
-        })
+        }, || {})
         .unwrap();
         let mut surface = Some(AttachedSurface {
             renderer: Renderer::offscreen(96, 96).unwrap(),
