@@ -5,7 +5,6 @@ use crate::gpu;
 #[cfg(feature = "perf")]
 use std::time::Instant;
 use std::{
-    borrow::Cow,
     collections::{HashMap, HashSet},
     ops::Range,
 };
@@ -28,6 +27,22 @@ use ink_core::{PerfTraceSection, perf_trace_counter};
 use crate::system_glyph::{
     ATLAS_SIZE as SYSTEM_GLYPH_ATLAS_SIZE, CachedSystemGlyph, SystemGlyphAtlas, SystemGlyphRequest,
 };
+
+// Keep the decoder's allocation or a reference to the remote frame until
+// the GPU staging buffer is ready. Neither path needs an intermediate copy.
+pub(crate) enum Pixels {
+    Decoded(Vec<u8>),
+    Shared(std::sync::Arc<[u8]>),
+}
+
+impl AsRef<[u8]> for Pixels {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Decoded(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
+        }
+    }
+}
 
 const MAX_QUADS: usize = 64;
 const MAX_GLYPHS: usize = 512;
@@ -117,6 +132,10 @@ impl<T: Pod + PartialEq> InstanceBuffer<T> {
                 .position(|(current, next)| current != next)
                 .unwrap_or(self.instances.len().min(instances.len()))
         };
+        if start == instances.len() {
+            self.instances.truncate(start);
+            return 0;
+        }
         let end = if resized || self.instances.len() != instances.len() {
             instances.len()
         } else {
@@ -126,19 +145,18 @@ impl<T: Pod + PartialEq> InstanceBuffer<T> {
                 .rposition(|(current, next)| current != next)
                 .map_or(start, |index| index + 1)
         };
-        let uploaded_bytes = if start < end {
-            queue.write_buffer(
-                self.buffer(),
-                (start * size_of::<T>()) as u64,
-                bytemuck::cast_slice(&instances[start..end]),
-            );
-            (end - start) * size_of::<T>()
+        queue.write_buffer(
+            self.buffer(),
+            (start * size_of::<T>()) as u64,
+            bytemuck::cast_slice(&instances[start..end]),
+        );
+        if self.instances.len() == instances.len() {
+            self.instances[start..end].copy_from_slice(&instances[start..end]);
         } else {
-            0
-        };
-        self.instances.clear();
-        self.instances.extend_from_slice(instances);
-        uploaded_bytes
+            self.instances.truncate(start);
+            self.instances.extend_from_slice(&instances[start..]);
+        }
+        (end - start) * size_of::<T>()
     }
 }
 
@@ -259,10 +277,32 @@ struct AtlasInstance {
     instance: TextInstance,
 }
 
+const GLYPHS_PER_BLOCK: u32 = 16;
+
 struct TextDraw {
     location: AtlasLocation,
     instances: Range<u32>,
     scrolling: bool,
+    // Vertical bounds in clip space, in original blend order.
+    blocks: Vec<(f32, f32)>,
+}
+
+impl TextDraw {
+    fn visible(&self, scroll_y: f32) -> Range<u32> {
+        if self.blocks.is_empty() {
+            return self.instances.clone();
+        }
+        // Trim only whole blocks outside the viewport. Masks and labels
+        // can overlap or appear in any order within a draw.
+        let visible = |&(bottom, top): &(f32, f32)| {
+            top + scroll_y >= -1.0 && bottom + scroll_y <= 1.0
+        };
+        let Some(first) = self.blocks.iter().position(visible) else { return 0..0 };
+        let last = self.blocks.iter().rposition(visible).unwrap();
+        let start = self.instances.start + first as u32 * GLYPHS_PER_BLOCK;
+        let end = self.instances.start + (last as u32 + 1) * GLYPHS_PER_BLOCK;
+        start..end.min(self.instances.end)
+    }
 }
 
 struct TextGeometry {
@@ -284,6 +324,7 @@ impl TextGeometry {
             self.draws.push(TextDraw {
                 location,
                 instances: start..start + 1,
+                blocks: Vec::new(),
                 scrolling,
             });
         }
@@ -349,7 +390,7 @@ impl ImageCache {
             && cached.generation != generation
             && cached.width == image.width && cached.height == image.height
         {
-            queue.write_texture_shared(&cached.texture, [0, 0], [image.width, image.height], image.pixels.clone());
+            queue.write_pixels(&cached.texture, [0, 0], [image.width, image.height], Pixels::Shared(image.pixels.clone()));
             cached.generation = generation;
             #[cfg(feature = "perf")]
             { self.uploaded_bytes += image.pixels.len() as u64; }
@@ -368,7 +409,7 @@ impl ImageCache {
             let (pixels, width, height) = match image {
                 ImageData::Asset(asset) => match asset.encoding {
                     ImageAssetEncoding::RgbaZlib => (
-                        Cow::Owned(
+                        Pixels::Decoded(
                             miniz_oxide::inflate::decompress_to_vec_zlib(asset.bytes.as_ref())
                                 .map_err(|error| {
                                     anyhow!("an Ink image could not be decompressed: {error:?}")
@@ -379,11 +420,11 @@ impl ImageCache {
                     ),
                     ImageAssetEncoding::Jpeg => {
                         let (width, height, pixels) = decode_encoded_image(asset.bytes.as_ref())?;
-                        (Cow::Owned(pixels), width, height)
+                        (Pixels::Decoded(pixels), width, height)
                     }
                 },
                 ImageData::Remote(image) => (
-                    Cow::Borrowed(image.pixels.as_ref()),
+                    Pixels::Shared(image.pixels.clone()),
                     image.width,
                     image.height,
                 ),
@@ -392,14 +433,11 @@ impl ImageCache {
                 return Err(anyhow!("an Ink image has invalid dimensions"));
             }
             let expected_length = width as usize * height as usize * 4;
-            if pixels.len() != expected_length {
+            if pixels.as_ref().len() != expected_length {
                 return Err(anyhow!("an Ink image has invalid pixel data"));
             }
             let texture = device.texture(width, height, false);
-            match image {
-                ImageData::Remote(image) => queue.write_texture_shared(&texture, [0, 0], [width, height], image.pixels.clone()),
-                ImageData::Asset(_) => queue.write_texture(&texture, [0, 0], [width, height], &pixels),
-            }
+            queue.write_pixels(&texture, [0, 0], [width, height], pixels);
             let bind_group = texture.bind_group();
             self.images.insert(
                 id,
@@ -551,6 +589,7 @@ pub struct Renderer {
     fixed_transform: gpu::BindGroup,
     scroll_transform: gpu::BindGroup,
     scroll_transform_buffer: gpu::Buffer,
+    scroll_translation: Option<f32>,
     quad_pipeline: gpu::RenderPipeline,
     quad_buffer: InstanceBuffer<QuadInstance>,
     overlay_buffer: InstanceBuffer<QuadInstance>,
@@ -697,6 +736,7 @@ impl Renderer {
             fixed_transform,
             scroll_transform,
             scroll_transform_buffer,
+            scroll_translation: None,
             quad_pipeline,
             quad_buffer,
             overlay_buffer,
@@ -801,18 +841,19 @@ impl Renderer {
         let upload_started = Instant::now();
         #[cfg(feature = "perf")]
         let upload_trace = PerfTraceSection::new(b"Ink upload\0");
-        let scroll_y = if scene.height == 0 {
-            0.0
-        } else {
-            (scene.scroll_offset - scene.scroll_origin) * 2.0 / scene.height as f32
-        };
-        self.queue.write_buffer(
-            &self.scroll_transform_buffer,
-            0,
-            bytemuck::bytes_of(&TransformUniform {
-                translation: [0.0, scroll_y, 0.0, 0.0],
-            }),
-        );
+        let scroll_y = (scene.scroll_offset - scene.scroll_origin) * 2.0 / scene.height as f32;
+        if self.scroll_translation != Some(scroll_y) {
+            self.queue.write_buffer(
+                &self.scroll_transform_buffer,
+                0,
+                bytemuck::bytes_of(&TransformUniform {
+                    translation: [0.0, scroll_y, 0.0, 0.0],
+                }),
+            );
+            self.scroll_translation = Some(scroll_y);
+            #[cfg(feature = "perf")]
+            { self.perf.uploaded_bytes += size_of::<TransformUniform>() as u64; }
+        }
         self.overlay_instances.clear();
         push_scrollbar_instances(scene, &mut self.overlay_instances);
         let overlay_end = self.overlay_instances.len() as u32;
@@ -823,8 +864,7 @@ impl Renderer {
         {
             drop(upload_trace);
             self.perf.upload_ns += elapsed_ns(upload_started);
-            self.perf.uploaded_bytes +=
-                (size_of::<TransformUniform>() + _overlay_uploaded_bytes) as u64;
+            self.perf.uploaded_bytes += _overlay_uploaded_bytes as u64;
             #[cfg(any(feature = "image", not(target_os = "android")))]
             let (image_misses, image_bytes) = self.image_cache.take_perf();
             #[cfg(not(any(feature = "image", not(target_os = "android"))))]
@@ -839,6 +879,8 @@ impl Renderer {
         let acquire_started = Instant::now();
         #[cfg(feature = "perf")]
         let acquire_trace = PerfTraceSection::new(b"Ink acquire\0");
+        #[cfg(feature = "perf")]
+        let (mut text_instances, mut text_draws) = (0_u64, 0_u64);
         let streaming_text = !self.prepared.text.atlas_batches.is_empty();
         let Some(mut pass) = self.surface.begin(scene.light, streaming_text)? else {
             return Ok(RenderOutcome::Deferred);
@@ -944,6 +986,13 @@ impl Renderer {
                         pass.set_vertex_buffer(0, self.text_buffer.buffer());
                         scrolling = None;
                     }
+                    let instances = draw.visible(scroll_y);
+                    if instances.is_empty() { continue; }
+                    #[cfg(feature = "perf")]
+                    {
+                        text_instances += instances.len() as u64;
+                        text_draws += 1;
+                    }
                     if scrolling != Some(draw.scrolling) {
                         scrolling = Some(draw.scrolling);
                         if draw.scrolling {
@@ -954,11 +1003,9 @@ impl Renderer {
                         }
                     }
                     pass.set_bind_group(1, self.glyph_atlas.bind_group(draw.location.page));
-                    pass.draw(0..6, draw.instances.clone());
+                    pass.draw(0..6, instances);
                 }
-                if scrolling == Some(true) {
-                    reset_scissor(&mut pass, scene);
-                }
+                reset_scissor(&mut pass, scene);
             }
             if let Some(pipeline) = &self.line_pipeline {
                 if !self.prepared.line_fixed.is_empty() {
@@ -993,7 +1040,7 @@ impl Renderer {
                 + range_length(&self.prepared.quad_scroll)
                 + range_length(&self.prepared.line_fixed)
                 + range_length(&self.prepared.line_scroll)
-                + self.prepared.text.draws.iter().map(|draw| range_length(&draw.instances)).sum::<u64>()
+                + text_instances
                 + u64::from(overlay_end);
             #[cfg(any(feature = "image", not(target_os = "android")))]
             { instances += self
@@ -1016,7 +1063,7 @@ impl Renderer {
                 + u64::from(!self.prepared.quad_scroll.is_empty())
                 + image_draw_calls
                 + self.prepared.text.system_draws.len() as u64
-                + self.prepared.text.draws.len() as u64
+                + text_draws
                 + u64::from(overlay_end > 0);
             self.perf.instances += instances;
             self.perf.draw_calls += draw_calls;
@@ -1375,6 +1422,14 @@ impl Renderer {
                 }
             }
         }
+        for draw in geometry.draws.iter_mut().filter(|draw| draw.scrolling) {
+            let range = draw.instances.start as usize..draw.instances.end as usize;
+            draw.blocks = geometry.instances[range].chunks(GLYPHS_PER_BLOCK as usize).map(|block| {
+                block.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(bottom, top), glyph| {
+                    (bottom.min(glyph.rect[3]), top.max(glyph.rect[1]))
+                })
+            }).collect();
+        }
         Ok(geometry)
     }
 
@@ -1406,6 +1461,7 @@ impl Renderer {
                     && self.glyph_atlas.reuse(&candidates[index].pages)
                 {
                     let mut prepared = candidates.swap_remove(index);
+                    if prepared.run == *run { return Ok(prepared); }
                     let dx = (run.rect.x - prepared.run.rect.x) * 2.0 / scene.width as f32;
                     let dy = (prepared.run.rect.y - run.rect.y) * 2.0 / scene.height as f32;
                     for instance in prepared.text.iter_mut().map(|glyph| &mut glyph.instance).chain(

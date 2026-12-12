@@ -4,7 +4,7 @@
 //! and frames never wait for one another.
 use crate::glyph_atlas::MaskUpload;
 use anyhow::{Result, anyhow};
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{ops::Range, rc::Rc};
 
 #[link(wasm_import_module = "ink_gpu")]
 unsafe extern "C" {
@@ -151,14 +151,14 @@ impl Device {
         }
     }
 
-    pub fn write_texture_shared(
+    pub fn write_pixels(
         &self,
         texture: &Texture,
         origin: [u32; 2],
         size: [u32; 2],
-        pixels: Arc<[u8]>,
+        pixels: crate::compact::Pixels,
     ) {
-        self.write_texture(texture, origin, size, &pixels);
+        self.write_texture(texture, origin, size, pixels.as_ref());
     }
 
     pub fn clear_texture(&self, texture: &Texture) {

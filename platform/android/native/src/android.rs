@@ -532,6 +532,11 @@ impl AndroidEngine {
         let Some(surface) = &mut self.surface else {
             return Some(RenderOutcome::Skipped);
         };
+        // Drop retained image references when interaction ends.
+        #[cfg(feature = "render-worker")]
+        if let Some(worker) = &mut self.render_worker {
+            worker.discard_snapshot();
+        }
         let result = surface.draw(self.engine.scene());
         Some(self.finish_render(result))
     }

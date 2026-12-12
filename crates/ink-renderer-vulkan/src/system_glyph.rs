@@ -87,6 +87,9 @@ impl SystemGlyphAtlas {
         self.remaining.clear();
         let mut needed = HashSet::new();
         for run in &scene.text {
+            if run.text.is_ascii() {
+                continue;
+            }
             let pixel_size = run.font_size.round().clamp(1.0, u16::MAX as f32) as u16;
             for grapheme in run
                 .text

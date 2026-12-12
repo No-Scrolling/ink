@@ -4,21 +4,22 @@ use ink_core::Scene;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 
 pub(crate) struct RenderWorker<S, R> {
-    jobs: SyncSender<(S, Scene)>,
-    completed: Receiver<(S, R)>,
+    jobs: SyncSender<(S, Box<Scene>)>,
+    completed: Receiver<(S, R, Box<Scene>)>,
+    snapshot: Option<Box<Scene>>,
     busy: bool,
 }
 
 impl<S: Send + 'static, R: Send + 'static> RenderWorker<S, R> {
     pub fn start(draw: fn(&mut S, &Scene) -> R) -> std::io::Result<Self> {
-        let (jobs, frames) = mpsc::sync_channel(1);
+        let (jobs, frames) = mpsc::sync_channel::<(S, Box<Scene>)>(1);
         let (results, completed) = mpsc::channel();
         std::thread::Builder::new()
             .name("Ink Render".into())
             .spawn(move || {
                 while let Ok((mut surface, scene)) = frames.recv() {
                     let result = draw(&mut surface, &scene);
-                    if results.send((surface, result)).is_err() {
+                    if results.send((surface, result, scene)).is_err() {
                         break;
                     }
                 }
@@ -26,12 +27,18 @@ impl<S: Send + 'static, R: Send + 'static> RenderWorker<S, R> {
         Ok(Self {
             jobs,
             completed,
+            snapshot: None,
             busy: false,
         })
     }
 
     pub fn busy(&self) -> bool {
         self.busy
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn discard_snapshot(&mut self) {
+        self.snapshot = None;
     }
 
     pub fn submit(&mut self, surface: &mut Option<S>, scene: &Scene) -> bool {
@@ -41,7 +48,20 @@ impl<S: Send + 'static, R: Send + 'static> RenderWorker<S, R> {
         let Some(owned) = surface.take() else {
             return false;
         };
-        if let Err(error) = self.jobs.try_send((owned, scene.clone())) {
+        // One worker belongs to one engine. Between revisions only the scroll
+        // transform and scrollbar fade change, just as in the renderer.
+        let snapshot = match self.snapshot.take() {
+            Some(mut saved)
+                if saved.revision == scene.revision
+                    && saved.image_revision == scene.image_revision =>
+            {
+                saved.scroll_offset = scene.scroll_offset;
+                saved.scroll_bar_alpha = scene.scroll_bar_alpha;
+                saved
+            }
+            _ => Box::new(scene.clone()),
+        };
+        if let Err(error) = self.jobs.try_send((owned, snapshot)) {
             let (owned, _) = match error {
                 TrySendError::Full(job) | TrySendError::Disconnected(job) => job,
             };
@@ -67,7 +87,9 @@ impl<S: Send + 'static, R: Send + 'static> RenderWorker<S, R> {
             }
         };
         self.busy = false;
-        result.map(Some)
+        let (surface, result, snapshot) = result?;
+        self.snapshot = Some(snapshot);
+        Ok(Some((surface, result)))
     }
 }
 

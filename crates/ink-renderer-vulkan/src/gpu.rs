@@ -141,8 +141,7 @@ enum Upload {
 enum UploadSource {
     /// Offset into `Uploads::bytes`.
     Copied(usize),
-    /// Shared pixels, copied straight into the staging buffer.
-    Shared(Arc<[u8]>),
+    Direct(crate::compact::Pixels),
 }
 struct Core {
     /// Keeps the device alive; the fields below copy its handles.
@@ -739,11 +738,11 @@ impl Device {
     }
 
     /// Like `write_texture`, but keeps `pixels` until upload instead of copying them now.
-    pub fn write_texture_shared(&self, texture: &Texture, origin: [u32; 2], size: [u32; 2], pixels: Arc<[u8]>) {
-        check_write(texture, origin, size, &pixels);
+    pub fn write_pixels(&self, texture: &Texture, origin: [u32; 2], size: [u32; 2], pixels: crate::compact::Pixels) {
+        check_write(texture, origin, size, pixels.as_ref());
         self.1.lock().unwrap().commands.push(Upload::Write {
             texture: texture.clone(),
-            source: UploadSource::Shared(pixels),
+            source: UploadSource::Direct(pixels),
             origin,
             size,
         });
@@ -825,14 +824,14 @@ impl Device {
         command: Option<vk::CommandBuffer>,
         #[cfg(feature = "perf")] perf: &mut UploadPerf,
     ) -> UploadBatch {
-        // Shared pixels follow the copied bytes in the staging buffer.
+        // Direct uploads follow the copied bytes in the staging buffer.
         let mut size = uploads.bytes.len();
-        let mut shared_offsets = Vec::new();
+        let mut direct_offsets = Vec::new();
         for upload in &uploads.commands {
-            if let Upload::Write { source: UploadSource::Shared(pixels), .. } = upload {
+            if let Upload::Write { source: UploadSource::Direct(pixels), .. } = upload {
                 size = size.next_multiple_of(4);
-                shared_offsets.push(size);
-                size += pixels.len();
+                direct_offsets.push(size);
+                size += pixels.as_ref().len();
             }
         }
         let staging = reusable.prepare(
@@ -848,10 +847,10 @@ impl Device {
                 perf.staging_buffer_capacity_bytes = perf.staging_buffer_capacity_bytes.max(buffer.0.size as u64);
             }
             self.write_buffer(buffer, 0, &uploads.bytes);
-            let mut offsets = shared_offsets.iter();
+            let mut offsets = direct_offsets.iter();
             for upload in &uploads.commands {
-                if let Upload::Write { source: UploadSource::Shared(pixels), .. } = upload {
-                    self.write_buffer(buffer, *offsets.next().unwrap() as u64, pixels);
+                if let Upload::Write { source: UploadSource::Direct(pixels), .. } = upload {
+                    self.write_buffer(buffer, *offsets.next().unwrap() as u64, pixels.as_ref());
                 }
             }
         }
@@ -863,7 +862,7 @@ impl Device {
             regions: Vec<vk::BufferImageCopy>,
         }
         let mut textures: Vec<Steps> = Vec::new();
-        let mut shared_offsets = shared_offsets.into_iter();
+        let mut direct_offsets = direct_offsets.into_iter();
         for upload in &uploads.commands {
             let texture = match upload {
                 Upload::Clear(texture) | Upload::Write { texture, .. } => texture,
@@ -884,7 +883,7 @@ impl Device {
                 &Upload::Write { ref source, origin, size, .. } => {
                     let offset = match source {
                         UploadSource::Copied(offset) => *offset,
-                        UploadSource::Shared(_) => shared_offsets.next().unwrap(),
+                        UploadSource::Direct(_) => direct_offsets.next().unwrap(),
                     };
                     entry.regions.push(
                         vk::BufferImageCopy::default()
@@ -1897,6 +1896,9 @@ impl Surface {
                 }],
             );
             Ok(Some(RenderPass {
+                scissor: [0, 0, self.extent.width, self.extent.height],
+                descriptors: [vk::DescriptorSet::null(); 2],
+                pipeline: vk::Pipeline::null(),
                 surface: self,
                 index,
             }))
@@ -1921,6 +1923,10 @@ impl Drop for Surface {
     }
 }
 pub struct RenderPass<'a> {
+    // All pipelines use the same layout and dynamic scissor.
+    scissor: [u32; 4],
+    descriptors: [vk::DescriptorSet; 2],
+    pipeline: vk::Pipeline,
     surface: &'a mut Surface,
     index: u32,
 }
@@ -1940,7 +1946,7 @@ impl RenderPass<'_> {
         let commands = std::iter::once(Upload::Clear(texture.clone()))
             .chain(writes.iter().map(|write| Upload::Write {
                 texture: texture.clone(),
-                source: UploadSource::Shared(write.pixels.clone()),
+                source: UploadSource::Direct(crate::compact::Pixels::Shared(write.pixels.clone())),
                 origin: write.origin,
                 size: write.size,
             }))
@@ -1971,6 +1977,8 @@ impl RenderPass<'_> {
     }
 
     pub fn set_pipeline(&mut self, p: &RenderPipeline) {
+        if self.pipeline == p.pipeline { return; }
+        self.pipeline = p.pipeline;
         unsafe {
             self.surface.core.device.cmd_bind_pipeline(
                 self.surface.command,
@@ -1980,13 +1988,17 @@ impl RenderPass<'_> {
         }
     }
     pub fn set_bind_group(&mut self, index: u32, group: &BindGroup) {
+        let descriptor = &mut self.descriptors[index as usize];
+        let set = group.set();
+        if *descriptor == set { return; }
+        *descriptor = set;
         unsafe {
             self.surface.core.device.cmd_bind_descriptor_sets(
                 self.surface.command,
                 vk::PipelineBindPoint::GRAPHICS,
                 self.surface.core.pipeline_layout,
                 index,
-                &[group.set()],
+                &[set],
                 &[],
             )
         }
@@ -2002,6 +2014,9 @@ impl RenderPass<'_> {
         }
     }
     pub fn set_scissor_rect(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        let rect = [x, y, w, h];
+        if self.scissor == rect { return; }
+        self.scissor = rect;
         unsafe {
             self.surface.core.device.cmd_set_scissor(
                 self.surface.command,
