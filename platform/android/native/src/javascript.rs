@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "audio")]
 use ink_core::StateValue;
 use ink_core::{Engine, InvalidCanvasPathStyle, ReactCommit, ReactTree, TextEdit};
-use ink_runtime::{AppRuntime, Event, Script};
+use ink_runtime::{AppBundle, AppRuntime, Event, Script};
 use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString};
 use jni::sys::{jboolean, jlong};
 use jni::EnvUnowned;
@@ -243,7 +243,7 @@ pub(super) fn state_json(value: StateValue) -> Value {
 // generation may start first and uses its own bundle.
 struct AppPrewarm {
     claimed: bool,
-    ready: Option<(Script, ReactTree)>,
+    ready: Option<(AppBundle, Option<ReactTree>)>,
 }
 
 static APP: parking_lot::Mutex<AppPrewarm> = parking_lot::Mutex::new(AppPrewarm { claimed: false, ready: None });
@@ -254,12 +254,19 @@ pub(super) fn prewarm_app(assets: super::assets::BundleAssets) {
     // Keep all IO and decoding outside the lock. A racing launch always has
     // the normal loader available, including its original error reporting.
     let Ok(script) = assets.script("app") else { return; };
+    if APP.lock().claimed { return; }
+    let Ok(bundle) = AppBundle::prepare(script) else { return; };
+    // A launch during icon loading can already use the JavaScript thread.
+    {
+        let mut app = APP.lock();
+        if app.claimed { return; }
+        app.ready = Some((bundle, None));
+    }
     let Ok(tree) = assets.read(c"ink-icons-v1.bin").and_then(|icons| ReactTree::with_icons(&icons)) else { return; };
-    let mut app = APP.lock();
-    if !app.claimed { app.ready = Some((script, tree)); }
+    if let Some((_, icons)) = &mut APP.lock().ready { *icons = Some(tree); }
 }
 
-pub(super) fn take_prewarmed_app() -> Option<(Script, ReactTree)> {
+pub(super) fn take_prewarmed_app() -> Option<(AppBundle, Option<ReactTree>)> {
     let mut app = APP.lock();
     app.claimed = true;
     app.ready.take()
@@ -311,9 +318,9 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
     let (audio_vm, audio_activity) = (vm.clone(), activity.clone());
     let prepared = (bundle == "app" && source.is_none() && icons.is_none())
         .then(take_prewarmed_app).flatten();
-    let (script, prepared_tree) = if let Some((script, tree)) = prepared {
+    let (script, prepared_tree) = if let Some(prepared) = prepared {
         ink_renderer_vulkan::startup_marker("app_assets_reused");
-        (script, Some(tree))
+        prepared
     } else {
         let script = match source {
             Some(source) => Script::Source(source),
@@ -322,12 +329,12 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
                 Script::Load(Box::new(move || assets.script(&bundle)))
             }
         };
-        (script, None)
+        (script.into(), None)
     };
     let workers = assets.clone();
     let worker_code = std::sync::OnceLock::<std::sync::Arc<[u8]>>::new();
     let collections = assets.collection_loader(development.clone());
-    let runtime = AppRuntime::spawn_bundle(
+    let runtime = AppRuntime::start_bundle(
         script,
         move || {
             ink_renderer_vulkan::startup_marker("javascript_wake");

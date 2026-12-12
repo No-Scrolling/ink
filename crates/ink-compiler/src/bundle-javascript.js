@@ -16,6 +16,7 @@ function nativePreact(contents) {
     throw new Error("Preact core changed: update Ink's native element driver and runtime contracts");
   const start = contents.indexOf("function G(");
   const end = contents.indexOf("function J(", start);
+  const directChildren = !development && !target && output.endsWith("/app.js");
   const driver = `function G(dom, next, previous, context, namespace, excess, commits, hydrating, refs) {
     const type = next.type;
     const props = next.props;
@@ -30,12 +31,25 @@ function nativePreact(contents) {
     const primitive = type === "Text" && (typeof value === "string" || typeof value === "number" || typeof value === "bigint");
     const children = primitive ? null : props.children;
     if (children != null || previous.__k && previous.__k.length) {
-      L(dom, g(children) ? children : [children], next, previous, context,
+      L(dom, ${directChildren ? "children" : "g(children) ? children : [children]"}, next, previous, context,
         namespace, null, commits, previous.__k && $(previous, 0), false, refs);
     } else next.__k = w;
     return dom;
   }`;
   contents = contents.slice(0, start) + driver + contents.slice(end);
+  if (directChildren) {
+    // Pass raw children into Preact's normalizer (T). For a scalar its
+    // one-element array also serves as the final child list. Always copy
+    // caller-owned arrays, which may be frozen or shared across renders.
+    contents = contents.replace("g(H)?H:[H]", "H")
+      .replace("b=l.length;for(f=T(u,l,m,f,b),s=0;", "b;for(f=T(u,l,m,f),b=u.__k.length,s=0;")
+      .replace("for(n.__k=new Array(i),r=0;", `
+        if (g(l)) n.__k = new Array(l.length);
+        else n.__k = l = [l];
+        for(i=n.__k.length,r=0;`)
+      // An empty previous list (a === 0) has no key or type to match.
+      .replace("o.__i=O(o,u,f,s)", "o.__i=a?O(o,u,f,s):-1");
+  }
   // React omits empty string children, including conditional expressions and
   // component returns. Preact otherwise creates native text outside Text.
   contents = contents.replace('null!=(o=l[r])&&"boolean"!=typeof o', 'null!=(o=l[r])&&""!==o&&"boolean"!=typeof o');

@@ -133,6 +133,37 @@ export default function App() {
   });
 });
 
+test("a child shared between a scalar and a frozen array keeps independent state and placement", async () => {
+  await project(async (_root, build) => {
+    const app = runtime();
+    app.evaluate(await build(`
+import { useState } from "react";
+import { Screen, Stack, Text } from "ink";
+function Counter() {
+  const [count, setCount] = useState(0);
+  return <Text onPress={() => setCount(count + 1)}>{"Count " + count}</Text>;
+}
+const shared = <Counter />;
+const frozen = Object.freeze([shared]);
+export default function App() {
+  return <Screen><Stack>{shared}</Stack><Stack>{frozen}</Stack></Screen>;
+}`));
+    await app.settle();
+    const initial = app.batches.splice(0).flat();
+    const stacks = initial.filter(op => op.type === "Stack");
+    const counters = initial.filter(op => op.props?.text === "Count 0");
+    expect(stacks).toHaveLength(2);
+    expect(counters).toHaveLength(2);
+    for (const [index, counter] of counters.entries()) {
+      expect(initial).toContainEqual({ op: "insert", id: counter.id, parent: stacks[index].id, before: null });
+      app.evaluate(`__inkReceive(${JSON.stringify(JSON.stringify({ type: "event", id: counter.id, name: "onPress", args: [] }))})`);
+      await app.settle();
+      expect(app.batches.splice(0).flat()).toEqual([{ op: "text", changes: [counter.id, "Count 1"] }]);
+    }
+    expect(app.messages).toEqual([]);
+  });
+});
+
 test("release defers the domain table until message links are needed", async () => {
   await project(async (_root, build) => {
     const app = runtime();

@@ -1,6 +1,8 @@
 #[cfg(target_os = "android")]
 pub mod cpu_affinity;
 mod bytecode;
+mod startup;
+pub use startup::AppBundle;
 mod host;
 mod foreground;
 mod encoding;
@@ -61,7 +63,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow};
 #[cfg(debug_assertions)]
 use rquickjs::CatchResultExt;
-use rquickjs::{Context, Ctx, Exception, Function, Persistent, Runtime, Value};
+use rquickjs::{Context, Ctx, Exception, Function, Persistent, Value};
 
 const CHANNEL_CAPACITY: usize = 256;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -146,6 +148,17 @@ impl AppRuntime {
         loader: Option<WorkerLoader>,
         assets: Option<AssetLoader>,
     ) -> Result<(Self, EventReceiver)> {
+        Self::start_bundle(source.into(), wake, load_web, host, loader, assets)
+    }
+
+    pub fn start_bundle(
+        bundle: AppBundle,
+        wake: impl Fn() + Send + Sync + 'static,
+        load_web: Option<WebLoader>,
+        host: Option<Arc<dyn NativeHost>>,
+        loader: Option<WorkerLoader>,
+        assets: Option<AssetLoader>,
+    ) -> Result<(Self, EventReceiver)> {
         let host = foreground::Host { native: host, loader, assets };
         let budget = Arc::new(queue::Budget::default());
         let (commands, incoming) = queue::channel(CHANNEL_CAPACITY, budget.clone());
@@ -167,29 +180,25 @@ impl AppRuntime {
         let binary = binary::Buffers::default();
         let binary_runtime = binary.clone();
         let responder = Responder::new(commands.clone(), stopped.clone(), delivery_failed.clone());
-        let thread = thread::Builder::new()
-            .name("ink-js".into())
-            .stack_size(2 * 1024 * 1024)
-            .spawn(move || {
-                let result = run(
-                    source,
-                    incoming,
-                    outgoing.clone(),
-                    cancelled.clone(),
-                    failure,
-                    pending_messages.clone(),
-                    load_web,
-                    binary_runtime,
-                    (host, responder),
-                );
-                pending_messages.lock().unwrap().clear();
-                if let Err(error) = result {
-                    outgoing.send_terminal(Event::Error(format!("{error:#}")), &cancelled);
-                }
-                cancelled.store(true, Ordering::Release);
-                let _ = outgoing.try_send(Event::Stopped);
-            })
-            .context("could not start the JavaScript thread")?;
+        let thread = bundle.launch(move |source| {
+            let result = run(
+                source,
+                incoming,
+                outgoing.clone(),
+                cancelled.clone(),
+                failure,
+                pending_messages.clone(),
+                load_web,
+                binary_runtime,
+                (host, responder),
+            );
+            pending_messages.lock().unwrap().clear();
+            if let Err(error) = result {
+                outgoing.send_terminal(Event::Error(format!("{error:#}")), &cancelled);
+            }
+            cancelled.store(true, Ordering::Release);
+            let _ = outgoing.try_send(Event::Stopped);
+        })?;
         Ok((
             Self {
                 commands,
@@ -373,7 +382,7 @@ impl TimerQueue {
 type Timers = Rc<RefCell<TimerQueue>>;
 
 fn run(
-    source: Script,
+    source: Result<startup::Entry>,
     commands: queue::Receiver<Command>,
     events: EventSink,
     stopped: Arc<AtomicBool>,
@@ -385,34 +394,41 @@ fn run(
 ) -> Result<()> {
     #[cfg(target_os = "android")]
     let mut work_affinity = cpu_affinity::prefer_performance();
-    let source = match source {
-        Script::Load(load) => load()?,
-        script => script,
-    };
-    if let Some(screen) = bytecode::screen(&source) {
-        anyhow::ensure!(screen.len() <= MAX_MESSAGE_BYTES, "native screen is too large");
-        let commit = serde_json::from_slice(screen)?;
-        events.try_send_sized(Event::Commit(commit), screen.len())
-            .and_then(|_| events.try_send(Event::Ready))
-            .map_err(|_| anyhow!("native event queue is unavailable"))?;
-        drop(source);
-        // The host may still broadcast lifecycle events. A closed screen has
-        // no callbacks to run, so keep the channel open without creating a VM.
-        while !stopped.load(Ordering::Acquire) {
-            match commands.recv() {
-                Ok(Command::LatestMessage(id)) => { latest_messages.lock().unwrap().remove(&id); }
-                Ok(Command::Stop) | Err(_) => break,
-                _ => {}
-            }
-        }
-        return Ok(());
+    enum Program {
+        Script(Script),
+        Decoded(bytecode::Decoded),
     }
-    let runtime = Runtime::new()?;
-    runtime.set_memory_limit(64 * 1024 * 1024);
-    runtime.set_max_stack_size(if cfg!(target_os = "android") { 512 * 1024 } else { 1024 * 1024 });
+    let (runtime, context, program) = match source? {
+        startup::Entry::Decoded { function, context, runtime } => (runtime, context, Program::Decoded(function)),
+        startup::Entry::Cold(source) => {
+            let source = match source {
+                Script::Load(load) => load()?,
+                script => script,
+            };
+            if let Some(screen) = bytecode::screen(&source) {
+                anyhow::ensure!(screen.len() <= MAX_MESSAGE_BYTES, "native screen is too large");
+                let commit = serde_json::from_slice(screen)?;
+                events.try_send_sized(Event::Commit(commit), screen.len())
+                    .and_then(|_| events.try_send(Event::Ready))
+                    .map_err(|_| anyhow!("native event queue is unavailable"))?;
+                drop(source);
+                // The host may still broadcast lifecycle events. A closed screen has
+                // no callbacks to run, so keep the channel open without creating a VM.
+                while !stopped.load(Ordering::Acquire) {
+                    match commands.recv() {
+                        Ok(Command::LatestMessage(id)) => { latest_messages.lock().unwrap().remove(&id); }
+                        Ok(Command::Stop) | Err(_) => break,
+                        _ => {}
+                    }
+                }
+                return Ok(());
+            }
+            let (runtime, context) = startup::context()?;
+            (runtime, context, Program::Script(source))
+        }
+    };
     let interrupted = stopped.clone();
     runtime.set_interrupt_handler(Some(Box::new(move || interrupted.load(Ordering::Acquire))));
-    let context = Context::full(&runtime)?;
     let rejections = Rc::new(RefCell::new(
         HashMap::<Persistent<Value<'static>>, String>::new(),
     ));
@@ -456,7 +472,10 @@ fn run(
             )
         })?;
     }
-    context.with(|ctx| bytecode::evaluate(&ctx, source, "app.js"))?;
+    context.with(|ctx| match program {
+        Program::Decoded(function) => function.evaluate(&ctx),
+        Program::Script(script) => bytecode::evaluate(&ctx, script, "app.js"),
+    })?;
     events
         .try_send(Event::Ready)
         .map_err(|_| anyhow!("native event queue is unavailable"))?;

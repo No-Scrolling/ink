@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use rquickjs::{Ctx, Exception, FromJs, Value, qjs};
+use rquickjs::{Ctx, Exception, FromJs, Persistent, Value, qjs};
 
 mod compiler;
 use compiler::MAGIC;
@@ -96,24 +96,43 @@ pub(crate) fn evaluate_bytecode<'js, T: FromJs<'js>>(
     ctx: &Ctx<'js>,
     bytes: &[u8],
 ) -> rquickjs::Result<T> {
+    execute(ctx, read(ctx, bytes)?)
+}
+
+pub(super) struct Decoded(Persistent<Value<'static>>);
+
+impl Decoded {
+    pub fn load(ctx: &Ctx<'_>, bytes: &[u8]) -> Result<Self> {
+        let function = read(ctx, bytes)
+            .map_err(|error| anyhow!("app.js: {}", rquickjs::CaughtError::from_error(ctx, error)))?;
+        Ok(Self(Persistent::save(ctx, function)))
+    }
+
+    pub fn evaluate(self, ctx: &Ctx<'_>) -> Result<()> {
+        execute(ctx, self.0.restore(ctx)?)
+            .map_err(|error| anyhow!("app.js: {}", rquickjs::CaughtError::from_error(ctx, error)))
+    }
+}
+
+fn read<'js>(ctx: &Ctx<'js>, bytes: &[u8]) -> rquickjs::Result<Value<'js>> {
     let bytes = bytes
         .strip_prefix(MAGIC.as_slice())
         .ok_or_else(|| Exception::throw_type(ctx, "not Ink bytecode for this runtime"))?;
     let raw = ctx.as_raw().as_ptr();
     // Only load trusted bytecode built with this engine: embedded shims or signed APK assets.
-    let result = unsafe {
-        let function = qjs::JS_ReadObject(
-            raw,
-            bytes.as_ptr(),
-            bytes.len() as _,
-            qjs::JS_READ_OBJ_BYTECODE as i32,
-        );
-        if qjs::JS_IsException(function) {
-            function
-        } else {
-            qjs::JS_EvalFunction(raw, function)
-        }
+    let function = unsafe {
+        qjs::JS_ReadObject(raw, bytes.as_ptr(), bytes.len() as _, qjs::JS_READ_OBJ_BYTECODE as i32)
     };
+    if unsafe { qjs::JS_IsException(function) } {
+        return Err(rquickjs::Error::Exception);
+    }
+    Ok(unsafe { Value::from_raw(ctx.clone(), function) })
+}
+
+fn execute<'js, T: FromJs<'js>>(ctx: &Ctx<'js>, function: Value<'js>) -> rquickjs::Result<T> {
+    let raw = ctx.as_raw().as_ptr();
+    // EvalFunction takes ownership. The original reference belongs to the Rust value.
+    let result = unsafe { qjs::JS_EvalFunction(raw, qjs::JS_DupValue(raw, function.as_raw())) };
     if unsafe { qjs::JS_IsException(result) } {
         return Err(rquickjs::Error::Exception);
     }
