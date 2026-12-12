@@ -457,18 +457,18 @@ impl ReactTree {
     }
 
     pub fn with_icons(bytes: &[u8]) -> Result<Self> {
-        let icons = ReactIcon::decode(bytes)?;
         let mut tree = Self::default();
-        for icon in icons {
-            let variants = tree.icons.entry(icon.name).or_default();
-            let slot = if icon.filled {
+        ReactIcon::visit(bytes, |name, filled, id, width, height, pixels| {
+            let variants = tree.icons.entry(name.to_owned()).or_default();
+            let slot = if filled {
                 &mut variants.filled
             } else {
                 &mut variants.outlined
             };
             ensure!(slot.is_none(), "duplicate icon asset");
-            *slot = Some(Mask::cropped(icon.id, icon.width, icon.height, icon.pixels));
-        }
+            *slot = Some(Mask::cropped(id, width, height, pixels));
+            Ok(())
+        })?;
         Ok(tree)
     }
 

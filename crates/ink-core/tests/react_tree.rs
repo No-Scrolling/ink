@@ -248,6 +248,35 @@ fn a_moved_subtree_survives_its_old_parent_and_releases_descendants_on_removal()
 }
 
 #[test]
+fn icon_loading_preserves_transparent_borders_and_partial_alpha() {
+    let mut edges = vec![0; 37 * 5];
+    edges[37 + 16] = 3;
+    edges[74 + 15] = 255;
+    edges[111 + 35] = 1;
+    for (width, height, pixels) in [
+        (37, 5, edges),
+        (5, 4, vec![0; 20]),
+        (5, 4, vec![255; 20]),
+        (5, 4, vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+    ] {
+        let icons = ReactIcon::encode(&[ReactIcon {
+            name: "symbol".into(), filled: true, id: 42,
+            width, height, pixels: pixels.clone(),
+        }]).unwrap();
+        let mut tree = ReactTree::with_icons(&icons).unwrap();
+        let mut engine = engine();
+        commit(&mut tree, &mut engine, json!([
+            {"op":"create","id":1,"type":"Screen","props":{}},
+            {"op":"create","id":2,"type":"Icon","props":{"name":"filled:symbol"}},
+            {"op":"insert","id":2,"parent":1},
+            {"op":"insert","id":1,"parent":0}
+        ]));
+        let run = engine.scene().masks.iter().find(|run| run.mask.id == 42).unwrap();
+        assert_eq!(run.mask.raster_pixels().as_ref(), pixels);
+    }
+}
+
+#[test]
 fn moving_tabs_preserves_the_active_slot_and_dispatches_to_the_new_tab_order() {
     let mut engine = engine();
     let icons = ReactIcon::encode(&[ReactIcon {

@@ -7,29 +7,57 @@ const TOGGLE_CIRCLE_BORDER: f32 = 2.5;
 const TOGGLE_MASK_PADDING: u32 = 1;
 const TOGGLE_SAMPLES: u32 = 4;
 
+// Compare transparent runs 16 bytes at a time, then locate the exact edge.
+fn first_ink(bytes: &[u8]) -> Option<usize> {
+    let (blocks, tail) = bytes.as_chunks::<16>();
+    let (i, bytes) = match blocks.iter().position(|block| *block != [0; 16]) {
+        Some(i) => (i, blocks[i].as_slice()),
+        None => (blocks.len(), tail),
+    };
+    bytes.iter().position(|&alpha| alpha != 0).map(|x| 16 * i + x)
+}
+
+fn last_ink(bytes: &[u8]) -> Option<usize> {
+    let (blocks, tail) = bytes.as_chunks::<16>();
+    if let Some(x) = tail.iter().rposition(|&alpha| alpha != 0) {
+        return Some(16 * blocks.len() + x);
+    }
+    let i = blocks.iter().rposition(|block| *block != [0; 16])?;
+    blocks[i].iter().rposition(|&alpha| alpha != 0).map(|x| 16 * i + x)
+}
+
 impl Mask {
-    pub(crate) fn cropped(id: u64, width: u16, height: u16, pixels: Vec<u8>) -> Self {
-        let mut mask = Self::owned(id, width, height, pixels);
-        let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
-        for (index, &alpha) in mask.pixels.as_ref().iter().enumerate() {
-            if alpha == 0 { continue; }
-            let (x, y) = ((index % usize::from(width)) as u16, (index / usize::from(width)) as u16);
-            left = left.min(x);
-            top = top.min(y);
-            right = right.max(x + 1);
-            bottom = bottom.max(y + 1);
+    pub(crate) fn cropped(id: u64, width: u16, height: u16, pixels: &[u8]) -> Self {
+        let stride = usize::from(width);
+        let top = first_ink(pixels).map_or(0, |start| start / stride);
+        let bottom = last_ink(pixels).map_or(0, |end| end / stride + 1);
+        let pixels = &pixels[top * stride..bottom * stride];
+        // Only inspect pixels outside the horizontal bounds found so far.
+        let (mut left, mut right) = (stride, 0);
+        for row in pixels.chunks_exact(stride) {
+            if let Some(x) = first_ink(&row[..left]) { left = x; }
+            if let Some(x) = last_ink(&row[right..]) { right += x + 1; }
+            if left == 0 && right == stride { break; }
         }
-        if right == 0 { left = 0; top = 0; }
-        let crop = crate::MaskCrop { left, top, width: right - left, height: bottom - top };
-        if crop.width == width && crop.height == height { return mask; }
-        let mut pixels = Vec::with_capacity(usize::from(crop.width) * usize::from(crop.height));
-        for y in top..bottom {
-            let start = usize::from(y) * usize::from(width) + usize::from(left);
-            pixels.extend_from_slice(&mask.pixels.as_ref()[start..start + usize::from(crop.width)]);
+        if pixels.is_empty() { left = 0; }
+        let crop = crate::MaskCrop {
+            left: left as u16, top: top as u16,
+            width: (right - left) as u16, height: (bottom - top) as u16,
+        };
+        let stored = if left == 0 && right == stride {
+            pixels.into()
+        } else {
+            let mut packed = Vec::with_capacity((right - left) * (bottom - top));
+            for row in pixels.chunks_exact(stride) {
+                packed.extend_from_slice(&row[left..right]);
+            }
+            packed.into()
+        };
+        Self {
+            id, width, height,
+            pixels: crate::AssetBytes::Owned(stored),
+            crop: (crop.width != width || crop.height != height).then_some(crop),
         }
-        mask.pixels = crate::AssetBytes::Owned(pixels.into());
-        mask.crop = Some(crop);
-        mask
     }
 
     /// Restore transparent borders only for the renderer's first atlas upload.

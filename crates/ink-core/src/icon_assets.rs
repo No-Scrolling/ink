@@ -34,32 +34,36 @@ impl ReactIcon {
         Ok(bytes)
     }
 
-    pub fn decode(mut bytes: &[u8]) -> Result<Vec<Self>> {
+    pub fn decode(bytes: &[u8]) -> Result<Vec<Self>> {
+        let mut icons = Vec::new();
+        Self::visit(bytes, |name, filled, id, width, height, pixels| {
+            icons.push(Self { name: name.to_owned(), filled, id, width, height, pixels: pixels.to_vec() });
+            Ok(())
+        })?;
+        Ok(icons)
+    }
+
+    pub(crate) fn visit(
+        mut bytes: &[u8],
+        mut read: impl FnMut(&str, bool, u64, u16, u16, &[u8]) -> Result<()>,
+    ) -> Result<()> {
         ensure!(bytes.len() <= MAX_BYTES, "icon assets are too large");
         ensure!(
             take(&mut bytes, MAGIC.len())? == MAGIC,
             "unsupported icon asset format; rebuild the app"
         );
-        let mut icons = Vec::new();
         while !bytes.is_empty() {
             let name_len = u16::from_le_bytes(take(&mut bytes, 2)?.try_into()?) as usize;
-            let name = std::str::from_utf8(take(&mut bytes, name_len)?)?.to_owned();
+            let name = std::str::from_utf8(take(&mut bytes, name_len)?)?;
             let filled = take(&mut bytes, 1)?[0];
             ensure!(filled <= 1, "invalid icon variant");
             let id = u64::from_le_bytes(take(&mut bytes, 8)?.try_into()?);
             let width = u16::from_le_bytes(take(&mut bytes, 2)?.try_into()?);
             let height = u16::from_le_bytes(take(&mut bytes, 2)?.try_into()?);
-            let pixels = take(&mut bytes, pixel_count(width, height)?)?.to_vec();
-            icons.push(Self {
-                name,
-                filled: filled == 1,
-                id,
-                width,
-                height,
-                pixels,
-            });
+            let pixels = take(&mut bytes, pixel_count(width, height)?)?;
+            read(name, filled == 1, id, width, height, pixels)?;
         }
-        Ok(icons)
+        Ok(())
     }
 }
 
