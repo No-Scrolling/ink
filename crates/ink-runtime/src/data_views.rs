@@ -679,6 +679,25 @@ impl<'js> Guard<'js> {
         Ok(unsafe { Value::from_raw(self.ctx.clone(), value) })
     }
 
+    // The snapshot guard already checked that previous is a non-proxy array.
+    // Each cell needs only its data value, never a retained descriptor.
+    fn same_cell(
+        &self,
+        previous: qjs::JSValue,
+        index: u32,
+        value: qjs::JSValue,
+    ) -> Result<Option<bool>> {
+        unsafe {
+            let Some(old) = crate::array::own_item(self.raw_ctx(), previous, index)? else {
+                return Ok(None);
+            };
+            let same = self.same(value, old);
+            let valid = same || is_primitive(old);
+            qjs::JS_FreeValue(self.raw_ctx(), old);
+            Ok(valid.then_some(same))
+        }
+    }
+
     fn snapshot(
         &self,
         items: qjs::JSValue,
@@ -798,13 +817,10 @@ impl<'js> Guard<'js> {
                     }
                 };
                 let same = if cell < previous_length.unwrap_or(0) {
-                    let Some(old) = self.index(previous.as_raw(), cell)? else {
+                    let Some(same) = self.same_cell(previous.as_raw(), cell, value)? else {
                         return Ok(None);
                     };
-                    if !old.is_data() || !is_primitive(old.raw.value) {
-                        return Ok(None);
-                    }
-                    self.same(value, old.raw.value)
+                    same
                 } else {
                     false
                 };

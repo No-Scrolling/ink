@@ -141,7 +141,7 @@ unsafe fn same_value(
 
 // The caller must pass a real, non-proxy array from this context.
 // A returned value is owned by the caller.
-unsafe fn own_item(
+pub(super) unsafe fn own_item(
     ctx: *mut qjs::JSContext,
     array: qjs::JSValue,
     index: u32,
