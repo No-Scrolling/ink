@@ -41,6 +41,7 @@ const POINTER_CHANGED: jint = 1;
 const POINTER_ACTIVATED: jint = 1 << 1;
 const POINTER_CAPTURED: jint = 1 << 2;
 const POINTER_HAPTIC: jint = 1 << 3;
+const POINTER_SCROLLED: jint = 1 << 4;
 const SCROLL_CHANGED: jint = 1;
 const SCROLL_PENDING: jint = 2;
 const LOG_TAG: &[u8] = b"Ink\0";
@@ -360,7 +361,6 @@ impl AndroidEngine {
         let update_trace = (action == 1).then(|| PerfTraceSection::new(b"Ink pointer update\0"));
         #[cfg(feature = "benchmark")]
         let started = Instant::now();
-        #[cfg(feature = "presentation-timing")]
         let previous_y = self.engine.scene().scroll_offset;
         let outcome = match action {
             0 => self.engine.pointer_down(id, x, y),
@@ -370,8 +370,9 @@ impl AndroidEngine {
             3 => self.engine.pointer_cancel(),
             _ => PointerOutcome::default(),
         };
+        let scrolled = action == 2 && previous_y != self.engine.scene().scroll_offset;
         #[cfg(feature = "presentation-timing")]
-        if action == 2 && previous_y != self.engine.scene().scroll_offset {
+        if scrolled {
             let scene = self.engine.scene();
             android_log(ANDROID_LOG_INFO, &format!(
                 "ScrollApplied scene={} scroll_y={} ns={}", scene.revision, scene.scroll_offset, benchmark_time_ns(),
@@ -393,7 +394,7 @@ impl AndroidEngine {
         }
         #[cfg(feature = "benchmark")]
         drop(update_trace);
-        pointer_result(outcome)
+        pointer_result(outcome) | if scrolled { POINTER_SCROLLED } else { 0 }
     }
 
     fn image_pinch_begin(&mut self, x: f32, y: f32) -> jint {

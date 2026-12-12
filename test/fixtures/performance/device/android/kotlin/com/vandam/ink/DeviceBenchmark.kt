@@ -25,7 +25,7 @@ class MotionBenchmark : Instrumentation() {
             Thread({
                 try {
                     // Give the host time to verify two stable gallery captures.
-                    SystemClock.sleep(3000)
+                    SystemClock.sleep(5000)
                     swipe(count, hz)
                 } catch (error: Exception) {
                     Log.e("Ink", "INK_DEVICE_ERROR $error")

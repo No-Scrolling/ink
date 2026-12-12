@@ -89,6 +89,7 @@ async function sourceHashes() {
     "platform/android/app/src/main/kotlin/com/vandam/ink/InkApplication.kt",
     "platform/android/app/src/main/kotlin/com/vandam/ink/InkUiRuntime.kt",
     "platform/android/app/src/main/kotlin/com/vandam/ink/InkHost.kt",
+    "platform/android/app/src/main/kotlin/com/vandam/ink/DragSampler.kt",
     "crates/ink-core/src/lib.rs", "platform/android/native/src/image.rs",
     "platform/android/native/src/android.rs", "platform/android/native/src/javascript.rs",
     "crates/ink-renderer-vulkan/src/compact.rs", "crates/ink-renderer-vulkan/src/gpu.rs",
