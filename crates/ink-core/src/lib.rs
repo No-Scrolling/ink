@@ -895,29 +895,35 @@ impl NodeKind {
     }
 }
 
+impl ScreenNode {
+    const PLAIN: Self = Self {
+        children: Vec::new(),
+        overlay: Vec::new(),
+        title: None,
+        background: None,
+        centred: false,
+        footer: None,
+        pinned_header: false,
+        pinned_footer: false,
+        wide: false,
+        bottom_inset: true,
+        left_action: None,
+        right_action: None,
+        media_picker: false,
+        auto_scroll_bar: false,
+        action_bar: Vec::new(),
+        immersive: false,
+        title_action: None,
+        overlay_bars: false,
+    };
+}
+
 impl Node {
     pub fn screen(children: Vec<Self>, title: Option<String>, centred: bool) -> Self {
         Self {
             identity: NodeIdentity(0),
             kind: NodeKind::Screen(Box::new(ScreenNode {
-                children,
-                overlay: Vec::new(),
-                title,
-                background: None,
-                centred,
-                footer: None,
-                pinned_header: false,
-                pinned_footer: false,
-                wide: false,
-                bottom_inset: true,
-                left_action: None,
-                right_action: None,
-                media_picker: false,
-                auto_scroll_bar: false,
-                action_bar: Vec::new(),
-                immersive: false,
-                title_action: None,
-                overlay_bars: false,
+                children, title, centred, ..ScreenNode::PLAIN
             })),
         }
     }
@@ -1952,7 +1958,7 @@ impl Engine {
     }
 
     pub fn image_wait_remaining_ms(&self) -> u64 {
-        if self.blocking_images.is_empty() { return 0; }
+        if COMPILED_SCREEN || self.blocking_images.is_empty() { return 0; }
         let now = Instant::now();
         self.blocking_images.iter().filter_map(|(key, screen, limit_ms)| {
             let started = self.image_screens.get(screen)?.as_ref()?;
@@ -2238,7 +2244,7 @@ impl Engine {
 
     /// Drop cold image data on surface loss without invalidating the current scene.
     pub fn trim_idle_images(&mut self) {
-        self.retain_images(0);
+        if !COMPILED_SCREEN { self.retain_images(0); }
     }
 
     fn sync_visible_images(&mut self) {
@@ -2389,6 +2395,14 @@ impl Engine {
     }
 
     pub fn tap(&mut self, x: f32, y: f32) -> bool {
+        if COMPILED_SCREEN {
+            // Only plain buttons with compiler-resolved actions can be hit.
+            let Some(Action::Live { id }) = self.hit_region_at(x, y).map(|region| &region.action) else {
+                return false;
+            };
+            self.pending_live.push(*id);
+            return true;
+        }
         #[cfg(feature = "ui-canvas")]
         self.snapshot_canvas_ranges();
         #[cfg(feature = "ui-canvas")]
@@ -2677,6 +2691,7 @@ impl Engine {
             Pointer::TextInput(_) => PointerOutcome::default().captured(),
             #[cfg(any(feature = "ui-playing", feature = "video"))]
             Pointer::Scrub(pointer) => self.move_scrub(id, pointer, x, true).captured(),
+            Pointer::Swipe(_) if COMPILED_SCREEN => PointerOutcome::default(),
             Pointer::Swipe(SwipePointer { region, start_x, start_y, vertical }) => {
                 let offset = if vertical { y - start_y } else { x - start_x };
                 let directions = region.directions;
@@ -2702,6 +2717,7 @@ impl Engine {
     }
 
     pub fn pointer_long_press(&mut self, id: i32, x: f32, y: f32) -> PointerOutcome {
+        if COMPILED_SCREEN { return PointerOutcome::default(); }
         #[cfg(feature = "text-input")]
         if let Some(Pointer::TextInput(pointer)) = self.pointers.get(&id) {
             if !pointer.dragging {
@@ -2763,6 +2779,7 @@ impl Engine {
 
     /// Handles a tap on a region with a double-tap action. Returns `None` for ordinary taps.
     fn double_tap(&mut self, x: f32, y: f32) -> Option<PointerOutcome> {
+        if COMPILED_SCREEN { return None; }
         let region = self.hit_region_at(x, y)?;
         let Some(double_action) = region.double_action.clone() else {
             self.last_tap = None;
@@ -2904,6 +2921,7 @@ impl Engine {
     }
 
     fn zoomable_image_at(&self, x: f32, y: f32) -> Option<NodeIdentity> {
+        if COMPILED_SCREEN { return None; }
         self.scene.images.iter().rev().find_map(|run| {
             let identity = NodeIdentity(run.zoom_id?);
             if !run.clip.contains(x, y)
@@ -2934,6 +2952,7 @@ impl Engine {
     }
 
     fn set_image_transform(&mut self, image: NodeIdentity, transform: ImageTransform) -> bool {
+        if COMPILED_SCREEN { return false; }
         let Some(zoom) = self.image_zooms.get(&image).copied() else {
             return false;
         };
@@ -2955,6 +2974,7 @@ impl Engine {
     }
 
     fn emit_image_crop(&mut self, image: NodeIdentity) {
+        if COMPILED_SCREEN { return; }
         let Some(zoom) = self.image_zooms.get(&image).copied().filter(|zoom| zoom.crop_events) else { return; };
         let transform = zoom.transform;
         let x = (((zoom.viewport.x + zoom.viewport.width / 2.0 - transform.translation_x) / transform.scale - zoom.content.x) / zoom.content.width).clamp(0.0, 1.0);
@@ -3758,7 +3778,7 @@ impl Engine {
         }
 
         let root = std::mem::replace(&mut self.root, Node::screen(vec![], None, false));
-        let auto_focus = self.auto_focus(&root);
+        let auto_focus = if COMPILED_SCREEN { None } else { self.auto_focus(&root) };
         let auto_focus_node = auto_focus.map(|(node, _, _)| node);
         if auto_focus_node != self.auto_focus_node {
             self.auto_focus_node = auto_focus_node;
@@ -3789,6 +3809,7 @@ impl Engine {
         );
         self.root = root;
         self.finish_reuse();
+        if COMPILED_SCREEN { return; }
         self.image_screens.retain(|id, _| self.visible_image_screens.contains(id));
         self.screen_retained_waits.retain(|id, _| self.visible_image_screens.contains(id));
         self.marquees.retain(|_, marquee| marquee.visible);
@@ -4042,8 +4063,9 @@ impl Engine {
             } => {
                 let size = font_size.unwrap_or(DEFAULT_TEXT_SIZE);
                 let font_size = self.scaled_font(size);
-                let fixed_width = width.map(|width| self.scaled(width.max(0.0)).min(available.width));
-                if *scroll {
+                let fixed_width = width.filter(|_| !COMPILED_SCREEN)
+                    .map(|width| self.scaled(width.max(0.0)).min(available.width));
+                if !COMPILED_SCREEN && *scroll {
                     return MeasuredSize {
                         width: fixed_width.unwrap_or_else(|| styled_text_width(text, font_size, *style)).min(available.width),
                         height: self.line_height(size, *line_height).min(available.height),
@@ -4565,55 +4587,39 @@ impl Engine {
                 if let Some(action) = action { self.push_press_region(rect, action.clone(), long_action.clone()); }
             }
             NodeKind::Screen(screen) => {
-                let ScreenNode {
-                    children,
-                    overlay,
-                    title,
-                    centred,
-                    footer,
-                    pinned_header,
-                    pinned_footer,
-                    wide,
-                    left_action,
-                    right_action,
-                    media_picker,
-                    bottom_inset,
-                    background,
-                    auto_scroll_bar,
-                    action_bar,
-                    immersive,
-                    title_action,
-                    overlay_bars,
-                } = screen.as_ref();
-                if let Some(colour) = background {
+                // The compiler admits only Node::screen. Expose its fixed options
+                // here so the linker can discard overlays, icons and action bars.
+                let options = if COMPILED_SCREEN { &ScreenNode::PLAIN } else { screen.as_ref() };
+                if let Some(colour) = options.background {
                     self.scene.quads.push(Quad {
-                        rect, clip: self.clip, colour: self.scene.colour(*colour), scrolling: false,
+                        rect, clip: self.clip, colour: self.scene.colour(colour), scrolling: false,
                     });
                 }
-                self.visible_image_screens.insert(node.identity);
-                let waiting = self.image_screens.get(&node.identity) != Some(&None);
+                if !COMPILED_SCREEN { self.visible_image_screens.insert(node.identity); }
+                let waiting = !COMPILED_SCREEN && self.image_screens.get(&node.identity) != Some(&None);
                 let pending_start = self.pending_images.len();
                 let image_start = self.scene.images.len();
                 self.layout_screen(
-                    children,
-                    overlay,
-                    title.as_deref(),
-                    *centred,
-                    footer.as_ref(),
-                    *pinned_header,
-                    *pinned_footer,
-                    *wide,
-                    left_action.as_ref(),
-                    right_action.as_ref(),
-                    *media_picker,
-                    screen_bottom_inset && *bottom_inset,
-                    *auto_scroll_bar,
-                    action_bar,
-                    *immersive,
-                    title_action.as_ref(),
-                    *overlay_bars,
+                    &screen.children,
+                    &options.overlay,
+                    screen.title.as_deref(),
+                    screen.centred,
+                    options.footer.as_ref(),
+                    options.pinned_header,
+                    options.pinned_footer,
+                    options.wide,
+                    options.left_action.as_ref(),
+                    options.right_action.as_ref(),
+                    options.media_picker,
+                    screen_bottom_inset && options.bottom_inset,
+                    options.auto_scroll_bar,
+                    &options.action_bar,
+                    options.immersive,
+                    options.title_action.as_ref(),
+                    options.overlay_bars,
                     rect,
                 );
+                if COMPILED_SCREEN { return; }
                 // A retained image loading a new source, such as a changed cover, waits like a new screen.
                 let retained = self.pending_images[pending_start..].iter().find(|image| image.loading == ImageLoading::Retain).map(|image| image.key.clone());
                 let replacing = match retained {
@@ -4668,7 +4674,7 @@ impl Engine {
             } => {
                 let size = font_size.unwrap_or(DEFAULT_TEXT_SIZE);
                 let font = self.scaled_font(size);
-                if *scroll {
+                if !COMPILED_SCREEN && *scroll {
                     let line = Rect { height: self.line_height(size, *line_height).min(rect.height), ..rect };
                     self.layout_marquee(node.identity, text, font, *style, *align, line);
                     // Scrolling text has no inline link positions; a press anywhere takes the first.
@@ -4678,7 +4684,7 @@ impl Engine {
                     return;
                 }
                 let lines = self.wrap_linked_text(text, font, rect.width, *max_lines, *style, links);
-                if !links.is_empty() {
+                if !COMPILED_SCREEN && !links.is_empty() {
                     let line_height = self.line_height(size, *line_height);
                     let mut offset = 0;
                     for (index, line) in lines.iter().enumerate() {
@@ -4724,7 +4730,10 @@ impl Engine {
                 underline,
                 action,
                 long_action,
-            } => self.layout_button(label, icon.clone(), *underline, action, long_action, rect),
+            } => {
+                let icon = if COMPILED_SCREEN { None } else { icon.clone() };
+                self.layout_button(label, icon, *underline, action, long_action, rect);
+            }
             NodeKind::Field {
                 label,
                 value,
@@ -6377,7 +6386,7 @@ impl Engine {
         style: TextStyle,
         links: &[(std::ops::Range<usize>, Action)],
     ) -> WrappedLines {
-        self.wrap_inset_text(text, font_size, available_width, max_lines, style, links, 0.0)
+        self.wrap_inset_text(text, font_size, available_width, max_lines, style, if COMPILED_SCREEN { &[] } else { links }, 0.0)
     }
 
     fn wrap_inset_text(

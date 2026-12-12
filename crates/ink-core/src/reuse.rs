@@ -19,7 +19,7 @@ pub(super) struct Reuse {
 }
 
 struct Entry {
-    node: Node,
+    node: Option<Node>,
     measurements: Vec<(Rect, MeasuredSize)>,
     paint: Option<Paint>,
     used: bool,
@@ -153,7 +153,7 @@ impl Reuse {
         let source = std::ptr::from_ref(node) as usize;
         if let Some(entry) = self.entries.get_mut(&node.identity)
             && ((entry.checked_frame == self.frame && entry.source == source)
-                || entry.node == *node)
+                || (!COMPILED_SCREEN && entry.node.as_ref() == Some(node)))
         {
             // Nodes are immutably borrowed from the native tree throughout a
             // layout pass. Validate content once per source node and pass.
@@ -163,13 +163,13 @@ impl Reuse {
             return true;
         }
         self.entries.remove(&node.identity);
-        if !reusable(node) {
+        if !COMPILED_SCREEN && !reusable(node) {
             return false;
         }
         self.entries.insert(
             node.identity,
             Entry {
-                node: node.clone(),
+                node: (!COMPILED_SCREEN).then(|| node.clone()),
                 measurements: Vec::new(),
                 paint: None,
                 used: true,
@@ -187,7 +187,7 @@ impl Reuse {
                 if let Some((old, new)) = ranges
                     && let Some(paint) = &mut entry.paint
                     && paint.frame == self.frame.wrapping_sub(1)
-                    && entry.node == *child
+                    && entry.node.as_ref() == Some(child)
                 {
                     paint.ranges.rebase(old, new);
                     paint.frame = self.frame;
@@ -336,7 +336,7 @@ impl Engine {
 
             let entry = self.reuse.entries.get(&node.identity)?;
             let runs = &entry.paint.as_ref()?.ranges.text;
-            if runs.len() != 1 || layout(node)? != layout(&entry.node)? {
+            if runs.len() != 1 || layout(node)? != layout(entry.node.as_ref()?)? {
                 return None;
             }
             let run = &self.scene.text[runs.start];
@@ -361,6 +361,12 @@ impl Engine {
     }
 
     pub(super) fn begin_reuse(&mut self) {
+        // A compiled tree is immutable during layout. Keep its measurements and
+        // label positions for this pass without cloning subtrees for comparison.
+        if COMPILED_SCREEN {
+            self.reuse.entries.clear();
+            return;
+        }
         let cache = &mut self.reuse;
         cache.frame = cache.frame.wrapping_add(1);
         if cache.scale != self.viewport.scale {
@@ -392,6 +398,9 @@ impl Engine {
     }
 
     pub(super) fn finish_reuse(&mut self) {
+        if COMPILED_SCREEN {
+            return;
+        }
         let frame = self.reuse.frame;
         self.reuse.entries.retain(|_, entry| {
             if entry
@@ -426,7 +435,9 @@ impl Engine {
             .find(|(rect, _)| *rect == constraints)
             .map(|(_, size)| *size);
         if let Some(size) = cached {
-            self.reuse.retain_descendants(node, None);
+            if !COMPILED_SCREEN {
+                self.reuse.retain_descendants(node, None);
+            }
             return size;
         }
         let size = self.measure_inner(node, available);
@@ -471,7 +482,7 @@ impl Engine {
             .take()
             .filter(|paint| paint.frame == frame.wrapping_sub(1) && paint.context == context);
         let mut ranges = Ranges::start(self);
-        if let Some(paint) = previous {
+        if !COMPILED_SCREEN && let Some(paint) = previous {
             #[cfg(test)]
             {
                 self.reuse.hits += 1;
