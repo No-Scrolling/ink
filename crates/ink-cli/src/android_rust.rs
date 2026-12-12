@@ -20,6 +20,7 @@ pub struct Build {
 pub enum Runtime {
     JavaScript,
     NativeScreen,
+    AsciiScreen,
     NativeList,
 }
 
@@ -54,7 +55,11 @@ resolver = "3"
     let mut deps = Table::new();
     let mut android = dependency("ink-android", &sdk.join("platform/android/native"));
     if runtime != Runtime::JavaScript {
-        android.as_table_mut().unwrap().insert("default-features".into(), Value::Boolean(false));
+        let options = android.as_table_mut().unwrap();
+        options.insert("default-features".into(), Value::Boolean(false));
+        if runtime == Runtime::AsciiScreen && host["features"].get("ascii-screen").is_some() {
+            options.insert("features".into(), Value::Array(vec![Value::String("ascii-screen".into())]));
+        }
     }
     deps.insert("ink_host".into(), android);
     if let Some((package, _)) = &app_crate {
@@ -90,7 +95,7 @@ resolver = "3"
         .get("profile")
         .cloned()
         .unwrap_or(Value::Table(Table::new()));
-    if compact || runtime == Runtime::NativeScreen {
+    if compact || matches!(runtime, Runtime::NativeScreen | Runtime::AsciiScreen) {
         profiles["release"]["opt-level"] = Value::String("z".into());
     }
     if let Some(app_profiles) = app_root.as_ref().and_then(|root| root.get("profile")) {

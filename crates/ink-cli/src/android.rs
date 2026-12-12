@@ -300,7 +300,14 @@ fn release_runtime(project: &Project) -> Result<Runtime> {
         }
     }
     let app = ink_runtime::Script::Bytecode(fs::read(assets.join("app.jsbc"))?);
-    Ok(if app.is_native_screen() { runtime } else { Runtime::JavaScript })
+    let Some((commit, _)) = app.native_commit()? else {
+        return Ok(Runtime::JavaScript);
+    };
+    // Decode JSON escapes before deciding which glyphs the screen can display.
+    if runtime == Runtime::NativeScreen && serde_json::to_vec(&commit)?.is_ascii() {
+        return Ok(Runtime::AsciiScreen);
+    }
+    Ok(runtime)
 }
 
 fn release_assets_path(project: &Project) -> PathBuf {

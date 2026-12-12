@@ -95,8 +95,17 @@ impl std::hash::Hash for TextStyle {
 // requested size and stays fixed so bundled-font layout and captures do not move.
 const PUBLIC_SANS_RASTER_SCALE: f32 = 7.0 / 6.0;
 
+// Only closed Android screens with literal ASCII text and numeric updates qualify.
+const ASCII_SCREEN: bool = cfg!(all(target_os = "android", feature = "ascii-screen", not(feature = "ui-lists")));
+
 #[cfg(not(all(target_arch = "wasm32", feature = "external-primary-font")))]
 fn bundled_font_bytes(weight: FontWeight) -> Option<&'static [u8]> {
+    if ASCII_SCREEN {
+        return Some(match weight {
+            FontWeight::Regular => include_bytes!("../../../assets/fonts/PublicSans-Regular-ASCII.ttf"),
+            FontWeight::Light => include_bytes!("../../../assets/fonts/PublicSans-Light-ASCII.ttf"),
+        });
+    }
     Some(match weight {
         FontWeight::Regular => include_bytes!("../../../assets/fonts/PublicSans-Regular.ttf"),
         FontWeight::Light => include_bytes!("../../../assets/fonts/PublicSans-Light.ttf"),
@@ -326,7 +335,7 @@ pub fn visual_styled_text_width(text: &str, size: f32, style: TextStyle) -> f32 
 }
 
 pub(crate) fn has_rtl(text: &str) -> bool {
-    !text.is_ascii() && text.chars().any(|character| matches!(
+    !ASCII_SCREEN && !text.is_ascii() && text.chars().any(|character| matches!(
         unicode_bidi::bidi_class(character), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
     ))
 }
