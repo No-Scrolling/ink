@@ -22,6 +22,15 @@ internal class DisplayProbe(private val activity: MainActivity, private val scro
 
     fun start() {
         System.loadLibrary("ink_display_probe")
+        // Probe both composition routes before attempting to update an attached buffer.
+        val front = HardwareBuffer.USAGE_FRONT_BUFFER or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
+        for (writer in listOf(HardwareBuffer.USAGE_CPU_WRITE_OFTEN, HardwareBuffer.USAGE_GPU_COLOR_OUTPUT)) {
+            val flags = front or writer
+            val sampled = HardwareBuffer.isSupported(80, 80, HardwareBuffer.RGBA_8888, 1, flags)
+            val overlay = HardwareBuffer.isSupported(80, 80, HardwareBuffer.RGBA_8888, 1, flags or HardwareBuffer.USAGE_COMPOSER_OVERLAY)
+            val path = if (writer == HardwareBuffer.USAGE_CPU_WRITE_OFTEN) "cpu" else "gpu"
+            Log.i("Ink", "FrontSupport writer=$path sampled=$sampled overlay=$overlay")
+        }
         handler.postDelayed({
             val view = surface(activity.window.decorView) ?: error("Missing Ink surface")
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)

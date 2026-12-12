@@ -404,6 +404,11 @@ async function run() {
       const offset = 64 * width * 4;
       const expected = sha256(Buffer.concat([data.subarray(offset), data.subarray(0, offset)]));
       const messages = records.filter(event => event.pid === opened.pid).map(event => event.message);
+      const frontBuffer = messages.flatMap(message => {
+        const m = /^FrontSupport writer=(cpu|gpu) sampled=(true|false) overlay=(true|false)$/.exec(message);
+        return m ? [{ writer: m[1], sampled: m[2] === "true", overlay: m[3] === "true" }] : [];
+      });
+      if (frontBuffer.length !== 2) throw Error("Missing front buffer capabilities");
       const fences = new Map<number, number>();
       for (const message of messages) {
         const m = /^LayerFence id=(\d+) latch_ns=(\d+) display_ns=(\d+)$/.exec(message);
@@ -416,7 +421,7 @@ async function run() {
         return [{ id, targeted: id % 4 < 2, submitNs: submitted - start,
           submitToDisplayNs: displayed && displayed > submitted ? displayed - submitted : null }];
       });
-      result.display = { start, frames, expected, visible: shifted.rgbaSha256, restored: restored.rgbaSha256 };
+      result.display = { start, frontBuffer, frames, expected, visible: shifted.rgbaSha256, restored: restored.rgbaSha256 };
       if (start.screenshot.rgbaSha256 !== restored.rgbaSha256 || expected !== shifted.rgbaSha256 || expected === restored.rgbaSha256) throw Error("Layer pixels differ");
       if (frames.filter(frame => frame.submitToDisplayNs).length < 100) throw Error("Insufficient presentation fences");
       result.status = "passed";
