@@ -5,6 +5,7 @@ use ash::{Entry, vk};
 use crate::compact::Damage;
 use crate::glyph_atlas::MaskUpload;
 
+mod dispatch;
 #[cfg(feature = "offscreen")]
 mod offscreen;
 use std::{
@@ -151,16 +152,8 @@ enum UploadSource {
     Direct(crate::compact::Pixels),
 }
 struct Core {
-    /// Keeps the device alive; the fields below copy its handles.
     shared: Arc<SharedDevice>,
-    device: ash::Device,
-    physical: vk::PhysicalDevice,
-    family: u32,
-    queue: vk::Queue,
-    memory: vk::PhysicalDeviceMemoryProperties,
     pipeline_cache: vk::PipelineCache,
-    #[cfg(feature = "presentation-timing")]
-    pipeline_feedback: bool,
     commands: vk::CommandPool,
     upload: vk::CommandBuffer,
     descriptors: vk::DescriptorPool,
@@ -170,10 +163,29 @@ struct Core {
     sampler: vk::Sampler,
 }
 
+impl std::ops::Deref for Core {
+    type Target = SharedDevice;
+
+    fn deref(&self) -> &Self::Target {
+        &self.shared
+    }
+}
+
 struct VulkanEntry {
     entry: Entry,
     #[cfg(feature = "offscreen")]
     _library: Option<libloading::Library>,
+}
+
+impl VulkanEntry {
+    fn system() -> Result<Self> {
+        // Android's NDK exports the Vulkan loader on every supported API level.
+        #[cfg(target_os = "android")]
+        let entry = Entry::linked();
+        #[cfg(not(target_os = "android"))]
+        let entry = unsafe { Entry::load() }.context("load Vulkan")?;
+        Ok(entry.into())
+    }
 }
 
 impl From<Entry> for VulkanEntry {
@@ -225,12 +237,12 @@ static SHARED_DEVICE: Mutex<Option<Arc<SharedDevice>>> = Mutex::new(None);
 
 impl SharedDevice {
     /// The process's presentable device, created on first use.
-    fn get(runtime: VulkanEntry) -> Result<Arc<Self>> {
+    fn get() -> Result<Arc<Self>> {
         let mut shared = SHARED_DEVICE.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(device) = shared.as_ref() {
             return Ok(device.clone());
         }
-        let device = Arc::new(Self::create(runtime, true)?);
+        let device = Arc::new(Self::create(VulkanEntry::system()?, true)?);
         *shared = Some(device.clone());
         Ok(device)
     }
@@ -261,7 +273,8 @@ impl SharedDevice {
             if portability {
                 extensions.push(ash::khr::portability_enumeration::NAME.as_ptr());
             }
-            let instance = entry.create_instance(
+            let instance = dispatch::create_instance(
+                entry,
                 &vk::InstanceCreateInfo::default()
                     .application_info(&app)
                     .flags(if portability {
@@ -270,7 +283,6 @@ impl SharedDevice {
                         vk::InstanceCreateFlags::empty()
                     })
                     .enabled_extension_names(&extensions),
-                None,
             )?;
             drop(instance_span);
             let device_span = crate::StartupSpan::new("device");
@@ -309,14 +321,14 @@ impl SharedDevice {
             let pipeline_feedback = has(ash::ext::pipeline_creation_feedback::NAME);
             #[cfg(feature = "presentation-timing")]
             if pipeline_feedback { extensions.push(ash::ext::pipeline_creation_feedback::NAME.as_ptr()); }
-            let device = instance.create_device(
+            let device = dispatch::create_device(
+                &instance,
                 physical,
                 &vk::DeviceCreateInfo::default()
                     .queue_create_infos(&[vk::DeviceQueueCreateInfo::default()
                         .queue_family_index(family)
                         .queue_priorities(&[1.])])
                     .enabled_extension_names(&extensions),
-                None,
             )?;
             drop(device_span);
             cleanup_instance.disarm();
@@ -1347,14 +1359,14 @@ const PRESENT_FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
 impl Surface {
     pub fn prepare(pipeline_cache: &[u8]) -> Result<Self> {
         unsafe {
-            Self::create(Entry::load().context("load Vulkan")?.into(), Presentation::Detached, 1, 1, pipeline_cache)
+            Self::create(SharedDevice::get()?, Presentation::Detached, 1, 1, pipeline_cache)
         }
     }
 
     pub unsafe fn new(window: *mut c_void, width: u32, height: u32, pipeline_cache: &[u8]) -> Result<Self> {
         unsafe {
             Self::create(
-                Entry::load().context("load Vulkan")?.into(),
+                SharedDevice::get()?,
                 Presentation::Window(window),
                 width,
                 height,
@@ -1429,7 +1441,7 @@ impl Surface {
     }
 
     unsafe fn create(
-        runtime: VulkanEntry,
+        shared: Arc<SharedDevice>,
         target: Presentation,
         width: u32,
         height: u32,
@@ -1441,17 +1453,12 @@ impl Surface {
         };
         let presentable = !matches!(target, Presentation::Offscreen);
         unsafe {
-            // Android renderers in one process share a device; several devices in one process
-            // can lose the device on some drivers.
-            let shared = if presentable { SharedDevice::get(runtime)? } else { Arc::new(SharedDevice::create(runtime, false)?) };
             let entry = &shared.entry.entry;
-            let instance = shared.instance.clone();
-            let device = shared.device.clone();
-            let (physical, family, queue, memory) = (shared.physical, shared.family, shared.queue, shared.memory);
-            #[cfg(feature = "presentation-timing")]
-            let pipeline_feedback = shared.pipeline_feedback;
-            let loader = ash::khr::surface::Instance::new(entry, &instance);
-            let android = ash::khr::android_surface::Instance::new(entry, &instance);
+            let instance = &shared.instance;
+            let device = &shared.device;
+            let (physical, family) = (shared.physical, shared.family);
+            let loader = ash::khr::surface::Instance::new(entry, instance);
+            let android = ash::khr::android_surface::Instance::new(entry, instance);
             let surface = if let Some(window) = window {
                 android.create_android_surface(
                     &vk::AndroidSurfaceCreateInfoKHR::default().window(window.cast()),
@@ -1566,10 +1573,10 @@ impl Surface {
                 None,
             )?;
             let cleanup_fence = Cleanup(Some(|| device.destroy_fence(fence, None)));
-            let swap = ash::khr::swapchain::Device::new(&instance, &device);
+            let swap = ash::khr::swapchain::Device::new(instance, device);
             #[cfg(feature = "display-timing")]
             let display_timing = shared.display_timing
-                .then(|| ash::google::display_timing::Device::new(&instance, &device));
+                .then(|| ash::google::display_timing::Device::new(instance, device));
             let format = if window.is_some() {
                 let formats = loader.get_physical_device_surface_formats(physical, surface)?;
                 [PRESENT_FORMAT, vk::Format::B8G8R8A8_SRGB]
@@ -1580,7 +1587,7 @@ impl Surface {
                 PRESENT_FORMAT
             };
             let pass = render_pass_layout(
-                &device,
+                device,
                 format,
                 if presentable {
                     vk::ImageLayout::PRESENT_SRC_KHR
@@ -1602,15 +1609,8 @@ impl Surface {
             cleanup_commands.disarm();
             cleanup_surface.disarm();
             let core = Arc::new(Core {
-                shared: shared.clone(),
-                device,
-                physical,
-                family,
-                queue,
-                memory,
+                shared,
                 pipeline_cache: cache,
-                #[cfg(feature = "presentation-timing")]
-                pipeline_feedback,
                 commands,
                 upload: buffers[0],
                 descriptors,

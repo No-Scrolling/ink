@@ -17,6 +17,9 @@ image = { workspace = true, optional = true }
 ash = { version = "0.38.0", default-features = false, features = ["loaded", "std", "debug"] }
 libloading = { version = "0.8.9", optional = true }
 
+[target.'cfg(target_os = "android")'.dependencies]
+ash = { version = "0.38.0", default-features = false, features = ["linked"] }
+
 [build-dependencies]
 naga = { version = "30.0.1", features = ["spv-out", "wgsl-in"] }
 
