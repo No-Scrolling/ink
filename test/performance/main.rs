@@ -212,7 +212,7 @@ fn commit_work(commit: &ReactCommit) -> Value {
     let mut full_datasets = 0;
     for op in &commit.0 {
         match op {
-            Operation::Create { .. } => creates += 1,
+            Operation::Create { .. } | Operation::Label { create: true, .. } => creates += 1,
             Operation::Remove { .. } => removes += 1,
             Operation::Update { props, .. } => {
                 changed_rows += props

@@ -8,6 +8,7 @@ import type { Destination } from "./navigation";
 import { ListData, listPatch, type ListSplice, type NativeListItem } from "./list-patch";
 
 declare const __inkListPages: boolean;
+declare const __inkLabels: boolean;
 declare const __inkTreeEdits: boolean;
 declare const __inkCommit: (operations: Operation[], edits?: Uint32Array) => void;
 declare const __inkPost: (message: string) => void;
@@ -87,6 +88,7 @@ type Operation =
   | { op: "list"; id: number; create: boolean; props: Props; measurement: NativeListItem["measurementKey"];
       pages: { keys: string[]; values: unknown[] }[]; indices?: Uint32Array }
   | { op: "canvaspath"; id: number; create?: true; points?: Float32Array; props: Props }
+  | { op: "label"; id: number; create: boolean; style: number; text: string }
   | { op: "text"; changes: (number | string)[] }
   | { op: "insert"; id: number; parent: number; before: number | null }
   | { op: "remove"; id: number; parent: number }
@@ -165,6 +167,39 @@ function nativeProps(props: Props, type: string): Props {
   return result;
 }
 
+// One layout word for plain labels. Zero fields inherit the surrounding defaults.
+// Keep in sync with HostProps::label. Other styles retain the full prop protocol.
+function labelStyle(props: Props) {
+  let style = 0;
+  for (const key of Object.keys(props)) {
+    if (key === "ref" || key === "children" || key === "text") continue;
+    const value = props[key];
+    if (value === undefined) continue;
+    if (key === "tabularNumbers" && typeof value === "boolean") {
+      if (value === true) style |= 1 << 28;
+      continue;
+    }
+    if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return -1;
+    if (key === "size" && value <= 255) style |= value;
+    else if (key === "width" && value <= 4095) style |= value << 8;
+    else if (key === "maxLines" && value <= 255) style |= value << 20;
+    else return -1;
+  }
+  return style;
+}
+
+function publishText(id: number, props: Props, create: boolean) {
+  if (typeof __inkLabels !== "undefined") {
+    const text = textContent("Text", props);
+    if (text !== null) {
+      const style = labelStyle(props);
+      if (style >= 0) return queue({ op: "label", id, create, style, text });
+    }
+  }
+  const next = nativeProps(props, "Text");
+  queue(create ? { op: "create", id, type: "Text", props: next } : { op: "update", id, props: next });
+}
+
 // Keep sparse edits and web runtimes on the original protocol. Bulk changes
 // share one measurement key and never repeat the record envelope per row.
 function publishList(id: number, props: Props, create: boolean) {
@@ -199,6 +234,8 @@ function publish(instance: Instance) {
   if (instance.type === "CanvasPath" && instance.props.points instanceof Float32Array) {
     const { points, stroke, strokeWidth } = instance.props;
     queue({ op: "canvaspath", id: instance.id, create: true, points, props: { stroke, strokeWidth } });
+  } else if (instance.type === "Text") {
+    publishText(instance.id, instance.props, true);
   } else if (instance.type === "NativeList" && instance.props.items instanceof ListData) {
     publishList(instance.id, nativeProps(instance.props, instance.type), true);
   } else {
@@ -298,7 +335,7 @@ function update(instance: Instance, type: string, _oldProps: Props, props: Props
       || nativeValue(previous.onDoubleTap) !== nativeValue(props.onDoubleTap)
       || nativeValue(previous.onSwipe) !== nativeValue(props.onSwipe)
       || nativeValue(previous.onLongPress) !== nativeValue(props.onLongPress)) {
-      queue({ op: "update", id: instance.id, props: nativeProps(props, type) });
+      publishText(instance.id, props, false);
       return;
     }
     const children = props.text ?? props.children;

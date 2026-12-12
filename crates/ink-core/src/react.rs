@@ -160,6 +160,27 @@ impl Default for HostProps {
 }
 
 impl HostProps {
+    fn label(text: super::SmolStr, style: u32) -> Self {
+        let size = style & 255;
+        let width = (style >> 8) & 4095;
+        let lines = (style >> 20) & 255;
+        Self::Text {
+            text,
+            size: (size != 0).then_some(size as f32),
+            width: (width != 0).then_some(width as f32),
+            max_lines: (lines != 0).then_some(lines),
+            style: TextStyle::tabular(style & (1 << 28) != 0),
+            align: TextAlign::Start,
+            line_height: None,
+            on_press: false,
+            strikethrough: false,
+            scroll: false,
+            double_tap: false,
+            swipe: false,
+            long_press: false,
+        }
+    }
+
     fn new(kind: HostKind, mut props: Map<String, Json>) -> Result<Self> {
         #[cfg(feature = "ui-lists")]
         if kind == HostKind::List {
@@ -458,10 +479,10 @@ impl ReactTree {
         let structural = operations
             .iter()
             .any(|operation| !matches!(operation, Operation::Update { .. } | Operation::Text { .. } | Operation::Live { .. }
-                | Operation::CanvasPath { create: false, .. }));
+                | Operation::Label { create: false, .. } | Operation::CanvasPath { create: false, .. }));
         let target_count = operations.iter().map(|operation| match operation {
             Operation::Text { ids, .. } => ids.len(),
-            Operation::Update { .. } | Operation::CanvasPath { create: false, .. } => 1,
+            Operation::Update { .. } | Operation::Label { create: false, .. } | Operation::CanvasPath { create: false, .. } => 1,
             _ => 0,
         }).sum();
         let mut targets = FxHashSet::with_capacity_and_hasher(target_count, Default::default());
@@ -485,6 +506,20 @@ impl ReactTree {
                             ..HostNode::default()
                         },
                     );
+                }
+                Operation::Label { id, create, text, style } => {
+                    let props = HostProps::label(text, style);
+                    if create {
+                        self.validate_create(id, HostKind::Text)?;
+                        self.nodes.insert(id, HostNode { kind: HostKind::Text, props, ..HostNode::default() });
+                    } else {
+                        ensure!(self.node(id)?.kind == HostKind::Text, "label update requires a Text node");
+                        self.live.remove(id);
+                        let node = self.node_mut(id)?;
+                        if node.props == props { continue; }
+                        node.props = props;
+                        targets.insert(self.update_target(id)?);
+                    }
                 }
                 Operation::CanvasPath { id, create, points, props } => {
                     if create {

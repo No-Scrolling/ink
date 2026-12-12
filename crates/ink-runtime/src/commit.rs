@@ -23,6 +23,7 @@ pub(crate) fn install(
         drop(rows);
     })?)?;
     ctx.globals().prop("__inkListPages", true)?;
+    ctx.globals().prop("__inkLabels", true)?;
     ctx.globals().prop("__inkTreeEdits", true)?;
     ctx.globals().set(
         "__inkCommit",
@@ -151,6 +152,12 @@ fn read(
                 id: item.get::<_, Id>("id")?.0,
                 parent: item.get::<_, Id>("parent")?.0,
             },
+            "label" => Operation::Label {
+                id: item.get::<_, Id>("id")?.0,
+                create: item.get("create")?,
+                style: item.get("style")?,
+                text: read_text(ctx, item.get("text")?, &mut bytes)?,
+            },
             "live" => Operation::Live {
                 id: item.get::<_, Id>("id")?.0,
                 value: item.get("value")?,
@@ -171,15 +178,7 @@ fn read(
                 let mut texts = Vec::with_capacity(count);
                 for index in (0..changes.len()).step_by(2) {
                     ids.push(changes.get::<Id>(index)?.0);
-                    let encoded = changes.get::<rquickjs::String>(index + 1)?.to_cstring()?;
-                    // CString owns this byte range until the compact copy is made.
-                    let data = unsafe {
-                        std::slice::from_raw_parts(encoded.as_ptr().cast::<u8>(), encoded.len())
-                    };
-                    let text = std::str::from_utf8(data)?;
-                    bytes = bytes.saturating_add(text.len());
-                    check_size(ctx, bytes)?;
-                    texts.push(ink_protocol::SmolStr::new(text));
+                    texts.push(read_text(ctx, changes.get(index + 1)?, &mut bytes)?);
                 }
                 Operation::Text { ids, values: texts }
             }
@@ -199,6 +198,15 @@ fn read(
         return Err(Exception::throw_type(ctx, "invalid tree edit position"));
     }
     Ok((ReactCommit(operations), bytes + extra_queue_bytes))
+}
+
+fn read_text(ctx: &Ctx<'_>, value: rquickjs::String<'_>, bytes: &mut usize) -> Result<ink_protocol::SmolStr> {
+    let encoded = value.to_cstring()?;
+    *bytes = bytes.saturating_add(encoded.len());
+    check_size(ctx, *bytes)?;
+    // CString owns this byte range until the compact copy is made.
+    let data = unsafe { std::slice::from_raw_parts(encoded.as_ptr().cast::<u8>(), encoded.len()) };
+    Ok(ink_protocol::SmolStr::new(std::str::from_utf8(data)?))
 }
 
 fn path_points<'js>(

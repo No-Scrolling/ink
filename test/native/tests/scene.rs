@@ -601,6 +601,27 @@ fn a_second_tap_calls_on_double_tap_instead_of_on_press() {
 }
 
 #[test]
+fn switching_label_styles_restores_width_alignment_and_number_spacing() {
+    let mut app = SceneApp::new("live");
+    app.pump_until(|app| app.labels().contains(&"12:03".into()));
+    let run = |app: &SceneApp, label: &str| {
+        app.engine.scene().text.iter().find(|run| run.text == label).unwrap().clone()
+    };
+    let first = run(&app, "12:03");
+    assert_eq!(first.align, ink_core::TextAlign::Start);
+    assert!(first.style.tabular_numbers);
+    command(&app.runtime, "hide");
+    app.pump_until(|app| app.labels().contains(&"Later".into()));
+    let other = run(&app, "Later");
+    assert_eq!(other.align, ink_core::TextAlign::End);
+    assert!(!other.style.tabular_numbers);
+    assert!(other.font_size < first.font_size);
+    command(&app.runtime, "show");
+    app.pump_until(|app| app.labels().contains(&"12:03".into()));
+    assert_eq!(run(&app, "12:03"), first);
+}
+
+#[test]
 fn live_text_updates_all_subscribers_without_rendering_and_survives_remount() {
     let mut app = SceneApp::new("live");
     app.pump_until(|app| app.labels().iter().any(|s| s == "7 tracks"));

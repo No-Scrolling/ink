@@ -13,6 +13,9 @@ export default function App() {
   }), [value]);
   return <Screen title="Live">
     <Text>Renders {++renders.current}</Text>
+    <Text width={120} size={shown ? 20 : 18.5} maxLines={1} tabularNumbers={shown} align={shown ? undefined : "end"}>
+      {shown ? "12:03" : "Later"}
+    </Text>
     <LiveText value={value} prefix="Current " />
     {shown && <LiveText value={value} suffix=" tracks" />}
   </Screen>;
