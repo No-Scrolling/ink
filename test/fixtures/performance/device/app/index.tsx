@@ -63,7 +63,11 @@ export default function DevicePerformance() {
     ? `${origin}/images/${view.epoch}/${view.index}.png` : images[view?.index ?? 0];
   const items = images.map((_, item) => ({ id: String(item), index: item, source: `${origin}/images/${view?.epoch ?? "initial"}/${item}.png` }));
   return <Screen title="Device performance" wide>
-    {!view ? <Text>Preparing encoded fixtures</Text> : view.mode === "animation" ? (
+    {!view ? <Text>Preparing encoded fixtures</Text> : view.mode === "marquee" ? (
+      <Stack align="start">
+        <Text size={24} width={100} scroll>A scrolling album title that overflows even at the full screen width</Text>
+      </Stack>
+    ) : view.mode === "animation" ? (
       <Image src={`${origin}/slow.gif`} width={80} height={80} />
     ) : view.mode === "labels" ? (
       <Labels animate={view.epoch === "animate"} />

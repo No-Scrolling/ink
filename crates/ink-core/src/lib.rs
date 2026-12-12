@@ -1615,6 +1615,14 @@ struct Marquee {
     visible: bool,
 }
 
+impl Marquee {
+    // Negative during the pause at the start of each lap.
+    fn motion_seconds(&self) -> f32 {
+        const PAUSE: f32 = 1.25;
+        self.started.elapsed().as_secs_f32() % (PAUSE + self.distance / self.speed) - PAUSE
+    }
+}
+
 fn playback_time(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
@@ -3213,19 +3221,26 @@ impl Engine {
         self.image_animations.keys().any(|key| visible_image(&self.scene, image_id(key)))
     }
 
-    /// How long until the scene changes on its own: zero for continuous animations, or the next
-    /// visible step of slow playback progress.
+    /// Time until the next visible animation step. Zero requests the next refresh.
     pub fn next_scene_frame(&self) -> Option<Duration> {
         let scroll_bar = (self.auto_scroll_bar && self.scene.scroll_bar_alpha > 0.0).then(|| {
             let elapsed = self.scroll_activity.map_or(Duration::MAX, |activity| activity.elapsed());
             Duration::from_secs_f32(SCROLL_BAR_HOLD).saturating_sub(elapsed)
         });
         if scroll_bar == Some(Duration::ZERO) { return scroll_bar; }
-        if self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return Some(Duration::ZERO); }
+        let mut next = scroll_bar;
+        for marquee in self.marquees.values().filter(|m| self.marquee_on_screen(m)) {
+            // A lap may have just ended. Reset the text before sleeping.
+            if self.scene.text[marquee.run].rect.x != marquee.x { return Some(Duration::ZERO); }
+            let remaining = -marquee.motion_seconds();
+            if remaining <= 0.0 { return Some(Duration::ZERO); }
+            let delay = Duration::from_secs_f32(remaining);
+            next = Some(next.map_or(delay, |old| old.min(delay)));
+        }
         let next = self.image_animations.iter()
             .filter(|(key, _)| visible_image(&self.scene, image_id(key)))
             .map(|(_, animation)| animation.next_change())
-            .chain(scroll_bar)
+            .chain(next)
             .min();
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
         return self.playback_progress.values().filter(|progress| progress.animating())
@@ -3313,9 +3328,7 @@ impl Engine {
         });
         for marquee in self.marquees.values() {
             if !marquee.visible || !marquee_on_screen(&self.scene, marquee) { continue; }
-            let cycle = 1.25 + marquee.distance / marquee.speed;
-            let elapsed = marquee.started.elapsed().as_secs_f32() % cycle;
-            let offset = (elapsed - 1.25).max(0.0) * marquee.speed;
+            let offset = marquee.motion_seconds().max(0.0) * marquee.speed;
             for copy in 0..2 {
                 let run = &mut self.scene.text[marquee.run + copy];
                 let x = marquee.x - offset + copy as f32 * marquee.distance;

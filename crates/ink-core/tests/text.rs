@@ -313,7 +313,8 @@ fn scrolling_text_moves_only_when_it_overflows() {
     // The copy starts one text width and the 25-unit gap later.
     assert!((runs[1].rect.x - runs[0].rect.x - (71.45 + 25.0)).abs() < 0.01);
     assert!(overflows.has_scene_animations());
-    assert_eq!(overflows.next_scene_frame(), Some(std::time::Duration::ZERO));
+    let pause = overflows.next_scene_frame().unwrap();
+    assert!((1000..=1250).contains(&pause.as_millis()), "the title holds still before its first lap");
 
     let wrapped = stacked_engine(json!([{"text":"1080", "width":70, "align":"center", "letterSpacing":0.03}]));
     assert!(!wrapped.has_scene_animations(), "text without scroll wraps instead");
@@ -371,7 +372,7 @@ fn scrolling_text_below_the_screen_animates_only_once_scrolled_into_view() {
 
     engine.scroll_by(10_000.0);
     assert!(engine.has_scene_animations(), "the marquee resumes once it is on screen");
-    assert_eq!(engine.next_scene_frame(), Some(std::time::Duration::ZERO));
+    assert!(engine.next_scene_frame().unwrap() <= std::time::Duration::from_millis(1250));
 }
 
 #[test]

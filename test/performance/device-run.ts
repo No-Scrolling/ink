@@ -426,6 +426,18 @@ async function run() {
       if (shown.some((frame, i) => frame.image_revision !== shown[0]!.image_revision + i)
         || captures[0] === captures[1] || captures[0] !== captures[2]
         || intervals.some(ms => ms < 400 || ms > 700)) throw Error("Expected alternating frames at 500 ms intervals");
+      const title = await open("marquee", 0, "pause", true);
+      const titleEvents = () => records.filter(event => event.pid === title.pid);
+      const titleFrames = () => frames(titleEvents()).filter(f => f.ns > title.mark.ns);
+      await waitFor("moving title", () => titleFrames().length >= 12 || undefined);
+      const initial = titleFrames()[0]!.ns;
+      const pausedCallbacks = titleEvents().filter(({ message }) => {
+        const delta = Number(/^FrameCallback ns=(\d+)$/.exec(message)?.[1]) - initial;
+        return delta >= 100_000_000 && delta <= 1_100_000_000;
+      }).length;
+      const motionMs = (titleFrames()[11]!.ns - initial) / 1e6;
+      result.marquee = { pausedCallbacks, motionMs };
+      if (pausedCallbacks > 2 || motionMs < 1250 || motionMs > 2000) throw Error("Expected a quiet pause followed by scrolling text");
       result.status = "passed";
       return;
     }
