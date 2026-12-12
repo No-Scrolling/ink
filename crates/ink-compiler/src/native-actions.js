@@ -57,13 +57,43 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
   while (contents.includes(prefix)) prefix += "_";
   const edits = [];
   const edit = (node, text) => edits.push([node.getStart(file), node.end, text]);
+  const operators = new Map([
+    [ts.SyntaxKind.PlusToken, "add"],
+    [ts.SyntaxKind.MinusToken, "subtract"],
+    [ts.SyntaxKind.AsteriskToken, "multiply"],
+  ]);
   const values = new Set();
+  const derived = new Map();
+  // Bound the expanded tree, including aliases that refer to earlier aliases.
+  function expression(node, depth = 0, budget = { remaining: 128 }) {
+    if (depth > 16 || --budget.remaining < 0) return;
+    node = unwrap(node);
+    if (ts.isIdentifier(node)) {
+      if (values.has(node.text)) return node.text;
+      const source = derived.get(node.text);
+      if (source) return expression(source, depth + 1, budget);
+    }
+    if (integer(node)) return node.text;
+    if (!ts.isBinaryExpression(node)) return;
+    const op = operators.get(node.operatorToken.kind);
+    if (!op) return;
+    const left = expression(node.left, depth + 1, budget);
+    const right = expression(node.right, depth + 1, budget);
+    if (left && right) return `${prefix}Math.${op}(${left},${right})`;
+  }
+
   const setters = new Map();
   for (const state of states) {
     if (closedScreen && arrayDeclaration(state)) continue;
     if (imports.get("useState") !== "react" || !ts.isVariableStatement(state)
       || !(state.declarationList.flags & ts.NodeFlags.Const) || state.declarationList.declarations.length !== 1) return contents;
     const { name, initializer } = state.declarationList.declarations[0];
+    if (ts.isIdentifier(name) && initializer && !imports.has(name.text)) {
+      if (integer(unwrap(initializer)) || !expression(initializer)) return contents;
+      derived.set(name.text, initializer);
+      edit(state, "");
+      continue;
+    }
     if (!ts.isArrayBindingPattern(name) || name.elements.length !== 2
       || !name.elements.every(item => ts.isBindingElement(item) && ts.isIdentifier(item.name) && !item.initializer && !item.dotDotDotToken)
       || !initializer || !ts.isCallExpression(initializer) || initializer.expression.getText(file) !== "useState"
@@ -93,22 +123,24 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
     if (body.operatorToken.kind === ts.SyntaxKind.MinusToken) return { value, delta: -Number(body.right.text) };
   }
 
-  const operators = new Map([
-    [ts.SyntaxKind.PlusToken, "add"],
-    [ts.SyntaxKind.MinusToken, "subtract"],
-    [ts.SyntaxKind.AsteriskToken, "multiply"],
-  ]);
-  function expression(node, depth = 0) {
-    if (depth > 16) return;
+  function textPart(node) {
     node = unwrap(node);
-    if (ts.isIdentifier(node) && values.has(node.text)) return node.text;
-    if (integer(node)) return node.text;
-    if (!ts.isBinaryExpression(node)) return;
-    const op = operators.get(node.operatorToken.kind);
-    if (!op) return;
-    const left = expression(node.left, depth + 1);
-    const right = expression(node.right, depth + 1);
-    if (left && right) return `${prefix}Math.${op}(${left},${right})`;
+    if (ts.isStringLiteral(node) || integer(node)) return `{${JSON.stringify(node.text)}}`;
+    const value = expression(node);
+    if (value) return `<${prefix}Text value={${value}}${directive ? "" : ' format="number"'} />`;
+  }
+
+  function label(node) {
+    node = unwrap(node);
+    if (!ts.isTemplateExpression(node)) return textPart(node);
+    const literalText = text => text ? `{${JSON.stringify(text)}}` : "";
+    let result = literalText(node.head.text);
+    for (const span of node.templateSpans) {
+      const part = textPart(span.expression);
+      if (!part) return;
+      result += part + literalText(span.literal.text);
+    }
+    return result;
   }
 
   function field(node, item) {
@@ -161,9 +193,9 @@ export function compileNativeActions(ts, path, contents, closedScreen) {
       if (kind === "Text" && ts.isJsxExpression(child) && child.expression && !child.dotDotDotToken) {
         if (literal(unwrap(child.expression)) || field(child.expression, item)) return true;
         if (item) return false;
-        const value = expression(child.expression);
-        if (!value) return false;
-        edit(child, `<${prefix}Text value={${value}}${directive ? "" : ' format="number"'} />`);
+        const text = label(child.expression);
+        if (!text) return false;
+        edit(child, text);
         return true;
       }
       return element(child, item);

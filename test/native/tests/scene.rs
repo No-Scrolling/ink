@@ -658,10 +658,12 @@ fn packaged_counter_opens_with_a_small_native_screen_and_accepts_input() {
     assert!(tree.viewport_events(&mut engine).unwrap().is_empty());
     assert!(engine.scene().text.iter().any(|run| run.text == "Count: 1"));
     assert!(engine.scene().text.iter().any(|run| run.text == "Total: 7"));
+    assert!(engine.scene().text.iter().any(|run| run.text == "1 × 4 = 4"));
     let rect = engine.scene().text.iter().find(|run| run.text == "Discount").unwrap().rect;
     assert!(engine.tap(rect.x + rect.width / 2., rect.y + rect.height / 2.));
     assert!(tree.viewport_events(&mut engine).unwrap().is_empty());
     assert!(engine.scene().text.iter().any(|run| run.text == "Total: 6"));
+    assert!(engine.scene().text.iter().any(|run| run.text == "1 × 3 = 3"));
 }
 
 #[test]
