@@ -10,10 +10,10 @@ const { values } = parseArgs({ options: {
   samples: { type: "string", default: "5" }, "duration-seconds": { type: "string", default: "120" },
   "idle-seconds": { type: "string", default: "30" }, "sample-interval-seconds": { type: "string", default: "5" },
   display: { type: "string" }, "motion-hz": { type: "string" }, "motion-only": { type: "boolean", default: false }, "labels-only": { type: "boolean", default: false },
-  "startup-only": { type: "boolean", default: false }, ink: { type: "string" }, help: { type: "boolean" },
+  "animation-only": { type: "boolean", default: false }, "startup-only": { type: "boolean", default: false }, ink: { type: "string" }, help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--display buffers|scroll | --startup-only | --labels-only | --motion-only [--motion-hz 60|120]] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
+  console.log("Usage: bun test/performance/device-run.ts --phase build|run --serial SERIAL --output DIR [--display buffers|scroll | --animation-only | --startup-only | --labels-only | --motion-only [--motion-hz 60|120]] [--samples 5] [--duration-seconds 120] [--idle-seconds 30] [--sample-interval-seconds 5] [--ink /absolute/path/to/ink]");
   console.log("Build creates a release APK and saved bundle without touching a device. Run uses only the saved bundle, requires a booted API 34+ device and cleans up its package/reverse mapping. No emulator is started or stopped.");
   process.exit(0);
 }
@@ -22,7 +22,7 @@ const packageName = "com.vandam.ink.deviceperformance", activity = `${packageNam
 const output = resolve(values.output ?? resolve(root, ".test-output/performance-device", new Date().toISOString().replaceAll(":", "-") + `-${process.pid}`));
 const bundle = resolve(output, "bundle"), logs = resolve(output, "logs"), devicePort = 18766;
 if (values.display !== undefined && !["buffers", "scroll"].includes(values.display)) throw Error("Unknown display workload");
-if ([values.display, values["startup-only"], values["labels-only"], values["motion-only"]].filter(Boolean).length > 1) throw Error("Choose one device workload");
+if ([values.display, values["animation-only"], values["startup-only"], values["labels-only"], values["motion-only"]].filter(Boolean).length > 1) throw Error("Choose one device workload");
 const motionHz = values["motion-hz"] === undefined ? undefined : Number(values["motion-hz"]);
 if (motionHz !== undefined && (!values["motion-only"] || ![60, 120].includes(motionHz))) throw Error("Use --motion-hz 60 or 120 with --motion-only");
 const samples = Number(values.samples), durationSeconds = Number(values["duration-seconds"]);
@@ -343,7 +343,7 @@ async function run() {
   if (JSON.stringify(current) !== JSON.stringify(expectedSources)) throw Error("Device workload sources differ from the saved build or recorded host-runner replay");
   for (const image of built.images) if (await hashFile(resolve(bundle, "images", image.file)) !== image.sha256) throw Error(`Encoded fixture hash differs: ${image.file}`);
   const lock = resolve(root, ".test-output", `android-${values.serial}.lock`);
-  const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, display: values.display, motionHz, motionOnly: values["motion-only"], startupOnly: values["startup-only"], labelsOnly: values["labels-only"], durationSeconds, idleSeconds, intervalSeconds }, errors: [],
+  const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, display: values.display, animationOnly: values["animation-only"], motionHz, motionOnly: values["motion-only"], startupOnly: values["startup-only"], labelsOnly: values["labels-only"], durationSeconds, idleSeconds, intervalSeconds }, errors: [],
     ...(replay ? { runnerReplay: replay } : {}),
     boundaries: {
       imageLatency: "Fixture native monotonic mark before React view update to final settled Vulkan queue submission; request-ID/source provenance and accepted native decoder completion identify the image. Saved pixels verify that submitted scene contains it. Encoded, actual decoded and displayed dimensions are separate. Includes JS reply/React, source loading, Android AImageDecoder, upload and submission. Intentionally delayed loopback HTTP transport is included. Host response readiness is only transport evidence; no display presentation endpoint.",
@@ -374,6 +374,13 @@ async function run() {
       const url = new URL(request.url), match = url.pathname.match(/^\/images\/([\w-]+)\/(\d+)\.png$/);
       const observation: (typeof requests)[number] = { path: url.pathname, method: request.method, receivedHostMs: performance.now(), accept: request.headers.get("accept") };
       requests.push(observation);
+      if (url.pathname === "/slow.gif") {
+        // One opaque pixel, alternating black and white every 50 hundredths of a second.
+        const gif = Buffer.from("47494638396101000100800000000000ffffff21ff0b4e45545343415045322e300301000000"
+          + "21f90400320000002c0000000001000100000202440100"
+          + "21f90400320000002c00000000010001000002024c01003b", "hex");
+        return new Response(gif, { headers: { "content-type": "image/gif", "cache-control": "no-store" } });
+      }
       if (request.method !== "GET" || !match || Number(match[2]) >= imageCount) return new Response("Unexpected benchmark request", { status: 404 });
       const index = Number(match[2]), delayMs = match[1]!.startsWith("gallery") ? 30 + index % 5 * 20 : 60;
       await Bun.sleep(delayMs);
@@ -387,6 +394,38 @@ async function run() {
       const x = Math.floor(view.width / 2), top = Math.floor(view.height * 0.3), bottom = Math.floor(view.height * 0.85);
       await adb(["shell", "input", "swipe", String(x), String(up ? bottom : top), String(x), String(up ? top : bottom), "300"], `sustained-swipe-${index}`);
     };
+    if (values["animation-only"]) {
+      const { pid, mark } = await open("animation", 0, "slow", true);
+      const events = () => records.filter(event => event.pid === pid);
+      const first = await waitFor("animated image", () => {
+        checkErrors(pid);
+        return completions(events()).find(c => c.accepted && c.request.source === mark.source);
+      });
+      const changes = () => frames(events()).filter(f => f.ns >= first.accepted_ns && f.image_revision >= first.image_revision);
+      const captures = [];
+      for (let i = 1; i <= 3; i++) {
+        await waitFor("animated image change", () => changes().length >= i || undefined);
+        await Bun.sleep(100);
+        const capture = await savedScreenshot("animation-" + i);
+        const { data, width } = capture.decoded;
+        const center = (245 * width + 153) * 4;
+        const expected = i === 2 ? 255 : 0;
+        if (!data.subarray(center, center + 3).every(c => c === expected)) throw Error("Wrong GIF frame colour");
+        captures.push(capture.rgbaSha256);
+      }
+      await waitFor("ten animated image intervals", () => changes().length >= 11 || undefined);
+      const shown = changes().slice(0, 11);
+      const callbacks = events().filter(({ message }) => {
+        const ns = Number(/^FrameCallback ns=(\d+)$/.exec(message)?.[1]);
+        return ns > shown[0]!.ns && ns <= shown[10]!.ns;
+      }).length;
+      const intervals = shown.slice(1).map((f, i) => (f.ns - shown[i]!.ns) / 1e6);
+      result.animation = { first, captures, callbacks, intervals, shown };
+      if (!callbacks || captures[0] === captures[1] || captures[0] !== captures[2]
+        || intervals.some(ms => ms < 400 || ms > 700)) throw Error("Expected alternating frames at 500 ms intervals");
+      result.status = "passed";
+      return;
+    }
     if (values.display) {
       const opened = await open("labels", 0, values.display, true);
       const start = await settle(opened, "layer-start");
