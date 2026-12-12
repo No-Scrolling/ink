@@ -3,7 +3,7 @@ import { createElement, Fragment, useContext, useEffect, useLayoutEffect, useRef
 import { useAction } from "./action";
 import { Button, Stack, Text } from "./index";
 import { CompiledList, nativeListPlan } from "./native-list";
-import { ScrollToEndContext } from "./scroll";
+import { ScrollToEndContext, useWindowRows } from "./scroll";
 
 function ListLoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return createElement(Stack, { gap: 24 },
@@ -98,7 +98,8 @@ export function List<T>(props: ListProps<T>) {
     : createElement(ReactList<T>, { ...props, pagination }));
 }
 
-export function ReactList<T>({ items, keyExtractor, renderItem, gap = 47, followEnd = false, measurementKey, initialPosition = "start", pagination }: ListProps<T> & { pagination: ListPagination }) {
+export function ReactList<T>(input: ListProps<T> & { pagination: ListPagination }) {
+  const { items, keyExtractor, gap = 47, followEnd = false, measurementKey, initialPosition = "start", pagination } = input;
   if (!Number.isFinite(gap) || gap < 0) {
     throw new Error("List gap must be finite and non-negative");
   }
@@ -150,10 +151,7 @@ export function ReactList<T>({ items, keyExtractor, renderItem, gap = 47, follow
   });
   const { revision, contentVersions } = data;
   const paginationProps = useListPaginationEvents(pagination, window.revision !== revision, keys.length, keys[0], keys.at(-1));
-  const children: ReactNode[] = [];
-  for (let index = start; index < end; index++) {
-    children.push(createElement("Stack", { key: keys[index], axis: "vertical", align: "stretch" }, renderItem(items[index], index)));
-  }
+  const children = useWindowRows(input, data, start, end);
   const props = {
     ...paginationProps,
     keys: data.keys,

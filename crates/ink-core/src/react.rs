@@ -266,6 +266,13 @@ struct Siblings {
     next: Option<NonZeroUsize>,
 }
 
+#[cfg(feature = "ui-lists")]
+#[derive(Clone, Copy, PartialEq)]
+enum ListWindow {
+    Anchor(u64),
+    Rows(usize, usize, u64),
+}
+
 #[derive(Clone)]
 pub struct ReactTree {
     nodes: FxHashMap<usize, HostNode>,
@@ -280,7 +287,7 @@ pub struct ReactTree {
     pending_scroll_to_end: FxHashSet<usize>,
     pending_dismiss_keyboard: FxHashSet<usize>,
     #[cfg(feature = "ui-lists")]
-    list_windows: FxHashMap<usize, (usize, usize, u64, Option<usize>)>,
+    list_windows: FxHashMap<usize, ListWindow>,
     #[cfg(feature = "ui-lists")]
     native_lists: FxHashMap<usize, NativeList>,
     #[cfg(feature = "ui-lists")]
@@ -763,40 +770,58 @@ impl ReactTree {
         let mut events = Vec::new();
         for (id, top) in &engine.react_list_positions {
             let Some(metrics) = engine.list_metrics.get(id) else { continue; };
-            let offset = clip.y + engine.scroll_offset - top;
-            let (start, end) = metrics.window(offset, clip.height);
-            let grid = self.native_lists.get(id).is_some_and(NativeList::is_media_grid);
-            let ahead = if grid { 4.0 } else { 2.0 };
-            let near_end = offset + clip.height * ahead >= metrics.total()
-                && (!grid || offset > 0.0 || metrics.total() <= clip.height);
             let Some(node) = self.nodes.get(id) else { continue; };
             let more = node.props.get("onEndReached") == Some(&Json::Bool(true))
                 && node.props.get("hasMore") != Some(&Json::Bool(false));
             let older = node.props.get("onStartReached") == Some(&Json::Bool(true))
                 && node.props.get("hasOlder") == Some(&Json::Bool(true));
-            let (load_more, load_older) = self.list_pagination.entry(*id)
-                .or_insert_with(|| super::list::ListPagination::new(node.kind == HostKind::List))
-                .requests(&metrics.rows, start, near_end, more, older);
-            if load_more {
-                let edge = json!([metrics.rows.len(), metrics.rows.last()]).to_string();
-                events.push(json!({"type":"event", "id":id, "name":"onEndReached", "args":[edge]}));
+            let native = self.native_lists.get(id);
+            if native.is_some() && !more && !older { continue; }
+            let offset = clip.y + engine.scroll_offset - top;
+            let (start, end) = metrics.window(offset, clip.height);
+            if more || older {
+                let grid = native.is_some_and(NativeList::is_media_grid);
+                let ahead = if grid { 4.0 } else { 2.0 };
+                let near_end = offset + clip.height * ahead >= metrics.total()
+                    && (!grid || offset > 0.0 || metrics.total() <= clip.height);
+                let (load_more, load_older) = self.list_pagination.entry(*id)
+                    .or_insert_with(|| super::list::ListPagination::new(node.kind == HostKind::List))
+                    .requests(&metrics.rows, start, near_end, more, older);
+                if load_more {
+                    let edge = json!([metrics.rows.len(), metrics.rows.last()]).to_string();
+                    events.push(json!({"type":"event", "id":id, "name":"onEndReached", "args":[edge]}));
+                }
+                if load_older {
+                    let edge = json!([metrics.rows.len(), metrics.rows.key(0)]).to_string();
+                    events.push(json!({"type":"event", "id":id, "name":"onStartReached", "args":[edge]}));
+                }
             }
-            if load_older {
-                let edge = json!([metrics.rows.len(), metrics.rows.key(0)]).to_string();
-                events.push(json!({"type":"event", "id":id, "name":"onStartReached", "args":[edge]}));
-            }
-            if self.native_lists.contains_key(id) { continue; }
-            let visible = matches!(metrics.rows, super::list::ListRows::Window { .. })
-                .then(|| metrics.index_at(offset.max(0.0)));
-            let window = (start, end, metrics.revision, visible);
-            if self.list_windows.get(id) != Some(&window) {
-                self.list_windows.insert(*id, window);
-                let args = match visible {
-                    Some(index) => json!([start, end, metrics.revision, index]),
-                    None => json!([start, end, metrics.revision]),
-                };
-                events.push(json!({"type":"event", "id": id, "name":"onWindow", "args":args}));
-            }
+            if native.is_some() { continue; }
+
+            use ListWindow::{Anchor, Rows};
+            let revision = metrics.revision;
+            let mounted = &metrics.mounted;
+            let covered = |from, to| mounted.start <= from && to <= mounted.end;
+            let args = if let Some(request) = node.props.get("windowRequest").and_then(Json::as_u64) {
+                // A live edit needs the exact visible key even after a scroll with no JS events.
+                if self.list_windows.get(id) == Some(&Anchor(request)) { continue; }
+                self.list_windows.insert(*id, Anchor(request));
+                json!([start, end, request, metrics.index_at(offset.max(0.0))])
+            } else {
+                if matches!(metrics.rows, super::list::ListRows::Window { .. }) && covered(start, end) {
+                    // On reversal, cancel a request that would replace this page.
+                    let Some(Rows(from, to, sent)) = self.list_windows.remove(id) else { continue; };
+                    if sent != revision || covered(from, to) { continue; }
+                } else {
+                    let previous = self.list_windows.get(id).copied();
+                    if previous == Some(Rows(start, end, revision)) { continue; }
+                    if previous == Some(Rows(mounted.start, mounted.end, revision))
+                        && metrics.has_scroll_buffer(offset, clip.height) { continue; }
+                    self.list_windows.insert(*id, Rows(start, end, revision));
+                }
+                json!([start, end, revision])
+            };
+            events.push(json!({"type":"event", "id": id, "name":"onWindow", "args":args}));
         }
         Ok(events)
     }

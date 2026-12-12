@@ -47,7 +47,7 @@ bun run bench:check \
 
 The default limits are 10% and 0.05 ms. A slowdown must exceed both limits across all samples combined and when comparing the fastest candidate round with the slowest baseline round. Each comparison uses median times. Set `--max-percent` and `--min-ms` to change the limits. The command exits with 0 for a pass, 1 for a regression or 2 for invalid or incompatible evidence.
 
-## Measure jumps in a collection
+## Measure scrolling in a collection
 
 Prepare the scene fixture and run the release example on the host.
 
@@ -57,6 +57,8 @@ cargo run --release -p ink-test --example collection_window
 ```
 
 The example opens 100,000 records, warms up with four jumps and times 50 jumps between the first and last rows. It checks that each destination responds to a tap. The output separates initial loading from the time to prepare the destination in the scene. It excludes the tap, GPU work and Android presentation.
+
+The example then scrolls down 120 rows and back, one row per step. It counts requests sent to JavaScript, row render calls and commits. A late frame means that the visible rows were unavailable after the 8 ms step budget. This measures scene readiness on the host.
 
 ## Test the Android render worker
 

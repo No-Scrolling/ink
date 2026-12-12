@@ -410,6 +410,12 @@ impl ListMetrics {
             .min(self.rows.len().saturating_sub(1))
     }
 
+    // Refill the two-screen window only when less than one screen remains.
+    pub fn has_scroll_buffer(&self, offset: f32, height: f32) -> bool {
+        (self.mounted.start == 0 || self.offset(self.mounted.start) <= offset - height)
+            && (self.mounted.end == self.rows.len() || self.offset(self.mounted.end) >= offset + 2.0 * height)
+    }
+
     pub fn window(&self, offset: f32, height: f32) -> (usize, usize) {
         let start = self.index_at((offset - height * super::SCROLL_OVERSCAN).max(0.0));
         let end = (self.index_at(offset + height * (1.0 + super::SCROLL_OVERSCAN)) + 1)

@@ -1,7 +1,7 @@
 import { createElement, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "./react";
 import { collectionSource, type Collection, type CollectionQuery } from "./collection";
 import { NativeError } from "./native";
-import { ScrollToEndContext } from "./scroll";
+import { ScrollToEndContext, useWindowRows } from "./scroll";
 
 export type CollectionListProps<T extends object> = Pick<CollectionQuery<T>, "search" | "sort" | "descending"> & {
   collection: Collection<T>;
@@ -16,8 +16,9 @@ type Window = { anchor?: string; before: number; from_end: boolean };
 type Page<T> = { items: T[]; total: number; offset: number };
 type View<T> = Page<T> & {
   revision: number;
+  request?: number;
   keys: string[];
-  onWindow(start: number, end: number, revision: number, visible: number): void;
+  onWindow(start: number, end: number, revision: number, visible?: number): void;
 };
 
 // Keep a few rows beyond the engine's overscan on both sides.
@@ -31,17 +32,17 @@ export function CollectionList<T extends object>(props: CollectionListProps<T>) 
   return createElement(CollectionWindow<T>, { ...props, key: source.id });
 }
 
-function CollectionWindow<T extends object>({
-  collection, renderItem, search = "", sort, descending = false, gap = 47,
-  initialPosition = "start", followEnd, measurementKey,
-}: CollectionListProps<T>) {
+function CollectionWindow<T extends object>(props: CollectionListProps<T>) {
+  const {
+    collection, search = "", sort, descending = false, gap = 47,
+    initialPosition = "start", followEnd, measurementKey,
+  } = props;
   if (!Number.isFinite(gap) || gap < 0) throw new Error("List gap must be finite and non-negative");
   const source = collectionSource(collection);
   const version = useSyncExternalStore(source.subscribe, source.revision);
   const [view, setView] = useState<View<T>>();
   const [failure, setFailure] = useState<Error>();
   const counter = useRef(0);
-  const firstVisible = useRef(0);
   const requestEnd = useContext(ScrollToEndContext);
   const initial = useRef(true);
   useLayoutEffect(() => {
@@ -54,14 +55,23 @@ function CollectionWindow<T extends object>({
     const revision = ++counter.current;
     let active = true;
     let controller: AbortController | undefined;
-    let range: { start: number; end: number } | undefined;
-    let pending: typeof range;
+    let loaded: Page<T> | undefined;
+    let pending: { start: number; end: number } | undefined;
     const query = { search, sort, descending };
+    const oldStart = view?.offset ?? 0;
+    const oldKeys = view?.keys;
 
-    function onWindow(start: number, end: number, eventRevision: number, visible: number) {
+    function onWindow(start: number, end: number, eventRevision: number, visible?: number) {
       if (!active || revision !== eventRevision || version !== source.revision()) return;
-      firstVisible.current = visible;
-      if (range && start >= range.start && end <= range.end) {
+      if (visible !== undefined && oldKeys) {
+        const before = visible - oldStart;
+        const anchor = oldKeys[before];
+        if (anchor !== undefined) {
+          void load(oldStart, oldKeys.length, anchor, before);
+          return;
+        }
+      }
+      if (loaded && start >= loaded.offset && end <= loaded.offset + loaded.items.length) {
         controller?.abort();
         pending = undefined;
         return;
@@ -75,6 +85,8 @@ function CollectionWindow<T extends object>({
       controller?.abort();
       controller = new AbortController();
       const { signal } = controller;
+      const previous = loaded;
+      if (previous) offset = Math.min(offset, Math.max(0, previous.total - count));
       pending = { start: offset, end: offset + count };
       const current = () => !signal.aborted && version === source.revision();
       async function read(offset: number, limit: number, window: Window = { before: 0, from_end: false }): Promise<Page<T>> {
@@ -90,17 +102,27 @@ function CollectionWindow<T extends object>({
         throw signal.reason;
       }
       try {
-        const page = await read(offset, Math.min(count, 512), { anchor, before, from_end: fromEnd });
-        // The worker caps both the row count and the encoded message size.
-        while (page.items.length < count && page.offset + page.items.length < page.total) {
+        // Reuse only records from this query and collection revision. Fetch
+        // the missing prefix or suffix in chunks within both worker limits.
+        const page: Page<T> = previous
+          ? { offset, total: previous.total, items: [] }
+          : await read(offset, Math.min(count, 512), { anchor, before, from_end: fromEnd });
+        const end = Math.min(page.offset + count, page.total);
+        while (page.offset + page.items.length < end) {
           const start = page.offset + page.items.length;
-          const limit = Math.min(512, count - page.items.length, page.total - start);
-          const next = await read(start, limit);
+          const local = previous ? start - previous.offset : -1;
+          if (previous && local >= 0 && local < previous.items.length) {
+            const stop = Math.min(previous.items.length, end - previous.offset);
+            for (let i = local; i < stop; i++) page.items.push(previous.items[i]);
+            continue;
+          }
+          const until = previous && local < 0 ? Math.min(previous.offset, end) : end;
+          const next = await read(start, Math.min(512, until - start));
           if (!next.items.length || next.total !== page.total || next.offset !== start) return;
           page.items.push(...next.items);
         }
         if (!current()) return;
-        range = { start: page.offset, end: page.offset + page.items.length };
+        loaded = page;
         pending = undefined;
         const keys = page.items.map(item => Reflect.get(item, source.key) as string);
         setView({ ...page, keys, revision, onWindow });
@@ -109,24 +131,22 @@ function CollectionWindow<T extends object>({
       }
     }
 
-    const pageStart = view?.offset ?? 0;
-    const before = firstVisible.current - pageStart;
-    const anchor = view?.keys[before];
-    const offset = anchor === undefined ? Math.max(0, firstVisible.current - margin) : pageStart;
-    const fromEnd = initial.current && initialPosition === "end";
-    void load(offset, view?.keys.length || initialSize, anchor, anchor === undefined ? 0 : before, fromEnd);
+    if (view?.total) {
+      setView({ ...view, request: revision, onWindow });
+    } else {
+      void load(0, initialSize, undefined, 0, initial.current && initialPosition === "end");
+    }
     return () => {
       active = false;
       controller?.abort();
     };
   }, [source, version, search, sort, descending, measurementKey]);
 
+  const children = useWindowRows(props, view);
   if (failure) throw failure;
   if (!view) return null;
-  const children = view.items.map((item, index) =>
-    createElement("Stack", { key: view.keys[index], axis: "vertical", align: "stretch" }, renderItem(item, view.offset + index)));
   return createElement("List", {
     keys: view.keys, windowTotal: view.total, start: view.offset, revision: view.revision,
-    gap, followEnd, onWindow: view.onWindow,
+    gap, followEnd, windowRequest: view.request, onWindow: view.onWindow,
   }, children);
 }

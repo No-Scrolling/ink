@@ -60,7 +60,11 @@ fn collection_window_keeps_the_visible_row_when_surrounding_rows_disappear() {
     let mut app = SceneApp::new("collection");
     expect_row(&mut app, "Even 0 at 0", "0", 0);
     let stride = app.visible_label("Odd 1 at 1").2 - app.visible_label("Even 0 at 0").2;
-    assert!(app.engine.scroll_by(1000.0 * stride + 4.0));
+    assert!(app.engine.scroll_by(997.0 * stride + 4.0));
+    expect_row(&mut app, "Odd 997 at 997", "997", 997);
+    // Move inside the loaded page. The edit removes the previous anchor.
+    assert!(app.engine.scroll_by(3.0 * stride));
+    assert!(app.tree.viewport_events(&mut app.engine).unwrap().is_empty());
     expect_row(&mut app, "Even 1000 at 1000", "1000", 1000);
     let y = app.visible_label("Even 1000 at 1000").2;
     command(&app.runtime, "prune");
