@@ -474,18 +474,20 @@ internal class InkHost(
             motionBudget = maxOf(cost, motionBudget - 250_000L).coerceIn(MIN_MOTION_BUDGET_NS, 16_000_000L)
         }
         private val motionCallback = Choreographer.VsyncCallback { data ->
+            // A pending scene or image update can add a texture upload to this frame.
+            val budget = if (renderPending) maxOf(motionBudget, 9_000_000L) else motionBudget
             val preferred = data.preferredFrameTimeline
             val deadline = preferred.deadlineNanos
             if (BuildConfig.INK_DISPLAY_TIMING) {
                 val now = System.nanoTime()
                 val earlier = data.frameTimelines.lastOrNull { it.deadlineNanos < deadline }
                 val slack = earlier?.let { it.deadlineNanos - now }
-                Log.i("Ink", "MotionTimeline earlier_ns=$slack preferred_ns=${deadline - now} budget_ns=$motionBudget")
+                Log.i("Ink", "MotionTimeline earlier_ns=$slack preferred_ns=${deadline - now} budget_ns=$budget")
             }
             motionTime = data.frameTimeNanos
             // Keep the touch sample aligned even when the drawing budget changes.
             sampleTime = deadline - 12_000_000L
-            val drawAt = deadline - motionBudget
+            val drawAt = deadline - budget
             if (touchActive && drawAt > System.nanoTime() && !renderInFlight) {
                 preparationHandler.postAtTime(drawMotion, drawAt / 1_000_000L)
             } else {
