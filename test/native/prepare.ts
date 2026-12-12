@@ -13,7 +13,7 @@ if (suites.some((suite) => !["runtime", "scene", "performance"].includes(suite))
 const root = resolve(import.meta.dir, "../..");
 const fixtures = {
   runtime: ["bridge", "split-web", "foreground"],
-  scene: ["lists", "input", "navigation", "images", "canvas", "gestures"],
+  scene: ["lists", "collection", "input", "navigation", "images", "canvas", "gestures"],
   performance: ["react", "list", "rows", "navigation", "conversation", "playback", "automatic", "journeys"],
 };
 for (const suite of suites) {

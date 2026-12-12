@@ -1,3 +1,4 @@
+use crate::AttachedSurface;
 use std::ffi::{CString, c_char, c_int};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once, OnceLock};
@@ -11,6 +12,8 @@ use ink_core::{
     PointerOutcome, Rect, ResourceError, ResourceErrorKind, TextEdit, TextInputAction,
 };
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
+#[cfg(feature = "render-worker")]
+use crate::render_worker::RenderWorker;
 use jni::EnvUnowned;
 use jni::objects::JByteArray;
 #[cfg(feature = "audio")]
@@ -72,6 +75,10 @@ struct AndroidEngine {
     script: Option<javascript::ScriptRuntime>,
     javascript_error: Option<String>,
     surface: Option<AttachedSurface>,
+    #[cfg(feature = "render-worker")]
+    render_worker: Option<RenderWorker<AttachedSurface, anyhow::Result<RenderOutcome>>>,
+    #[cfg(all(feature = "render-worker", feature = "benchmark"))]
+    dispatched_metrics: Option<(ink_core::CorePerfMetrics, u64)>,
     /// A device kept while no window is attached, so returning to the app skips Vulkan setup.
     idle_renderer: Option<DetachedRenderer>,
     /// Compiled pipelines saved by an earlier launch.
@@ -86,15 +93,56 @@ struct AndroidEngine {
     update_ns: u64,
 }
 
-struct AttachedSurface {
-    renderer: Renderer,
-    _window: NativeWindow,
-}
-
-// Vulkan buffers and their window move together. A worker or the engine mutex owns them exclusively.
-unsafe impl Send for AttachedSurface {}
-
 impl AttachedSurface {
+    fn draw(&mut self, scene: &ink_core::Scene) -> anyhow::Result<RenderOutcome> {
+        let _affinity = ink_runtime::cpu_affinity::prefer_performance();
+        let result = self.renderer.render(scene);
+        // Record submission on the drawing thread, before the next UI vsync.
+        #[cfg(feature = "bridge-timing")]
+        if matches!(result, Ok(RenderOutcome::Presented)) {
+            android_log(ANDROID_LOG_INFO, &format!("InkImageFrame {}", serde_json::json!({
+                "version": 1, "scene": scene.revision,
+                "image_revision": scene.image_revision,
+                "scroll_y": scene.scroll_offset, "ns": benchmark_time_ns(),
+            })));
+            #[cfg(not(feature = "presentation-timing"))]
+            android_log(
+                ANDROID_LOG_INFO,
+                &format!("Submitted scene={} ns={}", scene.revision, benchmark_time_ns()),
+            );
+            #[cfg(feature = "presentation-timing")]
+            {
+                android_log(
+                    ANDROID_LOG_INFO,
+                    &format!(
+                        "Presented id={} scene={} scroll_y={} ns={}",
+                        self.renderer.present_id(),
+                        scene.revision,
+                        scene.scroll_offset,
+                        benchmark_time_ns()
+                    ),
+                );
+                match self.renderer.presentation_times() {
+                    Ok(Some(times)) => {
+                        for (id, actual_ns) in times {
+                            android_log(
+                                ANDROID_LOG_INFO,
+                                &format!("Presentation id={id} actual_ns={actual_ns}"),
+                            );
+                        }
+                    }
+                    Ok(None) => {
+                        android_log(ANDROID_LOG_INFO, "Presentation timing unavailable")
+                    }
+                    Err(error) => {
+                        android_log(ANDROID_LOG_WARN, &format!("Presentation timing: {error}"))
+                    }
+                }
+            }
+        }
+        result
+    }
+
     /// Release the window after its swapchain, keeping the device.
     fn detach(self) -> DetachedRenderer {
         let Self { mut renderer, _window } = self;
@@ -190,6 +238,10 @@ impl AndroidEngine {
             script: None,
             javascript_error: None,
             surface: None,
+            #[cfg(feature = "render-worker")]
+            render_worker: None,
+            #[cfg(all(feature = "render-worker", feature = "benchmark"))]
+            dispatched_metrics: None,
             idle_renderer: None,
             preparing_renderer,
             pipeline_cache: cache,
@@ -204,6 +256,16 @@ impl AndroidEngine {
     }
 
     fn detach(&mut self) {
+        // Android forbids using the window after surfaceDestroyed returns. The
+        // worker only owns a snapshot, so it cannot wait for this engine lock.
+        #[cfg(all(feature = "render-worker", feature = "benchmark"))]
+        { self.dispatched_metrics = None; }
+        #[cfg(feature = "render-worker")]
+        if let Some(mut worker) = self.render_worker.take()
+            && let Ok(Some((surface, _))) = worker.receive(true)
+        {
+            self.surface = Some(surface);
+        }
         if self.preparing_renderer.as_ref().is_some_and(|pending| pending.window_bound) {
             self.preparing_renderer = None;
         }
@@ -420,80 +482,77 @@ impl AndroidEngine {
         self.engine.fail_native(request_id, error)
     }
 
-    fn render(&mut self) -> RenderOutcome {
-        let _affinity = ink_runtime::cpu_affinity::prefer_performance();
-        // Keep the last complete frame until the new content is ready.
-        if !self.engine.list_viewports_ready() || !self.engine.camera_review_ready() || !self.engine.screen_images_ready() {
-            return RenderOutcome::Skipped;
-        }
-        let Some(surface) = &mut self.surface else {
-            return RenderOutcome::Skipped;
-        };
-        let mut surface_lost = false;
-        let mut presented = false;
-        let mut deferred = false;
-        #[cfg(feature = "image")]
-        surface.renderer.set_image_cache_budget(self.engine.image_texture_budget());
-        match surface.renderer.render(self.engine.scene()) {
-            Ok(RenderOutcome::Presented) => {
-                presented = true;
-                #[cfg(feature = "bridge-timing")]
-                android_log(ANDROID_LOG_INFO, &format!("InkImageFrame {}", serde_json::json!({
-                    "version": 1, "scene": self.engine.scene().revision,
-                    "image_revision": self.engine.scene().image_revision,
-                    "scroll_y": self.engine.scroll_offset(), "ns": benchmark_time_ns(),
-                })));
-                #[cfg(all(feature = "bridge-timing", not(feature = "presentation-timing")))]
-                android_log(
-                    ANDROID_LOG_INFO,
-                    &format!("Submitted scene={} ns={}", self.engine.scene().revision, benchmark_time_ns()),
-                );
-                #[cfg(feature = "presentation-timing")]
-                {
-                    android_log(
-                        ANDROID_LOG_INFO,
-                        &format!(
-                            "Presented id={} scene={} scroll_y={} ns={}",
-                            surface.renderer.present_id(),
-                            self.engine.scene().revision,
-                            self.engine.scroll_offset(),
-                            benchmark_time_ns()
-                        ),
-                    );
-                    match surface.renderer.presentation_times() {
-                        Ok(Some(times)) => {
-                            for (id, actual_ns) in times {
-                                android_log(
-                                    ANDROID_LOG_INFO,
-                                    &format!("Presentation id={id} actual_ns={actual_ns}"),
-                                );
-                            }
-                        }
-                        Ok(None) => {
-                            android_log(ANDROID_LOG_INFO, "Presentation timing unavailable")
-                        }
-                        Err(error) => {
-                            android_log(ANDROID_LOG_WARN, &format!("Presentation timing: {error}"))
-                        }
-                    }
+    // None means the worker still owns the window. Poll before checking live
+    // scene readiness, which can change independently of this submission.
+    fn render(&mut self, _interactive: bool) -> Option<RenderOutcome> {
+        #[cfg(feature = "render-worker")]
+        if let Some(worker) = &mut self.render_worker && worker.busy() {
+            match worker.receive(false) {
+                Ok(None) => return None,
+                Ok(Some((surface, result))) => {
+                    self.surface = Some(surface);
+                    return Some(self.finish_render(result));
+                }
+                Err(_) => {
+                    android_log(ANDROID_LOG_ERROR, "render worker stopped");
+                    self.detach();
+                    return Some(RenderOutcome::SurfaceLost);
                 }
             }
-            Ok(RenderOutcome::Skipped) => {
-                android_log(ANDROID_LOG_WARN, "surface skipped dirty frame");
+        }
+        // Keep the last complete frame until the new content is ready.
+        if !self.engine.list_viewports_ready() || !self.engine.camera_review_ready() || !self.engine.screen_images_ready() {
+            return Some(RenderOutcome::Skipped);
+        }
+        #[cfg(feature = "image")]
+        if let Some(surface) = &mut self.surface {
+            surface.renderer.set_image_cache_budget(self.engine.image_texture_budget());
+        }
+        #[cfg(feature = "render-worker")]
+        if _interactive {
+            if self.render_worker.is_none() {
+                match RenderWorker::start(AttachedSurface::draw) {
+                    Ok(worker) => self.render_worker = Some(worker),
+                    Err(error) => android_log(ANDROID_LOG_WARN, &format!("render worker unavailable: {error}")),
+                }
             }
-            Ok(RenderOutcome::Deferred) => deferred = true,
-            Ok(RenderOutcome::SurfaceLost) => {
-                android_log(ANDROID_LOG_ERROR, "Vulkan surface was lost");
-                surface_lost = true;
-            }
-            Ok(RenderOutcome::NeedsSystemGlyph(request)) => return RenderOutcome::NeedsSystemGlyph(request),
-            Err(error) => {
-                android_log(
-                    ANDROID_LOG_ERROR,
-                    &format!("failed to render dirty frame: {error:#}"),
-                );
+            if let Some(worker) = &mut self.render_worker {
+                #[cfg(feature = "benchmark")]
+                let _trace = PerfTraceSection::new(b"Ink snapshot and dispatch\0");
+                if worker.submit(&mut self.surface, self.engine.scene()) {
+                    #[cfg(feature = "benchmark")]
+                    {
+                        self.dispatched_metrics = Some((self.engine.take_perf_metrics(), std::mem::take(&mut self.update_ns)));
+                    }
+                    return None;
+                }
+                self.render_worker = None;
             }
         }
+        let Some(surface) = &mut self.surface else {
+            return Some(RenderOutcome::Skipped);
+        };
+        let result = surface.draw(self.engine.scene());
+        Some(self.finish_render(result))
+    }
+
+    fn finish_render(&mut self, result: anyhow::Result<RenderOutcome>) -> RenderOutcome {
+        #[cfg(any(feature = "memory-diagnostics", feature = "benchmark"))]
+        let surface = self.surface.as_mut().unwrap();
+        #[cfg(all(feature = "render-worker", feature = "benchmark"))]
+        let dispatched = self.dispatched_metrics.take();
+        let outcome = match result {
+            Ok(request @ RenderOutcome::NeedsSystemGlyph(_)) => return request,
+            Ok(RenderOutcome::Skipped) => {
+                android_log(ANDROID_LOG_WARN, "surface skipped dirty frame");
+                RenderOutcome::Skipped
+            }
+            Ok(outcome) => outcome,
+            Err(error) => {
+                android_log(ANDROID_LOG_ERROR, &format!("failed to render dirty frame: {error:#}"));
+                RenderOutcome::Skipped
+            }
+        };
         #[cfg(feature = "memory-diagnostics")]
         {
             let memory = surface.renderer.memory_metrics();
@@ -521,14 +580,18 @@ impl AndroidEngine {
         }
         #[cfg(feature = "benchmark")]
         {
-            let core = self.engine.take_perf_metrics();
+            #[cfg(not(feature = "render-worker"))]
+            let dispatched = None;
+            let (core, update_ns) = dispatched.unwrap_or_else(|| {
+                (self.engine.take_perf_metrics(), std::mem::take(&mut self.update_ns))
+            });
             let renderer = surface.renderer.take_perf_metrics();
             android_log(
                 ANDROID_LOG_INFO,
                 &format!(
                     "Perf revision={} update_ns={} measure_ns={} relayout_ns={} nodes_measured={} full_rebuilds={} incremental_rebuilds={} prepare_ns={} upload_ns={} acquire_ns={} encode_ns={} submit_present_ns={} frame_ns={} instances={} uploaded_bytes={} draw_calls={} cache_misses={}",
                     option_env!("INK_BENCHMARK_REVISION").unwrap_or("unknown"),
-                    self.update_ns,
+                    update_ns,
                     core.measure_ns,
                     core.relayout_ns,
                     core.nodes_measured,
@@ -549,15 +612,12 @@ impl AndroidEngine {
             if let Some(ns) = renderer.gpu_ns {
                 android_log(ANDROID_LOG_INFO, &format!("GPU command_span_ns={ns}"));
             }
-            self.update_ns = 0;
         }
-        if surface_lost {
+        if matches!(outcome, RenderOutcome::SurfaceLost) {
+            android_log(ANDROID_LOG_ERROR, "Vulkan surface was lost");
             self.detach();
         }
-        if surface_lost { RenderOutcome::SurfaceLost }
-        else if deferred { RenderOutcome::Deferred }
-        else if presented { RenderOutcome::Presented }
-        else { RenderOutcome::Skipped }
+        outcome
     }
 
     fn install_system_glyph(&mut self, request_id: u64, pixels: &[u8]) -> bool {
@@ -929,6 +989,10 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeFrameReady(
     engine(handle)
         .map(|engine| engine.lock_arc())
         .is_some_and(|engine| {
+            #[cfg(feature = "render-worker")]
+            if engine.render_worker.as_ref().is_some_and(RenderWorker::busy) {
+                return false;
+            }
             engine
                 .surface
                 .as_ref()
@@ -1045,22 +1109,33 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeScrollBy(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRender<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
+    env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong,
 ) -> JString<'local> {
+    render_frame(env, handle, false)
+}
+
+#[cfg(feature = "render-worker")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRenderInteractive<'local>(
+    env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong,
+) -> JString<'local> {
+    render_frame(env, handle, true)
+}
+
+fn render_frame<'local>(mut env: EnvUnowned<'local>, handle: jlong, interactive: bool) -> JString<'local> {
     let outcome = if let Some(engine) = engine(handle)
         && let mut engine = engine.lock_arc()
     {
-        engine.render()
+        engine.render(interactive)
     } else {
-        RenderOutcome::Skipped
+        Some(RenderOutcome::Skipped)
     };
     let value = match outcome {
-        RenderOutcome::Presented => "presented".to_owned(),
-        RenderOutcome::Deferred => "retry".to_owned(),
-        RenderOutcome::SurfaceLost => "surface-lost".to_owned(),
-        RenderOutcome::NeedsSystemGlyph(request) => format!(
+        None => "pending".to_owned(),
+        Some(RenderOutcome::Presented) => "presented".to_owned(),
+        Some(RenderOutcome::Deferred) => "retry".to_owned(),
+        Some(RenderOutcome::SurfaceLost) => "surface-lost".to_owned(),
+        Some(RenderOutcome::NeedsSystemGlyph(request)) => format!(
             "{}\n{}\n{}",
             request.id, request.pixel_size, request.grapheme,
         ),

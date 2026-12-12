@@ -146,6 +146,7 @@ resolver = "3"
         "INK_BENCHMARK",
         "INK_BRIDGE_TIMING",
         "INK_PRESENTATION_TIMING",
+        "INK_RENDER_WORKER",
         "INK_MEMORY_DIAGNOSTICS",
         "INK_BENCHMARK_REVISION",
         "CFLAGS_aarch64-linux-android",

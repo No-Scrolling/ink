@@ -9,13 +9,13 @@ bun run bench --list
 bun run bench --rounds 1 --samples 20 --warmup 4
 ```
 
-`bun run bench` runs all 73 current-build host and renderer workloads. It prepares the fixtures, builds the four release binaries before measurement, runs suites serially and writes one report with raw per-suite results, sources and executable hashes under `.test-output/benchmarks/`.
+`bun run bench` runs all 75 host and renderer workloads. It prepares the fixtures, builds the four release binaries before measurement, runs suites serially and writes one report with raw per-suite results, sources and executable hashes under `.test-output/benchmarks/`.
 
 | Suite | Workloads | Focus |
 | --- | ---: | --- |
 | `core` | 30 | Existing React, lists, scrolling, input, navigation, playback and idle contracts |
 | `automatic` | 5 | Ordinary list edits, replacements and typing during refresh |
-| `journeys` | 21 | Search, structural changes, persisted startup and resource/navigation states |
+| `journeys` | 23 | Search, catalogue loading and paging, structural changes, persisted startup and navigation |
 | `renderer` | 17 | All existing renderer cases and the five new text, upload and artwork cases |
 
 No emulator is needed for host workloads. Add `--serial SERIAL` to build and run Android media, lifecycle and sustained-usage coverage after the host suites. Start the LP3 emulator with `emulator -avd Light_Phone_III -writable-system` and use its actual serial. Without `--serial`, the report explicitly records Android as not requested. Physical energy requires eligible physical hardware.
@@ -32,6 +32,44 @@ bun run bench --phase run --output .test-output/benchmarks/baseline --samples 20
 ```
 
 Run mode verifies the saved binaries, assets, suite selection and Vulkan library. Builds never run between measured suites. A failed workload fails the command and records a failed result. Preserve an output directory before replaying it: run mode overwrites its measured results. Current-build runs cover each workload once per round; historical before/after comparisons require saved baseline inputs and keep the commands below.
+
+## Check for slowdowns
+
+Save a baseline and a candidate with the same host, toolchain, workloads and sampling settings. Use at least two rounds and eight measured samples per round. Repeat `--target` to check more workloads.
+
+```sh
+bun run bench:check \
+  --baseline .test-output/benchmarks/baseline \
+  --candidate .test-output/benchmarks/candidate \
+  --target core/rows-reorder-1000 \
+  --target journeys/journey-collection-search-page-10000
+```
+
+The default limits are 10% and 0.05 ms. A slowdown must exceed both limits across all samples combined and when comparing the fastest candidate round with the slowest baseline round. Each comparison uses median times. Set `--max-percent` and `--min-ms` to change the limits. The command exits with 0 for a pass, 1 for a regression or 2 for invalid or incompatible evidence.
+
+## Measure jumps in a collection
+
+Prepare the scene fixture and run the release example on the host.
+
+```sh
+bun run test scene --profile release --filter collection_window
+cargo run --release -p ink-test --example collection_window
+```
+
+The example opens 100,000 records, warms up with four jumps and times 50 jumps between the first and last rows. It checks that each destination responds to a tap. The output separates initial loading from the time to prepare the destination in the scene. It excludes the tap, GPU work and Android presentation.
+
+## Test the Android render worker
+
+The experimental worker draws one scene at a time during a touch or fling. The default build draws synchronously. Build your app with `INK_RENDER_WORKER=1 ink build` to try the worker. Compare both builds on the same device and check frame presentation, keyboard dismissal and surface recreation.
+
+Use an unlocked Light Phone III emulator with the clock overlay dismissed. Replace `emulator-5554` with its serial number. Use a new output directory for each run.
+
+```sh
+INK_RENDER_WORKER=1 bun test/performance/device-run.ts --phase build --output .test-output/worker
+bun test/performance/device-run.ts --phase run --serial emulator-5554 --output .test-output/worker
+```
+
+The runner signs a copy of the test app with a local test key. It checks that the first image needs decoding and uploading again after loading 40 MiB of artwork. The renderer can reuse an existing texture for that upload. The runner revisits images in order until it also observes a renderer cache miss.
 
 ## Core regression and comparison suite
 

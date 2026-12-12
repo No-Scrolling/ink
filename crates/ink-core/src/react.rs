@@ -42,25 +42,33 @@ mod row;
 #[derive(Clone, PartialEq)]
 struct ListProps {
     props: Map<String, Json>,
-    keys: Arc<[String]>,
-    content_versions: Arc<[u64]>,
+    rows: super::list::ListRows,
 }
 
 #[cfg(feature = "ui-lists")]
 impl ListProps {
     fn new(mut props: Map<String, Json>, previous: Option<&Self>) -> Result<Self> {
-        let (keys, content_versions) = if !props.contains_key("keys") && !props.contains_key("contentVersions") {
+        use super::list::ListRows;
+        let rows = if let Some(total) = props.get("windowTotal") {
+            let total = total.as_u64().context("List requires a window size")?;
+            let start = props.get("start").and_then(Json::as_u64).context("List requires start")?;
+            let keys: Vec<String> = serde_json::from_value(props.remove("keys").context("List requires window keys")?)?;
+            ensure!(total <= 100_000 && start <= total && keys.len() as u64 <= total - start, "invalid List window");
+            ensure!(keys.iter().collect::<HashSet<_>>().len() == keys.len(), "List keys must be unique");
+            ListRows::Window { total: total as usize, start: start as usize, keys: keys.into() }
+        } else if !props.contains_key("keys") && !props.contains_key("contentVersions") {
             let previous = previous.context("List requires keys and contentVersions")?;
             ensure!(props.get("revision") == previous.props.get("revision"), "List metadata revision changed without keys");
-            (previous.keys.clone(), previous.content_versions.clone())
+            ensure!(matches!(previous.rows, ListRows::React { .. }), "List requires window metadata");
+            previous.rows.clone()
         } else {
             let keys: Vec<String> = serde_json::from_value(props.remove("keys").context("List requires keys")?)?;
             let content_versions: Vec<u64> = serde_json::from_value(props.remove("contentVersions").context("List requires contentVersions")?)?;
             ensure!(keys.len() <= 1_000_000 && keys.len() == content_versions.len(), "invalid List metadata length");
             ensure!(keys.iter().collect::<HashSet<_>>().len() == keys.len(), "List keys must be unique");
-            (keys.into(), content_versions.into())
+            ListRows::React { keys: keys.into(), versions: content_versions.into() }
         };
-        Ok(Self { props, keys, content_versions })
+        Ok(Self { props, rows })
     }
 }
 
@@ -272,7 +280,7 @@ pub struct ReactTree {
     pending_scroll_to_end: FxHashSet<usize>,
     pending_dismiss_keyboard: FxHashSet<usize>,
     #[cfg(feature = "ui-lists")]
-    list_windows: FxHashMap<usize, (usize, usize, u64)>,
+    list_windows: FxHashMap<usize, (usize, usize, u64, Option<usize>)>,
     #[cfg(feature = "ui-lists")]
     native_lists: FxHashMap<usize, NativeList>,
     #[cfg(feature = "ui-lists")]
@@ -569,7 +577,7 @@ impl ReactTree {
                 .map(|&id| self.render_node(id, self.node(id)?, 0))
                 .collect::<Result<Vec<_>>>()?;
             if patches.iter().all(Option::is_some) {
-                let text_patches = engine.fixed_text_patches(&patches);
+                let text_patches = engine.text_patches(&patches, |id| self.stretches_text(id));
                 replace_nodes(&mut engine.root, &roots, &mut patches);
                 if patches.iter().all(Option::is_none) {
                     #[cfg(feature = "perf")]
@@ -577,8 +585,7 @@ impl ReactTree {
                         engine.perf.incremental_rebuilds += 1;
                     }
                     if let Some(text_patches) = text_patches {
-                        for (run, text) in text_patches { engine.scene.text[run].text = text; }
-                        engine.scene.revision = engine.scene.revision.wrapping_add(1);
+                        engine.patch_text_runs(text_patches);
                     } else { engine.relayout_scene(); }
                     self.scene_outdated = false;
                     return Ok(());
@@ -779,10 +786,16 @@ impl ReactTree {
                 events.push(json!({"type":"event", "id":id, "name":"onStartReached", "args":[edge]}));
             }
             if self.native_lists.contains_key(id) { continue; }
-            let window = (start, end, metrics.revision);
+            let visible = matches!(metrics.rows, super::list::ListRows::Window { .. })
+                .then(|| metrics.index_at(offset.max(0.0)));
+            let window = (start, end, metrics.revision, visible);
             if self.list_windows.get(id) != Some(&window) {
                 self.list_windows.insert(*id, window);
-                events.push(json!({"type":"event", "id": id, "name":"onWindow", "args":[start, end, metrics.revision]}));
+                let args = match visible {
+                    Some(index) => json!([start, end, metrics.revision, index]),
+                    None => json!([start, end, metrics.revision]),
+                };
+                events.push(json!({"type":"event", "id": id, "name":"onWindow", "args":args}));
             }
         }
         Ok(events)
@@ -1104,8 +1117,11 @@ impl ReactTree {
             #[cfg(feature = "ui-lists")]
             HostKind::List => {
                 let HostProps::List(list) = props else { bail!("List requires metadata"); };
-                let count = list.keys.len();
-                let rows = super::list::ListRows::React { keys: list.keys.clone(), versions: list.content_versions.clone() };
+                let rows = list.rows.clone();
+                let count = rows.len();
+                if let super::list::ListRows::Window { keys, .. } = &rows {
+                    ensure!(host.children.len == keys.len(), "List requires one child per window key");
+                }
                 let start = props.get("start").and_then(Json::as_u64).context("List requires start")? as usize;
                 let revision = props.get("revision").and_then(Json::as_u64).context("List requires revision")?;
                 let gap = number(props, "gap")?.unwrap_or(0.0);
@@ -1667,26 +1683,20 @@ impl ReactTree {
             .filter_map(|(id, child)| self.render_node(id, child, depth + 1).transpose())
             .collect()
     }
-}
 
-impl Engine {
-    // Fixed-width, single-line text cannot change measured bounds. Other nodes
-    // keep the normal layout path, including links and pressable wrappers.
-    fn fixed_text_patches(&mut self, patches: &[Option<Node>]) -> Option<Vec<(usize, super::SmolStr)>> {
-        let mut result = Vec::with_capacity(patches.len());
-        for patch in patches {
-            let node = patch.as_ref()?;
-            let NodeKind::Text { width: Some(width), text, font_size, align, max_lines: Some(1), style, links, strikethrough: false, line_height, scroll: false } = &node.kind else { return None; };
-            let previous = self.fixed_text_runs.get(&node.identity)?;
-            if !links.is_empty() || *align == TextAlign::Justify || previous.width != *width || previous.font_size != *font_size
-                || previous.align != *align || previous.style != *style || previous.line_height != *line_height { return None; }
-            let run = previous.run;
-            let rect = self.scene.text[run].rect;
-            let lines = Self::wrap_lines(text, self.scaled_font(font_size.unwrap_or(super::DEFAULT_TEXT_SIZE)), rect.width, Some(1), *style, &[], 0.0);
-            if lines.len() != 1 { return None; }
-            result.push((run, lines[0].text.clone()));
+    // A label's intrinsic width is irrelevant only if every parent gives it
+    // the full available width. A centred or horizontal ancestor can shrink it.
+    fn stretches_text(&self, mut id: usize) -> bool {
+        while let Some(parent) = self.nodes.get(&id).and_then(|node| node.parent) {
+            let Some(node) = self.nodes.get(&parent) else { return false; };
+            match node.kind {
+                HostKind::Screen => return node.props.get("centered") != Some(&Json::Bool(true)),
+                HostKind::Stack if string(&node.props, "align") == Some("stretch")
+                    && string(&node.props, "axis").unwrap_or("vertical") == "vertical" => id = parent,
+                _ => return false,
+            }
         }
-        Some(result)
+        false
     }
 }
 

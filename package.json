@@ -11,6 +11,7 @@
     "check": "tsc -p packages/ink/tsconfig.json",
     "test": "bun ./test/run.ts",
     "bench": "bun ./test/performance/coverage-run.ts --suite all",
+    "bench:check": "bun ./test/performance/check.ts",
     "bench:core": "bun ./test/performance/run.ts",
     "bench:coverage": "bun ./test/performance/coverage-run.ts --suite coverage",
     "bench:automatic": "bun ./test/performance/coverage-run.ts --suite automatic",

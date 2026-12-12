@@ -7,6 +7,9 @@ use std::time::Instant;
 #[path = "support/canvas.rs"]
 mod canvas;
 
+#[path = "support/collection.rs"]
+mod collection;
+
 fn list() -> SceneApp {
     let mut app = SceneApp::new("lists");
     app.pump_until(|app| app.labels().iter().any(|label| label == "A: Item 0"));

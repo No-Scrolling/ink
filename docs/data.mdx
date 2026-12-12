@@ -156,3 +156,25 @@ A page contains up to 64 records by default. Set `limit` from 1 to 512 and incre
 Use `upsert` to replace existing records by key or append new ones. Pass an array of keys to `remove`. Either change clears the previous search result. Call `close` when you finish using the collection.
 
 A runtime supports up to 32 collections with an estimated data budget of 16 MiB across them. Each collection holds up to 100,000 records. The 1 MiB native message limit applies to each load batch of 128 records, each update and each result page. Use smaller pages for large records.
+
+### Display a collection as a list
+
+`CollectionList` loads the visible rows and a small number of nearby rows as you scroll. It keeps the full search result on the Android worker. The initial load still copies the records you pass to `createCollection`.
+
+This component fragment uses the open `tracks` collection from the previous example. Render it inside a screen and keep the collection open until you remove the list.
+
+```tsx
+import { CollectionList, Text } from "ink";
+
+<CollectionList
+  collection={tracks}
+  search="lea"
+  sort="year"
+  descending
+  renderItem={(track, index) => <Text>{index + 1}. {track.title}</Text>}
+/>
+```
+
+The index starts at zero and refers to the entire filtered result. The list refreshes after `upsert` or `remove`. It keeps the first visible record in place when that record survives an edit and the scroll range allows it.
+
+Set `initialPosition="end"` to open at the last record. Use `followEnd` to keep new records in view when the reader is near the end. Change `measurementKey` when a change outside the collection affects row heights.

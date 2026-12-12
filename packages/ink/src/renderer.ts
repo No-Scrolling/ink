@@ -309,7 +309,7 @@ function update(instance: Instance, type: string, _oldProps: Props, props: Props
     if (previousCount === nextCount) return;
   }
   const next = nativeProps(props, type);
-  if (type === "List" && nativeValue(previous.revision) === next.revision
+  if (type === "List" && next.windowTotal === undefined && nativeValue(previous.revision) === next.revision
     && nativeValue(previous.keys) === next.keys && nativeValue(previous.contentVersions) === next.contentVersions) {
     delete next.keys;
     delete next.contentVersions;

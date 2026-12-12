@@ -41,10 +41,19 @@ struct Query {
     descending: bool,
 }
 
+#[derive(Deserialize)]
+struct Window {
+    anchor: Option<String>,
+    before: usize,
+    from_end: bool,
+}
+
 #[derive(Serialize)]
 struct Page<'a> {
     items: Vec<&'a Value>,
     total: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset: Option<usize>,
 }
 
 impl Store {
@@ -113,8 +122,9 @@ impl Store {
                     (1..=512).contains(&limit) && offset <= MAX_ROWS as u64,
                     "Invalid collection page"
                 );
+                let window = serde_json::from_value(payload["window"].take())?;
                 let query = serde_json::from_value(payload)?;
-                return table.page(query, offset as usize, limit as usize, || {
+                return table.page(query, offset as usize, limit as usize, window, || {
                     responder.is_pending(call.id)
                 });
             }
@@ -184,10 +194,12 @@ impl Table {
         mut query: Query,
         offset: usize,
         limit: usize,
+        window: Option<Window>,
         active: impl Fn() -> bool,
     ) -> Result<String> {
         query.search = query.search.to_lowercase();
-        if self.selection.as_ref().is_none_or(|(old, _)| old != &query) {
+        let natural = query.search.is_empty() && query.sort.is_none();
+        if !natural && self.selection.as_ref().is_none_or(|(old, _)| old != &query) {
             let mut order = Vec::new();
             for (index, row) in self.rows.iter().enumerate() {
                 if index % 256 == 0 {
@@ -228,16 +240,48 @@ impl Table {
             ensure!(active(), "Cancelled");
             self.selection = Some((query, order));
         }
-        let order = &self.selection.as_ref().unwrap().1;
-        let items = order
-            .iter()
-            .skip(offset)
-            .take(limit)
-            .map(|&i| &self.rows[i].value)
+        // Natural order is already indexed. Opening a list should not scan
+        // the catalogue or allocate a second copy of its order.
+        let order = if natural {
+            None
+        } else {
+            self.selection.as_ref().map(|(_, rows)| rows)
+        };
+        let total = order.map_or(self.rows.len(), Vec::len);
+        let start = window.as_ref().map(|window| {
+            let last = total.saturating_sub(limit);
+            if window.from_end {
+                return last;
+            }
+            let anchor = window
+                .anchor
+                .as_ref()
+                .and_then(|key| self.positions.get(key));
+            let position = anchor.and_then(|&row| match order {
+                Some(indices) => indices.iter().position(|&i| i == row),
+                None => Some(row),
+            });
+            position
+                .map_or(offset, |index| index.saturating_sub(window.before))
+                .min(last)
+        });
+        let first = start.unwrap_or(offset);
+        // A sort can bring large rows from separate writes together. Reserve
+        // space for the result envelope and escaping the JSON inside a string.
+        let mut bytes = 0;
+        let items = (first..(first + limit).min(total))
+            .map(|index| &self.rows[order.map_or(index, |indices| indices[index])])
+            .take_while(|row| {
+                let first = bytes == 0;
+                bytes += row.bytes;
+                window.is_none() || first || bytes <= (crate::MAX_MESSAGE_BYTES - 1024) / 2
+            })
+            .map(|row| &row.value)
             .collect();
         Ok(serde_json::to_string(&Page {
             items,
-            total: order.len(),
+            total,
+            offset: start,
         })?)
     }
 }

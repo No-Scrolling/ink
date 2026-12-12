@@ -30,6 +30,9 @@ val inkBridgeTiming = providers.environmentVariable("INK_BRIDGE_TIMING")
 val inkPresentationTiming = providers.environmentVariable("INK_PRESENTATION_TIMING")
     .map { it == "1" }
     .orElse(false)
+val inkRenderWorker = providers.environmentVariable("INK_RENDER_WORKER")
+    .map { it == "1" }
+    .orElse(false)
 val inkMemoryDiagnostics = providers.environmentVariable("INK_MEMORY_DIAGNOSTICS")
     .map { it == "1" }
     .orElse(false)
@@ -279,6 +282,7 @@ android {
         buildConfigField("boolean", "INK_MAPS_ENABLED", inkUsesMaps.get().toString())
         buildConfigField("boolean", "INK_MEDIA_LIBRARY_ENABLED", inkUses("media-library").get().toString())
         buildConfigField("boolean", "INK_WINDOW_SURFACE", inkUsesWindowSurface.get().toString())
+        buildConfigField("boolean", "INK_RENDER_WORKER", inkRenderWorker.get().toString())
         buildConfigField("boolean", "INK_PRESENTATION_TIMING", (inkBridgeTiming.get() || inkPresentationTiming.get()).toString())
         buildConfigField("boolean", "INK_CLEARTEXT_NETWORK_ENABLED", inkUsesCleartextNetwork.get().toString())
         buildConfigField("boolean", "INK_FILE_IMAGES_ENABLED", inkUses("file-images").get().toString())
@@ -414,6 +418,7 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
     inputs.property("inkBenchmark", inkBenchmark)
     inputs.property("inkBridgeTiming", inkBridgeTiming)
     inputs.property("inkPresentationTiming", inkPresentationTiming)
+    inputs.property("inkRenderWorker", inkRenderWorker)
     inputs.property("inkMemoryDiagnostics", inkMemoryDiagnostics)
     inputs.property("inkBenchmarkRevision", inkBenchmarkRevision)
     environment("INK_BENCHMARK_REVISION", inkBenchmarkRevision.get())
@@ -445,6 +450,7 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
             "benchmark" to inkBenchmark,
             "bridge-timing" to inkBridgeTiming,
             "presentation-timing" to inkPresentationTiming,
+            "render-worker" to inkRenderWorker,
             "memory-diagnostics" to inkMemoryDiagnostics,
         )) {
             if (enabled.get()) addAll(listOf("--features", feature))

@@ -7,7 +7,7 @@ use std::ops::Range;
 pub(super) struct Reuse {
     entries: FxHashMap<NodeIdentity, Entry>,
     output: Output,
-    pub(super) fixed: Vec<(NodeIdentity, FixedTextRun)>,
+    original_text: FxHashMap<usize, SmolStr>,
     scale: f32,
     frame: u64,
     #[cfg(test)]
@@ -46,7 +46,6 @@ struct Output {
     text: Vec<TextRun>,
     masks: Vec<MaskRun>,
     hits: Vec<HitRegion>,
-    fixed: Vec<(NodeIdentity, FixedTextRun)>,
 }
 
 struct Ranges {
@@ -55,7 +54,6 @@ struct Ranges {
     text: Range<usize>,
     masks: Range<usize>,
     hits: Range<usize>,
-    fixed: Range<usize>,
 }
 
 impl Ranges {
@@ -66,7 +64,6 @@ impl Ranges {
             text: engine.scene.text.len()..0,
             masks: engine.scene.masks.len()..0,
             hits: engine.hit_regions.len()..0,
-            fixed: engine.reuse.fixed.len()..0,
         }
     }
 
@@ -76,7 +73,6 @@ impl Ranges {
         self.text.end = engine.scene.text.len();
         self.masks.end = engine.scene.masks.len();
         self.hits.end = engine.hit_regions.len();
-        self.fixed.end = engine.reuse.fixed.len();
     }
 
     fn rebase(&mut self, old: &Self, new: &Self) {
@@ -89,7 +85,6 @@ impl Ranges {
         rebase(&mut self.text, &old.text, &new.text);
         rebase(&mut self.masks, &old.masks, &new.masks);
         rebase(&mut self.hits, &old.hits, &new.hits);
-        rebase(&mut self.fixed, &old.fixed, &new.fixed);
     }
 }
 
@@ -202,6 +197,75 @@ impl Reuse {
 }
 
 impl Engine {
+    // Validate the entire batch before changing any runs. A single reflow
+    // can move the other labels and their hit regions.
+    pub(super) fn text_patches(
+        &self,
+        patches: &[Option<Node>],
+        stretches: impl Fn(usize) -> bool,
+    ) -> Option<Vec<(usize, SmolStr)>> {
+        let layout = |node: &Node| match &node.kind {
+            NodeKind::Text {
+                width,
+                font_size,
+                align,
+                max_lines,
+                style,
+                links,
+                line_height,
+                strikethrough: false,
+                scroll: false,
+                text: _,
+            } if links.is_empty() && *align != TextAlign::Justify => {
+                Some((*width, *font_size, *align, *max_lines, *style, *line_height))
+            }
+            _ => None,
+        };
+        let mut result = Vec::with_capacity(patches.len());
+        for patch in patches {
+            let node = patch.as_ref()?;
+            let NodeKind::Text {
+                text,
+                width,
+                max_lines,
+                style,
+                ..
+            } = &node.kind
+            else {
+                return None;
+            };
+            match width {
+                Some(_) if *max_lines == Some(1) => {}
+                None if stretches(node.identity.0) => {}
+                _ => return None,
+            }
+
+            let entry = self.reuse.entries.get(&node.identity)?;
+            let runs = &entry.paint.as_ref()?.ranges.text;
+            if runs.len() != 1 || layout(node)? != layout(&entry.node)? {
+                return None;
+            }
+            let run = &self.scene.text[runs.start];
+            // A second line requires layout. Stop there even for a long paragraph.
+            let limit = Some(max_lines.unwrap_or(2).min(2));
+            let lines =
+                Self::wrap_lines(text, run.font_size, run.rect.width, limit, *style, &[], 0.0);
+            if lines.len() != 1 {
+                return None;
+            }
+            result.push((runs.start, lines[0].text.clone()));
+        }
+        Some(result)
+    }
+
+    pub(super) fn patch_text_runs(&mut self, patches: Vec<(usize, SmolStr)>) {
+        for (run, text) in patches {
+            let original = std::mem::replace(&mut self.scene.text[run].text, text);
+            self.reuse.original_text.entry(run).or_insert(original);
+        }
+        self.scene.revision = self.scene.revision.wrapping_add(1);
+    }
+
     pub(super) fn begin_reuse(&mut self) {
         let cache = &mut self.reuse;
         cache.frame = cache.frame.wrapping_add(1);
@@ -219,8 +283,11 @@ impl Engine {
         std::mem::swap(&mut cache.output.text, &mut self.scene.text);
         std::mem::swap(&mut cache.output.masks, &mut self.scene.masks);
         std::mem::swap(&mut cache.output.hits, &mut self.hit_regions);
-        std::mem::swap(&mut cache.output.fixed, &mut cache.fixed);
-        cache.fixed.clear();
+        // Cached nodes still describe the last layout. A commit may revert a
+        // patched label while rebuilding a sibling, reusing the original parent.
+        for (run, text) in cache.original_text.drain() {
+            cache.output.text[run].text = text;
+        }
     }
 
     pub(super) fn finish_reuse(&mut self) {
@@ -323,12 +390,6 @@ impl Engine {
                 .extend_from_slice(&output.masks[paint.ranges.masks.clone()]);
             self.hit_regions
                 .extend_from_slice(&output.hits[paint.ranges.hits.clone()]);
-            for (id, run) in &output.fixed[paint.ranges.fixed.clone()] {
-                let mut run = run.clone();
-                run.run = ranges.text.start + (run.run - paint.ranges.text.start);
-                self.fixed_text_runs.insert(*id, run.clone());
-                self.reuse.fixed.push((*id, run));
-            }
             ranges.finish(self);
             // A later child edit must still be able to reuse its clean siblings.
             // Rebase descendant ranges when copying an entire parent block.
@@ -382,7 +443,7 @@ mod tests {
                 .apply(serde_json::from_value(operations).unwrap(), &mut self.full)
                 .unwrap();
             // The oracle always takes the original recursive production path,
-            // including when React used the fixed-width text shortcut.
+            // including when React patched text in place.
             self.full.relayout_scene();
             self.check();
         }
@@ -408,9 +469,6 @@ mod tests {
                 self.full.react_list_positions
             );
             assert_eq!(self.incremental.scroll_max, self.full.scroll_max);
-            for (id, run) in &self.incremental.fixed_text_runs {
-                assert_eq!(run.run, self.full.fixed_text_runs[id].run);
-            }
         }
     }
 
@@ -505,6 +563,61 @@ mod tests {
     }
 
     #[test]
+    fn reverting_a_patched_label_during_a_rebuild_restores_the_original_text() {
+        let mut pair = Pair::new();
+        let mut initial = create(1, "Screen", json!({}), 0);
+        initial.extend(create(2, "Stack", json!({"align":"stretch"}), 1));
+        initial.extend(create(
+            3,
+            "Text",
+            json!({"text":"Ready","width":120,"maxLines":1}),
+            2,
+        ));
+        initial.extend(create(4, "Text", json!({"text":"Footer"}), 1));
+        pair.commit(json!(initial));
+        for text in ["Waiting", "Done"] {
+            pair.commit(json!([{"op":"text","ids":[3],"values":[text]}]));
+        }
+        pair.commit(json!([
+            {"op":"text","ids":[3],"values":["Ready"]},
+            {"op":"hidden","id":4,"value":true}
+        ]));
+        assert_eq!(pair.incremental.scene.text[0].text, "Ready");
+    }
+
+    #[test]
+    fn stretched_labels_skip_layout_until_their_line_count_or_constraints_change() {
+        let mut pair = Pair::new();
+        let mut initial = create(1, "Screen", json!({}), 0);
+        initial.extend(create(2, "Stack", json!({"align":"stretch"}), 1));
+        initial.extend(create(3, "Text", json!({"text":"Ready","align":"end"}), 2));
+        initial.extend(create(4, "Text", json!({"text":"Status","maxLines":1}), 2));
+        initial.extend(create(
+            5,
+            "Button",
+            json!({"label":"Next","onPress":true}),
+            2,
+        ));
+        pair.commit(json!(initial));
+        let frame = pair.incremental.reuse.frame;
+        for label in ["12", "Málaga", "العربية", "🙂", "Ready"] {
+            pair.commit(
+                json!([{"op":"text","ids":[3,4],"values":[label,format!("Status {label}")]}]),
+            );
+            assert_eq!(pair.incremental.reuse.frame, frame);
+        }
+        pair.commit(json!([{"op":"text","ids":[3,4],"values":["First\nSecond","Updated"]}]));
+        assert!(pair.incremental.reuse.frame > frame);
+        pair.commit(json!([{"op":"update","id":1,"props":{"centered":true}}]));
+        pair.commit(json!([{"op":"text","ids":[4],"values":["Wide status label"]}]));
+        pair.commit(json!([
+            {"op":"update","id":1,"props":{}},
+            {"op":"update","id":2,"props":{"align":"center"}}
+        ]));
+        pair.commit(json!([{"op":"text","ids":[4],"values":["A much longer status"]}]));
+    }
+
+    #[test]
     fn reused_ranges_remap_fixed_text_and_survive_removal_and_reparenting() {
         let mut pair = Pair::new();
         let mut initial = create(1, "Screen", json!({"title":"Fixed"}), 0);
@@ -524,7 +637,9 @@ mod tests {
         ));
         pair.commit(json!(initial));
         for text in ["001", "999999999999999999", "🙂", "002"] {
+            let frame = pair.incremental.reuse.frame;
             pair.commit(json!([{"op":"text", "ids":[4], "values":[text]}]));
+            assert_eq!(pair.incremental.reuse.frame, frame);
             pair.commit(
                 json!([{"op":"text", "ids":[3], "values":[format!("prefix {text}\nnext")]}]),
             );

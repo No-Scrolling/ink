@@ -1,5 +1,5 @@
-import { copyFile, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { basename, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import { decodePng, imageCount, imageSize, prepareImages, sha256, verifyAnyArtwork, verifyArtwork } from "./device-images";
@@ -16,7 +16,7 @@ if (values.help) {
   console.log("Build creates a release APK and saved bundle without touching a device. Run uses only the saved bundle, requires a booted API 34+ device and cleans up its package/reverse mapping. No emulator is started or stopped.");
   process.exit(0);
 }
-const root = resolve(import.meta.dir, "../.."), fixture = resolve(root, "test/fixtures/performance/device");
+const root = resolve(import.meta.dir, "../.."), fixtureSource = resolve(root, "test/fixtures/performance/device");
 const packageName = "com.vandam.ink.deviceperformance", activity = `${packageName}/com.vandam.ink.MainActivity`;
 const output = resolve(values.output ?? resolve(root, ".test-output/performance-device", new Date().toISOString().replaceAll(":", "-") + `-${process.pid}`));
 const bundle = resolve(output, "bundle"), logs = resolve(output, "logs"), devicePort = 18766;
@@ -72,7 +72,7 @@ async function sourceHashes() {
       else if (entry.isFile()) sources[file.slice(root.length + 1)] = await hashFile(file);
     }
   }
-  await visit(fixture);
+  await visit(fixtureSource);
   for (const file of ["device-run.ts", "device-images.ts", "device-observations.ts"]) sources[`test/performance/${file}`] = await hashFile(resolve(import.meta.dir, file));
   for (const file of ["platform/android/app/src/main/kotlin/com/vandam/ink/MainActivity.kt", "platform/android/native/src/android.rs", "platform/android/native/src/javascript.rs", "crates/ink-renderer-vulkan/src/compact.rs"]) sources[file] = await hashFile(resolve(root, file));
   return sources;
@@ -81,24 +81,33 @@ async function sourceHashes() {
 async function build() {
   if (await Bun.file(resolve(output, "build.json")).exists()) throw Error("Output already contains a build; use a new directory to retain the original APK");
   await mkdir(bundle, { recursive: true });
+  // Keep the generated certificate fingerprint out of the source manifest.
+  const fixture = await mkdtemp(resolve(output, "app-"));
+  for (const path of ["app", "android", "ink.toml", "tsconfig.json", "package.json"]) {
+    await cp(resolve(fixtureSource, path), resolve(fixture, path), {
+      recursive: true, filter: file => !["build", ".gradle"].includes(basename(file)),
+    });
+  }
   const images = await prepareImages(fixture, resolve(bundle, "images"));
   const modules = resolve(fixture, "node_modules");
   await mkdir(resolve(modules, "@ink"), { recursive: true });
   for (const [name, target] of [
     ["ink", resolve(root, "packages/ink")], ["@ink/files", resolve(root, "packages/files")], ["@ink/network", resolve(root, "packages/network")],
     ["react", dirname(Bun.resolveSync("react/package.json", resolve(root, "packages/ink")))],
-  ]) {
-    const link = resolve(modules, name!);
-    if (await Bun.file(resolve(link, "package.json")).exists()) {
-      if (await realpath(link) !== await realpath(target!)) throw Error(`Unexpected dependency at ${link}`);
-    } else await symlink(target!, link);
+  ] as const) {
+    await symlink(target, resolve(modules, name));
   }
   let javaHome = process.env.JAVA_HOME;
   if (!javaHome && process.platform === "darwin") javaHome = (await textCommand(["/usr/libexec/java_home", "-v", "17"], "java-home")).trim();
   const revision = (await textCommand(["git", "rev-parse", "HEAD"], "revision")).trim();
   // Public fixture-only signing key; never used for a distributed application.
   const password = "ink-benchmark", key = resolve(fixture, ".ink/benchmark.jks");
-  if (!await Bun.file(key).exists()) await textCommand([javaHome ? resolve(javaHome, "bin/keytool") : "keytool", "-genkeypair", "-keystore", key, "-alias", "benchmark", "-keyalg", "RSA", "-keysize", "2048", "-validity", "3650", "-storepass", password, "-keypass", password, "-dname", "CN=Ink benchmark fixture", "-noprompt"], "fixture-key");
+  const keytool = javaHome ? resolve(javaHome, "bin/keytool") : "keytool";
+  await textCommand([keytool, "-genkeypair", "-keystore", key, "-alias", "benchmark", "-keyalg", "RSA", "-keysize", "2048", "-validity", "3650", "-storepass", password, "-keypass", password, "-dname", "CN=Ink benchmark fixture", "-noprompt"], "fixture-key");
+  const certificate = await command([keytool, "-exportcert",
+    "-keystore", key, "-alias", "benchmark", "-storepass", password], "fixture-cert", 30_000, process.env, true);
+  const manifest = resolve(fixture, "ink.toml");
+  await writeFile(manifest, (await readFile(manifest, "utf8")) + `\ncertificate_sha256 = "${sha256(certificate)}"\n`);
   const env = { ...process.env, JAVA_HOME: javaHome,
     ANDROID_HOME: process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? resolve(homedir(), "Library/Android/sdk"),
     INK_SDK_ROOT: root, INK_BENCHMARK: "1", INK_BRIDGE_TIMING: "1", INK_MEMORY_DIAGNOSTICS: "1",
@@ -117,7 +126,7 @@ async function build() {
   await json("build.json", { version: 1, status: "built", createdAt: new Date().toISOString(), revision,
     apk: "bundle/device.apk", apkSha256: await hashFile(resolve(bundle, "device.apk")), images,
     sources: await sourceHashes(), dirty: (await textCommand(["git", "status", "--porcelain"], "source-status")).trim(),
-    configuration: { apk: "release", rust: "release", javascript: "production QuickJS bytecode", features: ["benchmark", "bridge-timing", "memory-diagnostics"], presentationTiming: false, signing: "local public benchmark key" } });
+    configuration: { apk: "release", rust: "release", javascript: "production QuickJS bytecode", features: ["benchmark", "bridge-timing", "memory-diagnostics", ...(process.env.INK_RENDER_WORKER === "1" ? ["render-worker"] : [])], presentationTiming: false, signing: "local public benchmark key" } });
   await writeFile(resolve(output, "tracked-changes.patch"), await textCommand(["git", "diff", "--binary", "HEAD"], "source-patch"));
   console.log(`Built ${resolve(bundle, "device.apk")}`);
 }
@@ -401,15 +410,30 @@ async function run() {
     result.cacheTurnoverProof = cacheProof;
     const traversal = 40;
     for (let index = 0; index < traversal; index++) cacheProof.push(await settle(await open("network", index, "cache-proof"), `cache-proof-${index}`, index));
-    const revisitProof = await settle(await open("network", 0, "cache-proof"), "cache-proof-revisit-0", 0);
-    if (!revisitProof.imageCompletion || revisitProof.imageCompletion.accepted_ns <= cacheProof[traversal - 1]!.endpoint.ns) throw Error("Cache revisit did not trigger a fresh accepted native decode after the 40 MiB traversal");
-    const revisitUploadedBytes = revisitProof.rendererPerf.reduce((sum, metrics) => sum + Number(metrics.uploaded_bytes ?? 0), 0);
-    const revisitCacheMisses = revisitProof.rendererPerf.reduce((sum, metrics) => sum + Number(metrics.cache_misses ?? 0), 0);
-    if (revisitUploadedBytes < revisitProof.imageCompletion.decoded_bytes || revisitCacheMisses < 1) throw Error("Cache revisit has no matching renderer upload/cache-miss evidence");
-    cacheProof.push(revisitProof);
-    result.cacheTurnoverBoundary = { distinctPixelVerifiedArtworks: traversal, measuredDecodedWorkingSetBytes: cacheProof.slice(0, traversal).reduce((sum, observation) => sum + observation.imageCompletion!.decoded_bytes, 0),
-      retentionTargetBytes: 32 * 1024 * 1024, combinedRetentionTargetBytes: 64 * 1024 * 1024, revisitCompletion: revisitProof.imageCompletion, revisitUploadedBytes, revisitCacheMisses,
-      boundary: "Controlled sequential network traversal: every distinct artwork has request provenance, accepted native decoded dimensions/bytes, a corresponding submitted image revision and a saved pixel-verified identity. The revisit requires a new accepted decode of the original URI after 40 MiB. This is separate from sustained swipe observations; server response readiness is not counted as decoded work." };
+    // The GPU can keep a popular texture after the CPU discards the pixels.
+    // Revisit in order until a fresh decode also needs a new texture.
+    const lastOriginal = cacheProof[traversal - 1]!.endpoint.ns;
+    for (let index = 0; index < traversal; index++) {
+      const revisit = await settle(await open("network", index, "cache-proof"), `cache-proof-revisit-${index}`, index);
+      cacheProof.push(revisit);
+      if (!revisit.imageCompletion || revisit.imageCompletion.accepted_ns <= lastOriginal) {
+        if (!index) throw Error("First cache revisit did not trigger a fresh decode after the 40 MiB traversal");
+        continue;
+      }
+      const revisitUploadedBytes = revisit.rendererPerf.reduce((sum, metrics) => sum + Number(metrics.uploaded_bytes ?? 0), 0);
+      const revisitCacheMisses = revisit.rendererPerf.reduce((sum, metrics) => sum + Number(metrics.cache_misses ?? 0), 0);
+      if (revisitUploadedBytes < revisit.imageCompletion.decoded_bytes) throw Error("Cache revisit has no matching renderer upload");
+      if (revisitCacheMisses < 1) continue;
+      result.cacheTurnoverBoundary = {
+        distinctPixelVerifiedArtworks: traversal,
+        measuredDecodedWorkingSetBytes: cacheProof.slice(0, traversal).reduce((sum, item) => sum + item.imageCompletion!.decoded_bytes, 0),
+        retentionTargetBytes: 32 * 1024 * 1024, combinedRetentionTargetBytes: 64 * 1024 * 1024,
+        revisitIndex: index, revisitCompletion: revisit.imageCompletion, revisitUploadedBytes, revisitCacheMisses,
+        boundary: "After 40 MiB of pixel-verified artwork, the first revisit must decode and upload again. A revisit must also record a renderer cache miss. The two caches can evict different records.",
+      };
+      break;
+    }
+    if (!result.cacheTurnoverBoundary) throw Error("No cache revisit showed a fresh decode, upload and renderer cache miss");
     const gallery = await open("gallery", 0, "gallery-sustained");
     await settle(gallery, "gallery-start", 0);
     const processSamples: ProcessSample[] = [];

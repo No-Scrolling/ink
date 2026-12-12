@@ -255,7 +255,16 @@ function buildOptions(bootstrap = false) { return {
       const extension = extname(path).slice(1);
       let contents = await Bun.file(path).text();
       if (packageName === "preact" && path.endsWith("/dist/preact.mjs")) contents = nativePreact(contents);
-      if (packageName === "linkify-it") contents = contents.replace("tlds: unpackTlds(),", "tlds: /* @__PURE__ */ unpackTlds(),");
+      if (packageName === "linkify-it") {
+        // LinkifyIt copies the defaults when constructed. Keep the shared domain
+        // table out of startup when only a later screen needs message links.
+        const initializer = "tlds: unpackTlds(),";
+        if (!development && output.endsWith("/app.js") && contents.includes(initializer)) {
+          contents = "let inkDefaultTlds;\n" + contents.replace(initializer, "get tlds() { return inkDefaultTlds ??= unpackTlds(); },");
+        } else {
+          contents = contents.replace(initializer, "tlds: /* @__PURE__ */ unpackTlds(),");
+        }
+      }
       if (deferHtmlDecodeTree && path.endsWith("/node_modules/entities/dist/esm/decode.js")) {
         const initializer = "const htmlDecoder = /* #__PURE__ */ getDecoder(htmlDecodeTree);";
         if (contents.includes(initializer)) {

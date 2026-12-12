@@ -46,6 +46,29 @@ impl<T: Entry> Tree<T> {
         Self(Node::build(entries))
     }
 
+    // Equal subtrees share storage until a measurement changes one path.
+    pub fn repeat(entry: T, len: usize) -> Self {
+        if len == 0 {
+            return Self(None);
+        }
+        let mut count = len / CHUNK;
+        let mut result = Node::build(&vec![entry.clone(); len % CHUNK]);
+        if count > 0 {
+            let mut block = Node::leaf(vec![entry; CHUNK]);
+            loop {
+                if count & 1 != 0 {
+                    result = join(Some(block.clone()), result);
+                }
+                count >>= 1;
+                if count == 0 {
+                    break;
+                }
+                block = Node::branch(block.clone(), block);
+            }
+        }
+        Self(result)
+    }
+
     pub fn len(&self) -> usize {
         self.0.as_ref().map_or(0, |node| node.len)
     }

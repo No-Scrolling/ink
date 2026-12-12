@@ -22,6 +22,7 @@ maps = ["ink-core/maps"]
 audio = ["dep:ink-audio"]
 background = []
 benchmark = ["ink-core/perf", "ink-renderer-vulkan/perf"]
+render-worker = []
 bridge-timing = ["dep:libc"]
 presentation-timing = ["bridge-timing", "benchmark", "ink-renderer-vulkan/presentation-timing"]
 memory-diagnostics = ["ink-core/perf", "ink-renderer-vulkan/perf"]
@@ -47,3 +48,6 @@ jni.workspace = true
 ndk = { workspace = true, features = ["rwh_06"] }
 ndk-sys = "0.6.0"
 parking_lot = { version = "0.12.5", features = ["arc_lock"] }
+
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
+ink-renderer-vulkan = { path = "../../../crates/ink-renderer-vulkan", features = ["offscreen"] }

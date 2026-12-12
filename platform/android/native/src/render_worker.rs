@@ -1,0 +1,176 @@
+//! The UI keeps coalescing input while the worker owns the only surface. A
+//! second scene is never copied or queued behind one that is still rendering.
+use ink_core::Scene;
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+
+pub(crate) struct RenderWorker<S, R> {
+    jobs: SyncSender<(S, Scene)>,
+    completed: Receiver<(S, R)>,
+    busy: bool,
+}
+
+impl<S: Send + 'static, R: Send + 'static> RenderWorker<S, R> {
+    pub fn start(draw: fn(&mut S, &Scene) -> R) -> std::io::Result<Self> {
+        let (jobs, frames) = mpsc::sync_channel(1);
+        let (results, completed) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("Ink Render".into())
+            .spawn(move || {
+                while let Ok((mut surface, scene)) = frames.recv() {
+                    let result = draw(&mut surface, &scene);
+                    if results.send((surface, result)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            jobs,
+            completed,
+            busy: false,
+        })
+    }
+
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
+    pub fn submit(&mut self, surface: &mut Option<S>, scene: &Scene) -> bool {
+        if self.busy {
+            return false;
+        }
+        let Some(owned) = surface.take() else {
+            return false;
+        };
+        if let Err(error) = self.jobs.try_send((owned, scene.clone())) {
+            let (owned, _) = match error {
+                TrySendError::Full(job) | TrySendError::Disconnected(job) => job,
+            };
+            *surface = Some(owned);
+            return false;
+        }
+        self.busy = true;
+        true
+    }
+
+    /// Only surface teardown waits. The worker never needs the engine lock.
+    pub fn receive(&mut self, wait: bool) -> Result<Option<(S, R)>, mpsc::RecvError> {
+        if !self.busy {
+            return Ok(None);
+        }
+        let result = if wait {
+            self.completed.recv()
+        } else {
+            match self.completed.try_recv() {
+                Err(TryRecvError::Empty) => return Ok(None),
+                Err(TryRecvError::Disconnected) => Err(mpsc::RecvError),
+                Ok(frame) => Ok(frame),
+            }
+        };
+        self.busy = false;
+        result.map(Some)
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn input_can_change_while_drawing_without_queuing_stale_scenes() {
+        let (release, gate) = mpsc::channel();
+        let mut worker = RenderWorker::start(|gate: &mut Receiver<()>, scene| {
+            gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            scene.scroll_offset
+        })
+        .unwrap();
+        let mut surface = Some(gate);
+        let mut scene = Scene {
+            scroll_offset: 12.0,
+            ..Scene::default()
+        };
+        assert!(worker.submit(&mut surface, &scene));
+        assert!(surface.is_none());
+        scene.scroll_offset = 36.0;
+        assert!(!worker.submit(&mut surface, &scene));
+        assert!(worker.receive(false).unwrap().is_none());
+        assert!(worker.busy());
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (returned, offset) = loop {
+            if let Some(result) = worker.receive(false).unwrap() {
+                break result;
+            }
+            assert!(Instant::now() < deadline, "frame never returned");
+            std::thread::yield_now();
+        };
+        assert_eq!(offset, 12.0);
+        assert!(!worker.busy());
+
+        scene.scroll_offset = 84.0;
+        surface = Some(returned);
+        assert!(worker.submit(&mut surface, &scene));
+        release.send(()).unwrap();
+        let (_, offset) = worker.receive(true).unwrap().unwrap();
+        assert_eq!(offset, 84.0);
+        assert!(worker.receive(false).unwrap().is_none());
+    }
+
+    #[test]
+    fn glyph_install_on_the_caller_survives_the_next_worker_frame() {
+        use crate::AttachedSurface;
+        use ink_core::{Colour, Rect, TextAlign, TextRun};
+        use ink_renderer_vulkan::{RenderOutcome, Renderer};
+
+        let mut worker = RenderWorker::start(|surface: &mut AttachedSurface, scene| {
+            surface.renderer.render(scene).unwrap()
+        })
+        .unwrap();
+        let mut surface = Some(AttachedSurface {
+            renderer: Renderer::offscreen(96, 96).unwrap(),
+        });
+        let rect = Rect {
+            x: 10.,
+            y: 48.,
+            width: 64.,
+            height: 32.,
+        };
+        let mut scene = Scene {
+            revision: 1,
+            width: 96,
+            height: 96,
+            text: vec![TextRun {
+                text: "🙂".into(),
+                rect,
+                clip: rect,
+                font_size: 24.,
+                colour: Colour::WHITE,
+                align: TextAlign::Start,
+                scrolling: true,
+                style: Default::default(),
+            }],
+            ..Scene::default()
+        };
+        assert!(worker.submit(&mut surface, &scene));
+        let (mut returned, result) = worker.receive(true).unwrap().unwrap();
+        let RenderOutcome::NeedsSystemGlyph(request) = result else {
+            panic!("{result:?}")
+        };
+        assert_eq!(request.grapheme, "🙂");
+        assert_eq!(request.pixel_size, 24);
+        returned
+            .renderer
+            .install_system_glyph(request.id, Some(&[255, 0, 0, 255].repeat(24 * 24)))
+            .unwrap();
+
+        surface = Some(returned);
+        scene.scroll_offset = 32.;
+        assert!(worker.submit(&mut surface, &scene));
+        let (mut returned, result) = worker.receive(true).unwrap().unwrap();
+        assert!(matches!(result, RenderOutcome::Presented));
+        let pixels = returned.renderer.pixels().unwrap();
+        let pixel = |x: usize, y: usize| &pixels[(y * 96 + x) * 4..][..4];
+        assert_eq!(pixel(22, 32), &[255, 0, 0, 255]);
+        assert_eq!(pixel(22, 64), &[0, 0, 0, 255]);
+    }
+}

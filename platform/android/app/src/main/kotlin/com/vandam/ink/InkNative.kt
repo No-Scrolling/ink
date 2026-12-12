@@ -143,6 +143,9 @@ internal object InkNative {
     external fun nativeRender(handle: Long): String
 
     @JvmStatic
+    external fun nativeRenderInteractive(handle: Long): String
+
+    @JvmStatic
     external fun nativeInstallSystemGlyph(
         handle: Long,
         requestId: Long,

@@ -51,6 +51,7 @@ internal class InkHost(
     // Polls renderer preparation without waiting behind the window's traversal barrier.
     private val preparationHandler = Handler.createAsync(Looper.getMainLooper())
     private var presentedFrames = 0L
+    private var renderInFlight = false
     private val systemGlyphRasterizer by lazy(LazyThreadSafetyMode.NONE) { SystemGlyphRasterizer() }
     val view = InkView(context).apply {
         setOnApplyWindowInsetsListener { _, insets ->
@@ -141,6 +142,8 @@ internal class InkHost(
         handler.removeCallbacksAndMessages(null)
         preparationHandler.removeCallbacksAndMessages(null)
         finishWindowDraw.run()
+        renderInFlight = false
+        presentedFrames = 0L
         view.stopScrolling()
         // Also cancel a window-specific worker whose result has not reached the UI thread.
         if (handle != 0L) InkNative.nativeDetachSurface(handle)
@@ -172,10 +175,13 @@ internal class InkHost(
         if (handle != 0L && surfaceAttached) view.requestFrame()
     }
 
-    private fun renderFrame() {
-        handler.removeCallbacks(revealImages)
-        val imageWait = InkNative.nativeImageWaitRemaining(handle)
-        if (imageWait > 0) handler.postDelayed(revealImages, imageWait)
+    private fun renderFrame(interactive: Boolean = false) {
+        val polling = renderInFlight
+        if (!polling) {
+            handler.removeCallbacks(revealImages)
+            val imageWait = InkNative.nativeImageWaitRemaining(handle)
+            if (imageWait > 0) handler.postDelayed(revealImages, imageWait)
+        }
         val glyphStarted = System.nanoTime()
         var glyphs = 0
         while (true) {
@@ -183,12 +189,19 @@ internal class InkHost(
                 handler.post(retryRender)
                 return
             }
-            val request = InkNative.nativeRender(handle)
+            val request = if (BuildConfig.INK_RENDER_WORKER && interactive && glyphs == 0) {
+                InkNative.nativeRenderInteractive(handle)
+            } else InkNative.nativeRender(handle)
+            renderInFlight = request == "pending"
+            if (renderInFlight) return
             if (request == "presented") {
                 presentedFrames++
-                callbacks.presented()
-                handler.removeCallbacks(finishWindowDraw)
-                finishWindowDraw.run()
+                if (!polling || !view.renderPending) callbacks.presented()
+                // A redraw requested after this snapshot needs its own buffer.
+                if (!polling) {
+                    handler.removeCallbacks(finishWindowDraw)
+                    finishWindowDraw.run()
+                }
                 return
             }
             if (request.isEmpty()) return
@@ -198,6 +211,7 @@ internal class InkHost(
                 return
             }
             if (request == "surface-lost") {
+                presentedFrames = 0L
                 surfaceAttached = false
                 scheduleSurfaceRecovery()
                 return
@@ -294,7 +308,8 @@ internal class InkHost(
         private var downY = 0f
         private var framePosted = false
         private var frameDelayed = false
-        private var renderPending = false
+        var renderPending = false
+            private set
         private var commitFramePosted = false
         private var touchActive = false
         private val commitFrame = Runnable {
@@ -333,9 +348,15 @@ internal class InkHost(
             if (!surfaceAttached || handle == 0L) {
                 return@FrameCallback
             }
+            // Reclaim the renderer before consuming more input. While it is busy,
+            // pendingMoves and renderPending continue to track the latest state.
+            if (renderInFlight) {
+                renderFrame()
+                if (!surfaceAttached || handle == 0L) return@FrameCallback
+            }
             // A second callback can arrive before the GPU finishes the previous frame.
             // Keep pending work for the next vsync instead of blocking input dispatch.
-            if (!InkNative.nativeFrameReady(handle)) {
+            if (renderInFlight || !InkNative.nativeFrameReady(handle)) {
                 postFrame()
                 return@FrameCallback
             }
@@ -377,7 +398,8 @@ internal class InkHost(
             }
             if (wasFlinging && fling.isFinished && BuildConfig.INK_PRESENTATION_TIMING) Log.i("Ink", "FlingFinished ns=${System.nanoTime()}")
             if (changed) {
-                if (presentBeforeMove) renderPending = true else presentFrame()
+                if (presentBeforeMove) renderPending = true
+                else presentFrame(interactive = touchActive || wasFlinging)
             }
             postFrame()
         }
@@ -608,18 +630,18 @@ internal class InkHost(
             val before = presentedFrames
             presentFrame()
             // Rendering can wait for images, glyphs or the GPU without queueing a buffer.
-            return presentedFrames != before
+            return presentedFrames > before
         }
 
         private fun canPresentCommit(): Boolean =
-            !touchActive && !pinchActive && !hasPendingMove && fling.isFinished && waitingFlingVelocity == 0 &&
+            !renderInFlight && !touchActive && !pinchActive && !hasPendingMove && fling.isFinished && waitingFlingVelocity == 0 &&
                 !InkNative.nativeHasSceneAnimations(handle)
 
-        private fun presentFrame() {
+        private fun presentFrame(interactive: Boolean = false) {
             // Native-only scrolling can queue image loads without a touch or React commit.
             callbacks.beforeRender()
             if (BuildConfig.INK_PRESENTATION_TIMING) Log.i("Ink", "FrameStart ns=${System.nanoTime()}")
-            renderFrame()
+            renderFrame(interactive && presentedFrames > 0 && pendingWindowDraw == null)
             postFrame()
         }
 
@@ -648,7 +670,7 @@ internal class InkHost(
 
         private fun postFrame() {
             val delay = when {
-                renderPending || hasPendingMove || !fling.isFinished -> 0L
+                renderInFlight || renderPending || hasPendingMove || !fling.isFinished -> 0L
                 surfaceAttached && handle != 0L -> InkNative.nativeNextSceneFrame(handle)
                 else -> -1L
             }
@@ -669,7 +691,7 @@ internal class InkHost(
             waitingFlingVelocity = 0
             fling.stop()
             pendingMoves.clear()
-            if (framePosted) {
+            if (framePosted && !renderInFlight) {
                 choreographer.removeFrameCallback(frameCallback)
                 framePosted = false
             }

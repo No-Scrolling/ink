@@ -133,6 +133,41 @@ export default function App() {
   });
 });
 
+test("release defers the domain table until message links are needed", async () => {
+  await project(async (_root, build) => {
+    const app = runtime();
+    // Observe the parser expanding its domain list without replacing the parser.
+    app.evaluate(`
+      globalThis.domainTables = 0;
+      const split = String.prototype.split;
+      String.prototype.split = function (...args) {
+        const result = split.apply(this, args);
+        if (args[0] === "|" && result.includes("com") && result.includes("org")) domainTables++;
+        return result;
+      };
+    `);
+    app.evaluate(await build(`
+import { useEffect, useState } from "react";
+import { Message, Text } from "ink";
+import { onNativeMessage } from "ink/native";
+export default function App() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => onNativeMessage("contract", () => setOpen(true)), []);
+  return open ? <Message timestamp={0} text="See example.org and example.co.uk." /> : <Text>Home</Text>;
+}`));
+    await app.settle();
+    expect(app.batches.flat().some(op => op.props?.text === "Home")).toBe(true);
+    expect(app.evaluate("domainTables")).toBe(0);
+    app.send("open");
+    await app.settle();
+    expect(app.batches.flat().find(op => op.type === "MessageContent")?.props?.parts).toEqual([
+      { text: "See " }, { text: "example.org", url: "https://example.org" },
+      { text: " and " }, { text: "example.co.uk", url: "https://example.co.uk" }, { text: "." },
+    ]);
+    expect(app.evaluate("domainTables")).toBe(1);
+  });
+});
+
 test("hidden screens retain state, disconnect Ink snapshots and reconnect with fresh data", async () => {
   await project(async (_root, build) => {
     const app = runtime();

@@ -98,6 +98,13 @@ pub(super) enum ListRows {
         keys: Arc<[String]>,
         versions: Arc<[u64]>,
     },
+    // Collections keep their full order on the worker. Only mounted keys
+    // are needed here to anchor scrolling across live edits.
+    Window {
+        total: usize,
+        start: usize,
+        keys: Arc<[String]>,
+    },
     Native(NativeOrder),
 }
 
@@ -110,6 +117,7 @@ impl Default for ListRows {
 impl ListRows {
     pub fn len(&self) -> usize {
         match self {
+            Self::Window { total, .. } => *total,
             Self::React { keys, .. } => keys.len(),
             Self::Native(order) => order.len(),
         }
@@ -117,6 +125,7 @@ impl ListRows {
 
     pub fn key(&self, index: usize) -> Option<&str> {
         match self {
+            Self::Window { start, keys, .. } => keys.get(index.checked_sub(*start)?).map(String::as_str),
             Self::React { keys, .. } => keys.get(index).map(String::as_str),
             Self::Native(order) => order.get(index).map(|row| &*row.key),
         }
@@ -128,23 +137,26 @@ impl ListRows {
 
     pub fn position(&self, key: &str) -> Option<usize> {
         match self {
+            Self::Window { start, keys, .. } => keys.iter().position(|candidate| candidate == key).map(|i| start + i),
             Self::React { keys, .. } => keys.iter().position(|candidate| candidate == key),
             Self::Native(order) => order.iter().position(|row| &*row.key == key),
         }
     }
 
-    fn version(&self, index: usize) -> (Arc<str>, u64) {
-        match self {
+    fn version(&self, index: usize) -> Option<(Arc<str>, u64)> {
+        Some(match self {
+            Self::Window { .. } => return None,
             Self::React { keys, versions } => (Arc::from(keys[index].as_str()), versions[index]),
             Self::Native(order) => {
                 let row = order.get(index).expect("measured row is in range");
                 (row.key.clone(), row.revision)
             }
-        }
+        })
     }
 
     fn versions(&self) -> impl Iterator<Item = (&str, u64)> {
         let (flat, native) = match self {
+            Self::Window { .. } => (None, None),
             Self::React { keys, versions } => (Some(keys.iter().zip(versions.iter())), None),
             Self::Native(order) => (None, Some(order.iter())),
         };
@@ -215,7 +227,7 @@ impl HeightIndex {
         Self {
             width,
             measured: HashMap::new(),
-            rows: Tree::new(&vec![None; len]),
+            rows: Tree::repeat(None, len),
         }
     }
 
@@ -309,7 +321,18 @@ impl ListMetrics {
         gap: f32,
         initial_estimate: f32,
     ) {
-        if self.widths.is_empty() || self.revision != revision || self.reset_versions {
+        if let ListRows::Window { .. } = rows {
+            // Pages of one query share measured offsets. A different query
+            // can move any key, so start with unmeasured rows in that case.
+            if self.revision != revision || self.rows.len() != rows.len()
+                || !matches!(self.rows, ListRows::Window { .. }) || self.reset_versions
+            {
+                self.widths.clear();
+                self.reset_versions = false;
+            }
+            self.rows = rows.clone();
+            self.revision = revision;
+        } else if self.widths.is_empty() || self.revision != revision || self.reset_versions {
             let edits = std::mem::take(&mut self.pending);
             self.rows = rows.clone();
             if !self.reset_versions && edits.last().is_some_and(|edit| edit.revision == revision) {
@@ -345,8 +368,9 @@ impl ListMetrics {
     pub fn measure(&mut self, row: usize, height: f32) {
         let index = &mut self.widths[self.active_width];
         if index.rows.get(row) != Some(&Some(height)) {
-            let (key, revision) = self.rows.version(row);
-            index.measured.insert(key, (revision, height));
+            if let Some((key, revision)) = self.rows.version(row) {
+                index.measured.insert(key, (revision, height));
+            }
             index.rows.set(row, Some(height));
         }
     }

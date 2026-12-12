@@ -1693,7 +1693,6 @@ pub struct Engine {
     #[cfg(feature = "text-input")]
     native_editor_lines: Option<(StateId, String, usize)>,
     scene: Scene,
-    fixed_text_runs: rustc_hash::FxHashMap<NodeIdentity, FixedTextRun>,
     #[cfg(feature = "ui-lists")]
     react_list_positions: HashMap<usize, f32>,
     #[cfg(feature = "ui-lists")]
@@ -1758,16 +1757,6 @@ pub struct Engine {
     measure_depth: u32,
 }
 
-#[derive(Clone)]
-struct FixedTextRun {
-    run: usize,
-    width: f32,
-    font_size: Option<f32>,
-    align: TextAlign,
-    style: TextStyle,
-    line_height: Option<f32>,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Viewport {
     width: u32,
@@ -1805,7 +1794,6 @@ impl Engine {
             #[cfg(feature = "text-input")]
             native_editor_lines: None,
             scene: Scene::default(),
-            fixed_text_runs: rustc_hash::FxHashMap::default(),
             #[cfg(feature = "ui-lists")]
             react_list_positions: HashMap::new(),
             #[cfg(feature = "ui-lists")]
@@ -3460,7 +3448,7 @@ impl Engine {
         #[cfg(feature = "ui-lists")]
         struct Anchor {
             id: usize,
-            key: String,
+            key: Option<String>,
             index: usize,
             hint: Option<usize>,
             pending_revision: Option<u64>,
@@ -3475,16 +3463,20 @@ impl Engine {
                 return None;
             }
             let index = metrics.index_at(self.scroll_offset + clip.y - top);
-            let key = metrics.rows.key(index)?;
+            if metrics.rows.len() == 0 { return None; }
+            // A jump can land outside the mounted page. Keep its logical row
+            // (or the end edge) while new heights refine the scroll range.
+            let key = metrics.rows.key(index);
             Some(Anchor {
                 id: *id,
-                key: key.to_owned(),
+                key: key.map(str::to_owned),
                 index,
-                hint: metrics.anchor_hint(index, key),
+                hint: key.and_then(|key| metrics.anchor_hint(index, key)),
                 pending_revision: metrics.pending_revision(),
                 position: top + metrics.offset(index) - self.scroll_offset,
-                follow: metrics.follow_end && self.pointers.is_empty()
-                    && self.scroll_max - self.scroll_offset <= self.scaled(64.0),
+                follow: (key.is_none() && self.scroll_max > 0.0 && self.scroll_max - self.scroll_offset <= 0.5)
+                    || (metrics.follow_end && self.pointers.is_empty()
+                        && self.scroll_max - self.scroll_offset <= self.scaled(64.0)),
             })
         }).collect();
         #[cfg(feature = "ui-lists")]
@@ -3498,11 +3490,11 @@ impl Engine {
             let Some(top) = self.react_list_positions.get(&id) else { continue; };
             let Some(metrics) = self.list_metrics.get(&id) else { continue; };
             if metrics.rows.len() == 0 { continue; }
-            let index = match hint {
-                Some(index) if metrics.rows.key(index) == Some(&key) => Some(index),
+            let index = key.as_deref().and_then(|key| match hint {
+                Some(index) if metrics.rows.key(index) == Some(key) => Some(index),
                 None if pending_revision == Some(metrics.revision) => None,
-                _ => metrics.rows.position(&key),
-            }.unwrap_or(old_index.min(metrics.rows.len() - 1));
+                _ => metrics.rows.position(key),
+            }).unwrap_or(old_index.min(metrics.rows.len() - 1));
             let next = if follow { self.scroll_max } else { top + metrics.offset(index) - position }
                 .clamp(0.0, self.scroll_max);
             if (next - self.scroll_offset).abs() > 0.5 {
@@ -3564,7 +3556,6 @@ impl Engine {
         self.scene.quads.clear();
         self.scene.lines.clear();
         self.scene.text.clear();
-        self.fixed_text_runs.clear();
         self.clear_capture_runs();
         for marquee in self.marquees.values_mut() { marquee.visible = false; }
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
@@ -4494,7 +4485,7 @@ impl Engine {
                 align,
                 max_lines,
                 style,
-                links, width,
+                links, width: _,
                 strikethrough,
                 line_height,
                 scroll,
@@ -4539,15 +4530,7 @@ impl Engine {
                         offset = end;
                     }
                 }
-                let run = self.scene.text.len();
                 self.layout_text_lines(&lines, size, *line_height, *align, *style, *strikethrough, rect);
-                if node.identity.0 != 0 && *max_lines == Some(1) && links.is_empty() && !strikethrough && self.scene.text.len() == run + 1 {
-                    if let Some(width) = width { let fixed = FixedTextRun {
-                        run, width: *width, font_size: *font_size, align: *align, style: *style, line_height: *line_height,
-                    };
-                    self.fixed_text_runs.insert(node.identity, fixed.clone());
-                    self.reuse.fixed.push((node.identity, fixed)); }
-                }
             }
             #[cfg(feature = "text-input")]
             NodeKind::TextInput {

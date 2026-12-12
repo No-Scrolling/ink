@@ -20,6 +20,21 @@ export interface Collection<T> {
   close(): Promise<void>;
 }
 
+type Source = {
+  id: number;
+  key: string;
+  revision(): number;
+  subscribe(listener: () => void): () => void;
+  page(params: object, signal: AbortSignal): Promise<string>;
+};
+const sources = /* @__PURE__ */ new WeakMap<object, Source>();
+
+export function collectionSource(collection: object) {
+  const source = sources.get(collection);
+  if (!source) throw new TypeError("CollectionList requires a collection from createCollection");
+  return source;
+}
+
 /** Copy JSON records into a foreground worker. Search matches lowercased text
  * across the selected fields. Call close when the catalogue is no longer needed. */
 export async function createCollection<T extends object>(
@@ -40,12 +55,29 @@ export async function createCollection<T extends object>(
     await request("close", {}).catch(() => {});
     throw error;
   }
-  return {
+  const listeners = new Set<() => void>();
+  let revision = 0;
+  function changed() {
+    revision++;
+    for (const listener of listeners) listener();
+  }
+  const collection: Collection<T> = {
     async query({ search = "", sort, descending = false, offset = 0, limit = 64, signal } = {}) {
       return JSON.parse(await request("query", { search, sort, descending, offset, limit }, signal));
     },
-    async upsert(rows) { await request("write", { rows }); },
-    async remove(keys) { await request("remove", { keys }); },
+    async upsert(rows) { await request("write", { rows }); changed(); },
+    async remove(keys) { await request("remove", { keys }); changed(); },
     async close() { await request("close", {}); },
   };
+  sources.set(collection, {
+    id,
+    key: options.key,
+    revision: () => revision,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    page: (params, signal) => request("query", params, signal),
+  });
+  return collection;
 }
