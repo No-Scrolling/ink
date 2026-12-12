@@ -27,7 +27,7 @@ Release builds load networking runtime code on first use. Set `INK_SPLIT_WEB=0` 
 
 ### Native release builds
 
-Android releases use the pinned toolchain's prebuilt standard library. By default, Ink optimises standalone native screens for size and other apps for speed. Android maps uncompressed native libraries directly from the APK. [Compact releases](/build-app) optimise for size and compress the libraries for extraction during installation.
+Android releases use the pinned toolchain's prebuilt standard library. Ink optimises standalone native screens for size and other apps for speed. Android extracts compressed native libraries once during installation and maps Android bytecode directly from the APK.
 
 Gradle's `cargoBuildRelease` disables QuickJS's JavaScript parser and compiler with the target-specific C flag `QJS_DISABLE_PARSER`. Android release runtimes require precompiled Ink bytecode. Source bundles and development updates are rejected; JavaScript `eval` and `new Function` throw `TypeError: eval is not supported`. Libraries can catch this error and use a bytecode-compatible fallback. Development builds, host tools, the CLI's bytecode compiler, headless exports and host tests retain the parser.
 

@@ -163,12 +163,10 @@ fn run() -> Result<()> {
             quality::lint(&project, cli.verbose)?;
             Ok(())
         }
-        InkCommand::Build { debug, compact } => {
+        InkCommand::Build { debug } => {
             let project = load_project(cli.directory.as_deref())?;
             let profile = if debug {
                 android::Profile::Debug
-            } else if compact {
-                android::Profile::Compact
             } else {
                 android::Profile::Release
             };
@@ -295,7 +293,6 @@ fn show_info(project: &Project) -> Result<()> {
         output::tree_field(false, false, "Signing", &signing.key_alias);
     }
     let debug_suffix = format!("-{}-debug.apk", project.version());
-    let compact_suffix = format!("-{}-compact.apk", project.version());
     let release_suffix = format!("-{}.apk", project.version());
     let old_debug_suffix = format!("-{}-arm64-debug.apk", project.version());
     let old_release_suffix = format!("-{}-arm64.apk", project.version());
@@ -303,7 +300,6 @@ fn show_info(project: &Project) -> Result<()> {
         .iter()
         .filter(|build| {
             build.name.ends_with(&debug_suffix)
-                || build.name.ends_with(&compact_suffix)
                 || build.name.ends_with(&release_suffix)
                 || build.name.ends_with(&old_debug_suffix)
                 || build.name.ends_with(&old_release_suffix)
@@ -315,8 +311,6 @@ fn show_info(project: &Project) -> Result<()> {
         for (index, build) in current_builds.iter().enumerate() {
             let label = if build.name.ends_with(&debug_suffix) || build.name.ends_with(&old_debug_suffix) {
                 "Debug APK"
-            } else if build.name.ends_with(&compact_suffix) {
-                "Compact APK"
             } else {
                 "Release APK"
             };

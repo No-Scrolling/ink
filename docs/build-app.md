@@ -42,15 +42,7 @@ Ink verifies the release APK’s signature, certificate, manifest, development a
 
 Ink writes the signed APK to `dist/`. Keep keystores and passwords out of version control.
 
-Release APKs use `<app-name>-<version>.apk`. Development APKs add `-debug`.
-
-To reduce the download size, build a compact release with the same signing key.
-
-```sh
-ink build --compact
-```
-
-Ink writes `<app-name>-<version>-compact.apk` to `dist/`. This build optimises native code for size and compresses native libraries and Android bytecode. Android extracts the libraries during installation, so the app can use more storage on the device. Use the default release build to load native libraries directly from the APK.
+Release APKs use `<app-name>-<version>.apk`. Development APKs add `-debug`. Ink compresses native libraries to reduce the release download size. Android extracts the libraries during installation, so the installed app uses more space than the APK.
 
 Before distributing an update, increase `version_code` in `ink.toml`. Use `version` for the human-readable version number.
 
