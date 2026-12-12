@@ -71,7 +71,7 @@ struct UploadBatch {
 #[derive(Default)]
 struct UploadStaging {
     buffer: Option<Buffer>,
-    previous_large: bool,
+    recent_large: u8,
     underused_frames: u8,
     last_frame: Option<Instant>,
 }
@@ -88,7 +88,7 @@ impl UploadStaging {
             if self.buffer.as_ref().is_some_and(|buffer| buffer.0.size > MAX_RETAINED_UPLOAD_BYTES) {
                 self.buffer = None;
             }
-            self.previous_large = false;
+            self.recent_large = 0;
             self.underused_frames = 0;
         }
         self.last_frame = Some(now);
@@ -101,8 +101,13 @@ impl UploadStaging {
             self.buffer = None;
             self.underused_frames = 0;
         }
-        let repeated_large = self.previous_large;
-        self.previous_large = size > MAX_RETAINED_UPLOAD_BYTES && size <= MAX_RETAINED_STAGING_BYTES;
+        // Scrolling often brings in one cover every few dozen frames.
+        let repeated_large = self.recent_large > 0;
+        self.recent_large = if size > MAX_RETAINED_UPLOAD_BYTES && size <= MAX_RETAINED_STAGING_BYTES {
+            STAGING_UNDERUSED_FRAMES
+        } else {
+            self.recent_large.saturating_sub(1)
+        };
         if size == 0 {
             return None;
         }
@@ -126,6 +131,7 @@ impl UploadStaging {
         // Memory requirements may exceed buffer capacity on some drivers.
         if retain && buffer.0.allocation_bytes <= MAX_RETAINED_STAGING_BYTES as u64 {
             self.buffer = Some(buffer.clone());
+            self.underused_frames = 0;
         }
         Some(buffer)
     }
@@ -859,7 +865,8 @@ impl Device {
         // later copies run as one command unless regions overlap, which needs ordered steps.
         struct Steps {
             image: vk::Image,
-            cleared: bool,
+            discard: bool,
+            clear: bool,
             regions: Vec<vk::BufferImageCopy>,
         }
         let mut textures: Vec<Steps> = Vec::new();
@@ -871,17 +878,24 @@ impl Device {
             let index = match textures.iter().position(|entry| entry.image == texture.0.image) {
                 Some(index) => index,
                 None => {
-                    textures.push(Steps { image: texture.0.image, cleared: false, regions: Vec::new() });
+                    textures.push(Steps { image: texture.0.image, discard: false, clear: false, regions: Vec::new() });
                     textures.len() - 1
                 }
             };
             let entry = &mut textures[index];
             match upload {
                 Upload::Clear(_) => {
-                    entry.cleared = true;
+                    entry.discard = true;
+                    entry.clear = true;
                     entry.regions.clear();
                 }
-                &Upload::Write { ref source, origin, size, .. } => {
+                &Upload::Write { ref texture, ref source, origin, size } => {
+                    // A full write makes the zero fill and earlier copies redundant.
+                    // Preserve the layout transition for a newly allocated texture.
+                    if origin == [0, 0] && size == [texture.0.width, texture.0.height] {
+                        entry.clear = false;
+                        entry.regions.clear();
+                    }
                     let offset = match source {
                         UploadSource::Copied(offset) => *offset,
                         UploadSource::Direct(_) => direct_offsets.next().unwrap(),
@@ -940,7 +954,7 @@ impl Device {
                 &[],
                 &[],
                 &transitions(&mut textures.iter().map(|entry| {
-                    if entry.cleared {
+                    if entry.discard {
                         (entry.image, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::AccessFlags::empty(), vk::AccessFlags::TRANSFER_WRITE)
                     } else {
                         (entry.image, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::AccessFlags::SHADER_READ, vk::AccessFlags::TRANSFER_WRITE)
@@ -950,7 +964,7 @@ impl Device {
             let rounds = textures
                 .iter()
                 .zip(&steps)
-                .map(|(entry, steps)| usize::from(entry.cleared) + steps.len())
+                .map(|(entry, steps)| usize::from(entry.clear) + steps.len())
                 .max()
                 .unwrap_or(0);
             for round in 0..rounds {
@@ -968,7 +982,7 @@ impl Device {
                     );
                 }
                 for (entry, steps) in textures.iter().zip(&steps) {
-                    let step = if entry.cleared { round.checked_sub(1) } else { Some(round) };
+                    let step = if entry.clear { round.checked_sub(1) } else { Some(round) };
                     match step {
                         None => d.cmd_clear_color_image(
                             cmd,

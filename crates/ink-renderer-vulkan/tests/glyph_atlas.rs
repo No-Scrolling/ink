@@ -430,3 +430,35 @@ fn scrolling_retains_the_title_and_submits_only_visible_artwork() {
         assert_eq!(perf.instances, 2);
     }
 }
+
+#[test]
+fn spaced_cover_uploads_share_staging_then_release_it_during_quiet_frames() {
+    let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
+    let mut frame = scene(1);
+    let area = rect(0., 0., 512., 512.);
+    for id in 1..=5 {
+        let height = if id == 4 { 1024 } else { 512 };
+        frame.image_revision += 1;
+        frame.images = vec![ink_core::ImageRun {
+            image: ink_core::ImageData::Remote(ink_core::RemoteImage {
+                id, generation: 1, width: 512, height,
+                pixels: Arc::from([20 * id as u8, 60, 30, 255].repeat(512 * height as usize)),
+            }),
+            rect: area, clip: area, fit: ink_core::ImageFit::Cover,
+            avatar: None, zoom_id: None, transform: Default::default(), scrolling: false,
+        }];
+        assert!(matches!(renderer.render(&frame).unwrap(), RenderOutcome::Presented));
+        let metrics = renderer.take_perf_metrics();
+        assert_eq!(pixel(&renderer.pixels().unwrap(), 250, 250), &[20 * id as u8, 60, 30, 255]);
+        if id == 1 {
+            assert_eq!(renderer.memory_metrics().retained_staging_buffer_capacity_bytes, 0);
+        } else if id == 3 || id == 5 {
+            assert_eq!(metrics.staging_allocations, 0);
+        }
+        let quiet_frames = if id < 5 { 18 } else { 40 };
+        for _ in 0..quiet_frames {
+            renderer.render(&frame).unwrap();
+        }
+    }
+    assert_eq!(renderer.memory_metrics().retained_staging_buffer_capacity_bytes, 0);
+}

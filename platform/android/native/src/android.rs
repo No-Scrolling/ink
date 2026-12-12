@@ -604,7 +604,7 @@ impl AndroidEngine {
             android_log(
                 ANDROID_LOG_INFO,
                 &format!(
-                    "Perf revision={} update_ns={} measure_ns={} relayout_ns={} nodes_measured={} full_rebuilds={} incremental_rebuilds={} prepare_ns={} upload_ns={} acquire_ns={} encode_ns={} submit_present_ns={} frame_ns={} instances={} uploaded_bytes={} draw_calls={} cache_misses={} render_area_pixels={}",
+                    "Perf revision={} update_ns={} measure_ns={} relayout_ns={} nodes_measured={} full_rebuilds={} incremental_rebuilds={} prepare_ns={} upload_ns={} acquire_ns={} encode_ns={} submit_present_ns={} frame_ns={} instances={} uploaded_bytes={} draw_calls={} cache_misses={} render_area_pixels={} staging_allocations={} staging_allocation_bytes={}",
                     option_env!("INK_BENCHMARK_REVISION").unwrap_or("unknown"),
                     update_ns,
                     core.measure_ns,
@@ -623,6 +623,8 @@ impl AndroidEngine {
                     renderer.draw_calls,
                     renderer.cache_misses,
                     renderer.render_area_pixels,
+                    renderer.staging_allocations,
+                    renderer.staging_allocation_bytes,
                 ),
             );
             if let Some(ns) = renderer.gpu_ns {
