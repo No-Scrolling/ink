@@ -80,11 +80,16 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
             return
         }
         lookups.add(requestId)
-        executor.execute {
-            if (!lookups.remove(requestId)) return@execute
+        fun lookup() {
+            if (!lookups.remove(requestId)) return
             val saved = offline.file(url)
             if (saved != null) complete(NativeResult.File(saved.path, deleteAfterRead = false))
             else startRequest(requestId, url, complete)
+        }
+        executor.execute {
+            val pending = offline.pending(url)
+            if (pending == null) lookup()
+            else pending.thenRunAsync({ lookup() }, executor)
         }
     }
 

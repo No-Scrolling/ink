@@ -62,6 +62,19 @@ internal class OfflineImageContracts(private val context: Context) {
         val directory = File(context.cacheDir, "offline-image-contract").apply { deleteRecursively() }
         try {
             success(call(adapter, "images-clear", JSONObject()))
+            val pushed = "$base/pushed"
+            val png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+            success(call(adapter, "images-expect", JSONObject().put("urls", JSONArray(listOf(pushed, "$base/timeout")))))
+            val delivered = LinkedBlockingQueue<NativeResult>()
+            adapter.execute(20, "image", JSONObject().put("url", pushed).toString()) { delivered.add(it) }
+            success(call(adapter, "images-supply", JSONObject().put("group", "socket").put("url", pushed).put("base64", png)))
+            val inline = delivered.poll(3, TimeUnit.SECONDS)
+            check(inline is NativeResult.File && File(inline.path).readBytes().contentEquals(android.util.Base64.decode(png, 0)))
+            equal(null, requests["/pushed"])
+            check(call(adapter, "image", JSONObject().put("url", "$base/timeout")) is NativeResult.EncodedImage)
+            equal(1, requests["/timeout"])
+            success(call(adapter, "images-release", JSONObject().put("group", "socket")))
+            equal(null, images.file(pushed))
             success(call(adapter, "images-keep", JSONObject().put("group", "album").put("urls", JSONArray(listOf("$base/album", "$base/shared", "$base/shared")))))
             success(call(adapter, "images-keep", JSONObject().put("group", "playlist").put("urls", JSONArray(listOf("$base/shared")))))
             waitFor { images.file("$base/album") != null && images.file("$base/shared") != null }
