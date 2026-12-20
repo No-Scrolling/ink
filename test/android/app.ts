@@ -23,12 +23,19 @@ const devicePort = 18765;
 let phase = 1;
 const requests: { path: string; method: string; bytes: number[]; contentType: string | null; fixtureHeader: string | null; authorization: string | null; cookie: string | null }[] = [];
 const multipartRequests: unknown[] = [];
+type SocketData = { connection?: boolean };
+const connection = { opened: 0, openedBeforeEcho: 0, expected: 0, authorizations: [] as (string | null)[], received: [] as unknown[], sockets: new Set<Bun.ServerWebSocket<SocketData>>() };
 const upload = [0, 255, 99, 97, 102, 195, 169];
 const streamed = [0, 255, 13, 10, 226, 130, 172];
-const server = Bun.serve({
+const server = Bun.serve<SocketData>({
   hostname: "127.0.0.1", port: 0,
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path === "/connection") {
+      connection.authorizations.push(request.headers.get("authorization"));
+      return server.upgrade(request, { data: { connection: true }, headers: { "Sec-WebSocket-Protocol": "ink-contract" } }) ? undefined : new Response("Upgrade failed", { status: 400 });
+    }
+    if (path === "/connection-expected") return new Response(String(connection.expected));
     if (path === "/socket") return server.upgrade(request, { headers: { "Sec-WebSocket-Protocol": "ink-contract" } }) ? undefined : new Response("Upgrade failed", { status: 400 });
     if (path === "/multipart") {
       const form = await request.formData();
@@ -62,7 +69,23 @@ const server = Bun.serve({
     if (path === "/healthy") return new Response("ready after abort");
     return new Response("Unexpected fixture request", { status: 404 });
   },
-  websocket: { message(socket, message) { socket.send(message); } },
+  websocket: {
+    open(socket) {
+      if (!socket.data?.connection) return;
+      connection.sockets.add(socket);
+      socket.send(JSON.stringify({ kind: "welcome", count: ++connection.opened }));
+    },
+    close(socket) { connection.sockets.delete(socket); },
+    message(socket, message) {
+      if (!socket.data?.connection) { socket.send(message); return; }
+      const command = JSON.parse(String(message));
+      connection.received.push(command);
+      if (command.kind === "echo" && !connection.openedBeforeEcho) connection.openedBeforeEcho = connection.opened;
+      if (command.kind === "echo") socket.send(JSON.stringify({ kind: "echo", text: command.text }));
+      else if (command.kind === "binary") socket.send(new Uint8Array([0, 255, 1, 2]));
+      else if (command.kind === "close") socket.close(1012, "Restarting");
+    },
+  },
 });
 
 async function command(argv: string[], name: string, timeoutMs = 30_000, env = process.env) {
@@ -215,6 +238,29 @@ try {
   phase = 2;
   await adb(["shell", "am", "force-stop", packageName], "stop-between-phases");
   const reopened = await observe(2);
+  phase = 3;
+  await adb(["shell", "am", "force-stop", packageName], "stop-before-connections");
+  const connected = await observe(3);
+  // Leave the app: the foreground service keeps the background handlers receiving.
+  await adb(["shell", "input", "keyevent", "KEYCODE_HOME"], "leave-connected-app");
+  await Bun.sleep(15_000);
+  const away = await (async () => {
+    const pid = await appProcess("pid-away");
+    const services = await adb(["shell", "dumpsys", "activity", "services", packageName], "services-away");
+    const foreground = services.includes("InkConnectionService") && services.includes("isForeground=true");
+    for (const socket of connection.sockets) socket.send(JSON.stringify({ kind: "push", text: "while away" }));
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const log = await adb(["logcat", "--pid", pid, "-d", "-v", "raw", "-s", "InkWorker:I"], "push-away");
+      if (log.includes("INK_CONNECTION_PUSH while away")) return { delivered: true, foreground };
+      await Bun.sleep(250);
+    }
+    return { delivered: false, foreground };
+  })();
+  connection.expected = connection.opened + 1;
+  phase = 4;
+  await adb(["shell", "am", "force-stop", packageName], "stop-between-connections");
+  const restored = await observe(4);
   contract("app Rust JNI exports load from the combined Ink library", () => equal(first.rustPackaging, "31415"));
   contract("store migration decodes and commits the upgraded value", () => {
     equal(first.migrated, 42); equal(first.migrations, 1); equal(first.committedMigration, 42);
@@ -298,6 +344,38 @@ try {
   });
   contract("a reopened overlay starts a new runtime", () => {
     deepStrictEqual((first.overlay as unknown[])[2], { label: "reopened", mounts: 1, reply: "ready after abort" });
+  });
+  contract("connections run handlers in the background runtime with secure-store credentials", () => {
+    const result = connected.connection as { open: { status: string; foreground: boolean; error: unknown }; log: string[] };
+    deepStrictEqual(result.open, { status: "open", foreground: true, error: null });
+    deepStrictEqual(connection.authorizations.slice(0, 4), Array(4).fill("Bearer fixture-token"));
+    deepStrictEqual(result.log.slice(0, 4), ["connect:0", "open:ink-contract", "welcome:1", "echo:café"]);
+  });
+  contract("connection start is idempotent and handlers send in order", () => {
+    equal(connection.openedBeforeEcho, 1);
+    deepStrictEqual(connection.received.slice(0, 4), [{ kind: "hello" }, { kind: "echo", text: "café" }, { kind: "binary" }, { kind: "close" }]);
+  });
+  contract("connections decode binary frames and recover after the server closes", () => {
+    const log = (connected.connection as { log: string[] }).log;
+    const close = log.indexOf("close:1012:Restarting");
+    equal(log.includes("binary:0,255,1,2"), true);
+    equal(close > log.indexOf("binary:0,255,1,2"), true);
+    equal(log.indexOf("welcome:2") > close, true);
+    equal(log.slice(close + 1).some(entry => /^connect:[1-9]/.test(entry)), true);
+  });
+  contract("reconnect, stop and offline sends follow the connection intent", () => {
+    const result = connected.connection as { stopped: string; offlineSend: string; log: string[]; statuses: string[] };
+    equal(result.log.includes("welcome:3"), true);
+    equal(result.stopped, "stopped");
+    equal(result.offlineSend, "Connection is not open");
+    equal(result.log.includes("echo:lost"), false);
+    equal(result.log.includes("welcome:4"), true);
+    const lifecycle = result.statuses.filter(status => status === "open" || status === "stopped").filter((status, index, all) => status !== all[index - 1]);
+    deepStrictEqual(lifecycle, ["stopped", "open", "stopped", "open"]);
+  });
+  contract("the foreground service keeps handlers receiving after leaving the app", () => deepStrictEqual(away, { delivered: true, foreground: true }));
+  contract("started connections are restored after the process stops", () => {
+    deepStrictEqual(restored.restoredConnection, { status: "open", push: true, stopped: "stopped" });
   });
   console.log(`${passed} pass\n${failures.length} fail`);
   if (failures.length) process.exitCode = 1;

@@ -188,7 +188,7 @@ An overflowing incoming queue closes the connection. `bufferedAmount` includes J
 
 ### Reconnect and recover messages
 
-Track message sequence numbers or provider cursors to detect missing data and recover it after reconnecting. Limit queued messages. Sockets are not reliable background delivery; use [background work](/background) and push where available.
+Track message sequence numbers or provider cursors to detect missing data and recover it after reconnecting. Limit queued messages. A `WebSocket` closes with its runtime. Use [persistent connections](/connections) for a socket that reconnects automatically and keeps receiving without an open screen.
 
 ## Retry failed requests
 

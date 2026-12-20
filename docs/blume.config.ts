@@ -88,7 +88,7 @@ export default defineConfig({
           "/location",
           {
             label: "Network",
-            items: ["/network", "/connectivity", "/downloads"],
+            items: ["/network", "/connections", "/connectivity", "/downloads"],
           },
           "/nfc",
           "/notifications",

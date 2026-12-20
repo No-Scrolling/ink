@@ -89,6 +89,7 @@ val inkUsesMicrophonePermission = inkUses("microphone-permission")
 val inkUsesLocation = inkUses("location")
 val inkUsesNfc = inkUses("nfc")
 val inkUsesBackground = inkUses("background")
+val inkUsesConnectionsForeground = inkUses("connections-foreground")
 val inkUsesNotifications = inkUses("notifications")
 val inkUsesOverlays = inkUses("overlays")
 val inkUsesApplicationOverlays = inkUses("overlays-application")
@@ -133,6 +134,7 @@ val generateInkPermissionManifest by tasks.registering {
     inputs.property("nfc", inkUsesNfc)
     inputs.property("overlayHost", inkUsesApplicationOverlays.zip(inkUsesAccessibilityOverlays) { application, accessibility -> "$application,$accessibility" })
     inputs.property("background", inkUsesBackground)
+    inputs.property("connectionsForeground", inkUsesConnectionsForeground)
     inputs.property(
         "components",
         listOf(
@@ -179,6 +181,17 @@ val generateInkPermissionManifest by tasks.registering {
             }
             if (inkUsesBackground.get()) {
                 appendLine("        <service android:name=\".InkWorkerJobService\" android:exported=\"true\" android:permission=\"android.permission.BIND_JOB_SERVICE\" />")
+            }
+            if (inkUsesConnectionsForeground.get()) {
+                appendLine("        <service android:name=\".InkConnectionService\" android:exported=\"false\" android:foregroundServiceType=\"specialUse\">")
+                appendLine("            <property android:name=\"android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE\" android:value=\"Keep a user-enabled connection to the app's server open to receive messages\" />")
+                appendLine("        </service>")
+                appendLine("        <receiver android:name=\".InkConnectionBootReceiver\" android:exported=\"true\">")
+                appendLine("            <intent-filter>")
+                appendLine("                <action android:name=\"android.intent.action.BOOT_COMPLETED\" />")
+                appendLine("                <action android:name=\"android.intent.action.MY_PACKAGE_REPLACED\" />")
+                appendLine("            </intent-filter>")
+                appendLine("        </receiver>")
             }
             if (inkUsesDownloads.get()) {
                 appendLine("        <service android:name=\".InkDownloadJobService\" android:exported=\"true\" android:permission=\"android.permission.BIND_JOB_SERVICE\" />")
@@ -281,6 +294,7 @@ android {
         buildConfigField("boolean", "INK_WINDOW_SURFACE", inkUsesWindowSurface.get().toString())
         buildConfigField("boolean", "INK_PRESENTATION_TIMING", (inkBridgeTiming.get() || inkPresentationTiming.get()).toString())
         buildConfigField("boolean", "INK_CLEARTEXT_NETWORK_ENABLED", inkUsesCleartextNetwork.get().toString())
+        buildConfigField("boolean", "INK_CONNECTIONS_FOREGROUND", inkUsesConnectionsForeground.get().toString())
         buildConfigField("boolean", "INK_FILE_IMAGES_ENABLED", inkUses("file-images").get().toString())
         buildConfigField("boolean", "INK_OVERLAY_APPLICATION", inkUsesApplicationOverlays.get().toString())
         buildConfigField("boolean", "INK_ACCESSIBILITY_KEYS", inkAppAccessibility.toString())

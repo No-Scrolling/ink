@@ -316,6 +316,16 @@ function htmlDecoder(...args) {
           if (ts.isCallExpression(node)) {
             const callee = node.expression;
             const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "";
+            // A connection with a `foreground` notification needs the foreground service and its
+            // permissions. Definitions that are not plain object literals keep the service available.
+            if (name === "defineConnection" && packageName !== "@ink/network") {
+              const definition = node.arguments[0];
+              const literal = definition && ts.isObjectLiteralExpression(definition)
+                && definition.properties.every(property => !ts.isSpreadAssignment(property));
+              if (!literal || definition.properties.some(property => property.name && ts.isIdentifier(property.name) && property.name.text === "foreground")) {
+                requirements.add("connections-foreground");
+              }
+            }
             if (["node", "createElement", "jsx", "jsxs"].includes(name) && node.arguments[0]) {
               const kind = node.arguments[0];
               if (ts.isStringLiteral(kind)) {
