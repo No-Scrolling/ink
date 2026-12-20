@@ -12,6 +12,7 @@ The contracts cover:
 - Durable downloads (including 1,100 queued jobs and key conflicts), multipart managed-file slices, and WebSocket protocol negotiation, text and binary messages and clean closure.
 - Background jobs: input and network access, retries, failure reasons, cancelling a worker which waits or one which never yields, and a retry which starts a new process.
 - An overlay running beside the app and its worker, updating, hiding and reopening with a new runtime.
+- Persistent connections whose handlers run in the background runtime with Secure storage credentials and a shared store: idempotent starts, ordered sends, binary decoding, recovery after a server close, `reconnect`, `stop`, rejected offline sends, delivery from the foreground service after pressing Home, and restoration after a force stop.
 
 With `--engine compiled`, the runner copies the fixture to `.test-output/`, generates a throwaway signing key there and builds a release APK. It also checks that the APK ships no JavaScript, and that a job queued by a QuickJS build runs the compiled worker after `adb install -r` updates the app. That earlier build is a development APK signed with the throwaway key.
 

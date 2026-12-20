@@ -12,6 +12,9 @@
     ],
     "src/images.ts": [
       "network"
+    ],
+    "src/connections.ts": [
+      "connections"
     ]
   }
 }

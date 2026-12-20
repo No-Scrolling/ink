@@ -12,6 +12,7 @@ for (const [name, target] of [
   ["@ink/files", resolve(root, "packages/files")],
   ["@ink/background", resolve(root, "packages/background")],
   ["@ink/overlays", resolve(root, "packages/overlays")],
+  ["@ink/secure-store", resolve(root, "packages/secure-store")],
   ["react", dirname(Bun.resolveSync("react/package.json", resolve(root, "packages/ink")))],
   ["@types/react", resolve(root, "node_modules/@types/react")],
 ]) {

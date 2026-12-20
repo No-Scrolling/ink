@@ -19,6 +19,8 @@ pub enum Capability {
     BarcodeGenerate,
     CameraPermission,
     CodeScanner,
+    Connections,
+    ConnectionsForeground,
     Connectivity,
     Contacts,
     Crypto,
