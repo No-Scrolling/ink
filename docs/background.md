@@ -130,4 +130,4 @@ Task history survives app restarts. Save your app’s progress and results in [S
 
 ## Continuous work
 
-Use [Audio](/audio) for playback and [Downloads](/downloads) for file transfers. A JavaScript loop cannot keep an app running in the background. [LightOS push](/light-sdk#background-push-tasks) can schedule a task; validate its payload and handle duplicate deliveries.
+Use [Audio](/audio) for playback, [Downloads](/downloads) for file transfers and [persistent connections](/connections) for a WebSocket that stays open. A JavaScript loop cannot keep an app running in the background. [LightOS push](/light-sdk#background-push-tasks) can schedule a task; validate its payload and handle duplicate deliveries.

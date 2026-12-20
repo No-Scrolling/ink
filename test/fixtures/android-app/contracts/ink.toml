@@ -2,3 +2,5 @@ name = "Ink SDK contracts"
 package = "com.vandam.ink.sdkcontracts"
 [network]
 allow_cleartext = true
+[background]
+entry = "./app/workers.ts"
