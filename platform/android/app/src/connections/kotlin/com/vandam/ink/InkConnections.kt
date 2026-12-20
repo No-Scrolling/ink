@@ -28,12 +28,17 @@ internal fun createConnectionsAdapter(context: Context, emit: ((String) -> Unit)
 internal fun restoreConnections(context: Context) = InkConnections.restore(context.applicationContext, foregroundOnly = false)
 
 private class InkConnectionsAdapter(private val context: Context, emit: ((String) -> Unit)?) : NativeAdapter, AutoCloseable {
+    private val viewsKey = Any()
+    private val views = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val notice: ((String, String) -> Unit)? = emit?.let { send ->
+        { id, value -> if (id in watched) send(JSONObject().put("type", "connection-notice").put("id", id).put("value", value).toString()) }
+    }
     private val watched = CopyOnWriteArraySet<String>()
     private val listener: ((String, JSONObject) -> Unit)? = emit?.let { send ->
         { id, state -> if (id in watched) send(JSONObject().put("type", "connection-state").put("id", id).put("state", state).toString()) }
     }
 
-    init { listener?.let(InkConnections::subscribe) }
+    init { listener?.let(InkConnections::subscribe); notice?.let { InkConnections.views[viewsKey] = views to it } }
 
     override fun execute(requestId: Long, operation: String, payload: String, complete: NativeResultHandler) {
         try {
@@ -45,6 +50,11 @@ private class InkConnectionsAdapter(private val context: Context, emit: ((String
                 "stop" -> InkConnections.stop(context, id, complete)
                 "reconnect" -> InkConnections.reconnect(context, id, complete)
                 "state" -> InkConnections.state(context, id, complete)
+                "view" -> {
+                    require(notice != null)
+                    if (request.isNull("view")) views.remove(id) else views[id] = request.getString("view")
+                    complete(NativeResult.Success("null"))
+                }
                 "watch" -> {
                     if (listener == null) throw IllegalStateException("Connection state is not observable here")
                     watched.add(id)
@@ -73,6 +83,8 @@ private class InkConnectionsAdapter(private val context: Context, emit: ((String
     override fun cancel(requestId: Long) = Unit
 
     override fun close() {
+        views.clear()
+        InkConnections.views.remove(viewsKey)
         watched.clear()
         listener?.let(InkConnections::unsubscribe)
     }
@@ -106,6 +118,7 @@ internal object InkConnections {
             .build()
     }
     private val listeners = CopyOnWriteArraySet<(String, JSONObject) -> Unit>()
+    val views = java.util.concurrent.ConcurrentHashMap<Any, Pair<Map<String, String>, (String, String) -> Unit>>()
     private val entries = mutableMapOf<String, Entry>()
     private lateinit var context: Context
     private var restored = false
@@ -116,7 +129,7 @@ internal object InkConnections {
     private var network: Network? = null
     private var blocked = false
     private var batches = 0L
-    @Volatile var serviceActive = false
+    private var serviceActive = false
 
     private class Inbound(val event: JSONObject, val bytes: ByteArray?)
 
@@ -135,6 +148,7 @@ internal object InkConnections {
         var generation = 0
         var awaitingTarget = false
         var socket: WebSocket? = null
+        var closing: WebSocket? = null
         var socketNetwork: Network? = null
         var open = false
         var timer: Runnable? = null
@@ -298,12 +312,16 @@ internal object InkConnections {
             return
         }
         if (wanted.isEmpty()) {
-            if (serviceActive) InkConnectionService.stop(context)
+            if (serviceActive) {
+                // A start during teardown must launch a new service rather than update this one.
+                serviceActive = false
+                InkConnectionService.stop(context)
+            }
             return
         }
         val content = wanted.first().foreground!!
         try {
-            InkConnectionService.show(context, content)
+            InkConnectionService.show(context, content, serviceActive)
         } catch (error: Exception) {
             // Android refuses foreground services started while the app is in the background.
             Log.w(TAG, "Could not start the connection service", error)
@@ -312,7 +330,27 @@ internal object InkConnections {
         wanted.forEach(::publish)
     }
 
-    internal fun serviceChanged() = handler.post { entries.values.filter { it.started && it.foreground != null }.forEach(::publish) }
+    /** Main-thread service callbacks post here, so only the manager thread changes [serviceActive]. */
+    internal fun serviceDestroyed() = handler.post {
+        serviceActive = false
+        entries.values.filter { it.started && it.foreground != null }.forEach(::publish)
+    }
+
+    /** Runs after the service is foreground, in order with stop(), so it stops if nothing still needs it. */
+    internal fun serviceStarted(context: Context) {
+        // Android has already promoted the service, so restore must not request it again.
+        post(context) { serviceActive = true }
+        restore(context, foregroundOnly = true)
+        post(context) {
+            if (entries.values.none { it.started && it.foreground != null }) {
+                serviceActive = false
+                InkConnectionService.stop(this.context)
+            } else {
+                serviceActive = true
+                updateForeground()
+            }
+        }
+    }
 
     private fun refreshDevelopmentRuntime() {
         val current = runtime ?: return
@@ -440,6 +478,8 @@ internal object InkConnections {
             .dns { host -> selected.getAllByName(host).toList() }
             .build()
         entry.socketNetwork = selected
+        entry.closing?.cancel()
+        entry.closing = null
         entry.socket = transport.newWebSocket(request, Listener(entry.id, generation))
     }
 
@@ -492,7 +532,8 @@ internal object InkConnections {
         entry.socket?.let { socket ->
             if (code == 1000 && !entry.started) {
                 socket.close(code, reason)
-                handler.postDelayed({ socket.cancel() }, 2_000)
+                entry.closing = socket
+                handler.postDelayed({ socket.cancel(); if (entry.closing === socket) entry.closing = null }, 2_000)
             } else socket.cancel()
         }
         entry.socket = null
@@ -510,8 +551,9 @@ internal object InkConnections {
         JSONObject().put("type", "close").put("code", code).put("reason", reason).put("error", error ?: JSONObject.NULL)
 
     private class Listener(private val id: String, private val generation: Int) : WebSocketListener() {
-        private fun current(action: (Entry) -> Unit) {
+        private fun current(always: () -> Unit = {}, action: (Entry) -> Unit) {
             handler.post {
+                always()
                 val entry = entries[id]
                 if (entry != null && entry.generation == generation) action(entry)
             }
@@ -531,10 +573,28 @@ internal object InkConnections {
         override fun onMessage(webSocket: WebSocket, text: String) = message(text.toByteArray(Charsets.UTF_8), true)
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) = message(bytes.toByteArray(), false)
 
-        private fun message(bytes: ByteArray, text: Boolean) = current { entry ->
+        // Frames wait on the manager thread before the queue check, so reserve their bytes first.
+        private val posted = java.util.concurrent.atomic.AtomicInteger()
+        private val overflowed = java.util.concurrent.atomic.AtomicBoolean()
+
+        private fun message(bytes: ByteArray, text: Boolean) {
+            val size = bytes.size + 64
+            if (overflowed.get()) return
+            if (posted.addAndGet(size) > MAX_QUEUE_BYTES) {
+                posted.addAndGet(-size)
+                // Close once; this socket's later frames are dropped.
+                if (overflowed.compareAndSet(false, true)) {
+                    current { entry -> closed(entry, 1008, "", error("queue", "Handlers fell behind, so Ink reconnected")) }
+                }
+                return
+            }
+            current(always = { posted.addAndGet(-size) }) { entry -> received(entry, bytes, text) }
+        }
+
+        private fun received(entry: Entry, bytes: ByteArray, text: Boolean) {
             if (bytes.size > MAX_FRAME) {
                 closed(entry, 1009, "", error("network", "A received message exceeded 256 KiB"))
-                return@current
+                return
             }
             entry.lastMessageAt = System.currentTimeMillis()
             enqueue(entry, JSONObject().put("type", "message").put("text", text), bytes)
@@ -562,6 +622,7 @@ internal object InkConnections {
 
     private fun enqueue(entry: Entry, event: JSONObject, bytes: ByteArray?, force: Boolean = false) {
         val size = (bytes?.size ?: 0) + 64
+        if (force && entry.queue.size + (entry.inFlight?.size ?: 0) >= MAX_QUEUE_EVENTS + 8) return
         if (!force && (entry.queue.size + (entry.inFlight?.size ?: 0) >= MAX_QUEUE_EVENTS || entry.queuedBytes + size > MAX_QUEUE_BYTES)) {
             Log.w(TAG, "Handlers for ${entry.id} fell behind")
             closed(entry, 1008, "", error("queue", "Handlers fell behind, so Ink reconnected"))
@@ -585,6 +646,7 @@ internal object InkConnections {
             entry.queue.removeFirst()
             batch.add(next)
             val event = JSONObject(next.event.toString())
+            event.put("view", views.values.firstNotNullOfOrNull { it.first[entry.id] })
             if (next.bytes != null) {
                 event.put("offset", bytes.size()).put("length", length)
                 bytes.write(next.bytes)
@@ -648,6 +710,7 @@ internal object InkConnections {
                     deliver(entry)
                 }
             }
+            "connection-notice" -> views.values.forEach { it.second(event.getString("id"), event.getString("value")) }
             "connection-target" -> target(event.getString("id"), event.getInt("generation"), event)
             "connection-ack" -> acknowledged(event.getString("id"), event.getLong("batch"))
             "connection-error" -> entries[event.getString("id")]?.let { fail(it, "handler", event.optString("message", "A handler failed")) }

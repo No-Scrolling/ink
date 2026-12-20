@@ -35,15 +35,12 @@ class InkConnectionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        InkConnections.serviceActive = true
-        InkConnections.serviceChanged()
-        InkConnections.restore(this, foregroundOnly = true)
+        InkConnections.serviceStarted(this)
         return START_STICKY
     }
 
     override fun onDestroy() {
-        InkConnections.serviceActive = false
-        InkConnections.serviceChanged()
+        InkConnections.serviceDestroyed()
         super.onDestroy()
     }
 
@@ -69,8 +66,8 @@ class InkConnectionService : Service() {
         }
 
         /** Starts the service, or updates its notification if it is already running. */
-        fun show(context: Context, content: JSONObject) {
-            if (InkConnections.serviceActive) {
+        fun show(context: Context, content: JSONObject, running: Boolean) {
+            if (running) {
                 context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(context, content))
                 return
             }
