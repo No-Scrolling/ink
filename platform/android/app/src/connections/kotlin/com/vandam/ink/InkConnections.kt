@@ -17,6 +17,7 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -28,8 +29,7 @@ internal fun createConnectionsAdapter(context: Context, emit: ((String) -> Unit)
 internal fun restoreConnections(context: Context) = InkConnections.restore(context.applicationContext, foregroundOnly = false)
 
 private class InkConnectionsAdapter(private val context: Context, emit: ((String) -> Unit)?) : NativeAdapter, AutoCloseable {
-    private val viewsKey = Any()
-    private val views = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val views = ConcurrentHashMap<String, String>()
     private val notice: ((String, String) -> Unit)? = emit?.let { send ->
         { id, value -> if (id in watched) send(JSONObject().put("type", "connection-notice").put("id", id).put("value", value).toString()) }
     }
@@ -38,7 +38,10 @@ private class InkConnectionsAdapter(private val context: Context, emit: ((String
         { id, state -> if (id in watched) send(JSONObject().put("type", "connection-state").put("id", id).put("state", state).toString()) }
     }
 
-    init { listener?.let(InkConnections::subscribe); notice?.let { InkConnections.views[viewsKey] = views to it } }
+    init {
+        listener?.let(InkConnections::subscribe)
+        notice?.let { InkConnections.views[it] = views }
+    }
 
     override fun execute(requestId: Long, operation: String, payload: String, complete: NativeResultHandler) {
         try {
@@ -84,7 +87,7 @@ private class InkConnectionsAdapter(private val context: Context, emit: ((String
 
     override fun close() {
         views.clear()
-        InkConnections.views.remove(viewsKey)
+        notice?.let { InkConnections.views.remove(it) }
         watched.clear()
         listener?.let(InkConnections::unsubscribe)
     }
@@ -118,7 +121,7 @@ internal object InkConnections {
             .build()
     }
     private val listeners = CopyOnWriteArraySet<(String, JSONObject) -> Unit>()
-    val views = java.util.concurrent.ConcurrentHashMap<Any, Pair<Map<String, String>, (String, String) -> Unit>>()
+    val views = ConcurrentHashMap<(String, String) -> Unit, Map<String, String>>()
     private val entries = mutableMapOf<String, Entry>()
     private lateinit var context: Context
     private var restored = false
@@ -646,7 +649,7 @@ internal object InkConnections {
             entry.queue.removeFirst()
             batch.add(next)
             val event = JSONObject(next.event.toString())
-            event.put("view", views.values.firstNotNullOfOrNull { it.first[entry.id] })
+            event.put("view", views.values.firstNotNullOfOrNull { it[entry.id] })
             if (next.bytes != null) {
                 event.put("offset", bytes.size()).put("length", length)
                 bytes.write(next.bytes)
@@ -710,7 +713,7 @@ internal object InkConnections {
                     deliver(entry)
                 }
             }
-            "connection-notice" -> views.values.forEach { it.second(event.getString("id"), event.getString("value")) }
+            "connection-notice" -> views.keys.forEach { notify -> notify(event.getString("id"), event.getString("value")) }
             "connection-target" -> target(event.getString("id"), event.getInt("generation"), event)
             "connection-ack" -> acknowledged(event.getString("id"), event.getLong("batch"))
             "connection-error" -> entries[event.getString("id")]?.let { fail(it, "handler", event.optString("message", "A handler failed")) }
