@@ -57,6 +57,7 @@ internal class InkActivityBindings(
     private val overlaysAdapter by lazy { createOverlaysAdapter(activity, runtime::send) }
     private val downloadsAdapter by lazy { createDownloadsAdapter(activity, runtime::updateController) }
     private val connectivityAdapter by lazy { ConnectivityAdapter(activity, runtime::send) }
+    private var connectionsAdapter: NativeAdapter? = null
     private val textInputAdapter: TextInputAdapter
     private val notificationsAdapter: NotificationsAdapter
     private var adaptersWarmed = false
@@ -104,6 +105,7 @@ internal class InkActivityBindings(
         notificationsAdapter = createNotificationsAdapter(activity, { lightSdkAdapter.performHaptic(inkView) }, runtime::updateController)
         lightSdkAdapter.start()
         notificationsAdapter.start()
+        restoreConnections(activity)
     }
 
     override fun adapter(module: String): NativeAdapter? = when (module) {
@@ -112,6 +114,7 @@ internal class InkActivityBindings(
         "vibration" -> vibrationAdapter
         "contacts" -> { usesContacts = true; contactsAdapter }
         "connectivity" -> connectivityAdapter
+        "connections" -> connectionsAdapter ?: createConnectionsAdapter(activity, runtime::send).also { connectionsAdapter = it }
         "tool-manager" -> toolManagerAdapter
         "files" -> filesAdapter
         "secure-store" -> secureStoreAdapter
@@ -146,6 +149,8 @@ internal class InkActivityBindings(
     }
 
     override fun resetSession() {
+        (connectionsAdapter as? AutoCloseable)?.close()
+        connectionsAdapter = null
         networkAdapter.reset()
         connectivityAdapter.reset()
         overlaysAdapter.stop()
@@ -480,6 +485,8 @@ internal class InkActivityBindings(
     }
 
     override fun close() {
+        (connectionsAdapter as? AutoCloseable)?.close()
+        connectionsAdapter = null
         textInputAdapter.close()
         if (usesPermissions) permissionsAdapter.stop()
         lightSdkAdapter.stop()

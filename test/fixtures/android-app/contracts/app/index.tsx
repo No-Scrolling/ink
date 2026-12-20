@@ -4,6 +4,8 @@ import { useEffect } from "react";
 import { createStore } from "@ink/store";
 import { downloads } from "@ink/network/downloads";
 import { callNative } from "ink/native";
+import { secureStore } from "@ink/secure-store";
+import { connectionLog, contract } from "./connection";
 
 const origin = "http://127.0.0.1:18765";
 const decode = (value: unknown) => {
@@ -11,6 +13,67 @@ const decode = (value: unknown) => {
   return value;
 };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+/** Waits until the background handlers have recorded `entry` in the shared store. */
+function logged(entry: string, timeoutMs = 20_000): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    let unsubscribe = () => {};
+    const timer = setTimeout(() => { unsubscribe(); reject(new Error(`Connection log never recorded ${entry}`)); }, timeoutMs);
+    unsubscribe = connectionLog.subscribe(() => {
+      const snapshot = connectionLog.getSnapshot();
+      if (snapshot.status === "ready" && snapshot.data.includes(entry)) {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(snapshot.data);
+      }
+    });
+  });
+}
+
+async function exerciseConnection(details: Record<string, unknown>) {
+  await connectionLog.reset();
+  await secureStore.set("connection-token", "fixture-token");
+  const statuses: string[] = [];
+  const unsubscribe = contract.subscribe(() => {
+    const snapshot = contract.getSnapshot();
+    if (snapshot.status === "ready" && statuses.at(-1) !== snapshot.data.status) statuses.push(snapshot.data.status);
+  });
+  try {
+    await Promise.all([contract.start(), contract.start()]);
+    await contract.start();
+    await logged("welcome:1");
+    const open = await contract.get();
+    await contract.send({ kind: "echo", text: "café" });
+    await logged("echo:café");
+    await contract.send({ kind: "binary" });
+    await logged("binary:0,255,1,2");
+    await contract.send({ kind: "close" });
+    await logged("close:1012:Restarting");
+    await logged("welcome:2");
+    await contract.reconnect();
+    await logged("welcome:3");
+    await contract.stop();
+    const stopped = await contract.get();
+    const offlineSend = await contract.send({ kind: "echo", text: "lost" }).then(() => "sent", message);
+    await contract.start();
+    const log = await logged("welcome:4");
+    details.connection = {
+      open: { status: open.status, foreground: open.foreground, error: open.error },
+      stopped: stopped.status,
+      offlineSend,
+      log,
+      statuses,
+    };
+  } finally { unsubscribe(); }
+}
+
+async function restoredConnection(details: Record<string, unknown>) {
+  const expected = Number(await (await fetch(`${origin}/connection-expected`)).text());
+  const log = await logged(`welcome:${expected}`, 30_000);
+  const restored = await contract.get();
+  await contract.stop();
+  details.restoredConnection = { status: restored.status, push: log.includes("push:while away"), stopped: (await contract.get()).status };
+}
 
 async function observe() {
   const phase = Number(await (await fetch(`${origin}/phase`)).text());
@@ -24,6 +87,7 @@ async function observe() {
     if (phase === 2) {
       details.persisted = await current.get();
       details.migrations = migrations;
+      await restoredConnection(details);
     } else {
       details.rustPackaging = await callNative("packaging", "probe", {});
       const old = createStore({ key: "counter", version: 1, initial: 0, decode });
@@ -151,6 +215,7 @@ async function observe() {
         socket.onerror = () => { clearTimeout(timer); reject(new Error("WebSocket failed")); };
         socket.onclose = event => { clearTimeout(timer); resolve({ protocol: socket.protocol, messages, code: event.code, reason: event.reason, clean: event.wasClean }); };
       });
+      await exerciseConnection(details);
     }
     console.log("INK_CONTRACT_RESULT " + JSON.stringify({ version: 1, phase, details }));
   } catch (error) {

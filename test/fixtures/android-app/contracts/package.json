@@ -5,6 +5,8 @@
     "ink": "workspace:*",
     "@ink/store": "workspace:*",
     "@ink/network": "workspace:*",
-    "react": "19.2.8"
+    "react": "19.2.8",
+    "@ink/background": "workspace:*",
+    "@ink/secure-store": "workspace:*"
   }
 }
