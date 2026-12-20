@@ -114,14 +114,12 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeNext<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
+    timeout_ms: jlong,
 ) -> JString<'local> {
+    // A long timeout lets an idle runtime sleep; stopping it wakes this wait with `Stopped`.
+    let timeout = Duration::from_millis(timeout_ms.clamp(1, 24 * 60 * 60 * 1000) as u64);
     let event = worker(handle).and_then(|worker| {
-        worker
-            .events
-            .lock()
-            .ok()?
-            .recv_timeout(Duration::from_secs(1))
-            .ok()
+        worker.events.lock().ok()?.recv_timeout(timeout).ok()
     });
     let message = match event {
         Some(Event::Commit(_)) => json!({ "type": "worker-error", "message": "workers cannot render" }).to_string(),
@@ -146,6 +144,9 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStop(
         .lock()
         .ok()
         .and_then(|mut workers| workers.active.remove(&handle));
+    if let Some(worker) = &worker {
+        worker.runtime.stop();
+    }
     drop(worker);
 }
 
