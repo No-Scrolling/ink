@@ -253,6 +253,8 @@ export function defineConnection<Outgoing = FrameData, Incoming = Frame>(
         await withinLimit(async signal => {
           // SAFETY: without decode, Incoming defaults to Frame.
           const data = definition.decode ? await definition.decode(frame) : frame as Incoming;
+          // A decoder that outlived its time limit or a stop must not deliver out of order.
+          if (signal.aborted) return;
           await definition.onMessage({ id, data, send, signal });
         }, signal);
       } else if (event.type === "close") {

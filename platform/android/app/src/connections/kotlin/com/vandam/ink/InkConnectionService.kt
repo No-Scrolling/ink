@@ -18,16 +18,20 @@ class InkConnectionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // A null intent is a restart after Android stopped the process.
-        val content = intent?.getStringExtra(CONTENT)?.let(::JSONObject) ?: InkConnections.foregroundContent(this)
-        if (content == null) {
+        // The saved connections decide whether the service runs: a connection can stop between
+        // startForegroundService and this call. A null intent is a restart after the process stopped.
+        val saved = InkConnections.foregroundContent(this)
+        val content = saved ?: intent?.getStringExtra(CONTENT)?.let(::JSONObject)
+        try {
+            // Android requires startForeground after startForegroundService, even when stopping at once.
+            if (content != null) startForeground(NOTIFICATION, notification(this, content), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } catch (error: Exception) {
+            Log.w("InkConnections", "Could not keep connections in the foreground", error)
             stopSelf()
             return START_NOT_STICKY
         }
-        try {
-            startForeground(NOTIFICATION, notification(this, content), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } catch (error: Exception) {
-            Log.w("InkConnections", "Could not keep connections in the foreground", error)
+        if (saved == null) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }

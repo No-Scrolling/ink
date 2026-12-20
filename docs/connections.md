@@ -190,7 +190,8 @@ Android does not guarantee that a connection stays open.
 
 - **Without a foreground service**, the connection only receives messages while Android runs your app's process. After you leave the app, Android can pause the process within seconds and stop it later.
 - **With a foreground service**, Android can still stop the process when memory is low. It usually restarts the service, which reconnects, but this can take time and does not always happen.
-- **Doze and App Standby** block network access for apps without a foreground service while the device is idle. The connection shows `offline` or `retrying` and reconnects when Android allows network access again. A foreground service keeps network access, but the device can still sleep between messages.
+- **Doze** can suspend network access while the device is idle, including for connections in a foreground service. The connection shows `offline` or `retrying` and reconnects when Android allows network access again.
+- **App Standby** limits network access for apps the user has not used recently, unless a foreground service is running.
 - **Battery restrictions** set by the user can prevent the foreground service from starting or keep it from running.
 - **Force stop** from settings ends the connection and the service. Android does not restart them until the user opens your app.
 - **After a reboot or app update**, Ink restarts foreground connections. Other connections start when your app opens.
