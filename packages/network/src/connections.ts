@@ -12,6 +12,8 @@ export interface ConnectionTarget {
   url: string | { href: string };
   headers?: Readonly<Record<string, string>>;
   protocols?: readonly string[];
+  /** Interval between WebSocket pings in milliseconds. Defaults to 60,000. */
+  pingIntervalMs?: number;
 }
 
 export type ConnectionStatus = "stopped" | "connecting" | "open" | "retrying" | "offline" | "suspended";
@@ -232,7 +234,11 @@ export function defineConnection<Outgoing = FrameData, Incoming = Frame>(
     if (protocols.some(protocol => typeof protocol !== "string" || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(protocol))) {
       throw new TypeError("Invalid connection protocol");
     }
-    return { url, headers, protocols };
+    const { pingIntervalMs } = value;
+    if (pingIntervalMs !== undefined && (!Number.isSafeInteger(pingIntervalMs) || pingIntervalMs < 1000 || pingIntervalMs > 2147483647)) {
+      throw new RangeError("pingIntervalMs must be an integer between 1000 and 2147483647");
+    }
+    return { url, headers, protocols, pingIntervalMs };
   }
 
   let snapshot: Snapshot<ConnectionInfo> = { status: "loading" };

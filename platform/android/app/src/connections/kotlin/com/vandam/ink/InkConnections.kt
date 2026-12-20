@@ -117,7 +117,6 @@ internal object InkConnections {
         OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
-            .pingInterval(60, TimeUnit.SECONDS)
             .build()
     }
     private val listeners = CopyOnWriteArraySet<(String, JSONObject) -> Unit>()
@@ -476,10 +475,13 @@ internal object InkConnections {
             return
         }
         val selected = network
-        val transport = if (selected == null) client else client.newBuilder()
-            .socketFactory(selected.socketFactory)
-            .dns { host -> selected.getAllByName(host).toList() }
-            .build()
+        val builder = client.newBuilder()
+            .pingInterval(target.optLong("pingIntervalMs", 60_000L).coerceIn(1000L, Int.MAX_VALUE.toLong()), TimeUnit.MILLISECONDS)
+        if (selected != null) {
+            builder.socketFactory(selected.socketFactory)
+                .dns { host -> selected.getAllByName(host).toList() }
+        }
+        val transport = builder.build()
         entry.socketNetwork = selected
         entry.closing?.cancel()
         entry.closing = null
