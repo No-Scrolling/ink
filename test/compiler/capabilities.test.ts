@@ -14,6 +14,7 @@ async function withProject(run: (root: string) => Promise<void>) {
     await mkdir(resolve(root, "node_modules/@ink"), { recursive: true });
     for (const [name, path] of [
       ["ink", resolve(repository, "packages/ink")],
+      ["@ink/background", resolve(repository, "packages/background")],
       ["@ink/network", resolve(repository, "packages/network")],
       ["@ink/overlays", resolve(repository, "packages/overlays")],
       ["react", dirname(Bun.resolveSync("react/package.json", resolve(repository, "packages/ink")))],
@@ -209,6 +210,28 @@ test("explicit WebSocket capabilities support dynamically supplied native code",
     await writeFile(resolve(root, "ink.toml"), 'name = "Compiler contract"\npackage = "dev.ink.compilercontract"\ncapabilities = ["web-sockets"]\n');
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
     expect(await manifest(root)).toEqual({ version: 1, capabilities: ["external", "network", "web-sockets"] });
+  });
+}, 60_000);
+
+test("connections in the background entry include the connection service, and foreground adds its service permissions", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "ink.toml"), 'name = "Compiler contract"\npackage = "dev.ink.compilercontract"\n[background]\nentry = "./app/workers.ts"\n');
+    const definition = (extra: string) => `import { defineConnection } from "@ink/network/connections";
+export const events = defineConnection({ id: "events", url: "wss://events.example.com", ${extra}async onMessage({ data }) { console.log(data); } });
+`;
+    await writeFile(resolve(root, "app/workers.ts"), definition(""));
+    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["background", "connections", "external", "network", "web-sockets"] });
+    await writeFile(resolve(root, "app/workers.ts"), definition('foreground: { title: "Events" }, '));
+    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    expect(await manifest(root)).toEqual({ version: 1, capabilities: [
+      "background", "connections", "connections-foreground", "external", "network", "notification-permission", "web-sockets",
+    ] });
+    await writeFile(resolve(root, "app/workers.ts"), `export const events = connection({ id: "events", url: "wss://events.example.com", ["foreground"]: { title: "Events" }, onMessage() {} });
+import { defineConnection as connection } from "@ink/network/connections";
+`);
+    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    expect((await manifest(root)).capabilities).toContain("connections-foreground");
   });
 }, 60_000);
 
