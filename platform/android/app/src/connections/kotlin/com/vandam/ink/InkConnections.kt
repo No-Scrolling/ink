@@ -148,10 +148,13 @@ internal object InkConnections {
     fun subscribe(listener: (String, JSONObject) -> Unit) { listeners.add(listener) }
     fun unsubscribe(listener: (String, JSONObject) -> Unit) { listeners.remove(listener) }
 
-    private fun post(context: Context, action: () -> Unit) {
+    private fun post(context: Context, complete: NativeResultHandler? = null, action: () -> Unit) {
         handler.post {
             if (!::context.isInitialized) this.context = context.applicationContext
-            try { action() } catch (error: Exception) { Log.e(TAG, "Connection operation failed", error) }
+            try { action() } catch (error: Exception) {
+                Log.e(TAG, "Connection operation failed", error)
+                complete?.invoke(NativeResult.Failure(NativeErrorKind.PROTOCOL, error.message ?: "Connection operation failed", false))
+            }
         }
     }
 
@@ -159,6 +162,10 @@ internal object InkConnections {
         if (restored && foregroundOnly) return@post
         val saved = JSONObject(this.context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString("started", "{}") ?: "{}")
         if (!foregroundOnly) restored = true
+        if (!hasWorker()) {
+            Log.w(TAG, "Not restoring connections: the app has no background entry")
+            return@post
+        }
         val restoring = saved.keys().asSequence().mapNotNull { id ->
             val foreground = saved.getJSONObject(id).optJSONObject("foreground")
             val entry = entries.getOrPut(id) { Entry(id) }
@@ -173,7 +180,7 @@ internal object InkConnections {
         refreshDevelopmentRuntime()
     }
 
-    fun start(context: Context, id: String, foreground: JSONObject?, complete: NativeResultHandler) = post(context) {
+    fun start(context: Context, id: String, foreground: JSONObject?, complete: NativeResultHandler) = post(context, complete) {
         val content = foreground?.let {
             val title = it.getString("title")
             val text = it.optString("text", "")
@@ -204,7 +211,7 @@ internal object InkConnections {
         complete(NativeResult.Success(state(entry).toString()))
     }
 
-    fun stop(context: Context, id: String, complete: NativeResultHandler) = post(context) {
+    fun stop(context: Context, id: String, complete: NativeResultHandler) = post(context, complete) {
         val entry = entries[id]
         if (entry != null && entry.started) {
             Log.i(TAG, "Stopping $id")
@@ -224,7 +231,7 @@ internal object InkConnections {
         complete(NativeResult.Success(state(entry ?: Entry(id)).toString()))
     }
 
-    fun reconnect(context: Context, id: String, complete: NativeResultHandler) = post(context) {
+    fun reconnect(context: Context, id: String, complete: NativeResultHandler) = post(context, complete) {
         val entry = entries[id]
         if (entry == null || !entry.started) {
             complete(NativeResult.Failure(NativeErrorKind.UNAVAILABLE, "Connection is not started", false))
@@ -237,11 +244,11 @@ internal object InkConnections {
         complete(NativeResult.Success(state(entry).toString()))
     }
 
-    fun state(context: Context, id: String, complete: NativeResultHandler) = post(context) {
+    fun state(context: Context, id: String, complete: NativeResultHandler) = post(context, complete) {
         complete(NativeResult.Success(state(entries[id] ?: Entry(id)).toString()))
     }
 
-    fun send(context: Context, id: String, text: Boolean, bytes: ByteArray, complete: NativeResultHandler) = post(context) {
+    fun send(context: Context, id: String, text: Boolean, bytes: ByteArray, complete: NativeResultHandler) = post(context, complete) {
         val entry = entries[id]
         val socket = entry?.socket
         when {
@@ -344,7 +351,7 @@ internal object InkConnections {
         blocked = nextBlocked
         if (wasOnline == online() && previous == next) return
         Log.i(TAG, "Network ${if (online()) "available" else "unavailable"}")
-        for (entry in entries.values.filter { it.started }) {
+        for (entry in entries.values.filter { it.started && it.status != "suspended" }) {
             if (!online()) {
                 terminate(entry, 1006, "", deliver = true, error = error("network", "The network is unavailable"))
                 setStatus(entry, "offline")
@@ -391,7 +398,11 @@ internal object InkConnections {
                 retry(entry)
             }
         }.also { handler.postDelayed(it, CONNECT_TIMEOUT_MS) }
-        val current = ensureRuntime()
+        val current = try { ensureRuntime() } catch (failure: Exception) {
+            terminate(entry, 1006, "", deliver = false, error = error("handler", failure.message ?: "Could not load the connection handlers"))
+            setStatus(entry, "suspended")
+            return
+        }
         if (current.ready) requestTarget(current, entry)
     }
 
@@ -478,7 +489,12 @@ internal object InkConnections {
         cancelTimer(entry)
         entry.generation++
         entry.awaitingTarget = false
-        entry.socket?.let { socket -> if (code == 1000) socket.close(code, reason) else socket.cancel() }
+        entry.socket?.let { socket ->
+            if (code == 1000 && !entry.started) {
+                socket.close(code, reason)
+                handler.postDelayed({ socket.cancel() }, 2_000)
+            } else socket.cancel()
+        }
         entry.socket = null
         entry.socketNetwork = null
         if (error != null) entry.error = error
@@ -525,7 +541,7 @@ internal object InkConnections {
             schedulePublish(entry)
         }
 
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(if (code == 1005) 1000 else code, reason) }
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = current { entry ->
             closed(entry, code, reason, error("closed", "The server closed the connection", code))
         }
@@ -546,7 +562,7 @@ internal object InkConnections {
 
     private fun enqueue(entry: Entry, event: JSONObject, bytes: ByteArray?, force: Boolean = false) {
         val size = (bytes?.size ?: 0) + 64
-        if (!force && (entry.queue.size >= MAX_QUEUE_EVENTS || entry.queuedBytes + size > MAX_QUEUE_BYTES)) {
+        if (!force && (entry.queue.size + (entry.inFlight?.size ?: 0) >= MAX_QUEUE_EVENTS || entry.queuedBytes + size > MAX_QUEUE_BYTES)) {
             Log.w(TAG, "Handlers for ${entry.id} fell behind")
             closed(entry, 1008, "", error("queue", "Handlers fell behind, so Ink reconnected"))
             return
@@ -567,7 +583,6 @@ internal object InkConnections {
             val length = next.bytes?.size ?: 0
             if (batch.isNotEmpty() && bytes.size() + length > MAX_BATCH_BYTES) break
             entry.queue.removeFirst()
-            entry.queuedBytes -= length + 64
             batch.add(next)
             val event = JSONObject(next.event.toString())
             if (next.bytes != null) {
@@ -584,7 +599,9 @@ internal object InkConnections {
 
     private fun acknowledged(id: String, batch: Long) {
         val entry = entries[id] ?: return
-        if (entry.batch != batch || entry.inFlight == null) return
+        val delivered = entry.inFlight
+        if (entry.batch != batch || delivered == null) return
+        entry.queuedBytes -= delivered.sumOf { (it.bytes?.size ?: 0) + 64 }
         entry.inFlight = null
         deliver(entry)
     }
@@ -644,7 +661,7 @@ internal object InkConnections {
         source.close()
         runtime = null
         for (entry in entries.values) {
-            entry.inFlight?.let { batch -> batch.asReversed().forEach { entry.queue.addFirst(it); entry.queuedBytes += (it.bytes?.size ?: 0) + 64 } }
+            entry.inFlight?.let { batch -> batch.asReversed().forEach(entry.queue::addFirst) }
             entry.inFlight = null
             if (failure != null && entry.started) fail(entry, "handler", failure)
         }

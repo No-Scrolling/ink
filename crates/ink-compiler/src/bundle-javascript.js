@@ -300,7 +300,10 @@ function htmlDecoder(...args) {
           MessageContent: "ui-messages", Message: "ui-messages", MessageQuote: "ui-messages", ConversationComposer: "ui-messages",
           CameraPreview: "camera-permission", VideoView: "video", MapView: "maps",
         };
+        // Local names bound to defineConnection, including aliased imports.
+        const connectionFactories = new Set(["defineConnection"]);
         function visit(node) {
+          if (ts.isImportSpecifier(node) && (node.propertyName ?? node.name).text === "defineConnection") connectionFactories.add(node.name.text);
           // The web shim installs all globals lazily. Only consumers need the
           // optional socket transport; inspecting the shim itself would retain it.
           if (packageName !== "@ink/network" && packageName !== "ink" && ts.isIdentifier(node)) {
@@ -318,11 +321,11 @@ function htmlDecoder(...args) {
             const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "";
             // A connection with a `foreground` notification needs the foreground service and its
             // permissions. Definitions that are not plain object literals keep the service available.
-            if (name === "defineConnection" && packageName !== "@ink/network") {
+            if (connectionFactories.has(name) && packageName !== "@ink/network") {
               const definition = node.arguments[0];
               const literal = definition && ts.isObjectLiteralExpression(definition)
                 && definition.properties.every(property => !ts.isSpreadAssignment(property));
-              if (!literal || definition.properties.some(property => property.name && ts.isIdentifier(property.name) && property.name.text === "foreground")) {
+              if (!literal || definition.properties.some(property => property.name && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text === "foreground")) {
                 requirements.add("connections-foreground");
               }
             }
