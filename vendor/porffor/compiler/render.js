@@ -776,6 +776,7 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
         breakStack.push(label);
         if (label) labelTry.set(label, activeTryDepth);
         depth++;
+        if (prefs.interruptible) emit(`${ind()}porf_interrupt_check();\n`);
         renderStmts(stmts);
         if (region) coro.path.pop();
         if (label && usedLabels.has(label + '_c')) emit(`${ind()}${label}_c:;\n`);

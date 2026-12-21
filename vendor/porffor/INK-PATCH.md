@@ -28,6 +28,8 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
 - Library: every function checks the stack, so deep recursion throws a `RangeError`
   instead of crashing.
 - Library: the top level does not drain the promise queue. The host runs the jobs.
+- With `Prefs.interruptible`, every loop calls `porf_interrupt_check`, which the host
+  defines, so it can end a program that never yields.
 
 ### Globals that match the previous engine
 
