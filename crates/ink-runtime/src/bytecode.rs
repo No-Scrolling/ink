@@ -11,6 +11,8 @@ pub enum Script {
     Source(String),
     /// Output of [`compile`], produced by the same QuickJS build as this runtime.
     Bytecode(Vec<u8>),
+    /// An app compiled to machine code and linked into this process.
+    Compiled(&'static crate::Program),
     /// Read the script on the JavaScript thread, keeping file IO off the caller's thread.
     Load(Box<dyn FnOnce() -> Result<Script> + Send>),
 }
@@ -59,6 +61,7 @@ pub(crate) fn evaluate(ctx: &Ctx<'_>, script: Script, filename: &str) -> Result<
                 rquickjs::CaughtError::from_error(ctx, error)
             )
         }),
+        Script::Compiled(_) => Err(anyhow!("{filename}: compiled programs are not supported yet")),
         Script::Load(load) => evaluate(ctx, load()?, filename),
     }
 }
