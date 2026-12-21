@@ -8,6 +8,7 @@ const { values, positionals } = parseArgs({
   args: process.argv.slice(2), allowPositionals: true,
   options: {
     profile: { type: "string", default: "ink-dev" },
+    engine: { type: "string", default: "quickjs" },
     filter: { type: "string" },
     serial: { type: "string" },
     help: { type: "boolean" },
@@ -16,11 +17,13 @@ const { values, positionals } = parseArgs({
 const hostSuites = ["unit", "compiler", "sdk", "runtime", "scene", "audio"];
 const suites = positionals.length ? [...new Set(positionals)] : hostSuites;
 if (values.help) {
-  console.log("Usage: bun run test [unit|compiler|sdk|runtime|scene|audio|android|android-app|visual ...] [--profile ink-dev|release] [--filter NAME] [--serial SERIAL]");
+  console.log("Usage: bun run test [unit|compiler|sdk|runtime|scene|audio|android|android-app|visual ...] [--profile ink-dev|release] [--engine quickjs|compiled] [--filter NAME] [--serial SERIAL]");
   console.log("Default: host correctness suites. Android requires an explicit serial. Performance is not timed by this runner.");
   process.exit(0);
 }
 if (!["ink-dev", "release"].includes(values.profile!)) throw new Error("Profile must be ink-dev or release.");
+if (!["quickjs", "compiled"].includes(values.engine!)) throw new Error("Engine must be quickjs or compiled.");
+process.env.INK_ENGINE = values.engine;
 for (const suite of suites) if (![...hostSuites, "android", "android-app", "visual"].includes(suite)) throw new Error(`Unknown suite: ${suite}`);
 const deviceSuites = suites.filter(suite => ["android", "android-app", "visual"].includes(suite));
 if (deviceSuites.length && !values.serial) throw new Error("Android tests require --serial SERIAL.");
@@ -44,7 +47,7 @@ await writeFile(resolve(output, "source-hashes.json"), JSON.stringify(sourceHash
 await writeFile(resolve(output, "tracked-changes.patch"), git("diff", "--binary", "HEAD"));
 const report = {
   revision: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain").length > 0,
-  bun: Bun.version, profile: values.profile, suites, filter: values.filter,
+  bun: Bun.version, profile: values.profile, engine: values.engine, suites, filter: values.filter,
   serial: values.serial, startedAt: new Date().toISOString(),
   commands: [] as { name: string; argv: string[]; exitCode: number; passed: number; failed: number }[],
 };
@@ -53,7 +56,7 @@ console.log(`Test evidence: ${output}`);
 
 async function run(name: string, argv: string[]) {
   console.log(`\n${name}`);
-  const child = Bun.spawn(argv, { cwd: root, stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn(argv, { cwd: root, env: process.env, stdout: "pipe", stderr: "pipe" });
   const log = Bun.file(resolve(output, `${name}.log`)).writer();
   async function stream(input: ReadableStream<Uint8Array>, destination: typeof process.stdout) {
     for await (const chunk of input) { log.write(chunk); destination.write(chunk); }
@@ -86,7 +89,7 @@ async function run(name: string, argv: string[]) {
 
 const nativeSuites = suites.filter(suite => ["runtime", "scene", "audio"].includes(suite));
 const fixtures = nativeSuites.filter(suite => suite !== "audio");
-const prepared = !fixtures.length || await run("prepare", [process.execPath, "test/native/prepare.ts", ...fixtures, "--profile", values.profile!]);
+const prepared = !fixtures.length || await run("prepare", [process.execPath, "test/native/prepare.ts", ...fixtures, "--profile", values.profile!, "--engine", values.engine!]);
 for (const suite of suites) {
   if (suite === "unit") {
     await run(suite, ["cargo", "test", "--no-fail-fast", "--profile", values.profile!, "--workspace", "--exclude", "ink-test", ...(values.filter ? [values.filter] : [])]);

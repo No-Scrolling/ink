@@ -3,8 +3,8 @@ use std::{path::Path, process::Command, time::Instant};
 use ink_core::{Colour, Engine, InvalidCanvasPathStyle, ReactTree};
 use ink_protocol::{Operation, ReactCommit};
 use ink_renderer_vulkan::Renderer;
-use ink_runtime::{AppRuntime, Event, EventReceiver};
-use ink_test::{SceneApp, WAIT, command, fixture_path, next_event};
+use ink_runtime::{Event, EventReceiver};
+use ink_test::{SceneApp, WAIT, command, fixture_path, next_event, source_script, spawn};
 use serde_json::json;
 
 fn next_commit(events: &EventReceiver) -> ReactCommit {
@@ -291,7 +291,7 @@ fn canvas_path_recovers_from_rejected_web_worker_updates() {
 
 #[test]
 fn canvas_path_bridge_rejects_invalid_batches_and_copies_only_the_view() {
-    let (_runtime, events) = AppRuntime::spawn(
+    let (_runtime, events) = spawn(source_script(
         r#"
         const path = points => ({op: "canvaspath", id: 7, create: true, props: {}, points});
         const good = new Float32Array([99, 99, 1.25, -2.5, 8, 12, 99, 99]);
@@ -316,10 +316,8 @@ fn canvas_path_bridge_rejects_invalid_batches_and_copies_only_the_view() {
         __inkCommit([path(view), {...path(new Float32Array()), id: 8}]);
         good.fill(0);
         __inkPost("done");
-    "#
-        .into(),
-    )
-    .unwrap();
+    "#,
+    ));
 
     let deadline = Instant::now() + WAIT;
     let mut commits = 0;

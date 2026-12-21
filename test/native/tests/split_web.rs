@@ -1,5 +1,5 @@
 use ink_runtime::{AppRuntime, EventReceiver};
-use ink_test::{command, fixture_path, message};
+use ink_test::{command, compiled_engine, fixture_path, fixture_script, message, spawn};
 use serde_json::json;
 use std::sync::{
     Arc,
@@ -37,9 +37,14 @@ fn compiled_web_asset_loads_on_first_use_once_and_supplies_real_globals() {
 
 #[test]
 fn compiled_inline_web_supplies_globals_without_an_optional_asset_loader() {
-    let assets = fixture_path("runtime", "split-web");
-    let source = std::fs::read_to_string(assets.join("app-inline.js")).unwrap();
-    let (runtime, events) = AppRuntime::spawn(source).unwrap();
+    // Prepared from the inline bundle for both engines.
+    let script = if compiled_engine() {
+        fixture_script("runtime", "split-web")
+    } else {
+        let assets = fixture_path("runtime", "split-web");
+        std::fs::read_to_string(assets.join("app-inline.js")).unwrap().into()
+    };
+    let (runtime, events) = spawn(script);
     assert_web_globals(&runtime, &events);
 }
 

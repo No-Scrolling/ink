@@ -1,5 +1,6 @@
 import { dirname, resolve } from "node:path";
 import { copyFile, mkdir, realpath, symlink } from "node:fs/promises";
+import { compileProgram, libraryExtension } from "./program";
 
 const arguments_ = Bun.argv.slice(2);
 const profileIndex = arguments_.indexOf("--profile");
@@ -7,6 +8,11 @@ const profile = profileIndex < 0 ? "ink-dev" : arguments_[profileIndex + 1];
 if (!["ink-dev", "release"].includes(profile))
   throw new Error("Expected --profile ink-dev or release");
 if (profileIndex >= 0) arguments_.splice(profileIndex, 2);
+const engineIndex = arguments_.indexOf("--engine");
+const engine = engineIndex < 0 ? "quickjs" : arguments_[engineIndex + 1];
+if (!["quickjs", "compiled"].includes(engine))
+  throw new Error("Expected --engine quickjs or compiled");
+if (engineIndex >= 0) arguments_.splice(engineIndex, 2);
 const suites = arguments_.length ? arguments_ : ["runtime", "scene"];
 if (suites.some((suite) => !["runtime", "scene", "performance"].includes(suite)))
   throw new Error("Expected runtime, scene or performance");
@@ -67,6 +73,14 @@ for (const suite of suites) {
         const assets = resolve(fixtureRoot, ".ink/android/assets");
         await copyFile(resolve(assets, "app.js"), resolve(assets, "app-inline.js"));
       }
+    }
+    if (engine === "compiled") {
+      // Compiled apps have no lazy web runtime, so split-web builds its inline bundle.
+      const bundle = fixture === "split-web" ? "app-inline.js" : "app.js";
+      await compileProgram(
+        resolve(fixtureRoot, ".ink/android/assets", bundle),
+        resolve(fixtureRoot, ".ink/program", `app.${libraryExtension}`),
+      );
     }
   }
 }
