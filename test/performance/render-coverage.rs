@@ -83,7 +83,7 @@ fn font_coverage(lines: &[(&str, &str)]) -> Value {
                 json!({"character":character.to_string(), "code_point":format!("U+{:04X}", character as u32),
                     "font_index":font_index, "glyph_id":glyph_id,
                     "status":if glyph_id == 0 { "missing: .notdef/tofu" }
-                        else if font_index == 0 { "bundled Public Sans" } else { "fallback font" }})
+                        else if font_index == 0 { "primary font" } else { "fallback font" }})
             }).collect::<Vec<_>>();
         let source = describe(text);
         let visual = ink_core::visual_text(text);

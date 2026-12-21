@@ -31,7 +31,12 @@ fn font_weight(font: &roxmltree::Node) -> u16 {
     font.attribute("weight").unwrap_or("400").parse().unwrap_or(400)
 }
 
-/// Android's default sans-serif family: the first family in the font configuration.
+/// The static Roboto that Android 14 and later ship for renderers without variable font support.
+#[cfg(target_os = "android")]
+const FALLBACK: &str = "/system/fonts/RobotoStatic-Regular.ttf";
+
+/// Android's default sans-serif family: the first family in the font configuration, or a
+/// single fallback face when Ink cannot draw that.
 ///
 /// Ink draws static faces only. ab_glyph renders a variable font at its default instance, so
 /// it cannot honour the weights that `<axis>` settings select; such families are left out.
@@ -41,20 +46,30 @@ pub(super) struct SystemFamily {
     /// The face in `fonts` for each [`FontWeight`] slot.
     slots: [usize; PRIMARY_FACES],
     /// Which configuration the family came from; the fallback chain must use the same one.
-    config: usize,
+    /// The fallback face comes from none.
+    config: Option<usize>,
 }
 
 impl SystemFamily {
     #[cfg(target_os = "android")]
-    pub(super) fn load() -> Option<&'static Self> {
+    pub(super) fn load() -> &'static Self {
         Self::first_usable(configs(), Path::new("/system/fonts"))
+            .or_else(|| Self::single(FALLBACK.into()))
+            .unwrap_or_else(|| panic!("no usable system font: the default sans-serif family and {FALLBACK} cannot be opened"))
+    }
+
+    /// One face that draws every weight, if it opens.
+    pub(super) fn single(path: std::path::PathBuf) -> Option<&'static Self> {
+        let font = SystemFont { path, index: 0, data: OnceLock::new(), font: OnceLock::new() };
+        let family = &*Box::leak(Box::new(Self { fonts: vec![font], slots: [0; PRIMARY_FACES], config: None }));
+        family.is_usable().then_some(family)
     }
 
     /// The family from the first configuration whose regular face opens. Faces map into a
     /// static family, so a rejected candidate is leaked; there are at most two.
     pub(super) fn first_usable(configs: impl Iterator<Item = String>, directory: &Path) -> Option<&'static Self> {
         configs.enumerate()
-            .filter_map(|(config, xml)| Some(Self { config, ..Self::from_xml(&xml, directory)? }))
+            .filter_map(|(config, xml)| Some(Self { config: Some(config), ..Self::from_xml(&xml, directory)? }))
             .map(|family| &*Box::leak(Box::new(family)))
             .find(|family| family.is_usable())
     }
@@ -81,10 +96,10 @@ impl SystemFamily {
                 .position(|known| known.path == font.path && known.index == font.index)
                 .unwrap_or_else(|| { fonts.push(font); fonts.len() - 1 });
         }
-        Some(Self { fonts, slots, config: 0 })
+        Some(Self { fonts, slots, config: None })
     }
 
-    /// Whether the regular face opens. Ink falls back to Public Sans otherwise.
+    /// Whether the regular face opens.
     pub(super) fn is_usable(&'static self) -> bool {
         self.fonts[self.slots[FontWeight::Regular.slot()]].get().is_some()
     }
@@ -136,16 +151,16 @@ impl SystemFonts {
     /// The fallback chain after the primary faces. Leave out the default family when Ink
     /// already draws it as the primary font.
     #[cfg(target_os = "android")]
-    pub(super) fn load(primary: Option<&SystemFamily>) -> Self {
+    pub(super) fn load(primary: &SystemFamily) -> Self {
         Self::for_primary(configs(), Path::new("/system/fonts"), primary)
     }
 
-    /// With a system primary font, the chain comes from that family's configuration, which
-    /// may not be the first that parses. Otherwise the first parsing configuration is used.
-    pub(super) fn for_primary(configs: impl Iterator<Item = String>, directory: &Path, primary: Option<&SystemFamily>) -> Self {
+    /// With the default family as the primary font, the chain comes from its configuration,
+    /// which may not be the first that parses. Otherwise the first parsing configuration is used.
+    pub(super) fn for_primary(configs: impl Iterator<Item = String>, directory: &Path, primary: &SystemFamily) -> Self {
         let mut configs = configs.enumerate();
-        match primary {
-            Some(family) => configs.nth(family.config)
+        match primary.config {
+            Some(config) => configs.nth(config)
                 .and_then(|(_, xml)| Self::from_xml(&xml, directory, true)),
             // A config with no usable face must not hide the next one's chain.
             None => configs.find_map(|(_, xml)| Self::from_xml(&xml, directory, false).filter(|chain| !chain.fonts.is_empty())),
@@ -383,14 +398,15 @@ mod tests {
         assert!(SystemFamily::first_usable([unusable.to_owned()].into_iter(), &assets).is_none());
 
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fonts");
+        let fallback = SystemFamily::single(assets.join("PublicSans-Regular.ttf")).unwrap();
         let chain = Box::leak(Box::new(SystemFonts::for_primary(
             ["<familyset><family>".to_owned(), include_str!("../../tests/fixtures/fonts/fonts.xml").to_owned()].into_iter(),
-            &fixtures, None,
+            &fixtures, fallback,
         )));
         assert!(chain.resolve('ฅ').is_some(), "a malformed first config keeps the fallback chain");
         let chain = Box::leak(Box::new(SystemFonts::for_primary(
             ["<familyset/>".to_owned(), include_str!("../../tests/fixtures/fonts/fonts.xml").to_owned()].into_iter(),
-            &fixtures, None,
+            &fixtures, fallback,
         )));
         assert!(chain.resolve('ฅ').is_some(), "an empty first config keeps the fallback chain");
     }
@@ -407,9 +423,24 @@ mod tests {
                 <family lang="und-Thai"><font index="1">fallback.ttc</font></family></familyset>"#.to_owned(),
         ].into_iter();
         let family = SystemFamily::first_usable(configs(), &directory).expect("the second config's face opens");
-        let chain = Box::leak(Box::new(SystemFonts::for_primary(configs(), &directory, Some(family))));
+        let chain = Box::leak(Box::new(SystemFonts::for_primary(configs(), &directory, family)));
         assert_eq!(chain.resolve('ฅ').map(|(index, _, _)| index), Some(PRIMARY_FACES), "Thai comes from the same config");
         assert!(chain.resolve('A').is_none(), "the default family is the primary font, not a fallback");
+    }
+
+    #[test]
+    fn the_fallback_face_draws_every_weight_and_keeps_the_default_family_as_a_fallback() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        assert!(SystemFamily::single(assets.join("missing.ttf")).is_none());
+        let fallback = SystemFamily::single(assets.join("PublicSans-Regular.ttf")).unwrap();
+        for weight in FontWeight::ALL {
+            let (index, font) = fallback.face(weight);
+            assert_eq!((index, advance(font, '0')), (0, 1224.0));
+        }
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fonts");
+        let xml = r#"<familyset><family name="sans-serif"><font weight="400">fallback.ttc</font></family></familyset>"#;
+        let chain = Box::leak(Box::new(SystemFonts::for_primary([xml.to_owned()].into_iter(), &fixtures, fallback)));
+        assert_eq!(chain.resolve('A').map(|(index, _, _)| index), Some(PRIMARY_FACES));
     }
 
     #[test]

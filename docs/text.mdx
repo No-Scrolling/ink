@@ -5,7 +5,9 @@ description: "Display and format text."
 
 Ink draws text in the device's default sans-serif font, so apps match the rest of the system. On the Light Phone III, that font is Akkurat. Characters the font lacks, such as symbols and Japanese, use the device's other fonts. No extra font assets are needed.
 
-Ink uses the bundled Public Sans instead when the device font is unavailable or variable, such as on the Android emulator, and in `ink web` and `ink export`. Public Sans has different letter widths, so text can wrap or truncate at different points than on the Light Phone III.
+If the device font is unavailable or variable, such as on the Android emulator, Ink uses the static Roboto included in Android 14 and later.
+
+`ink web` and `ink export` use the bundled Public Sans. Roboto and Public Sans have different letter widths from Akkurat, so text can wrap or truncate at different points than on the Light Phone III.
 
 ## Example
 
