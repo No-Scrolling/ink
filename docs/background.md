@@ -48,6 +48,12 @@ await syncMessages.enqueue({ accountId }, {
 
 Ink bundles the worker separately from the UI. Scheduling saves the task ID and JSON input, not a function or the screen’s state.
 
+### App updates
+
+In a release build, a queued task runs the worker of the installed version of your app, which can be newer than the version that queued it. Keep a task ID registered while tasks with that ID might be pending, and make `decode` accept the input that earlier versions saved. A task whose ID is no longer registered fails.
+
+In a development build, a queued task keeps the worker code it was queued with, so a reload does not change it.
+
 ## How tasks run
 
 Each run starts a fresh JavaScript runtime with decoded input and a cancellation signal. Open storage and account services inside the worker.
@@ -65,6 +71,8 @@ Scheduling the same `key` combines pending requests. If the task is already runn
 ### Limits and available APIs
 
 Workers run for up to two minutes and accept at most 8 KiB of encoded input. Retry delays set the earliest retry time, not a deadline.
+
+Ink stops a worker that is cancelled or runs out of time, even inside a loop that never yields. Check the cancellation signal to finish cleanly instead.
 
 Workers can use:
 
