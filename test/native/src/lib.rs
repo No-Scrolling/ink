@@ -31,13 +31,13 @@ fn temporary_path(extension: &str) -> PathBuf {
 }
 
 /// A program runs once at a time and tests run in parallel, so each runtime loads its own copy.
-fn load_program(library: &Path) -> Script {
+fn load_program(library: &Path) -> &'static Program {
     let copy = temporary_path(DLL_EXTENSION);
     std::fs::copy(library, &copy)
         .unwrap_or_else(|error| panic!("copy {}: {error}", library.display()));
     let program = Program::open(&copy);
     std::fs::remove_file(&copy).unwrap();
-    Script::Compiled(program.unwrap())
+    program.unwrap()
 }
 
 /// The app of a prepared fixture, for the selected engine.
@@ -50,7 +50,7 @@ pub fn fixture_script(suite: &str, fixture: &str) -> Script {
     };
     assert!(path.exists(), "{} is missing; run bun test/native/prepare.ts {suite}", path.display());
     if compiled_engine() {
-        load_program(&path)
+        Script::Compiled(load_program(&path))
     } else {
         Script::Source(std::fs::read_to_string(path).unwrap())
     }
@@ -58,23 +58,30 @@ pub fn fixture_script(suite: &str, fixture: &str) -> Script {
 
 /// A program written as source, for the selected engine.
 pub fn source_script(source: &str) -> Script {
-    if !compiled_engine() {
-        return source.into();
+    if compiled_engine() {
+        Script::Compiled(compile_source(source, &[]))
+    } else {
+        source.into()
     }
+}
+
+/// Compile source as a program of its own, passing `options` on to `compile.js`.
+pub fn compile_source(source: &str, options: &[&str]) -> &'static Program {
     let bundle = temporary_path("js");
     let library = bundle.with_extension(DLL_EXTENSION);
     std::fs::write(&bundle, source).unwrap();
     let status = Command::new("bun")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("program.ts"))
         .args([&bundle, &library])
+        .args(options)
         .status()
         .expect("could not run bun");
     assert!(status.success(), "could not compile {}", bundle.display());
-    let script = load_program(&library);
+    let program = load_program(&library);
     for path in [bundle.with_extension("c"), bundle, library] {
         std::fs::remove_file(path).unwrap();
     }
-    script
+    program
 }
 
 pub fn spawn(script: Script) -> (AppRuntime, EventReceiver) {

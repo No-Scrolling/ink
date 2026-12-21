@@ -28,8 +28,19 @@
 
 static char* ink_stack_limit;
 static void ink_stack_overflow(void);
+#ifdef INK_INTERRUPTIBLE
+// The host sets this from another thread. Loops and function calls end the program once it is set.
+static const uint8_t* ink_stopped;
+__attribute__((noreturn)) static void ink_interrupt(void);
+__attribute__((always_inline)) static inline void porf_interrupt_check(void) {
+  if (__builtin_expect(__atomic_load_n(ink_stopped, __ATOMIC_RELAXED), 0)) ink_interrupt();
+}
+#endif
 // Every function starts with this, so a call would cost more than the check.
 __attribute__((always_inline)) static inline void porf_stack_check(void) {
+#ifdef INK_INTERRUPTIBLE
+  porf_interrupt_check();
+#endif
   if (__builtin_expect((char*)__builtin_frame_address(0) < ink_stack_limit, 0)) ink_stack_overflow();
 }
 

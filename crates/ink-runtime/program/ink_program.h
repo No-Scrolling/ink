@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define INK_PROGRAM_ABI 1
+#define INK_PROGRAM_ABI 2
 
 // Borrowed for one call. Text is UTF-8 without a terminator.
 typedef struct InkBytes {
@@ -24,6 +24,8 @@ enum { INK_DONE = 0, INK_PENDING = 1, INK_FAILED = -1 };
 // throw with longjmp as soon as one returns.
 typedef struct InkHost {
   void *context;
+  // Becomes 1 when the runtime is stopped, from any thread. Read it atomically.
+  const uint8_t *stopped;
   InkBytes (*error)(void *context);
   void (*fail)(void *context, InkBytes message);
   // Queues the coordinates of the next canvas path in the following commit.
