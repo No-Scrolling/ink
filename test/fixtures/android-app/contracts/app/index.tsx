@@ -3,25 +3,91 @@ import { Screen, Text } from "ink";
 import { useEffect } from "react";
 import { createStore } from "@ink/store";
 import { downloads } from "@ink/network/downloads";
+import { cancel, jobs, type JobState } from "@ink/background";
+import { overlays } from "@ink/overlays";
 import { callNative } from "ink/native";
-
-const origin = "http://127.0.0.1:18765";
+import { panel } from "../overlays";
+import { origin, records } from "../records";
+import { echo, fail, later, retry, spin, upgraded, wait } from "../workers";
 const decode = (value: unknown) => {
   if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new Error("Expected a stored integer");
   return value;
 };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+async function until<T>(what: string, read: () => Promise<T | undefined>): Promise<T> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const value = await read();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise<void>(resolve => setTimeout(resolve, 100));
+  }
+}
+const settled = (key: string, status: JobState["status"]) => until(`${key} to be ${status}`, async () =>
+  (await jobs.get()).find(job => job.key === key && job.status === status));
+const recorded = (name: string, count: number) => until(`${count} records in ${name}`, async () => {
+  const list = await records(name).get();
+  return list.length >= count ? list : undefined;
+});
+
+async function overlayContracts(details: Record<string, unknown>) {
+  await panel.show({ label: "first" }, { height: 200 });
+  await recorded("overlay", 1);
+  details.visible = await overlays.getState();
+  await panel.update({ label: "second" });
+  await recorded("overlay", 2);
+  // The app, its worker and the overlay run at once.
+  await echo.enqueue("beside overlay", { key: "beside-overlay" });
+  await settled("beside-overlay", "succeeded");
+  await panel.hide();
+  details.hidden = await overlays.getState();
+  await panel.show({ label: "reopened" }, { height: 200 });
+  details.overlay = await recorded("overlay", 3);
+  await panel.hide();
+}
+
+async function workerContracts(details: Record<string, unknown>) {
+  await echo.enqueue("café", { key: "echo" });
+  await settled("echo", "succeeded");
+  await retry.enqueue(null, { key: "retry" });
+  await settled("retry", "succeeded");
+  details.attempts = (await records("retry").get()).length;
+  await fail.enqueue(null, { key: "fail" });
+  details.failed = (await settled("fail", "failed")).reason;
+  for (const [name, task] of [["wait", wait], ["spin", spin]] as const) {
+    await task.enqueue(null, { key: name });
+    await recorded(name, 1);
+    await cancel(name);
+    await settled(name, "cancelled");
+    // Only one worker runs at a time, so this waits for the cancelled one to let go.
+    await echo.enqueue(`after ${name}`, { key: `after-${name}` });
+    await settled(`after-${name}`, "succeeded");
+  }
+  details.echoes = await records("echo").get();
+  await later.enqueue(null, { key: "later" });
+  await settled("later", "retrying");
+}
+
 async function observe() {
   const phase = Number(await (await fetch(`${origin}/phase`)).text());
   const details: Record<string, unknown> = {};
   try {
+    // Phase 0 is an earlier build, which leaves a job for the next one.
+    if (phase === 0) {
+      await upgraded.enqueue(null, { key: "upgraded" });
+      await settled("upgraded", "retrying");
+      console.log("INK_CONTRACT_RESULT " + JSON.stringify({ version: 1, phase, details }));
+      return;
+    }
     let migrations = 0;
     const current = createStore({ key: "counter", version: 2, initial: 0, decode, migrate: value => {
       migrations++;
       return decode(value) + 1;
     } });
     if (phase === 2) {
+      details.later = await records("later").get();
+      details.upgraded = await records("upgraded").get();
       details.persisted = await current.get();
       details.migrations = migrations;
     } else {
@@ -151,6 +217,8 @@ async function observe() {
         socket.onerror = () => { clearTimeout(timer); reject(new Error("WebSocket failed")); };
         socket.onclose = event => { clearTimeout(timer); resolve({ protocol: socket.protocol, messages, code: event.code, reason: event.reason, clean: event.wasClean }); };
       });
+      await overlayContracts(details);
+      await workerContracts(details);
     }
     console.log("INK_CONTRACT_RESULT " + JSON.stringify({ version: 1, phase, details }));
   } catch (error) {

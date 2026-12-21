@@ -25,10 +25,10 @@ Android suites also work with a headless emulator. Start `emulator -avd Light_Ph
 | `scene` | Compiled fixtures through QuickJS, React commits, `ReactTree`, layout and interaction, including navigation. No Vulkan, Android activity lifetime or physical display measurements. |
 | `audio` | Production level/pitch processors with analytically known signal inputs. No microphone or playback-device claims. |
 | `android` | Selected production Kotlin adapters on Android, using a separate fixture APK. See `android/README.md` for prerequisites and cleanup. |
-| `android-app` | Public store/network SDKs through the real compiled Android app, QuickJS, Rust/JNI and Kotlin. Uses SQLite, a local HTTP server and a process restart. See `android/app.md`. |
+| `android-app` | Public store, network, background and overlay SDKs through a real Android app, Rust/JNI and Kotlin, run by QuickJS or, with `--engine compiled`, from a release APK. Uses SQLite, a local HTTP server and process restarts. See `android/app.md`. |
 | `visual` | Saved pixels from the real Android renderer, compared with explicitly reviewed references. Requires prior approval; see `visual/README.md`. |
 
-Native fixtures are compiled afresh before their selected suites. Rust profiles select native optimisation settings; fixture preparation uses production JavaScript bundling, compiling the web fixture with `INK_SPLIT_WEB=0` and `1`, and the other host fixtures with `0`. Device suites build development APKs. The runner continues independent suites and Cargo targets after failures and returns a non-zero status if preparation or a suite fails.
+Native fixtures are compiled afresh before their selected suites. Rust profiles select native optimisation settings; fixture preparation uses production JavaScript bundling, compiling the web fixture with `INK_SPLIT_WEB=0` and `1`, and the other host fixtures with `0`. Device suites build development APKs, except `android-app --engine compiled`, which builds a release APK. The runner continues independent suites and Cargo targets after failures and returns a non-zero status if preparation or a suite fails.
 
 `bun test` runs only the TypeScript suites; use `bun run test` to include Rust and QuickJS/scene integration. Direct Cargo integration runs require prepared fixtures:
 

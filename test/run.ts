@@ -98,7 +98,7 @@ for (const suite of suites) {
   } else if (suite === "android") {
     await run(suite, [process.execPath, "test/android/run.ts", "--serial", values.serial!]);
   } else if (suite === "android-app") {
-    await run(suite, [process.execPath, "test/android/app.ts", "--serial", values.serial!]);
+    await run(suite, [process.execPath, "test/android/app.ts", "--serial", values.serial!, "--engine", values.engine!]);
   } else if (suite === "visual") {
     await run(suite, [process.execPath, "test/visual/run.ts", "--serial", values.serial!]);
   } else if (suite === "audio" || prepared) {
