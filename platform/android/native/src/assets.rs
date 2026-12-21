@@ -1,6 +1,9 @@
-use std::{ffi::{CStr, CString}, io::Read, ptr::NonNull, sync::Arc};
+#[cfg(feature = "quickjs")]
+use std::ffi::CString;
+use std::{ffi::CStr, io::Read, ptr::NonNull, sync::Arc};
 
 use anyhow::{Context, Result};
+#[cfg(feature = "quickjs")]
 use ink_runtime::Script;
 use jni::{Env, objects::JObject, refs::Global};
 use ndk::asset::AssetManager;
@@ -41,6 +44,7 @@ impl BundleAssets {
     }
 
     /// Load `<stem>.jsbc` bytecode, falling back to `<stem>.js` source.
+    #[cfg(feature = "quickjs")]
     pub(super) fn script(&self, stem: &str) -> Result<Script> {
         if let Some(asset) = self.open(&CString::new(format!("{stem}.jsbc"))?) {
             return Ok(Script::Bytecode(contents(asset)?));

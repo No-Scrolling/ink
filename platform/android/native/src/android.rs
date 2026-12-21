@@ -27,7 +27,7 @@ mod data;
 #[path = "javascript.rs"]
 mod javascript;
 
-#[cfg(feature = "background")]
+#[cfg(all(feature = "background", feature = "quickjs"))]
 #[path = "worker.rs"]
 mod worker;
 
