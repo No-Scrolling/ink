@@ -242,6 +242,9 @@ pub(super) fn state_json(value: StateValue) -> Value {
 #[cfg(feature = "compiled")]
 unsafe extern "C" {
     static ink_program_app: ink_runtime::Program;
+    // The compiler requires an overlay entry of every app with overlays.
+    #[cfg(feature = "overlays")]
+    static ink_program_overlay: ink_runtime::Program;
 }
 
 #[unsafe(no_mangle)]
@@ -284,9 +287,13 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
     let (audio_vm, audio_activity) = (vm.clone(), activity.clone());
     #[cfg(feature = "compiled")]
     let (script, load_web) = {
-        // The app is linked into this library, so there is no bundle to read.
-        let _ = (source, bundle, assets);
-        (Script::Compiled(unsafe { &ink_program_app }), None::<fn() -> Result<Script>>)
+        // The programs are linked into this library, so there is no bundle to read.
+        let _ = (source, &bundle, assets);
+        #[cfg(feature = "overlays")]
+        let program = if bundle == "overlay" { unsafe { &ink_program_overlay } } else { unsafe { &ink_program_app } };
+        #[cfg(not(feature = "overlays"))]
+        let program = unsafe { &ink_program_app };
+        (Script::Compiled(program), None::<fn() -> Result<Script>>)
     };
     #[cfg(not(feature = "compiled"))]
     let (script, load_web) = {

@@ -4,7 +4,8 @@ use std::{
     time::Duration,
 };
 
-use ink_runtime::{AppRuntime, Event};
+use ink_runtime::{AppRuntime, Event, Script};
+use anyhow::Context as _;
 use jni::{
     EnvUnowned,
     objects::{JByteArray, JClass, JObject, JString},
@@ -13,6 +14,12 @@ use jni::{
 use serde_json::json;
 
 use super::{ANDROID_LOG_ERROR, android_log};
+
+#[cfg(feature = "compiled")]
+unsafe extern "C" {
+    // Written by the app crate's build script.
+    static ink_worker: Option<&'static ink_runtime::Program>;
+}
 
 struct Worker {
     runtime: AppRuntime,
@@ -43,6 +50,7 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
     store_path: JString<'_>,
     files_path: JString<'_>,
 ) -> jlong {
+    // A compiled release passes no bundle: its worker is linked into this library.
     let Some((bundle, assets, host)) = env
         .with_env(|env| -> jni::errors::Result<_> {
             let assets = super::assets::BundleAssets::new(env, &assets)?;
@@ -51,7 +59,7 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
             #[cfg(not(any(feature = "store", feature = "crypto")))]
             let host = { let _ = (store_path, files_path); None };
             Ok(Some((
-                env.convert_byte_array(&bundle)?,
+                (!bundle.is_null()).then(|| env.convert_byte_array(&bundle)).transpose()?,
                 assets,
                 host,
             )))
@@ -60,7 +68,19 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
     else {
         return 0;
     };
-    let script = match ink_runtime::Script::from_bytes(bundle) {
+    #[cfg(feature = "compiled")]
+    let (script, load_web) = {
+        let _ = (bundle, assets);
+        // Null when the app declares background work but has no worker entry.
+        let program = unsafe { ink_worker }.map(Script::Compiled);
+        (program.context("this app has no background worker"), None::<fn() -> anyhow::Result<Script>>)
+    };
+    #[cfg(not(feature = "compiled"))]
+    let (script, load_web) = (
+        bundle.context("no worker bundle").and_then(Script::from_bytes),
+        Some(move || assets.script("ink-assets/ink-web")),
+    );
+    let script = match script {
         Ok(script) => script,
         Err(error) => {
             android_log(ANDROID_LOG_ERROR, &format!("Could not read worker: {error:#}"));
@@ -73,7 +93,7 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
     if workers.active.len() >= 8 || workers.next_id == jlong::MAX {
         return 0;
     }
-    match AppRuntime::spawn_script(script, || {}, Some(move || assets.script("ink-assets/ink-web")), host) {
+    match AppRuntime::spawn_script(script, || {}, load_web, host) {
         Ok((runtime, events)) => {
             workers.next_id += 1;
             let id = workers.next_id;

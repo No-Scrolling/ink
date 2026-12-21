@@ -1,12 +1,34 @@
-// Release builds link the app, compiled to C, into the native library.
+// Release builds link the app's programs, compiled to C, into the native library.
+use std::{env, fs, path::PathBuf};
+
 fn main() {
-    if std::env::var_os("CARGO_FEATURE_COMPILED").is_none() {
+    if env::var_os("CARGO_FEATURE_COMPILED").is_none() {
         return;
     }
-    let source = "../../program/app.c";
-    println!("cargo:rerun-if-changed={source}");
-    cc::Build::new()
-        .file(source)
+    let directory = PathBuf::from("../../program");
+    // Watching the directory notices a program which was added or removed.
+    println!("cargo:rerun-if-changed={}", directory.display());
+    let mut build = cc::Build::new();
+    let mut worker = "0";
+    let mut table = String::from("typedef struct InkProgram InkProgram;\n");
+    // An app may have no worker or overlay.
+    for name in ["app", "worker", "overlay"] {
+        let source = directory.join(format!("{name}.c"));
+        if !source.is_file() {
+            continue;
+        }
+        build.file(source);
+        if name == "worker" {
+            table.push_str("extern const InkProgram ink_program_worker;\n");
+            worker = "&ink_program_worker";
+        }
+    }
+    // The Android host reads this, so that it can report a missing worker.
+    table.push_str(&format!("const InkProgram *const ink_worker = {worker};\n"));
+    let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("programs.c");
+    fs::write(&path, table).unwrap();
+    build
+        .file(path)
         .opt_level_str("z")
         .flags([
             "-w",
@@ -18,5 +40,5 @@ fn main() {
             "-mno-outline",
             "-fno-ident",
         ])
-        .compile("ink_program_app");
+        .compile("ink_programs");
 }
