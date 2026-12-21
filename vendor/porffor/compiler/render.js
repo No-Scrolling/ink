@@ -221,6 +221,8 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
   // split: one C file per unit sharing a header, link-time constants as externs
   const split = !!prefs.split;
   const st = split ? '' : 'static ';
+  // programs are linked together, so a library's functions are its own
+  const own = prefs.library ? 'static ' : '';
 
   const syms = [], symsUsed = new Set();
   const globalNames = Object.create(null), globalTypes = Object.create(null);
@@ -1366,7 +1368,8 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
     emitBuf = [];
     emit(`typedef struct {${frame.map(([n, t]) => ` ${CT[t]} ${n};`).join('') || ' u64 _;'} } ${frameT};\n`);
     emit(`_Static_assert(sizeof(${frameT}) <= ${frameBytes}u, "coroutine frame layout");\n`);
-    emit(`${NEVER_INLINE.has(f.name) ? 'PORF_NOINLINE ' : ''}${CT[f.retType]} ${sym}(porf_coro_call* porf_fr) {\n`);
+    emit(`${own}${NEVER_INLINE.has(f.name) ? 'PORF_NOINLINE ' : ''}${CT[f.retType]} ${sym}(porf_coro_call* porf_fr) {\n`);
+    if (prefs.library) emit('  porf_stack_check();\n');
     depth = 1;
     activeTryDepth = 0;
     loopStack.length = 0;
@@ -1411,7 +1414,8 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
     const volatiles = hasTry(f.body) ? tryVolatiles(f.body) : null;
     const qual = name => volatiles?.has(name) ? 'volatile ' : '';
     const params = f.params.map(p => `${qual(p.name)}${CT[p.type]} ${local(p.name)}`).join(', ');
-    emit(`${f.ast?._module ? 'PORF_ONCE ' : NEVER_INLINE.has(f.name) ? 'PORF_NOINLINE ' : ALWAYS_INLINE.has(f.name) ? '__attribute__((always_inline)) ' : ''}PORF_CC ${ret} ${fnSym(f)}(${params || 'void'}) {\n`);
+    emit(`${own}${f.ast?._module ? 'PORF_ONCE ' : NEVER_INLINE.has(f.name) ? 'PORF_NOINLINE ' : ALWAYS_INLINE.has(f.name) ? '__attribute__((always_inline)) ' : ''}PORF_CC ${ret} ${fnSym(f)}(${params || 'void'}) {\n`);
+    if (prefs.library) emit('  porf_stack_check();\n');
     depth = 1;
     activeTryDepth = 0;
     loopStack.length = 0;
@@ -1522,7 +1526,8 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
       }
     }
     const pages = pageRuns.reduce((acc, [ , n ]) => acc + n, 0);
-    if (!prefs.compressData && pages > 0 && pages * P <= blobLen * 1.25) {
+    // a library's data is not at the start of the executable's file
+    if (!prefs.library && !prefs.compressData && pages > 0 && pages * P <= blobLen * 1.25) {
       const tail = imageEnd - full * P;
       blob = new Uint8Array((1 + pages) * P + tail);
       blob.set(image.subarray(0, P - imageBase), imageBase);
@@ -1578,7 +1583,7 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
     link.push('static void porf_data_init(void) {}\n\n');
   }
 
-  const proto = f => `${needsCoro(f) ? '' : 'PORF_CC '}${CT[f.retType]} ${fnSym(f)}(${needsCoro(f) ? 'porf_coro_call*' : f.params.map(p => CT[p.type]).join(', ') || 'void'});\n`;
+  const proto = f => `${own}${needsCoro(f) ? '' : 'PORF_CC '}${CT[f.retType]} ${fnSym(f)}(${needsCoro(f) ? 'porf_coro_call*' : f.params.map(p => CT[p.type]).join(', ') || 'void'});\n`;
   const guard = f => {
     if (!guardOf(f)) return '';
     localNames = Object.create(null);
@@ -1656,7 +1661,7 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
   if (usesSyncAsync) link.push(`${st}const u8 porf_fnneeds_coro[] = { ${linkFuncs.map(f => needsCoro(f) ? 1 : 0).join(', ') || '0'} };\n`);
   link.push(`${st}const u16 porf_fnlen[] = { ${linkFuncs.map(f => f.jsLength ?? 0).join(', ') || '0'} };\n`);
   link.push(`${st}const u32 porf_fnname[] = { ${fnNameOff.join(', ') || '0'} };\n`);
-  link.push(`const u32 porf_static_end = ${staticEnd}u;\n`);
+  link.push(`${st}const u32 porf_static_end = ${staticEnd}u;\n`);
   if (split) {
     for (const u of unitOrder) link.push(`const u32 porf_fnbase_${u} = ${fnBase[u]}u;\n`);
   }
@@ -2001,9 +2006,10 @@ ${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr) 
 }\n`);
 
   if (entry) {
+    // a library's host supplies its own entry points
     // units read the arena base as a constant: nothing using it shares a function with its init
-    emit(`PORF_NOINLINE static void porf_start(void) {\n  porf_data_init();\n  ${fnSym(funcByName.get(entry))}();\n}\n` +
-      `int main(int argc, char** argv) {\n  porf_init(argc, argv);\n  ${gcEnabled ? 'volatile int porf_stack_anchor = 0;\n  porf_c_stack_top = (void*)&porf_stack_anchor;\n  ' : ''}porf_start();\n  return 0;\n}\n`);
+    emit(`PORF_NOINLINE static void porf_start(void) {\n  porf_data_init();\n  ${fnSym(funcByName.get(entry))}();\n}\n` + (prefs.library ? '' :
+      `int main(int argc, char** argv) {\n  porf_init(argc, argv);\n  ${gcEnabled ? 'volatile int porf_stack_anchor = 0;\n  porf_c_stack_top = (void*)&porf_stack_anchor;\n  ' : ''}porf_start();\n  return 0;\n}\n`));
   }
 
   if (usesMath) prelude.splice(1, 0, '#include <math.h>\n');
@@ -2399,7 +2405,7 @@ static void porf_gc_alias_init(void) {
     if (seg->vmaddr + slide < lo) lo = seg->vmaddr + slide;
     if (seg->vmaddr + slide + seg->vmsize > hi) hi = seg->vmaddr + slide + seg->vmsize;
   }
-#elif defined(__linux__) && !defined(__TINYC__)
+#elif defined(__linux__) && !defined(__TINYC__) && !defined(PORF_LIBRARY)
   extern char __executable_start[], _end[];
   const u64 lo = (u64)(uintptr_t)__executable_start, hi = (u64)(uintptr_t)_end;
 #else
@@ -3077,7 +3083,7 @@ static i32 porf_gc_native_root_free_slots_len = 0;
 static i32* porf_gc_native_root_active = NULL;
 static i32* porf_gc_native_root_active_pos = NULL;
 static i32 porf_gc_native_root_active_len = 0;
-i32 porf_gc_native_root_add(f64 value, i32 type) {
+static i32 porf_gc_native_root_add(f64 value, i32 type) {
   if (porf_gc_native_root_free_slots_len == 0 && porf_gc_native_roots_len == porf_gc_native_roots_cap) {
     i32 new_cap = porf_gc_native_roots_cap == 0 ? 64 : porf_gc_native_roots_cap * 2;
     struct porf_gc_native_root* grown = realloc(porf_gc_native_roots, (size_t)new_cap * sizeof(*grown));
@@ -3105,7 +3111,7 @@ i32 porf_gc_native_root_add(f64 value, i32 type) {
   return slot;
 }
 
-void porf_gc_native_root_remove(i32 slot) {
+static void porf_gc_native_root_remove(i32 slot) {
   if (slot < 0 || slot >= porf_gc_native_roots_len) return;
   if (porf_gc_native_roots[slot].type == ${TYPES.undefined}) return;
   porf_gc_native_roots[slot].value = 0;
@@ -4357,8 +4363,10 @@ ${st}u8* PORF_SET_ONCE porf_mem;
 #define PORF_CAN_DECOMMIT 1
 #endif
 // builtins hold heap offsets in i32s
+#ifndef PORF_HEAP_LIMIT
 #define PORF_HEAP_LIMIT (PORF_ARENA_RESERVE < (1ull << 31) ? PORF_ARENA_RESERVE : (1ull << 31))
-extern const u32 porf_static_end;
+#endif
+${st}const u32 porf_static_end;
 #define PORF_GC_ENABLED ${prefs.gc === false ? 0 : 1}
 
 #define JV_PATTERN 0xFFF8000000000000ull
@@ -4772,9 +4780,9 @@ ${st}jsval porf_iter_open = {0.0, ${TYPES.undefined}};
 ${st}i32 porf_iter_base = 0;
 ${iterClose ? `static void porf_iter_unwind(void);
 ` : ''}\
-${toStr ? `PORF_CC jsval ${toStr}(jsval);
+${toStr ? `${prefs.library ? 'static ' : ''}PORF_CC jsval ${toStr}(jsval);
 ` : ''}\
-${fatal ? `PORF_CC jsval ${fatal}(jsval);
+${fatal ? `${prefs.library ? 'static ' : ''}PORF_CC jsval ${fatal}(jsval);
 ` : ''}\
 PORF_NORETURN ${st}void porf_throw(jsval v) {
   porf_exception = v;
@@ -4966,7 +4974,7 @@ ${st}void porf_iter_unlink(void) {
   porf_iter_open = porf_arr_get((u32)porf_iter_open.val, 4);
 }
 
-PORF_CC jsval ${iterClose}(jsval);
+${prefs.library ? 'static ' : ''}PORF_CC jsval ${iterClose}(jsval);
 
 // close the records a throw leaves, dropping errors from closing unless it is a generator return
 static void porf_iter_unwind(void) {
@@ -5678,6 +5686,9 @@ ${st}jsval porf_to_str(jsval v) {
   const i32 t = v.type;
   if (t == ${TYPES.bytestring} || t == ${TYPES.string}) return v;
   if (t == ${TYPES.array}) {
+#ifdef PORF_LIBRARY
+    porf_stack_check();
+#endif
     // join(',')
     const u32 a = (u32)v.val;
     const i32 n = PORF_ARR_LEN(a);

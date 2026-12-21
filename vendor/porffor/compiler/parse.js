@@ -60,7 +60,7 @@ const parseProgram = (input, entry = null, evalContext = null) => {
 
   const file = entry?.file ?? globalThis.file;
   // cjs links as modules with a cjs entry
-  const cjs = !!entry && !globalThis.precompile && !Prefs.module && (entry.cjs || /\.c[jt]s$/.test(file) || /\brequire\s*(?:[(.;,)\]}]|$)|\bmodule\.exports\b|\bexports\.[\w$]|\b__(?:file|dir)name\b/m.test(input) || (types && /\bexport\s*=(?!=)/.test(input)));
+  const cjs = !!entry && !entry.classicScript && !globalThis.precompile && !Prefs.module && (entry.cjs || /\.c[jt]s$/.test(file) || /\brequire\s*(?:[(.;,)\]}]|$)|\bmodule\.exports\b|\bexports\.[\w$]|\b__(?:file|dir)name\b/m.test(input) || (types && /\bexport\s*=(?!=)/.test(input)));
   if (cjs) Prefs.module = true;
   // scripts only for what import() pulls in and runtime globals the linker provides (process, Buffer)
   const globals = entry?.runtimeGlobals;
@@ -68,7 +68,7 @@ const parseProgram = (input, entry = null, evalContext = null) => {
   const linked = entry && !globalThis.precompile && (Prefs.module || usesGlobals || /\bimport\s*\(/.test(input));
   let ast;
   try {
-    ast = linked ? link(input, file[0] === '/' ? file : process.cwd() + '/' + file, { ts: types, scripts: entry.scripts, script: !Prefs.module, cjs, runtimeImports: entry.runtimeImports, runtimeGlobals: globals }) : parse(input, { module: !!Prefs.module, ts: types, eval: evalContext });
+    ast = linked ? link(input, file[0] === '/' ? file : process.cwd() + '/' + file, { ts: types, scripts: entry.scripts, script: !Prefs.module, cjs, runtimeImports: entry.runtimeImports, runtimeGlobals: globals, keepMembers: entry.keepMembers, classicScript: entry.classicScript }) : parse(input, { module: !!Prefs.module, ts: types, eval: evalContext });
   } catch (e) {
     // like node, a script file with a top-level return is cjs ([eval] and [stdin] are not)
     if (!entry?.file || entry.file.endsWith(']') || Prefs.module || !e.message.startsWith("'return' outside of function")) throw e;
@@ -78,9 +78,9 @@ const parseProgram = (input, entry = null, evalContext = null) => {
   if (ast._ts) globalThis.typedInput = Prefs.optTypes;
   if (!globalThis.precompile && (ast._ts || types)) stripTsWrappers(ast);
   const used = usedNames(ast, POLYFILL_NAMES);
-  if (used.has('Temporal')) ast._usesTemporal = true;
+  if (!entry?.noPolyfills && used.has('Temporal')) ast._usesTemporal = true;
   const usedHooks = Object.keys(INTL_HOOKS).filter(x => used.has(x) || used.has('.' + x));
-  if (!globalThis.precompile && (used.has('Intl') || usedHooks.length > 0)) {
+  if (!globalThis.precompile && !entry?.noPolyfills && (used.has('Intl') || usedHooks.length > 0)) {
     ast._usesIntl = dynamicIntl(ast) ? true : {
       services: new Set(INTL_SERVICES.filter(x => used.has('Intl.' + x))),
       hooks: new Set(usedHooks.flatMap(x => INTL_HOOKS[x]))

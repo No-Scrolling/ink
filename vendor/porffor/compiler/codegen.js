@@ -6672,8 +6672,8 @@ const generateFunc = (scope, decl, forceNoExpr = false) => {
       if (func.topLevel && !decl._module) {
         func.export = true;
 
-        // drain the microtask queue at program end when promises exist
-        if (('Promise' in funcIndex) || ('__Porffor_promise_create' in funcIndex) || ('__Promise_resolve' in funcIndex) || ('__Promise_reject' in funcIndex) || funcs.some(f => f.async && !f.generator)) {
+        // drain the microtask queue at program end when promises exist, a library's host runs the jobs itself
+        if (!Prefs.library && (('Promise' in funcIndex) || ('__Porffor_promise_create' in funcIndex) || ('__Promise_resolve' in funcIndex) || ('__Promise_reject' in funcIndex) || funcs.some(f => f.async && !f.generator))) {
           exprStmt(func, builtinCall(func, '__Porffor_promise_runJobs', []));
         }
       }
@@ -6982,6 +6982,11 @@ export default (program, opts = {}) => {
   if (!builtinFuncs) {
     builtinFuncs = BuiltinFuncs();
     builtinVars = BuiltinVars({ builtinFuncs });
+    // a library's host provides these itself
+    if (Prefs.library) {
+      delete builtinVars.console;
+      delete builtinVars.performance;
+    }
 
     builtinPrototypeFuncs = new Map();
     builtinStaticFuncs = new Map();
@@ -7016,7 +7021,8 @@ export default (program, opts = {}) => {
   // a user top-level decl shadowing a builtin name disables the object hack for it:
   // its member accesses are real property accesses
   {
-    const userDecls = new Set();
+    // a library's host provides its own console and performance
+    const userDecls = new Set(Prefs.library ? [ 'console', 'performance' ] : []);
     for (const x of program.body) {
       if (x.type === 'FunctionDeclaration' || x.type === 'ClassDeclaration') {
         if (x.id?.name) userDecls.add(x.id.name);
