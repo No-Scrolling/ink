@@ -1,14 +1,18 @@
 import { deepStrictEqual, equal, match } from "node:assert/strict";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import { parseArgs } from "node:util";
 import "./prepare-app";
 
-const args = process.argv.slice(2);
-if (args.length !== 2 || args[0] !== "--serial" || !/^[\w.:-]+$/.test(args[1])) {
-  throw new Error("Usage: bun test/android/app.ts --serial SERIAL");
+const { values: { serial, engine } } = parseArgs({
+  options: { serial: { type: "string" }, engine: { type: "string", default: "quickjs" } },
+});
+if (!serial || !/^[\w.:-]+$/.test(serial) || (engine !== "quickjs" && engine !== "compiled")) {
+  throw new Error("Usage: bun test/android/app.ts --serial SERIAL [--engine quickjs|compiled]");
 }
-const serial = args[1];
+// Only a release build compiles the app.
+const compiled = engine === "compiled";
 const root = resolve(import.meta.dir, "../..");
 const fixture = resolve(root, "test/fixtures/android-app/contracts");
 const packageName = "com.vandam.ink.sdkcontracts";
@@ -77,11 +81,53 @@ async function command(argv: string[], name: string, timeoutMs = 30_000, env = p
   } finally { clearTimeout(timer); }
 }
 const adb = (args: string[], name: string) => command(["adb", "-s", serial, ...args], name);
+async function appProcess(name: string) {
+  // pidof fails when there is no process.
+  return (await adb(["shell", `pidof ${packageName} || true`], name)).trim();
+}
+
+/** Waits for the worker of a process other than `previous`, started by Android, to finish a job. */
+async function workerFinished(key: string, previous: string) {
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    const pid = await appProcess(`worker-pid-${key}`);
+    if (pid && pid !== previous) {
+      const log = await adb(["logcat", `--pid=${pid}`, "-d", "-v", "raw", "-s", "InkWorker:I"], `worker-${key}`);
+      if (log.includes(`Task ${key} returned {"status":"success"}`)) return;
+    }
+    await Bun.sleep(500);
+  }
+  throw new Error(`Job ${key} did not finish in a new process; see ${output}`);
+}
+
+async function build(app: string, argv: string[], name: string, env: Record<string, string> = {}) {
+  await command(["cargo", "run", "--profile", "ink-dev", "-p", "ink-cli", "--", "-C", app, "build", ...argv], name, 900_000,
+    { ...process.env, ...toolchain, INK_SDK_ROOT: root, ...env });
+  const directory = resolve(app, ".ink/build/android/outputs/apk", argv.includes("--debug") ? "debug" : "release");
+  return resolve(directory, (await readdir(directory)).find(file => file.endsWith(".apk"))!);
+}
+
+/** A copy of the fixture which releases sign with a key made for this run. */
+async function releaseFixture() {
+  const app = resolve(root, ".test-output/android-app", `fixture-${serial}`);
+  await rm(app, { recursive: true, force: true });
+  await cp(fixture, app, { recursive: true, filter: path => !path.endsWith("/.ink") });
+  const keystore = resolve(output, "throwaway.jks"), password = "throwaway";
+  const keytool = resolve(toolchain.JAVA_HOME, "bin/keytool");
+  await command([keytool, "-genkeypair", "-keystore", keystore, "-storepass", password, "-alias", "app",
+    "-keyalg", "RSA", "-keysize", "2048", "-validity", "1", "-dname", "CN=Ink contracts"], "keystore");
+  const listing = await command([keytool, "-list", "-v", "-keystore", keystore, "-storepass", password, "-alias", "app"], "certificate");
+  const fingerprint = listing.match(/SHA256: ([0-9A-F:]+)/)![1];
+  await appendFile(resolve(app, "ink.toml"),
+    `\n[signing]\nkeystore = ${JSON.stringify(keystore)}\nkey_alias = "app"\ncertificate_sha256 = "${fingerprint}"\n`);
+  return { app, keystore, password };
+}
+
 async function observe(expectedPhase: number): Promise<Record<string, unknown>> {
   await adb(["shell", "am", "start", "-W", "-S", "-n", `${packageName}/com.vandam.ink.MainActivity`], `launch-${expectedPhase}`);
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
-    const pid = (await adb(["shell", "pidof", packageName], `pid-${expectedPhase}`)).trim();
+    const pid = await appProcess(`pid-${expectedPhase}`);
     if (pid) {
       const log = await adb(["logcat", "--pid", pid, "-d", "-v", "raw", "-s", "Ink:I"], `observations-${expectedPhase}`);
       const marker = log.split("\n").find(line => line.startsWith("INK_CONTRACT_RESULT "));
@@ -100,6 +146,10 @@ async function observe(expectedPhase: number): Promise<Record<string, unknown>> 
 }
 
 let locked = false, installed = false, reversed = false;
+const toolchain = {
+  JAVA_HOME: process.env.JAVA_HOME ?? "",
+  ANDROID_HOME: process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? resolve(homedir(), "Library/Android/sdk"),
+};
 const failures: string[] = [];
 const errors: string[] = [];
 let passed = 0;
@@ -114,19 +164,54 @@ try {
   if (packages.split("\n").some(line => line.trim() === `package:${packageName}`)) throw new Error(`Refusing to replace existing fixture ${packageName}.`);
   const reverse = await adb(["reverse", "--list"], "existing-reverse");
   if (reverse.split("\n").some(line => line.split(/\s+/)[1] === `tcp:${devicePort}`)) throw new Error(`Device port ${devicePort} already has a reverse mapping.`);
-  let javaHome = process.env.JAVA_HOME;
-  if (!javaHome && process.platform === "darwin") javaHome = (await command(["/usr/libexec/java_home", "-v", "17"], "java-home")).trim();
-  const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? resolve(homedir(), "Library/Android/sdk");
-  await command(["cargo", "run", "--profile", "ink-dev", "-p", "ink-cli", "--", "-C", fixture, "build", "--debug"], "build", 600_000,
-    { ...process.env, JAVA_HOME: javaHome, ANDROID_HOME: sdk, INK_SDK_ROOT: root });
-  const apk = resolve(fixture, ".ink/build/android/outputs/apk/debug/app-debug.apk");
-  const entries = await command([resolve(javaHome!, "bin/jar"), "tf", apk], "apk-entries");
+  if (!toolchain.JAVA_HOME && process.platform === "darwin") {
+    toolchain.JAVA_HOME = (await command(["/usr/libexec/java_home", "-v", "17"], "java-home")).trim();
+  }
+  let apk: string, previous: string | undefined;
+  if (compiled) {
+    const { app, keystore, password } = await releaseFixture();
+    // The install which the release updates, as a release made before apps were compiled: it runs
+    // JavaScript and keeps a copy of its worker for each queued job.
+    previous = resolve(output, "previous.apk");
+    await cp(await build(app, ["--debug"], "build-previous", { INK_PUBLIC_BUILD: "previous" }), previous);
+    await command([resolve(toolchain.ANDROID_HOME, "build-tools", (await readdir(resolve(toolchain.ANDROID_HOME, "build-tools"))).sort().at(-1)!, "apksigner"),
+      "sign", "--ks", keystore, "--ks-pass", `pass:${password}`, previous], "sign-previous", 30_000, { ...process.env, ...toolchain });
+    apk = await build(app, [], "build", { INK_KEYSTORE_PASSWORD: password });
+  } else apk = await build(fixture, ["--debug"], "build");
+  const entries = await command([resolve(toolchain.JAVA_HOME, "bin/jar"), "tf", apk], "apk-entries");
   contract("app Rust and Ink are packaged as one shared library", () => {
     deepStrictEqual(entries.split("\n").filter(name => name.endsWith(".so")), ["lib/arm64-v8a/libink_android.so"]);
   });
+  if (compiled) contract("the release ships no JavaScript", () => {
+    deepStrictEqual(entries.split("\n").filter(name => name.endsWith(".js")), []);
+  });
   await adb(["reverse", `tcp:${devicePort}`, `tcp:${server.port}`], "reverse"); reversed = true;
-  await adb(["install", apk], "install"); installed = true;
+  await adb(["install", previous ?? apk], "install"); installed = true;
+  await adb(["shell", "appops", "set", packageName, "SYSTEM_ALERT_WINDOW", "allow"], "allow-overlays");
+  if (previous) {
+    phase = 0;
+    await observe(0);
+    await adb(["install", "-r", apk], "update");
+    // Its retry is an hour away, so run it now.
+    const jobs = await adb(["shell", "dumpsys", "jobscheduler", packageName], "queued-jobs");
+    const ids = [...new Set([...jobs.matchAll(/JOB ink\.javascript:u\d+a\d+\/(\d+):/g)].map(match => match[1]!))];
+    equal(ids.length, 1, "the update kept one queued job");
+    await adb(["shell", "cmd", "jobscheduler", "run", "-f", "-n", "ink.javascript", packageName, ids[0]!], "run-queued-job");
+    await workerFinished("upgraded", "");
+    phase = 1;
+  }
   const first = await observe(1);
+  // The last job is waiting to be retried. Android must start a process for it.
+  await adb(["shell", "input", "keyevent", "HOME"], "leave-app");
+  const scheduling = await appProcess("pid-before-kill");
+  // Android refuses to kill the app until it has finished leaving the screen.
+  const killed = Date.now() + 15_000;
+  while (await appProcess("pid-after-kill") === scheduling) {
+    if (Date.now() > killed) throw new Error("Android did not kill the app");
+    await adb(["shell", "am", "kill", packageName], "kill-process");
+    await Bun.sleep(250);
+  }
+  await workerFinished("later", scheduling);
   phase = 2;
   await adb(["shell", "am", "force-stop", packageName], "stop-between-phases");
   const reopened = await observe(2);
@@ -191,6 +276,28 @@ try {
   });
   contract("WebSockets negotiate protocols, echo text and binary, and close cleanly", () => {
     deepStrictEqual(first.socket, { protocol: "ink-contract", messages: ["café", [0, 255, 13, 10]], code: 1000, reason: "Finished", clean: true });
+  });
+  contract("a worker runs a job with its input and reaches the network", () => {
+    deepStrictEqual((first.echoes as unknown[])[1], { input: "café", reply: "ready after abort" });
+  });
+  contract("a job asking to be retried runs again", () => equal(first.attempts, 2));
+  contract("a failed job reports its reason", () => equal(first.failed, "fixture-failure"));
+  contract("cancelling a worker which waits, or never yields, lets the next job run", () => {
+    deepStrictEqual((first.echoes as { input: string }[]).map(echo => echo.input), ["beside overlay", "café", "after wait", "after spin"]);
+  });
+  contract("a queued retry outlives its process", () => deepStrictEqual(reopened.later, ["current", "current"]));
+  if (compiled) contract("a job queued before an update runs the updated worker", () => {
+    deepStrictEqual(reopened.upgraded, ["previous", "current"]);
+  });
+  contract("an overlay runs beside the app and its worker", () => {
+    deepStrictEqual(first.visible, { visible: true, id: "contract.panel" });
+    deepStrictEqual(first.hidden, { visible: false, id: null });
+    deepStrictEqual((first.overlay as unknown[]).slice(0, 2), [
+      { label: "first", mounts: 1, reply: "ready after abort" }, { label: "second", mounts: 1, reply: "ready after abort" },
+    ]);
+  });
+  contract("a reopened overlay starts a new runtime", () => {
+    deepStrictEqual((first.overlay as unknown[])[2], { label: "reopened", mounts: 1, reply: "ready after abort" });
   });
   console.log(`${passed} pass\n${failures.length} fail`);
   if (failures.length) process.exitCode = 1;

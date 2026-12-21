@@ -5,6 +5,8 @@
     "ink": "workspace:*",
     "@ink/store": "workspace:*",
     "@ink/network": "workspace:*",
+    "@ink/background": "workspace:*",
+    "@ink/overlays": "workspace:*",
     "react": "19.2.8"
   }
 }
