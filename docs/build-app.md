@@ -38,7 +38,9 @@ Set `INK_KEYSTORE_PASSWORD` in your shell or secret manager. If the key has a di
 ink build
 ```
 
-Ink verifies the release APK’s signature, certificate, manifest, development assets and native library alignment before copying it to `dist/`. Declare intentional native permissions and exported components in `android/src/main/AndroidManifest.xml`; undeclared additions from dependencies fail verification. QuickJS bytecode preserves string literals, so keep credentials out of application code and `INK_PUBLIC_` environment variables.
+Ink verifies the release APK’s signature, certificate, manifest, development assets and native library alignment before copying it to `dist/`. Declare intentional native permissions and exported components in `android/src/main/AndroidManifest.xml`; undeclared additions from dependencies fail verification. Compiled apps preserve string literals, so keep credentials out of application code and `INK_PUBLIC_` environment variables.
+
+Release builds cannot compile a background worker, an overlay entry or the split web runtime (used by apps that import `@ink/network`) yet. Use `ink build --debug` for those apps.
 
 Ink writes the signed APK to `dist/`. Keep keystores and passwords out of version control.
 

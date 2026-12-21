@@ -117,7 +117,7 @@ async function build() {
   await json("build.json", { version: 1, status: "built", createdAt: new Date().toISOString(), revision,
     apk: "bundle/device.apk", apkSha256: await hashFile(resolve(bundle, "device.apk")), images,
     sources: await sourceHashes(), dirty: (await textCommand(["git", "status", "--porcelain"], "source-status")).trim(),
-    configuration: { apk: "release", rust: "release", javascript: "production QuickJS bytecode", features: ["benchmark", "bridge-timing", "memory-diagnostics"], presentationTiming: false, signing: "local public benchmark key" } });
+    configuration: { apk: "release", rust: "release", javascript: "production bundle compiled to machine code", features: ["benchmark", "bridge-timing", "memory-diagnostics"], presentationTiming: false, signing: "local public benchmark key" } });
   await writeFile(resolve(output, "tracked-changes.patch"), await textCommand(["git", "diff", "--binary", "HEAD"], "source-patch"));
   console.log(`Built ${resolve(bundle, "device.apk")}`);
 }

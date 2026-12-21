@@ -11,6 +11,7 @@ mod export;
 mod header;
 mod output;
 mod process;
+mod program;
 mod quality;
 mod watch;
 mod web;
