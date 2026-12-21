@@ -38,7 +38,8 @@ private class InkOverlayModules(
     private val window: OverlayWindow,
 ) : InkUiModules {
     private val connectivity = ConnectivityAdapter(context) { message -> runtime.send(message) }
-    private val network = createNetworkAdapter(context)
+    // The app screens own the HTTP cache, which only one engine in a process can open.
+    private val network = createNetworkAdapter(context, null)
     private val auth = AuthAdapter(context) { message -> runtime.send(message) }
     private val clipboard = ClipboardAdapter(context)
     private val secureStore = SecureStoreAdapter(context)
