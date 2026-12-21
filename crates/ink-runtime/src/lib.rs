@@ -9,6 +9,7 @@ mod array;
 mod data_views;
 mod commit;
 mod binary;
+mod program;
 mod queue;
 /// Receives runtime events and rearms wake notifications when the queue empties.
 /// Nonblocking consumers must drain to empty or request a drain continuation.
@@ -42,6 +43,7 @@ impl EventReceiver {
 }
 pub use bytecode::{Script, compile};
 pub use host::{NativeCall, NativeHost, NativeSession, Responder};
+pub use program::Program;
 
 use std::{
     cell::RefCell,

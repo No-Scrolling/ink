@@ -1,0 +1,67 @@
+// The boundary between an app compiled to C and the Rust runtime.
+// `src/program.rs` mirrors these declarations.
+#ifndef INK_PROGRAM_H
+#define INK_PROGRAM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define INK_PROGRAM_ABI 1
+
+// Borrowed for one call. Text is UTF-8 without a terminator.
+typedef struct InkBytes {
+  const uint8_t *data;
+  size_t length;
+} InkBytes;
+
+// Host calls that can fail return the class of error to throw. Its message comes from `error`.
+enum { INK_OK = 0, INK_ERROR = 1, INK_TYPE_ERROR = 2, INK_RANGE_ERROR = 3 };
+
+// Program calls that run JavaScript return INK_FAILED after passing the reason to `fail`.
+enum { INK_DONE = 0, INK_PENDING = 1, INK_FAILED = -1 };
+
+// Implemented in Rust. No host call runs JavaScript or unwinds, so a program may
+// throw with longjmp as soon as one returns.
+typedef struct InkHost {
+  void *context;
+  InkBytes (*error)(void *context);
+  void (*fail)(void *context, InkBytes message);
+  // Queues the coordinates of the next canvas path in the following commit.
+  int32_t (*path)(void *context, const float *points, size_t count);
+  // A React commit as a JSON array of operations.
+  int32_t (*commit)(void *context, InkBytes operations);
+  int32_t (*post)(void *context, InkBytes message);
+  int32_t (*post_bytes)(void *context, InkBytes message, InkBytes bytes);
+  int32_t (*next_id)(void *context, double *id);
+  void (*schedule)(void *context, uint32_t id, uint32_t delay);
+  void (*cancel)(void *context, uint32_t id);
+  double (*now)(void *context);
+  // Null data means the domain is invalid. The result lives until the next host call.
+  InkBytes (*domain_to_ascii)(void *context, InkBytes domain);
+} InkHost;
+
+// Exported by each program as `ink_program_<name>`. A program's state is static, so it runs once at
+// a time. Every call happens on the thread that called `start`, and never from inside a host call.
+typedef struct InkProgram {
+  uint32_t abi;
+  // Evaluates the app. The host outlives the program.
+  int32_t (*start)(const InkHost *host);
+  // Delivers a message. `bytes` is null when the message has no binary payload.
+  int32_t (*receive)(InkBytes message, const InkBytes *bytes);
+  // Settles a native call. Null fields are undefined, and so is a negative `retryable`.
+  int32_t (*resolve)(double id, const InkBytes *value, const InkBytes *kind,
+                     const InkBytes *message, int32_t retryable);
+  int32_t (*fire_timer)(uint32_t id);
+  // Runs up to `limit` promise jobs. Returns INK_PENDING while more remain, and fails once the
+  // queue is empty if a rejection was never handled.
+  int32_t (*run_jobs)(uint32_t limit);
+  // Collects garbage when that is due and returns unused memory to the system. Returns the
+  // milliseconds until it should be called again, or -1 when nothing is waiting.
+  int64_t (*idle)(void);
+  // Collects everything now and returns unused memory to the system.
+  void (*collect)(void);
+  // Frees the program's memory and restores its initial state, so `start` can run again.
+  void (*stop)(void);
+} InkProgram;
+
+#endif
