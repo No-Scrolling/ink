@@ -11,7 +11,7 @@ use crate::is_emoji_grapheme;
 mod android;
 
 /// A weight of the primary font family. Add a variant here, to [`FontWeight::ALL`] and to
-/// [`bundled_font_bytes`] to support another weight.
+/// `bundled_font_bytes` to support another weight.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FontWeight {
     #[default]
@@ -93,9 +93,10 @@ impl std::hash::Hash for TextStyle {
 
 // Public Sans's ascent-to-descent height is 1.175 em. This scale keeps its em close to the
 // requested size and stays fixed so bundled-font layout and captures do not move.
+#[cfg(not(target_os = "android"))]
 const PUBLIC_SANS_RASTER_SCALE: f32 = 7.0 / 6.0;
 
-#[cfg(not(all(target_arch = "wasm32", feature = "external-primary-font")))]
+#[cfg(not(any(target_os = "android", all(target_arch = "wasm32", feature = "external-primary-font"))))]
 fn bundled_font_bytes(weight: FontWeight) -> Option<&'static [u8]> {
     Some(match weight {
         FontWeight::Regular => include_bytes!("../../../assets/fonts/PublicSans-Regular.ttf"),
@@ -120,14 +121,11 @@ pub fn install_primary_font(weight: FontWeight, bytes: Vec<u8>) -> anyhow::Resul
     Ok(())
 }
 
-enum PrimarySource {
-    Bundled([OnceLock<FontArc>; PRIMARY_FACES]),
-    #[cfg(target_os = "android")]
-    System(&'static android::SystemFamily),
-}
-
 struct Primary {
-    source: PrimarySource,
+    #[cfg(target_os = "android")]
+    family: &'static android::SystemFamily,
+    #[cfg(not(target_os = "android"))]
+    faces: [OnceLock<FontArc>; PRIMARY_FACES],
     raster_scale: f32,
     /// The regular face's ascent-to-descent height in ems.
     height_per_em: f32,
@@ -137,18 +135,22 @@ fn primary() -> &'static Primary {
     static PRIMARY: OnceLock<Primary> = OnceLock::new();
     PRIMARY.get_or_init(|| {
         #[cfg(target_os = "android")]
-        if let Some(family) = system_family() {
+        {
+            let family = android::SystemFamily::load();
             let (_, regular) = family.face(FontWeight::Regular);
             let height_per_em = height_per_em(regular);
-            return Primary { source: PrimarySource::System(family), raster_scale: height_per_em, height_per_em };
+            Primary { family, raster_scale: height_per_em, height_per_em }
         }
-        let regular = FontArc::try_from_slice(
-            bundled_font_bytes(FontWeight::Regular).expect("Public Sans Regular must be installed before starting the engine"),
-        ).expect("bundled Public Sans is valid");
-        Primary {
-            source: PrimarySource::Bundled(Default::default()),
-            raster_scale: PUBLIC_SANS_RASTER_SCALE,
-            height_per_em: height_per_em(&regular),
+        #[cfg(not(target_os = "android"))]
+        {
+            let regular = FontArc::try_from_slice(
+                bundled_font_bytes(FontWeight::Regular).expect("Public Sans Regular must be installed before starting the engine"),
+            ).expect("bundled Public Sans is valid");
+            Primary {
+                faces: Default::default(),
+                raster_scale: PUBLIC_SANS_RASTER_SCALE,
+                height_per_em: height_per_em(&regular),
+            }
         }
     })
 }
@@ -157,39 +159,33 @@ fn height_per_em(font: &FontArc) -> f32 {
     font.height_unscaled() / font.units_per_em().unwrap_or(font.height_unscaled())
 }
 
-/// Android's default sans-serif family, when Ink can draw it. Otherwise Ink uses Public Sans.
-#[cfg(target_os = "android")]
-fn system_family() -> Option<&'static android::SystemFamily> {
-    static FAMILY: OnceLock<Option<&'static android::SystemFamily>> = OnceLock::new();
-    *FAMILY.get_or_init(android::SystemFamily::load)
-}
-
 /// The primary face for `weight` and its font index. A weight the family lacks uses the
 /// nearest face it has.
 pub fn primary_font(weight: FontWeight) -> (usize, &'static FontArc) {
-    match &primary().source {
-        PrimarySource::Bundled(faces) => {
-            let weight = if bundled_font_bytes(weight).is_some() { weight } else { FontWeight::Regular };
-            let font = faces[weight.slot()].get_or_init(|| {
-                let bytes = bundled_font_bytes(weight).expect("Public Sans Regular must be installed before starting the engine");
-                FontArc::try_from_slice(bytes).expect("bundled Public Sans is valid")
-            });
-            (weight.slot(), font)
-        }
-        #[cfg(target_os = "android")]
-        PrimarySource::System(family) => family.face(weight),
+    #[cfg(target_os = "android")]
+    {
+        primary().family.face(weight)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let weight = if bundled_font_bytes(weight).is_some() { weight } else { FontWeight::Regular };
+        let font = primary().faces[weight.slot()].get_or_init(|| {
+            let bytes = bundled_font_bytes(weight).expect("Public Sans Regular must be installed before starting the engine");
+            FontArc::try_from_slice(bytes).expect("bundled Public Sans is valid")
+        });
+        (weight.slot(), font)
     }
 }
 
 /// The regular primary face's file contents and collection index, for platform text views.
 pub fn primary_font_data() -> (&'static [u8], u32) {
-    match &primary().source {
-        PrimarySource::Bundled(_) => (
-            bundled_font_bytes(FontWeight::Regular).expect("Public Sans Regular must be installed before starting the engine"),
-            0,
-        ),
-        #[cfg(target_os = "android")]
-        PrimarySource::System(family) => family.regular_data(),
+    #[cfg(target_os = "android")]
+    {
+        primary().family.regular_data()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        (bundled_font_bytes(FontWeight::Regular).expect("Public Sans Regular must be installed before starting the engine"), 0)
     }
 }
 
@@ -249,7 +245,7 @@ fn glyph_for_character(character: char, weight: FontWeight) -> (usize, &'static 
     #[cfg(target_os = "android")]
     {
         static FONTS: OnceLock<android::SystemFonts> = OnceLock::new();
-        let fonts = FONTS.get_or_init(|| android::SystemFonts::load(system_family()));
+        let fonts = FONTS.get_or_init(|| android::SystemFonts::load(self::primary().family));
         if let Some(resolved) = fonts.resolve(character) {
             return resolved;
         }
