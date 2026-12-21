@@ -3,6 +3,9 @@ use std::ffi::c_void;
 
 pub const ABI: u32 = 1;
 
+pub(crate) const FAILED: i32 = -1;
+pub(crate) const PENDING: i32 = 1;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Bytes {
@@ -29,13 +32,49 @@ pub struct Host {
 /// An app compiled to machine code. Its symbol is `ink_program_<name>`.
 #[repr(C)]
 pub struct Program {
-    abi: u32,
-    start: unsafe extern "C" fn(*const Host) -> i32,
-    receive: unsafe extern "C" fn(Bytes, *const Bytes) -> i32,
-    resolve: unsafe extern "C" fn(f64, *const Bytes, *const Bytes, *const Bytes, i32) -> i32,
-    fire_timer: unsafe extern "C" fn(u32) -> i32,
-    run_jobs: unsafe extern "C" fn(u32) -> i32,
-    idle: unsafe extern "C" fn() -> i64,
-    collect: unsafe extern "C" fn(),
-    stop: unsafe extern "C" fn(),
+    pub(crate) abi: u32,
+    pub(crate) start: unsafe extern "C" fn(*const Host) -> i32,
+    pub(crate) receive: unsafe extern "C" fn(Bytes, *const Bytes) -> i32,
+    pub(crate) resolve: unsafe extern "C" fn(f64, *const Bytes, *const Bytes, *const Bytes, i32) -> i32,
+    pub(crate) fire_timer: unsafe extern "C" fn(u32) -> i32,
+    pub(crate) run_jobs: unsafe extern "C" fn(u32) -> i32,
+    pub(crate) idle: unsafe extern "C" fn() -> i64,
+    pub(crate) collect: unsafe extern "C" fn(),
+    pub(crate) stop: unsafe extern "C" fn(),
+}
+
+#[cfg(unix)]
+impl Program {
+    /// Load the program named `app` from a shared library, for host tools and tests. The library
+    /// stays loaded, and opening the same file again returns the same program.
+    pub fn open(path: impl AsRef<std::path::Path>) -> anyhow::Result<&'static Program> {
+        use std::{
+            ffi::{CStr, CString, c_char, c_int},
+            os::unix::ffi::OsStringExt,
+        };
+        unsafe extern "C" {
+            fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+            fn dlerror() -> *const c_char;
+        }
+        const RTLD_NOW: c_int = 2;
+        let path = path.as_ref();
+        // A bare file name would search the system's library paths instead.
+        let library = CString::new(std::path::absolute(path)?.into_os_string().into_vec())?;
+        let failure = || {
+            let error = unsafe { dlerror() };
+            let reason = if error.is_null() {
+                "unknown error".into()
+            } else {
+                unsafe { CStr::from_ptr(error) }.to_string_lossy()
+            };
+            anyhow::anyhow!("could not load {}: {reason}", path.display())
+        };
+        let handle = unsafe { dlopen(library.as_ptr(), RTLD_NOW) };
+        if handle.is_null() {
+            return Err(failure());
+        }
+        let symbol = unsafe { dlsym(handle, c"ink_program_app".as_ptr()) };
+        unsafe { symbol.cast::<Program>().as_ref() }.ok_or_else(failure)
+    }
 }
