@@ -196,7 +196,6 @@ pub fn verify(project: &Project, apk: &Path, sdk: &Path, signer: &Path) -> Resul
             !(name.starts_with("assets/")
                 && (leaf.ends_with(".map")
                     || leaf.ends_with(".js")
-                    || leaf.ends_with(".jsbc")
                     || leaf.starts_with(".env")
                     || leaf == "ink-bundle-v1.json"))
                 && ![".jks", ".keystore", ".p12", ".pfx", ".pem", ".key"]

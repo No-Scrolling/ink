@@ -646,7 +646,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDiscardPrewarm(_env: 
     }
 }
 
-/// Ink's regular primary face: the system sans-serif when Ink draws it, otherwise Public Sans.
+/// Ink's regular primary face: the system sans-serif when Ink draws it, otherwise Roboto.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrimaryFont<'local>(
     mut env: EnvUnowned<'local>,

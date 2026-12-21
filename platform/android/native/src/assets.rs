@@ -43,12 +43,9 @@ impl BundleAssets {
         contents(self.open(name).with_context(|| format!("missing asset {}", name.to_string_lossy()))?)
     }
 
-    /// Load `<stem>.jsbc` bytecode, falling back to `<stem>.js` source.
+    /// Load the `<stem>.js` source.
     #[cfg(feature = "quickjs")]
     pub(super) fn script(&self, stem: &str) -> Result<Script> {
-        if let Some(asset) = self.open(&CString::new(format!("{stem}.jsbc"))?) {
-            return Ok(Script::Bytecode(contents(asset)?));
-        }
         let source = self.read(&CString::new(format!("{stem}.js"))?)?;
         Ok(Script::Source(String::from_utf8(source).context("JavaScript asset is not UTF-8")?))
     }
