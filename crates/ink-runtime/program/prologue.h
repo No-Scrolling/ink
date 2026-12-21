@@ -28,7 +28,8 @@
 
 static char* ink_stack_limit;
 static void ink_stack_overflow(void);
-static inline void porf_stack_check(void) {
+// Every function starts with this, so a call would cost more than the check.
+__attribute__((always_inline)) static inline void porf_stack_check(void) {
   if (__builtin_expect((char*)__builtin_frame_address(0) < ink_stack_limit, 0)) ink_stack_overflow();
 }
 
