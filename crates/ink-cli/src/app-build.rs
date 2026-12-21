@@ -8,17 +8,14 @@ fn main() {
     cc::Build::new()
         .file(source)
         .opt_level_str("z")
-        .debug(false)
-        .warnings(false)
         .flags([
             "-w",
-            "-fPIC",
             "-fvisibility=hidden",
-            "-ffunction-sections",
-            "-fdata-sections",
             "-fno-unwind-tables",
             "-fno-asynchronous-unwind-tables",
             "-ffp-contract=off",
+            // Shared fragments barely compress and slow every call down.
+            "-mno-outline",
             "-fno-ident",
         ])
         .compile("ink_program_app");
