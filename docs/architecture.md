@@ -3,7 +3,7 @@ title: "How Ink works"
 description: "How Ink builds and runs apps."
 ---
 
-Ink runs React-compatible TypeScript apps on Android with Preact. QuickJS-ng runs the JavaScript; Rust handles layout, input and rendering through Vulkan.
+Ink runs React-compatible TypeScript apps on Android with Preact. Release builds compile the JavaScript to machine code, and development builds run it with QuickJS-ng. Rust handles layout, input and rendering through Vulkan.
 
 ## Building an app
 
@@ -17,19 +17,15 @@ version = "1.0.0"
 version_code = 1
 ```
 
-Release APKs contain precompiled QuickJS bytecode, icons, assets and the required native modules. The CLI compiles the app, optional networking runtime and background worker with the same pinned QuickJS build as the Android runtime. Development builds retain JavaScript source for debugging and refresh.
+Release APKs contain no JavaScript engine and no app JavaScript. The CLI bundles the app, compiles the bundle to C in `.ink/program/app.c` with [Porffor](https://github.com/CanadaHonk/porffor), and the Android NDK compiles that C into `libink_android.so`. Release builds cannot compile a background worker, an overlay entry or the split web runtime yet, and stop with an error naming the feature. Use `ink build --debug` for those apps. General code splitting and downloading executable code after installation are not supported.
 
-Cargo also precompiles Ink's built-in runtime shims on the build host, using the same pinned engine. All builds load these shims as bytecode. Function source text is omitted; filenames and line tables remain for stack traces.
+Development builds package JavaScript source, which QuickJS-ng runs, for debugging and refresh. Cargo precompiles Ink's built-in runtime shims for these builds on the build host, using the same pinned engine. Function source text is omitted; filenames and line tables remain for stack traces.
 
-Rust reads installed app and networking bundles directly from APK assets. The app bundle loads on the JavaScript thread, avoiding source parsing and a Java string transfer through JNI at launch. Icons also load directly in Rust.
-
-Release builds load networking runtime code on first use. Set `INK_SPLIT_WEB=0` to disable this split for comparisons. General code splitting and downloading executable code after installation are not supported.
+Icons load directly in Rust from APK assets.
 
 ### Native release builds
 
 Android releases use the speed-optimised `release` Cargo profile and the pinned toolchain's prebuilt standard library. Native libraries remain uncompressed in the APK so Android can map them directly.
-
-Gradle's `cargoBuildRelease` disables QuickJS's JavaScript parser and compiler with the target-specific C flag `QJS_DISABLE_PARSER`. Android release runtimes require precompiled Ink bytecode. Source bundles and development updates are rejected; JavaScript `eval` and `new Function` throw `TypeError: eval is not supported`. Libraries can catch this error and use a bytecode-compatible fallback. Development builds, host tools, the CLI's bytecode compiler, headless exports and host tests retain the parser.
 
 Gradle uses its configured Android NDK and the app's minimum Android API level for native compilation. Missing native symbols fail at link time instead of producing an APK that fails to load.
 
@@ -93,7 +89,7 @@ Preact runs on a dedicated JavaScript thread. It manages app state and sends UI 
 
 Rust schedules store and read-only SQLite requests on worker threads. A Kotlin backend calls Android's built-in SQLite synchronously on those threads, and Rust sends results directly to the JavaScript queue. Android APKs do not bundle a SQLite engine. Encryption runs as a Rust native function. These modules retain the native request timeouts, cancellation and result-size limits. Android services such as Keystore, networking, camera and location use Kotlin adapters.
 
-QuickJS-ng manages its small-object allocation directly. Ink uses the standard runtime allocator, with a 64 MiB JavaScript memory limit and a 512 KiB stack limit.
+In development builds, QuickJS-ng manages its small-object allocation directly. Ink uses the standard runtime allocator, with a 64 MiB JavaScript memory limit and a 512 KiB stack limit.
 
 The workspace pins `rquickjs-sys` to upstream commit `7a23f6f02f5396b41283b25a0d72f34d8982778e`, which bundles QuickJS-ng 0.17.0. The high-level bindings remain at rquickjs 0.14.0. Remove the Cargo patch when a published binding release includes this engine version.
 

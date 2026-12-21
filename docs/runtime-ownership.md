@@ -28,7 +28,7 @@ Canvas, text-input, camera, video and map primitives are also selected at build 
 
 ## Startup and resume
 
-Release builds package QuickJS bytecode for the app, optional networking runtime and background worker. Rust reads the app bundle on the JavaScript thread directly from APK assets. Development builds retain source for debugging and refresh. Icons load directly in Rust, avoiding the Java byte-array transfer.
+Release builds link the app, compiled to machine code, into the native library. Development builds read JavaScript source on the JavaScript thread directly from APK assets, for debugging and refresh. Icons load directly in Rust, avoiding the Java byte-array transfer.
 
 A worker starts preparing Vulkan resources at engine creation, alongside JavaScript startup. It owns the renderer exclusively until a channel transfers it to the engine. Queue operations, command pools and descriptor pools never have concurrent callers across that transfer. Android checks readiness without joining the worker, then validates the queue and preferred sRGB format against the window before creating the swapchain. An incompatible window uses a worker to create a window-specific renderer.
 

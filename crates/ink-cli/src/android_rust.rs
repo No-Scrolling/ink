@@ -42,6 +42,8 @@ crate-type = ["cdylib"]
 path = "lib.rs"
 [workspace]
 resolver = "3"
+[build-dependencies]
+cc = "1.2"
 "#,
     )?;
     let mut deps = Table::new();
@@ -173,8 +175,13 @@ resolver = "3"
     } else {
         "pub extern crate ink_host;\n"
     };
-    if fs::read_to_string(&source_path).ok().as_deref() != Some(source) {
-        fs::write(source_path, source)?;
+    for (path, contents) in [
+        (source_path, source),
+        (directory.join("build.rs"), include_str!("app-build.rs")),
+    ] {
+        if fs::read_to_string(&path).ok().as_deref() != Some(contents) {
+            fs::write(path, contents)?;
+        }
     }
     let lock = directory.join("Cargo.lock");
     let seeds = format!("{sdk_lock}\n{app_lock}");

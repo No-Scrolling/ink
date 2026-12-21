@@ -10,7 +10,7 @@
   <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/licence-MIT-e5e5e5?labelColor=5c5c5c"><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/licence-MIT-black"><img src="https://img.shields.io/badge/licence-MIT-black" alt="MIT licence"></picture></a>
 </p>
 
-A React and TypeScript framework to create Light Phone III apps. Powered by QuickJS-ng and Ink's Rust/Vulkan renderer.
+A React and TypeScript framework to create Light Phone III apps. Release builds compile to native code and draw with Ink's Rust/Vulkan renderer.
 
 > [!IMPORTANT]
 > Ink is currently under heavy development.

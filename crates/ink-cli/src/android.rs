@@ -263,43 +263,35 @@ fn compile(project: &Project, profile: Profile) -> Result<()> {
         ink_compiler::compile_development(project)?;
     } else {
         ink_compiler::compile(project)?;
+        crate::program::compile(project)?;
         prepare_release_assets(&project.android_assets_path(), &release_assets_path(project))?;
     }
     Ok(())
 }
 
-const BYTECODE_BUNDLES: [&str; 4] = ["app.js", "worker.js", "overlay.js", "ink-assets/ink-web.js"];
-
 fn release_assets_path(project: &Project) -> PathBuf {
     project.work_path().join("android/release-assets")
 }
 
-/// Copy assets, replacing JavaScript bundles with QuickJS bytecode.
-pub(crate) fn prepare_release_assets(assets: &Path, release: &Path) -> Result<()> {
+/// Copy assets, leaving out the app's JavaScript, which release builds compile into the library.
+fn prepare_release_assets(assets: &Path, release: &Path) -> Result<()> {
     match fs::remove_dir_all(release) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).with_context(|| format!("could not clear {}", release.display())),
     }
-    mirror(assets, release, assets)
+    mirror(assets, release, &assets.join("app.js"))
 }
 
-fn mirror(source: &Path, destination: &Path, root: &Path) -> Result<()> {
+fn mirror(source: &Path, destination: &Path, skipped: &Path) -> Result<()> {
     fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let path = entry.path();
         let target = destination.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            mirror(&path, &target, root)?;
-            continue;
-        }
-        let relative = path.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
-        if BYTECODE_BUNDLES.contains(&relative.as_str()) {
-            let name = Path::new(&relative).file_name().unwrap().to_string_lossy().into_owned();
-            let source = fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
-            fs::write(target.with_extension("jsbc"), ink_runtime::compile(&source, &name)?)?;
-        } else if fs::hard_link(&path, &target).is_err() {
+            mirror(&path, &target, skipped)?;
+        } else if path != skipped && fs::hard_link(&path, &target).is_err() {
             fs::copy(&path, &target).with_context(|| format!("could not copy {}", path.display()))?;
         }
     }
