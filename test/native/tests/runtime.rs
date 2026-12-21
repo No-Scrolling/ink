@@ -290,6 +290,16 @@ fn unhandled_rejection_is_terminal_but_a_same_turn_handler_is_not() {
     assert!(runtime.send("{}".into()).is_err());
 }
 
+#[test]
+fn a_regular_expression_source_escapes_slashes_around_wide_characters() {
+    // Libraries build patterns from each other's source, as linkify-it does.
+    let (_runtime, events) = spawn(source_script(
+        r#"__inkPost(JSON.stringify({type: "source", value: new RegExp("(?:/|\uff5c)[/]").source}));"#,
+    ));
+    let source = message(&events, |value| value["type"] == "source");
+    assert_eq!(source["value"], "(?:\\/|\u{ff5c})[/]");
+}
+
 fn gated_runtime() -> (
     AppRuntime,
     ink_runtime::EventReceiver,
