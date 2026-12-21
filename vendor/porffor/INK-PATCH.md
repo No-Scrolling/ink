@@ -7,8 +7,37 @@ from `crates/ink-runtime/program`, so Porffor's Node.js runtime, its command lin
 and its uWebSockets and Ada integrations are left out.
 
 After changing a file in `compiler/builtins`, regenerate `builtins_precompiled.js`
-with `compiler/precompile.js`.
+with `compiler/precompile.js`. That script imports `compiler/index.js`, which is not
+kept, so run it in an upstream checkout with this `compiler/` copied over it.
 
 ## Changes
 
-None.
+Changes marked "library" apply only with `Prefs.library`, which `compile.js` sets.
+
+### Output that links into a library
+
+- Library: functions and `porf_static_end` are `static`, so several programs link together.
+- Library: there is no `main`. Data is never mapped from the executable's file, and
+  the collector does not take `__executable_start` for the program's image.
+- `PORF_HEAP_LIMIT` can be set before the runtime.
+- Library: every function checks the stack, so deep recursion throws a `RangeError`
+  instead of crashing.
+- Library: the top level does not drain the promise queue. The host runs the jobs.
+
+### Globals that match the previous engine
+
+- Library: `console` and `performance` come from Ink's runtime modules.
+- Library: `navigator` does not exist.
+- The `noPolyfills` parse option leaves out the `Temporal` and `Intl` polyfills.
+- `String.prototype.localeCompare` compares NFC forms by code point, and
+  `String.prototype.normalize` normalises. Before, one compared UTF-16 code units and
+  the other returned its input. Both call functions that `program/unicode.c` defines,
+  so this copy of Porffor no longer builds them on its own.
+
+### Fixes for bundles
+
+- The `classicScript` parse option treats the entry as a script, not a CommonJS
+  module. A bundle that mentions `module.exports` no longer gets `module`, `exports`
+  or Node's module system.
+- The `keepMembers` parse option keeps every object and class member in runtime
+  modules. The linker removed members that only the host or `JSON.stringify` reads.

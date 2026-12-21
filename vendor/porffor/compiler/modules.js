@@ -972,7 +972,8 @@ export default (entrySource, entryFile, opts = {}) => {
     else if (topReturns(mod.body, `#cjs#m${mod.id}`)) mod.body = [ { type: 'LabeledStatement', label: ident(`#cjs#m${mod.id}`), body: { type: 'BlockStatement', body: [
       ...mod.body.filter(x => x.type === 'FunctionDeclaration'), ...mod.body.filter(x => x.type !== 'FunctionDeclaration')
     ] } } ];
-    if (!mod.esm) {
+    // a classic script has no module object, unlike a commonjs module
+    if (!mod.esm && !(entry && opts.classicScript)) {
       mod.cjsExports = cjsExports(mod.body, { names: new Set([ 'default', 'module.exports' ]), reexports: [] });
       // becomes a real Module once the program uses node's module system
       mod.moduleDecl = varDecl('const', 'module', { type: 'ObjectExpression', properties: [ property(ident('exports'), { type: 'ObjectExpression', properties: [] }) ] });
@@ -1257,7 +1258,7 @@ export default (entrySource, entryFile, opts = {}) => {
     // what an esm module imports, which stays evaluated before it even if it also requires it
     const importDeps = mod.esm ? new Set(mod.deps) : null;
     // cjs using node's module system (past its module/exports decls) requires through it
-    const moduleRuntime = !mod.esm && runtime && !mod.file.startsWith(RUNTIME_ROOT) && usesModuleSystem(mod.body.slice(2)) && dep(mod, { source: literal('node:module') });
+    const moduleRuntime = !mod.esm && !(mod.entry && opts.classicScript) && runtime && !mod.file.startsWith(RUNTIME_ROOT) && usesModuleSystem(mod.body.slice(2)) && dep(mod, { source: literal('node:module') });
     const requireLinked = (d, key) => {
       if (!d.file.startsWith(RUNTIME_ROOT)) {
         mod.deps.splice(mod.deps.indexOf(d), 1);
@@ -1331,7 +1332,7 @@ export default (entrySource, entryFile, opts = {}) => {
           if (node.name === '__porffor_bundle' && mod.file.startsWith(RUNTIME_ROOT)) return ident('#bundle');
           if (node.name === '__porffor_vm_code' && mod.file.startsWith(RUNTIME_ROOT)) return ident('#vmcode');
           // require as a value and module beyond module.exports need node's module system
-          if (!mod.esm && runtime && !shadowed(node.name)) {
+          if (!mod.esm && !(mod.entry && opts.classicScript) && runtime && !shadowed(node.name)) {
             if (node.name === 'require' && !map.has('require')) {
               mod.requireUsed = true;
               return ident(globalName(mod, 'require'));
@@ -1641,7 +1642,7 @@ export default (entrySource, entryFile, opts = {}) => {
         if (!(mod.entry && opts.script)) for (const name of lexicalNames(mod.body, varNames(mod.body, []))) {
           map.set(name, globalName(mod, name));
         }
-        if (!mod.esm) {
+        if (!mod.esm && !(mod.entry && opts.classicScript)) {
           map.set('__filename', literal(mod.file));
           map.set('__dirname', literal(dirname(mod.file)));
         }
@@ -2224,7 +2225,8 @@ export default (entrySource, entryFile, opts = {}) => {
         for (const x of node.properties) if (x.key && !x.computed) { liveName(x.key.name ?? x.key.value); liveGlobal(x.key.name ?? x.key.value); }
         break;
       case 'ObjectExpression': case 'ClassBody':
-        if (!runtimeUnits.has(unit)) break;
+        // members of a host's globals are read from outside the program, eg by JSON.stringify
+        if (!runtimeUnits.has(unit) || opts.keepMembers) break;
         for (const x of node.type === 'ObjectExpression' ? node.properties : node.body) {
           // decorators run with the class definition
           if (x.decorators?.length) scan(x, unit);

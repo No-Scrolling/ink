@@ -1621,72 +1621,55 @@ export const __ByteString_prototype_split = function (this: bytestring, separato
 };
 
 
-// todo: unicode normalization
-export const __Porffor_string_normalizeForm = (form: any): void => {
-  if (Porffor.type(form) == Porffor.TYPES.undefined) return;
+export const __Porffor_string_normalizeForm = (form: any): i32 => {
+  if (Porffor.type(form) == Porffor.TYPES.undefined) return 0;
   form = ecma262.ToString(form);
-  if (form != 'NFC' && form != 'NFD' && form != 'NFKC' && form != 'NFKD') throw new RangeError('Invalid normalization form');
+  if (form == 'NFC') return 0;
+  if (form == 'NFD') return 1;
+  if (form == 'NFKC') return 2;
+  if (form == 'NFKD') return 3;
+  throw new RangeError('bad normalization form');
 };
 
 export const __String_prototype_normalize = function (this: string, form: any = undefined) {
-  __Porffor_string_normalizeForm(form);
-  return this;
+  const kind: i32 = __Porffor_string_normalizeForm(form);
+  const ptr: i32 = Porffor.IR.ptr(this);
+  const type: i32 = Porffor.type(this);
+  let out: any;
+  Porffor.c`${out} = ink_normalize(${ptr}, ${type}, ${kind});`;
+  return out;
 };
 export const __ByteString_prototype_normalize = function (this: bytestring, form: any = undefined) {
-  __Porffor_string_normalizeForm(form);
-  return this;
+  const kind: i32 = __Porffor_string_normalizeForm(form);
+  const ptr: i32 = Porffor.IR.ptr(this);
+  const type: i32 = Porffor.type(this);
+  let out: any;
+  Porffor.c`${out} = ink_normalize(${ptr}, ${type}, ${kind});`;
+  return out;
 };
 
 
+// canonical equivalence, then code points, as QuickJS does
 export const __String_prototype_localeCompare = function (this: string, compareString: any) {
   compareString = ecma262.ToString(compareString);
-
-  const thisLen: i32 = this.length;
-  const compareLen: i32 = compareString.length;
-  const maxLen: i32 = thisLen > compareLen ? thisLen : compareLen;
-  const thisPtr: i32 = Porffor.IR.ptr(this);
-  const comparePtr: i32 = Porffor.IR.ptr(compareString);
-  const thisString: boolean = Porffor.type(this) == Porffor.TYPES.string;
-  const compareStringType: i32 = Porffor.type(compareString);
-  const compareStringString: boolean = compareStringType == Porffor.TYPES.string;
-
-  for (let i: i32 = 0; i < maxLen; i++) {
-    const a: i32 = thisString ? Porffor.IR.loadU16(thisPtr + i * 2, 4) : Porffor.IR.loadU8(thisPtr + i, 4);
-    const b: i32 = compareStringString ? Porffor.IR.loadU16(comparePtr + i * 2, 4) : Porffor.IR.loadU8(comparePtr + i, 4);
-
-    if (a > b) return 1;
-    if (b > a) return -1;
-  }
-
-  if (thisLen > compareLen) return 1;
-  if (compareLen > thisLen) return -1;
-
-  return 0;
+  const ptr: i32 = Porffor.IR.ptr(this);
+  const type: i32 = Porffor.type(this);
+  const otherPtr: i32 = Porffor.IR.ptr(compareString);
+  const otherType: i32 = Porffor.type(compareString);
+  let order: i32 = 0;
+  Porffor.c`${order} = ink_locale_compare(${ptr}, ${type}, ${otherPtr}, ${otherType});`;
+  return order;
 };
 
 export const __ByteString_prototype_localeCompare = function (this: bytestring, compareString: any) {
   compareString = ecma262.ToString(compareString);
-
-  const thisLen: i32 = this.length;
-  const compareLen: i32 = compareString.length;
-  const maxLen: i32 = thisLen > compareLen ? thisLen : compareLen;
-  const thisPtr: i32 = Porffor.IR.ptr(this);
-  const comparePtr: i32 = Porffor.IR.ptr(compareString);
-  const compareStringType: i32 = Porffor.type(compareString);
-  const compareStringString: boolean = compareStringType == Porffor.TYPES.string;
-
-  for (let i: i32 = 0; i < maxLen; i++) {
-    const a: i32 = Porffor.IR.loadU8(thisPtr + i, 4);
-    const b: i32 = compareStringString ? Porffor.IR.loadU16(comparePtr + i * 2, 4) : Porffor.IR.loadU8(comparePtr + i, 4);
-
-    if (a > b) return 1;
-    if (b > a) return -1;
-  }
-
-  if (thisLen > compareLen) return 1;
-  if (compareLen > thisLen) return -1;
-
-  return 0;
+  const ptr: i32 = Porffor.IR.ptr(this);
+  const type: i32 = Porffor.type(this);
+  const otherPtr: i32 = Porffor.IR.ptr(compareString);
+  const otherType: i32 = Porffor.type(compareString);
+  let order: i32 = 0;
+  Porffor.c`${order} = ink_locale_compare(${ptr}, ${type}, ${otherPtr}, ${otherType});`;
+  return order;
 };
 
 

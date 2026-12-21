@@ -456,7 +456,7 @@ export const BuiltinVars = ({ builtinFuncs }) => {
   });
 
   // these technically not spec compliant as it should be classes or non-enumerable but eh
-  object('navigator', {
+  if (!Prefs.library) object('navigator', {
     ...props({
       writable: false,
       enumerable: true,
@@ -498,7 +498,7 @@ export const BuiltinVars = ({ builtinFuncs }) => {
     object(x, ctorProps);
   }
 
-  const enumerableGlobals = [ 'atob', 'btoa', 'performance', 'navigator' ];
+  const enumerableGlobals = [ 'atob', 'btoa', 'performance', ...(Prefs.library ? [] : [ 'navigator' ]) ];
   object('globalThis', {
     // 19.1 Value Properties of the Global Object
     // https://tc39.es/ecma262/#sec-value-properties-of-the-global-object
