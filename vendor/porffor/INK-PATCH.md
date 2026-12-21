@@ -6,9 +6,14 @@ Only `compiler/` is kept. Ink supplies its own runtime modules and C entry point
 from `crates/ink-runtime/program`, so Porffor's Node.js runtime, its command line,
 and its uWebSockets and Ada integrations are left out.
 
-After changing a file in `compiler/builtins`, regenerate `builtins_precompiled.js`
-with `compiler/precompile.js`. That script imports `compiler/index.js`, which is not
-kept, so run it in an upstream checkout with this `compiler/` copied over it.
+After changing a file in `compiler/builtins`, regenerate `builtins_precompiled.js`:
+
+```sh
+bun vendor/porffor/compiler/precompile.js
+```
+
+`compiler/index.js` is Ink's own. It replaces Porffor's driver with the one function
+that `precompile.js` calls.
 
 ## Changes
 
