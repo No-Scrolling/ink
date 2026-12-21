@@ -426,6 +426,8 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         ))
         addAll(listOf("--manifest-path", providers.gradleProperty("inkRustManifest").get()))
         addAll(profile)
+        // Release builds link the compiled app; debug builds run its JavaScript.
+        addAll(listOf("--features", if (variant == "release") "compiled" else "quickjs"))
         for ((feature, enabled) in listOf(
             "ui-lists" to inkUses("ui-lists"),
             "ui-playing" to inkUses("ui-playing"),
@@ -472,11 +474,6 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
 
 val cargoBuildDebug = registerCargoBuild("debug", listOf("--profile", "ink-dev"))
 val cargoBuildRelease = registerCargoBuild("release", listOf("--release"))
-cargoBuildRelease.configure {
-    // cc applies target-specific CFLAGS last. Host bytecode compilers keep the parser.
-    val flags = System.getenv("CFLAGS_aarch64-linux-android").orEmpty()
-    environment("CFLAGS_aarch64-linux-android", "$flags -DQJS_DISABLE_PARSER")
-}
 
 tasks.configureEach {
     when (name) {

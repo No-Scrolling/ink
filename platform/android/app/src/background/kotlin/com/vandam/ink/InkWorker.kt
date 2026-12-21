@@ -126,10 +126,7 @@ internal class InkWorker(private val context: Context, private val bundle: Strin
     companion object {
         private val handler = Handler(Looper.getMainLooper())
         init { System.loadLibrary("ink_android") }
-        /** The installed worker bundle: bytecode in release builds, source otherwise. */
-        fun installedBundle(context: Context): ByteArray =
-            try { context.assets.open("worker.jsbc") } catch (_: java.io.FileNotFoundException) { context.assets.open("worker.js") }
-                .use { it.readBytes() }
+        fun installedBundle(context: Context): ByteArray = context.assets.open("worker.js").use { it.readBytes() }
         @JvmStatic private external fun nativeStart(
             bundle: ByteArray, assets: android.content.res.AssetManager, storePath: String, filesPath: String,
         ): Long

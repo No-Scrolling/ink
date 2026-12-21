@@ -239,6 +239,11 @@ pub(super) fn state_json(value: StateValue) -> Value {
     }
 }
 
+#[cfg(feature = "compiled")]
+unsafe extern "C" {
+    static ink_program_app: ink_runtime::Program;
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
     mut env: EnvUnowned<'_>,
@@ -277,12 +282,22 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
     let activity = std::sync::Arc::new(activity);
     #[cfg(feature = "audio")]
     let (audio_vm, audio_activity) = (vm.clone(), activity.clone());
-    let script = match source {
-        Some(source) => Script::Source(source),
-        None => {
-            let assets = assets.clone();
-            Script::Load(Box::new(move || assets.script(&bundle)))
-        }
+    #[cfg(feature = "compiled")]
+    let (script, load_web) = {
+        // The app is linked into this library, so there is no bundle to read.
+        let _ = (source, bundle, assets);
+        (Script::Compiled(unsafe { &ink_program_app }), None::<fn() -> Result<Script>>)
+    };
+    #[cfg(not(feature = "compiled"))]
+    let (script, load_web) = {
+        let script = match source {
+            Some(source) => Script::Source(source),
+            None => {
+                let assets = assets.clone();
+                Script::Load(Box::new(move || assets.script(&bundle)))
+            }
+        };
+        (script, Some(move || assets.script("ink-assets/ink-web")))
     };
     let runtime = AppRuntime::spawn_script(
         script,
@@ -297,7 +312,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
                 android_log(ANDROID_LOG_ERROR, &error.to_string());
             }
         },
-        Some(move || assets.script("ink-assets/ink-web")),
+        load_web,
         host,
     );
     match runtime {
