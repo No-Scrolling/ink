@@ -3,7 +3,7 @@ use std::ffi::CString;
 use anyhow::{Result, bail};
 use rquickjs::{Context, Runtime, qjs};
 
-pub(super) const MAGIC: &[u8; 8] = b"INKQJS\x01\x00";
+include!("../../magic.rs");
 
 /// Compile a global script to QuickJS bytecode.
 ///

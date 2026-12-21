@@ -1,16 +1,17 @@
 #[cfg(target_os = "android")]
 pub mod cpu_affinity;
-mod bytecode;
+mod binary;
+mod bridge;
+mod commit;
+mod compiled;
 mod host;
-mod encoding;
 #[cfg(feature = "network")]
 mod idna;
-mod array;
-mod data_views;
-mod commit;
-mod binary;
 mod program;
 mod queue;
+#[cfg(feature = "quickjs")]
+mod quickjs;
+mod script;
 /// Receives runtime events and rearms wake notifications when the queue empties.
 /// Nonblocking consumers must drain to empty or request a drain continuation.
 pub struct EventReceiver {
@@ -41,17 +42,18 @@ impl EventReceiver {
         }
     }
 }
-pub use bytecode::{Script, compile};
 pub use host::{NativeCall, NativeHost, NativeSession, Responder};
 pub use program::Program;
+#[cfg(feature = "quickjs")]
+pub use quickjs::bytecode::compile;
+pub use script::Script;
 
 use std::{
-    cell::RefCell,
     collections::{BTreeSet, HashMap},
     rc::Rc,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc::{RecvTimeoutError, TrySendError},
     },
     thread::{self, JoinHandle},
@@ -59,9 +61,8 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
-#[cfg(debug_assertions)]
-use rquickjs::CatchResultExt;
-use rquickjs::{Context, Ctx, Exception, Function, Persistent, Runtime, Value};
+
+use bridge::Bridge;
 
 const CHANNEL_CAPACITY: usize = 256;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -76,7 +77,7 @@ pub enum Event {
 }
 
 pub(crate) enum Command {
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "quickjs"))]
     EvaluateDevelopment(String),
     Message(String, Option<Vec<u8>>),
     NativeResult(host::NativeResult),
@@ -231,7 +232,7 @@ impl AppRuntime {
     fn enqueue(&self, command: Command) -> Result<()> {
         let bytes = match &command {
             Command::Message(message, bytes) => message.len() + bytes.as_ref().map_or(0, Vec::len),
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, feature = "quickjs"))]
             Command::EvaluateDevelopment(source) => source.len(),
             _ => 16,
         };
@@ -250,14 +251,20 @@ impl AppRuntime {
             })
     }
 
-    /// Queue a source update in a development build; release builds return an error.
+    /// Queue a source update in a development build. Release builds and builds without QuickJS
+    /// return an error.
     pub fn evaluate_development(&self, source: String) -> Result<()> {
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(feature = "quickjs"))]
+        {
+            let _ = source;
+            Err(anyhow!("development evaluation is unavailable without QuickJS"))
+        }
+        #[cfg(all(feature = "quickjs", not(debug_assertions)))]
         {
             let _ = source;
             Err(anyhow!("development evaluation is unavailable in release runtimes; rebuild the app with precompiled Ink bytecode"))
         }
-        #[cfg(debug_assertions)]
+        #[cfg(all(feature = "quickjs", debug_assertions))]
         {
             if source.len() > 16 * 1024 * 1024 {
                 return Err(anyhow!("development update exceeds 16 MiB"));
@@ -271,6 +278,7 @@ impl AppRuntime {
 
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
+        compiled::wake_waiters();
         let _ = self.commands.try_send(Command::Stop, 0);
     }
 }
@@ -285,7 +293,7 @@ impl Drop for AppRuntime {
 }
 
 #[derive(Clone)]
-struct EventSink {
+pub(crate) struct EventSink {
     sender: queue::Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
     wake_pending: Arc<AtomicBool>,
@@ -329,7 +337,7 @@ impl EventSink {
 }
 
 #[derive(Default)]
-struct TimerQueue {
+pub(crate) struct TimerQueue {
     deadlines: BTreeSet<(Instant, u32)>,
     by_id: HashMap<u32, Instant>,
 }
@@ -355,7 +363,49 @@ impl TimerQueue {
     }
 }
 
-type Timers = Rc<RefCell<TimerQueue>>;
+/// The JavaScript side of a runtime. Every call happens on the `ink-js` thread.
+pub(crate) trait Engine {
+    /// Run at most `limit` promise jobs and return whether more are pending. Fails once the queue
+    /// is empty if a rejection was never handled.
+    fn run_jobs(&mut self, limit: u32, stopped: &AtomicBool) -> Result<bool>;
+    fn receive(&mut self, message: String, bytes: Option<Vec<u8>>) -> Result<()>;
+    fn resolve(&mut self, result: host::NativeResult) -> Result<()>;
+    fn fire_timer(&mut self, id: u32) -> Result<()>;
+    /// Collect garbage and release memory. Returns whether jobs may be pending.
+    fn collect(&mut self) -> bool;
+    /// Do any housekeeping that is due and return how long until there may be more.
+    fn idle(&mut self) -> Option<Duration> {
+        None
+    }
+    #[cfg(all(debug_assertions, feature = "quickjs"))]
+    fn evaluate_development(&mut self, source: String) -> Result<()>;
+}
+
+/// Returns None if the runtime was stopped before the app could start.
+fn start(
+    mut script: Script,
+    bridge: Rc<Bridge>,
+    stopped: &Arc<AtomicBool>,
+    load_web: Option<WebLoader>,
+) -> Result<Option<Box<dyn Engine>>> {
+    while let Script::Load(load) = script {
+        script = load()?;
+    }
+    if let Script::Compiled(program) = script {
+        let engine = compiled::Compiled::start(program, bridge, stopped)?;
+        return Ok(engine.map(|engine| Box::new(engine) as Box<dyn Engine>));
+    }
+    #[cfg(feature = "quickjs")]
+    {
+        let engine = quickjs::QuickJs::start(script, bridge, stopped.clone(), load_web)?;
+        Ok(Some(Box::new(engine)))
+    }
+    #[cfg(not(feature = "quickjs"))]
+    {
+        let _ = load_web;
+        Err(anyhow!("this runtime was built without QuickJS and only runs compiled apps"))
+    }
+}
 
 fn run(
     source: Script,
@@ -370,56 +420,11 @@ fn run(
 ) -> Result<()> {
     #[cfg(target_os = "android")]
     let mut work_affinity = cpu_affinity::prefer_performance();
-    let runtime = Runtime::new()?;
-    runtime.set_memory_limit(64 * 1024 * 1024);
-    runtime.set_max_stack_size(if cfg!(target_os = "android") { 512 * 1024 } else { 1024 * 1024 });
-    let interrupted = stopped.clone();
-    runtime.set_interrupt_handler(Some(Box::new(move || interrupted.load(Ordering::Acquire))));
-    let context = Context::full(&runtime)?;
-    let rejections = Rc::new(RefCell::new(
-        HashMap::<Persistent<Value<'static>>, String>::new(),
-    ));
-    let pending = Rc::downgrade(&rejections);
-    runtime.set_host_promise_rejection_tracker(Some(Box::new(
-        move |ctx, promise, reason, handled| {
-            if let Some(pending) = pending.upgrade() {
-                let promise = Persistent::save(&ctx, promise);
-                if handled {
-                    pending.borrow_mut().remove(&promise);
-                } else {
-                    let error = reason
-                        .as_exception()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| format!("Unhandled promise rejection: {reason:?}"));
-                    pending.borrow_mut().insert(promise, error);
-                }
-            }
-        },
-    )));
-    let transport_failed = Rc::new(RefCell::new(false));
-    let timers = Timers::default();
-    let requests = host.map(|(host, responder)| Rc::new(host::Requests::new(host, responder)));
-    install(
-        &context,
-        events.clone(),
-        timers.clone(),
-        transport_failed.clone(),
-        binary,
-        requests.clone(),
-    )?;
-    if let Some(load_web) = load_web {
-        context.with(|ctx| -> rquickjs::Result<()> {
-            ctx.globals().set(
-                "__inkLoadWeb",
-                Function::new(ctx.clone(), move |ctx: Ctx<'_>| {
-                    load_web()
-                        .and_then(|source| bytecode::evaluate(&ctx, source, "ink-web.js"))
-                        .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
-                })?,
-            )
-        })?;
-    }
-    context.with(|ctx| bytecode::evaluate(&ctx, source, "app.js"))?;
+    let requests = host.map(|(host, responder)| host::Requests::new(host, responder));
+    let bridge = Rc::new(Bridge::new(events.clone(), binary, requests));
+    let Some(mut engine) = start(source, bridge.clone(), &stopped, load_web)? else {
+        return Ok(());
+    };
     events
         .try_send(Event::Ready)
         .map_err(|_| anyhow!("native event queue is unavailable"))?;
@@ -427,96 +432,56 @@ fn run(
     // Reclaim temporary startup allocations once the initial render has settled.
     let mut startup_collection = Some(Instant::now() + Duration::from_secs(1));
     while !stopped.load(Ordering::Acquire) {
-        if let Some(requests) = &requests { requests.expire(); }
+        if let Some(requests) = &bridge.requests { requests.expire(); }
         if let Ok(mut failure) = delivery_failed.lock()
             && let Some(message) = failure.take()
         {
             return Err(anyhow!(message));
         }
-        if *transport_failed.borrow() {
+        if bridge.commit_failed() {
             return Err(anyhow!("Native commit queue is full; reload the runtime"));
         }
         // Bound each drain so messages and shutdown cannot be starved by promise chains.
-        for _ in 0..256 {
-            if stopped.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            match runtime.execute_pending_job() {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(error) => {
-                    let message = error.0.with(|ctx| {
-                        rquickjs::CaughtError::from_error(&ctx, rquickjs::Error::Exception)
-                            .to_string()
-                    });
-                    return Err(anyhow!(message));
-                }
-            }
+        let mut pending = engine.run_jobs(256, &stopped)?;
+        if stopped.load(Ordering::Acquire) {
+            return Ok(());
         }
         #[cfg(target_os = "android")]
-        if !runtime.is_job_pending() {
+        if !pending {
             work_affinity = None;
         }
-        if !runtime.is_job_pending()
-            && let Some(error) = rejections.borrow().values().next()
-        {
-            return Err(anyhow!(error.clone()));
-        }
-        if *transport_failed.borrow() {
+        if bridge.commit_failed() {
             return Err(anyhow!("Native commit queue is full; reload the runtime"));
         }
-        if !runtime.is_job_pending()
-            && startup_collection.is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            runtime.run_gc();
-            #[cfg(target_os = "android")]
-            unsafe {
-                const M_PURGE_ALL: i32 = -104;
-                unsafe extern "C" {
-                    fn mallopt(option: i32, value: i32) -> i32;
-                }
-                mallopt(M_PURGE_ALL, 0);
-            }
+        if !pending && startup_collection.is_some_and(|deadline| Instant::now() >= deadline) {
+            pending = engine.collect();
             startup_collection = None;
         }
-        let wait = if runtime.is_job_pending() {
+        let wait = if pending {
             Some(Duration::ZERO)
         } else {
-            timers
-                .borrow()
-                .next()
-                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-        };
-        let wait = match startup_collection {
-            Some(deadline) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                Some(wait.map_or(remaining, |wait| wait.min(remaining)))
-            }
-            None => wait,
-        };
-        let wait = match requests.as_ref().and_then(|requests| requests.next_deadline()) {
-            Some(deadline) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                Some(wait.map_or(remaining, |wait| wait.min(remaining)))
-            }
-            None => wait,
+            let idle = engine.idle();
+            let deadlines = [
+                bridge.timers.borrow().next(),
+                startup_collection,
+                bridge.requests.as_ref().and_then(|requests| requests.next_deadline()),
+            ];
+            let now = Instant::now();
+            deadlines
+                .into_iter()
+                .flatten()
+                .map(|deadline| deadline.saturating_duration_since(now))
+                .chain(idle)
+                .min()
         };
         let command = match wait {
             Some(wait) => commands.recv_timeout(wait),
             None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         let message = match command {
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, feature = "quickjs"))]
             Ok(Command::EvaluateDevelopment(source)) => {
-                context.with(|ctx| {
-                    ctx.eval_with_options::<(), _>(source, {
-                        let mut options = rquickjs::context::EvalOptions::default();
-                        options.filename = Some("app.js".into());
-                        options
-                    })
-                    .catch(&ctx)
-                    .map_err(|error| anyhow!("{error}"))
-                })?;
+                engine.evaluate_development(source)?;
                 None
             }
             Ok(command @ (Command::Message(..) | Command::NativeResult(..))) => Some(command),
@@ -531,134 +496,23 @@ fn run(
             if work_affinity.is_none() {
                 work_affinity = cpu_affinity::prefer_performance();
             }
-            context
-                .with(|ctx| {
-                    let (message, bytes) = match message {
-                        Command::NativeResult(result) => return result.deliver(&ctx),
-                        Command::Message(message, bytes) => (message, bytes),
-                        _ => unreachable!(),
-                    };
-                    let receive: Function = ctx.globals().get("__inkReceive")?;
-                    let bytes = match bytes {
-                        Some(bytes) => rquickjs::TypedArray::new(ctx.clone(), bytes)?.into_value(),
-                        None => Value::new_undefined(ctx.clone()),
-                    };
-                    receive.call::<_, ()>((message, bytes))
-                })
-                .map_err(|error| {
-                    context
-                        .with(|ctx| anyhow!("{}", rquickjs::CaughtError::from_error(&ctx, error)))
-                })?;
+            match message {
+                Command::NativeResult(result) => engine.resolve(result)?,
+                Command::Message(message, bytes) => engine.receive(message, bytes)?,
+                _ => unreachable!(),
+            }
         }
         if !stopped.load(Ordering::Acquire) {
             let now = Instant::now();
-            let due = timers.borrow_mut().pop_due(now);
+            let due = bridge.timers.borrow_mut().pop_due(now);
             if let Some(id) = due {
                 #[cfg(target_os = "android")]
                 if work_affinity.is_none() {
                     work_affinity = cpu_affinity::prefer_performance();
                 }
-                context
-                    .with(|ctx| {
-                        let fire: Function = ctx.globals().get("__inkFireTimer")?;
-                        fire.call::<_, ()>((id,))
-                    })
-                    .map_err(|error| {
-                        context.with(|ctx| {
-                            anyhow!("{}", rquickjs::CaughtError::from_error(&ctx, error))
-                        })
-                    })?;
+                engine.fire_timer(id)?;
             }
         }
     }
     Ok(())
-}
-
-fn install(
-    context: &Context,
-    events: EventSink,
-    timers: Timers,
-    transport_failed: Rc<RefCell<bool>>,
-    binary: binary::Buffers,
-    requests: Option<Rc<host::Requests>>,
-) -> Result<()> {
-    let start = Instant::now();
-    context
-        .with(|ctx| {
-            encoding::install(&ctx)?;
-            #[cfg(feature = "network")]
-            idna::install(&ctx)?;
-            array::install(&ctx)?;
-            binary::install(&ctx, binary, events.clone())?;
-            bytecode::evaluate_bytecode::<()>(&ctx, include_bytes!(concat!(env!("OUT_DIR"), "/encoding.jsbc")))?;
-            let global = ctx.globals();
-            global.set("__inkIsProxy", Function::new(ctx.clone(), |value: Value<'_>| {
-                unsafe { rquickjs::qjs::JS_IsProxy(value.as_raw()) }
-            })?)?;
-            global.set(
-                "__inkNextId",
-                Function::new(ctx.clone(), |ctx: Ctx<'_>| {
-                    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-                    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-                    if id > 9_007_199_254_740_991 {
-                        return Err(Exception::throw_range(
-                            &ctx,
-                            "native identifier space is exhausted",
-                        ));
-                    }
-                    Ok(id as f64)
-                })?,
-            )?;
-
-            commit::install(&ctx, events.clone(), transport_failed)?;
-            global.set(
-                "__inkPost",
-                Function::new(ctx.clone(), move |ctx: Ctx<'_>, message: String| {
-                    if message.len() > MAX_MESSAGE_BYTES {
-                        return Err(Exception::throw_range(&ctx, "native message is too large"));
-                    }
-                    if let Some(requests) = &requests
-                        && host::intercept(requests, &message)
-                    {
-                        return Ok(());
-                    }
-                    events.try_send(Event::Message(message)).map_err(|error| {
-                        Exception::throw_message(
-                            &ctx,
-                            match error {
-                                TrySendError::Full(_) => "busy: native event queue is full",
-                                TrySendError::Disconnected(_) => {
-                                    "unavailable: native event queue is closed"
-                                }
-                            },
-                        )
-                    })
-                })?,
-            )?;
-            let scheduled = timers.clone();
-            global.set(
-                "__inkSchedule",
-                Function::new(ctx.clone(), move |id: u32, delay: u32| {
-                    scheduled
-                        .borrow_mut()
-                        .insert(id, Instant::now() + Duration::from_millis(delay.into()));
-                })?,
-            )?;
-            global.set(
-                "__inkCancelTimer",
-                Function::new(ctx.clone(), move |id: u32| {
-                    timers.borrow_mut().remove(id);
-                })?,
-            )?;
-            global.set(
-                "__inkNow",
-                Function::new(ctx.clone(), move || start.elapsed().as_secs_f64() * 1000.0)?,
-            )?;
-            bytecode::evaluate_bytecode::<()>(&ctx, include_bytes!(concat!(env!("OUT_DIR"), "/host.jsbc")))?;
-            bytecode::evaluate_bytecode::<()>(&ctx, include_bytes!(concat!(env!("OUT_DIR"), "/events.jsbc")))?;
-            data_views::install(&ctx)
-        })
-        .map_err(|error| {
-            context.with(|ctx| anyhow!("{}", rquickjs::CaughtError::from_error(&ctx, error)))
-        })
 }

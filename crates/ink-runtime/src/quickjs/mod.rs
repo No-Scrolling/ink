@@ -1,0 +1,241 @@
+//! Runs JavaScript source and bytecode.
+mod array;
+pub(crate) mod bytecode;
+mod commit;
+mod data_views;
+mod encoding;
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use anyhow::{Result, anyhow};
+#[cfg(debug_assertions)]
+use rquickjs::CatchResultExt;
+#[cfg(feature = "network")]
+use rquickjs::IntoJs;
+use rquickjs::{Context, Ctx, Exception, Function, Persistent, Runtime, TypedArray, Value};
+
+use crate::{Engine, Script, WebLoader, bridge::{Bridge, Thrown}, host::NativeResult};
+
+pub(crate) struct QuickJs {
+    // Fields drop in this order: saved values and the context must go before the runtime.
+    rejections: Rc<RefCell<HashMap<Persistent<Value<'static>>, String>>>,
+    context: Context,
+    runtime: Runtime,
+}
+
+impl QuickJs {
+    pub(crate) fn start(
+        script: Script,
+        bridge: Rc<Bridge>,
+        stopped: Arc<AtomicBool>,
+        load_web: Option<WebLoader>,
+    ) -> Result<Self> {
+        let runtime = Runtime::new()?;
+        runtime.set_memory_limit(64 * 1024 * 1024);
+        runtime.set_max_stack_size(if cfg!(target_os = "android") { 512 * 1024 } else { 1024 * 1024 });
+        runtime.set_interrupt_handler(Some(Box::new(move || stopped.load(Ordering::Acquire))));
+        let context = Context::full(&runtime)?;
+        let rejections = Rc::new(RefCell::new(
+            HashMap::<Persistent<Value<'static>>, String>::new(),
+        ));
+        let pending = Rc::downgrade(&rejections);
+        runtime.set_host_promise_rejection_tracker(Some(Box::new(
+            move |ctx, promise, reason, handled| {
+                if let Some(pending) = pending.upgrade() {
+                    let promise = Persistent::save(&ctx, promise);
+                    if handled {
+                        pending.borrow_mut().remove(&promise);
+                    } else {
+                        let error = reason
+                            .as_exception()
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| format!("Unhandled promise rejection: {reason:?}"));
+                        pending.borrow_mut().insert(promise, error);
+                    }
+                }
+            },
+        )));
+        let engine = Self { rejections, context, runtime };
+        engine.call(|ctx| install(ctx, bridge))?;
+        if let Some(load_web) = load_web {
+            engine.context.with(|ctx| -> rquickjs::Result<()> {
+                ctx.globals().set(
+                    "__inkLoadWeb",
+                    Function::new(ctx.clone(), move |ctx: Ctx<'_>| {
+                        load_web()
+                            .and_then(|source| bytecode::evaluate(&ctx, source, "ink-web.js"))
+                            .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
+                    })?,
+                )
+            })?;
+        }
+        engine.context.with(|ctx| bytecode::evaluate(&ctx, script, "app.js"))?;
+        Ok(engine)
+    }
+
+    fn call(&self, run: impl FnOnce(&Ctx<'_>) -> rquickjs::Result<()>) -> Result<()> {
+        self.context.with(|ctx| {
+            run(&ctx).map_err(|error| anyhow!("{}", rquickjs::CaughtError::from_error(&ctx, error)))
+        })
+    }
+}
+
+impl Engine for QuickJs {
+    fn run_jobs(&mut self, limit: u32, stopped: &AtomicBool) -> Result<bool> {
+        for _ in 0..limit {
+            if stopped.load(Ordering::Acquire) {
+                return Ok(true);
+            }
+            match self.runtime.execute_pending_job() {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    let message = error.0.with(|ctx| {
+                        rquickjs::CaughtError::from_error(&ctx, rquickjs::Error::Exception)
+                            .to_string()
+                    });
+                    return Err(anyhow!(message));
+                }
+            }
+        }
+        let pending = self.runtime.is_job_pending();
+        if !pending && let Some(error) = self.rejections.borrow().values().next() {
+            return Err(anyhow!(error.clone()));
+        }
+        Ok(pending)
+    }
+
+    fn receive(&mut self, message: String, bytes: Option<Vec<u8>>) -> Result<()> {
+        self.call(|ctx| {
+            let receive: Function = ctx.globals().get("__inkReceive")?;
+            let bytes = match bytes {
+                Some(bytes) => TypedArray::new(ctx.clone(), bytes)?.into_value(),
+                None => Value::new_undefined(ctx.clone()),
+            };
+            receive.call::<_, ()>((message, bytes))
+        })
+    }
+
+    fn resolve(&mut self, result: NativeResult) -> Result<()> {
+        self.call(|ctx| {
+            let resolver: Value = ctx.globals().get("__inkResolveNativeResult")?;
+            if let Some(resolver) = resolver.as_function() {
+                resolver.call((result.id, result.value, result.kind, result.message, result.retryable))
+            } else {
+                // Embedders can supply __inkReceive without loading the Ink SDK.
+                let receive: Function = ctx.globals().get("__inkReceive")?;
+                receive.call((serde_json::to_string(&result).expect("native results serialise"),))
+            }
+        })
+    }
+
+    fn fire_timer(&mut self, id: u32) -> Result<()> {
+        self.call(|ctx| {
+            let fire: Function = ctx.globals().get("__inkFireTimer")?;
+            fire.call::<_, ()>((id,))
+        })
+    }
+
+    fn collect(&mut self) -> bool {
+        self.runtime.run_gc();
+        #[cfg(target_os = "android")]
+        unsafe {
+            const M_PURGE_ALL: i32 = -104;
+            unsafe extern "C" {
+                fn mallopt(option: i32, value: i32) -> i32;
+            }
+            mallopt(M_PURGE_ALL, 0);
+        }
+        self.runtime.is_job_pending()
+    }
+
+    #[cfg(debug_assertions)]
+    fn evaluate_development(&mut self, source: String) -> Result<()> {
+        self.context.with(|ctx| {
+            ctx.eval_with_options::<(), _>(source, {
+                let mut options = rquickjs::context::EvalOptions::default();
+                options.filename = Some("app.js".into());
+                options
+            })
+            .catch(&ctx)
+            .map_err(|error| anyhow!("{error}"))
+        })
+    }
+}
+
+fn throw(ctx: &Ctx<'_>, error: Thrown) -> rquickjs::Error {
+    match error {
+        Thrown::Error(message) => Exception::throw_message(ctx, &message),
+        Thrown::Type(message) => Exception::throw_type(ctx, &message),
+        Thrown::Range(message) => Exception::throw_range(ctx, &message),
+    }
+}
+
+#[cfg(feature = "network")]
+fn domain_to_ascii<'js>(ctx: Ctx<'js>, domain: String) -> rquickjs::Result<Value<'js>> {
+    match crate::idna::to_ascii(&domain) {
+        Some(ascii) => ascii.as_ref().into_js(&ctx),
+        None => Ok(Value::new_null(ctx)),
+    }
+}
+
+fn install(ctx: &Ctx<'_>, bridge: Rc<Bridge>) -> rquickjs::Result<()> {
+    encoding::install(ctx)?;
+    let global = ctx.globals();
+    #[cfg(feature = "network")]
+    global.set(
+        "__inkDomainToASCII",
+        Function::new(ctx.clone(), domain_to_ascii)?,
+    )?;
+    array::install(ctx)?;
+    let state = bridge.clone();
+    global.set(
+        "__inkPostBytes",
+        Function::new(ctx.clone(), move |ctx: Ctx<'_>, message: String, bytes: TypedArray<'_, u8>| {
+            // No JavaScript executes while borrowing the typed array; the queue owns its copy.
+            let bytes = unsafe { bytes.as_bytes() };
+            state.post_bytes(message, bytes).map_err(|error| throw(&ctx, error))
+        })?,
+    )?;
+    bytecode::evaluate_bytecode::<()>(ctx, include_bytes!(concat!(env!("OUT_DIR"), "/encoding.jsbc")))?;
+    global.set("__inkIsProxy", Function::new(ctx.clone(), |value: Value<'_>| {
+        unsafe { rquickjs::qjs::JS_IsProxy(value.as_raw()) }
+    })?)?;
+    let state = bridge.clone();
+    global.set(
+        "__inkNextId",
+        Function::new(ctx.clone(), move |ctx: Ctx<'_>| {
+            state.next_id().map_err(|error| throw(&ctx, error))
+        })?,
+    )?;
+    commit::install(ctx, bridge.clone())?;
+    let state = bridge.clone();
+    global.set(
+        "__inkPost",
+        Function::new(ctx.clone(), move |ctx: Ctx<'_>, message: String| {
+            state.post(message).map_err(|error| throw(&ctx, error))
+        })?,
+    )?;
+    let state = bridge.clone();
+    global.set(
+        "__inkSchedule",
+        Function::new(ctx.clone(), move |id: u32, delay: u32| state.schedule(id, delay))?,
+    )?;
+    let state = bridge.clone();
+    global.set(
+        "__inkCancelTimer",
+        Function::new(ctx.clone(), move |id: u32| state.cancel(id))?,
+    )?;
+    global.set("__inkNow", Function::new(ctx.clone(), move || bridge.now())?)?;
+    bytecode::evaluate_bytecode::<()>(ctx, include_bytes!(concat!(env!("OUT_DIR"), "/host.jsbc")))?;
+    bytecode::evaluate_bytecode::<()>(ctx, include_bytes!(concat!(env!("OUT_DIR"), "/events.jsbc")))?;
+    data_views::install(ctx)
+}

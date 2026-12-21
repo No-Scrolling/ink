@@ -1,206 +1,163 @@
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::{Arc, mpsc::TrySendError},
-};
+//! Commits from compiled apps: the operations React builds, as a JSON array. Limits, accounting
+//! and errors match the object walk QuickJS uses.
+use std::{borrow::Cow, sync::Arc};
 
-use ink_protocol::{Operation, ReactCommit};
-use rquickjs::{Array, Ctx, Exception, FromJs, Function, Object, Result, TypedArray, Value};
+use ink_protocol::{Operation, ReactCommit, SmolStr};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::value::RawValue;
 
-use crate::{Event, EventSink, MAX_MESSAGE_BYTES};
+use crate::{MAX_MESSAGE_BYTES, bridge::Thrown};
 
-pub(crate) fn install(
-    ctx: &Ctx<'_>,
-    events: EventSink,
-    failed: Rc<RefCell<bool>>,
-) -> Result<()> {
-    ctx.globals().set(
-        "__inkCommit",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, batch: Array<'_>| {
-            ensure_open(&ctx, &failed)?;
-            let (commit, bytes) = read(batch)?;
-            send(&ctx, &events, &failed, commit, bytes)
-        })?,
-    )
-}
+/// A delta can include explicit defaults that the old full props omitted.
+pub(crate) const RESET_ALLOWANCE: usize = br##"{"stroke":"#ffffff","strokeWidth":1}"##.len();
 
-fn ensure_open(ctx: &Ctx<'_>, failed: &Rc<RefCell<bool>>) -> Result<()> {
-    if *failed.borrow() {
-        return Err(Exception::throw_message(
-            ctx,
-            "native commit delivery failed; reload the runtime",
-        ));
+pub(crate) type Points = Arc<[[f32; 2]]>;
+
+pub(crate) fn check_size(bytes: usize) -> Result<(), Thrown> {
+    if bytes > MAX_MESSAGE_BYTES {
+        return Err(Thrown::Range("native message is too large".into()));
     }
     Ok(())
 }
 
-fn send(
-    ctx: &Ctx<'_>,
-    events: &EventSink,
-    failed: &Rc<RefCell<bool>>,
-    commit: ReactCommit,
-    bytes: usize,
-) -> Result<()> {
-    events
-        .try_send_sized(Event::Commit(commit), bytes)
-        .map_err(|error| {
-            *failed.borrow_mut() = true;
-            Exception::throw_message(
-                ctx,
-                match error {
-                    TrySendError::Full(_) => "busy: native event queue is full",
-                    TrySendError::Disconnected(_) => "unavailable: native event queue is closed",
-                },
-            )
-        })
+// Use the old JSON lower bound for message admission to keep large paths compatible.
+pub(crate) fn path_message_bytes(pairs: usize) -> usize {
+    pairs * b"0,0,".len()
 }
 
-fn read(batch: Array<'_>) -> Result<(ReactCommit, usize)> {
-    let ctx = batch.ctx();
+pub(crate) fn points(coordinates: &[f32]) -> Result<Points, Thrown> {
+    let (pairs, rest) = coordinates.as_chunks::<2>();
+    if !rest.is_empty() {
+        return Err(Thrown::Type("CanvasPath points must be x, y pairs".into()));
+    }
+    check_size(path_message_bytes(pairs.len()))?;
+    if !coordinates.iter().all(|value| value.is_finite()) {
+        return Err(Thrown::Type("CanvasPath points must be finite numbers".into()));
+    }
+    Ok(pairs.into())
+}
+
+#[derive(Deserialize)]
+struct Fields<'a> {
+    #[serde(borrow)]
+    op: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    r#type: Option<&'a RawValue>,
+    #[serde(borrow)]
+    id: Option<&'a RawValue>,
+    #[serde(borrow)]
+    parent: Option<&'a RawValue>,
+    #[serde(borrow)]
+    before: Option<&'a RawValue>,
+    #[serde(borrow)]
+    props: Option<&'a RawValue>,
+    #[serde(borrow)]
+    value: Option<&'a RawValue>,
+    #[serde(borrow)]
+    changes: Option<Vec<&'a RawValue>>,
+    create: Option<bool>,
+    points: Option<bool>,
+}
+
+/// `paths` holds the coordinates of the operations marked `"points":true`, in order. Returns the
+/// commit and the bytes it occupies in the event queue.
+pub(crate) fn decode(source: &str, paths: Vec<Points>) -> Result<(ReactCommit, usize), Thrown> {
+    let batch: Vec<Fields> = parse(source)?;
+    let mut paths = paths.into_iter();
     let mut bytes = batch.len().saturating_mul(32);
     let mut extra_queue_bytes = 0;
-    check_size(ctx, bytes)?;
+    check_size(bytes)?;
     let mut operations = Vec::with_capacity(batch.len());
-    for item in batch.iter::<Object>() {
-        let item = item?;
-        let op: String = item.get("op")?;
-        operations.push(match op.as_str() {
-            "create" => {
-                let kind: String = item.get("type")?;
+    for item in batch {
+        operations.push(match item.op.as_deref() {
+            Some("create") => {
+                let kind = field(item.r#type)?;
                 Operation::Create {
-                    id: item.get::<_, Id>("id")?.0,
-                    r#type: serde_json::from_value(serde_json::Value::String(kind))
-                        .map_err(|error| Exception::throw_type(ctx, &error.to_string()))?,
-                    props: json(ctx, &item, "props", &mut bytes)?,
+                    id: id(item.id)?,
+                    r#type: kind,
+                    props: props(item.props, &mut bytes)?,
                 }
             }
-            "update" => Operation::Update {
-                id: item.get::<_, Id>("id")?.0,
-                props: json(ctx, &item, "props", &mut bytes)?,
+            Some("update") => Operation::Update {
+                id: id(item.id)?,
+                props: props(item.props, &mut bytes)?,
             },
-            "canvaspath" => {
-                let id = item.get::<_, Id>("id")?.0;
-                let create = item.get::<_, Option<bool>>("create")?.unwrap_or(false);
+            Some("canvaspath") => {
+                let id = id(item.id)?;
+                let create = item.create.unwrap_or(false);
                 let mut style_bytes = 0;
-                let props = json(ctx, &item, "props", &mut style_bytes)?;
-                // A delta can include explicit defaults that the old full props omitted.
-                let reset_allowance = br##"{"stroke":"#ffffff","strokeWidth":1}"##.len();
-                bytes = bytes.saturating_add(style_bytes.saturating_sub(reset_allowance));
-                check_size(ctx, bytes)?;
-                let points = item.get::<_, Option<TypedArray<f32>>>("points")?
-                    .map(|points| path_points(ctx, points, &mut bytes, &mut extra_queue_bytes))
-                    .transpose()?;
-                if create && points.is_none() {
-                    return Err(Exception::throw_type(ctx, "CanvasPath requires points"));
+                let props = props(item.props, &mut style_bytes)?;
+                bytes = bytes.saturating_add(style_bytes.saturating_sub(RESET_ALLOWANCE));
+                check_size(bytes)?;
+                let points = if item.points == Some(true) { paths.next() } else { None };
+                if let Some(points) = &points {
+                    let message_bytes = path_message_bytes(points.len());
+                    bytes = bytes.saturating_add(message_bytes);
+                    check_size(bytes)?;
+                    extra_queue_bytes += size_of_val(&**points) - message_bytes;
+                }
+                if (create || item.points == Some(true)) && points.is_none() {
+                    return Err(Thrown::Type("CanvasPath requires points".into()));
                 }
                 Operation::CanvasPath { id, create, points, props }
             }
-            "insert" => Operation::Insert {
-                id: item.get::<_, Id>("id")?.0,
-                parent: item.get::<_, Id>("parent")?.0,
-                before: item.get::<_, Option<Id>>("before")?.map(|id| id.0),
+            Some("insert") => Operation::Insert {
+                id: id(item.id)?,
+                parent: id(item.parent)?,
+                before: item.before.map(|before| id(Some(before))).transpose()?,
             },
-            "remove" => Operation::Remove {
-                id: item.get::<_, Id>("id")?.0,
-                parent: item.get::<_, Id>("parent")?.0,
+            Some("remove") => Operation::Remove {
+                id: id(item.id)?,
+                parent: id(item.parent)?,
             },
-            "hidden" => Operation::Hidden {
-                id: item.get::<_, Id>("id")?.0,
-                value: item.get("value")?,
+            Some("hidden") => Operation::Hidden {
+                id: id(item.id)?,
+                value: field(item.value)?,
             },
-            "text" => {
-                let changes: Array = item.get("changes")?;
-                let count = changes.len() / 2;
-                if changes.len() % 2 != 0 {
-                    return Err(Exception::throw_type(ctx, "invalid text batch length"));
+            Some("text") => {
+                let changes = item.changes.unwrap_or_default();
+                let (changes, rest) = changes.as_chunks::<2>();
+                if !rest.is_empty() {
+                    return Err(Thrown::Type("invalid text batch length".into()));
                 }
-                bytes = bytes.saturating_add(count.saturating_mul(16));
-                check_size(ctx, bytes)?;
-                let mut ids = Vec::with_capacity(count);
-                let mut texts = Vec::with_capacity(count);
-                for index in (0..changes.len()).step_by(2) {
-                    ids.push(changes.get::<Id>(index)?.0);
-                    let encoded = changes.get::<rquickjs::String>(index + 1)?.to_cstring()?;
-                    // CString owns this byte range until the compact copy is made.
-                    let data = unsafe {
-                        std::slice::from_raw_parts(encoded.as_ptr().cast::<u8>(), encoded.len())
-                    };
-                    let text = std::str::from_utf8(data)?;
+                bytes = bytes.saturating_add(changes.len().saturating_mul(16));
+                check_size(bytes)?;
+                let mut ids = Vec::with_capacity(changes.len());
+                let mut values = Vec::with_capacity(changes.len());
+                for &[target, text] in changes {
+                    ids.push(id(Some(target))?);
+                    let text: SmolStr = parse(text.get())?;
                     bytes = bytes.saturating_add(text.len());
-                    check_size(ctx, bytes)?;
-                    texts.push(ink_protocol::SmolStr::new(text));
+                    check_size(bytes)?;
+                    values.push(text);
                 }
-                Operation::Text { ids, values: texts }
+                Operation::Text { ids, values }
             }
-            _ => return Err(Exception::throw_type(ctx, "unknown React operation")),
+            _ => return Err(Thrown::Type("unknown React operation".into())),
         });
     }
     Ok((ReactCommit(operations), bytes + extra_queue_bytes))
 }
 
-fn path_points<'js>(
-    ctx: &Ctx<'js>,
-    points: TypedArray<'js, f32>,
-    bytes: &mut usize,
-    extra_queue_bytes: &mut usize,
-) -> Result<Arc<[[f32; 2]]>> {
-    let raw = points.as_raw()
-        .ok_or_else(|| Exception::throw_type(ctx, "CanvasPath points buffer is detached"))?;
-    if raw.len() % size_of::<[f32; 2]>() != 0 {
-        return Err(Exception::throw_type(ctx, "CanvasPath points must be x, y pairs"));
-    }
-    // Use the old JSON lower bound for message admission to keep large paths compatible.
-    let pair_count = raw.len() / size_of::<[f32; 2]>();
-    let message_bytes = pair_count * b"0,0,".len();
-    *bytes = bytes.saturating_add(message_bytes);
-    check_size(ctx, *bytes)?;
-    *extra_queue_bytes += raw.len() - message_bytes;
-    // QuickJS cannot run between getting this pointer and copying the view.
-    let data = unsafe { raw.as_ref() };
-    let (coordinates, _) = data.as_chunks::<4>();
-    let pairs: Arc<[[f32; 2]]> = coordinates.as_chunks::<2>().0.iter()
-        .map(|&[x, y]| [f32::from_ne_bytes(x), f32::from_ne_bytes(y)])
-        .collect();
-    if !pairs.iter().flatten().all(|value| value.is_finite()) {
-        return Err(Exception::throw_type(ctx, "CanvasPath points must be finite numbers"));
-    }
-    Ok(pairs)
+fn parse<'a, T: Deserialize<'a>>(source: &'a str) -> Result<T, Thrown> {
+    serde_json::from_str(source).map_err(|error| Thrown::Type(error.to_string().into()))
 }
 
-fn json<'js, T: serde::de::DeserializeOwned>(
-    ctx: &Ctx<'js>,
-    item: &Object<'js>,
-    key: &str,
-    bytes: &mut usize,
-) -> Result<T> {
-    let value: Value = item.get(key)?;
-    let encoded = ctx.json_stringify(value)?
-        .ok_or_else(|| Exception::throw_type(ctx, "invalid React JSON value"))?
-        .to_cstring()?;
-    *bytes = bytes.saturating_add(encoded.len());
-    check_size(ctx, *bytes)?;
-    serde_json::from_str(&encoded)
-        .map_err(|error| Exception::throw_type(ctx, &error.to_string()))
+fn field<T: DeserializeOwned>(value: Option<&RawValue>) -> Result<T, Thrown> {
+    parse(value.map_or("null", RawValue::get))
 }
 
-fn check_size(ctx: &Ctx<'_>, bytes: usize) -> Result<()> {
-    if bytes > MAX_MESSAGE_BYTES {
-        return Err(Exception::throw_range(ctx, "native message is too large"));
-    }
-    Ok(())
+fn props<T: DeserializeOwned>(value: Option<&RawValue>, bytes: &mut usize) -> Result<T, Thrown> {
+    let value = value.ok_or_else(|| Thrown::Type("invalid React JSON value".into()))?.get();
+    *bytes = bytes.saturating_add(value.len());
+    check_size(*bytes)?;
+    parse(value)
 }
 
-struct Id(usize);
-
-impl<'js> FromJs<'js> for Id {
-    fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Self> {
-        let number = value
-            .as_number()
-            .filter(|number| {
-                number.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(number)
-            })
-            .and_then(|number| usize::try_from(number as u64).ok())
-            .ok_or_else(|| Exception::throw_type(ctx, "invalid React identifier"))?;
-        Ok(Self(number))
-    }
+fn id(value: Option<&RawValue>) -> Result<usize, Thrown> {
+    value
+        .and_then(|value| value.get().parse::<f64>().ok())
+        .filter(|number| number.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(number))
+        .and_then(|number| usize::try_from(number as u64).ok())
+        .ok_or_else(|| Thrown::Type("invalid React identifier".into()))
 }

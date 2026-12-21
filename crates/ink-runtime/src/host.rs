@@ -24,16 +24,16 @@ pub struct NativeCall {
 // encoded bytes without retaining a second copy of the result string.
 #[derive(Serialize)]
 pub(crate) struct NativeResult {
-    id: u64,
+    pub(crate) id: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    kind: Option<String>,
+    pub(crate) kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
+    pub(crate) message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    retryable: Option<bool>,
+    pub(crate) retryable: Option<bool>,
     r#type: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    value: Option<String>,
+    pub(crate) value: Option<String>,
 }
 
 impl NativeResult {
@@ -57,17 +57,6 @@ impl NativeResult {
         let mut size = Size(0);
         serde_json::to_writer(&mut size, self).expect("native results serialise");
         size.0
-    }
-
-    pub(crate) fn deliver(self, ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
-        let resolver: rquickjs::Value = ctx.globals().get("__inkResolveNativeResult")?;
-        if let Some(resolver) = resolver.as_function() {
-            resolver.call((self.id, self.value, self.kind, self.message, self.retryable))
-        } else {
-            // Embedders can supply __inkReceive without loading the Ink SDK.
-            let receive: rquickjs::Function = ctx.globals().get("__inkReceive")?;
-            receive.call((serde_json::to_string(&self).expect("native results serialise"),))
-        }
     }
 }
 
