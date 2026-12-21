@@ -42,14 +42,34 @@ struct Metadata {
 }
 
 pub(super) fn bundle(project: &Project) -> Result<Bundle> {
-    bundle_profile(project, false)
+    bundle_profile(project, Profile::Release)
 }
 
-pub(super) fn bundle_profile(project: &Project, development: bool) -> Result<Bundle> {
-    bundle_entry(project, development, None, true)
+/// The build the bundles are for, as `bundle-javascript.js` names it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Profile {
+    Development,
+    Release,
+    /// A release which compiles its bundles to machine code.
+    Native,
 }
 
-pub(super) fn bundle_entry(project: &Project, development: bool, entry_source: Option<&str>, routes: bool) -> Result<Bundle> {
+impl Profile {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Development => "development",
+            Self::Release => "release",
+            Self::Native => "native",
+        }
+    }
+}
+
+pub(super) fn bundle_profile(project: &Project, profile: Profile) -> Result<Bundle> {
+    bundle_entry(project, profile, None, true)
+}
+
+pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Option<&str>, routes: bool) -> Result<Bundle> {
+    let development = profile == Profile::Development;
     let entry = project.work_path().join("entry.tsx");
     let output = project.work_path().join("bundle/app.js");
     let source = format!(
@@ -72,11 +92,7 @@ pub(super) fn bundle_entry(project: &Project, development: bool, entry_source: O
         .arg(project.root())
         .arg(&entry)
         .arg(&output)
-        .arg(if development {
-            "development"
-        } else {
-            "release"
-        })
+        .arg(profile.name())
         .arg(if routes { "routes" } else { "component" })
         .args((project.work_directory == ".ink/web-export").then_some("web-export")))?;
     let source =
@@ -98,11 +114,7 @@ pub(super) fn bundle_entry(project: &Project, development: bool, entry_source: O
             .arg(project.root())
             .arg(&entry)
             .arg(&output)
-            .arg(if development {
-                "development"
-            } else {
-                "release"
-            }))?;
+            .arg(profile.name()))?;
         let worker: Metadata =
             serde_json::from_slice(&fs::read(output.with_extension("js.metadata.json"))?)?;
         uses.inputs.extend(worker.inputs);
@@ -128,7 +140,7 @@ pub(super) fn bundle_entry(project: &Project, development: bool, entry_source: O
             .arg(project.root())
             .arg(&entry)
             .arg(&output)
-            .arg("release"))?;
+            .arg(if profile == Profile::Native { "native" } else { "release" }))?;
         let overlay: Metadata =
             serde_json::from_slice(&fs::read(output.with_extension("js.metadata.json"))?)?;
         uses.inputs.extend(overlay.inputs);

@@ -54,7 +54,8 @@ if (routing === "routes") {
 const appMetadata = Bun.file(resolve(dirname(output), "app.js.metadata.json"));
 const sharedWorkerWeb = output.endsWith("/worker.js") && await appMetadata.exists()
   && (await appMetadata.json()).assets.some(asset => asset.name === "ink-web.js");
-const splitWeb = !development && process.env.INK_SPLIT_WEB !== "0"
+// A program compiled to machine code cannot load script, so it carries the web runtime itself.
+const splitWeb = !development && profile !== "native" && process.env.INK_SPLIT_WEB !== "0"
   && (output.endsWith("/app.js") || sharedWorkerWeb);
 const inputs = new Set();
 const environment = {};

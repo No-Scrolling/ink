@@ -15,6 +15,7 @@ use anyhow::{Context, Result};
 pub use capability::{Capabilities, Capability};
 pub use config::ReleaseSigning;
 use config::ResolvedConfig;
+use javascript::Profile;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppInfo {
@@ -153,21 +154,26 @@ pub fn inspect(project: &Project) -> Result<Option<AppInfo>> {
 }
 
 pub fn compile(project: &Project) -> Result<Capabilities> {
-    compile_profile(project, false)
+    compile_profile(project, Profile::Release)
 }
 
 pub fn compile_development(project: &Project) -> Result<Capabilities> {
-    compile_profile(project, true)
+    compile_profile(project, Profile::Development)
 }
 
-fn compile_profile(project: &Project, development: bool) -> Result<Capabilities> {
-    let bundle = javascript::bundle_profile(project, development)?;
-    install_bundle(project, bundle, development)
+/// Compile release bundles for a build which turns them into machine code.
+pub fn compile_native(project: &Project) -> Result<Capabilities> {
+    compile_profile(project, Profile::Native)
+}
+
+fn compile_profile(project: &Project, profile: Profile) -> Result<Capabilities> {
+    let bundle = javascript::bundle_profile(project, profile)?;
+    install_bundle(project, bundle, profile == Profile::Development)
 }
 
 /// Compile a design entry point, optionally generating file routes.
 pub fn compile_preview(project: &Project, source: &str, routes: bool) -> Result<Capabilities> {
-    let bundle = javascript::bundle_entry(project, false, Some(source), routes)?;
+    let bundle = javascript::bundle_entry(project, Profile::Release, Some(source), routes)?;
     install_bundle(project, bundle, false)
 }
 
