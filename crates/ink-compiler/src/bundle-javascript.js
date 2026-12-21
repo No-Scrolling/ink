@@ -1,5 +1,6 @@
 import { dirname, resolve, relative, extname } from "node:path";
 import { realpath } from "node:fs/promises";
+import { isBuiltin } from "node:module";
 import { parseEnv } from "node:util";
 import { collectIconSizes } from "./icon-usage.js";
 import { compileDataViews } from "./data-views.js";
@@ -214,7 +215,7 @@ function buildOptions(bootstrap = false) { return {
   entrypoints: [entry], target: "browser", format: development && !bootstrap ? "cjs" : "iife", minify: !development,
   sourcemap: development ? "external" : "none",
   metafile: true,
-  define: { self: "globalThis", "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production"), "import.meta.env": JSON.stringify(publicEnvironment), ...process.env.INK_APP && { "globalThis.__INK_APP__": process.env.INK_APP } },
+  define: { self: "globalThis", "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production"), "import.meta.env": JSON.stringify(publicEnvironment), "import.meta": JSON.stringify({ env: publicEnvironment }), ...process.env.INK_APP && { "globalThis.__INK_APP__": process.env.INK_APP } },
   plugins: [{ name: "ink-resolved-inputs", setup(build) {
     build.onLoad({ filter: /\.svg$/i }, async ({ path }) => {
       return { contents: `export default ${JSON.stringify(await svgReference(path))}`, loader: "js" };
@@ -241,7 +242,10 @@ function buildOptions(bootstrap = false) { return {
         "react/compiler-runtime": resolve(frameworkDirectory, "compiler-runtime.ts"),
       };
       const target = aliases[path] ?? path;
-      const resolved = await realpath(Bun.resolveSync(target, /^@prefresh(?:\/|$)/.test(path) ? toolingDirectory : path in aliases || /^preact(?:\/|$)/.test(path) ? frameworkDirectory : /^(?:react|ink)(?:\/|$)/.test(path) ? root : importer ? dirname(importer) : root));
+      const found = Bun.resolveSync(target, /^@prefresh(?:\/|$)/.test(path) ? toolingDirectory : path in aliases || /^preact(?:\/|$)/.test(path) ? frameworkDirectory : /^(?:react|ink)(?:\/|$)/.test(path) ? root : importer ? dirname(importer) : root);
+      // Node's modules have no file. Bun supplies its browser versions.
+      if (isBuiltin(found)) return;
+      const resolved = await realpath(found);
       const name = await inspect(resolved);
       if (development && !bootstrap && importer && (name === "ink" || name === "react" || name?.startsWith("@ink/") || resolved.includes("/node_modules/"))) {
         shared.set(path, resolved);
