@@ -443,6 +443,7 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
             "image" to inkUsesImage,
             "audio" to inkUses("audio-microphone"),
             "background" to inkUsesBackground,
+            "overlays" to inkUsesOverlays,
             "camera-photo" to inkUsesPhotoCapture,
             "benchmark" to inkBenchmark,
             "bridge-timing" to inkBridgeTiming,

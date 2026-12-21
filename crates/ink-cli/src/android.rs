@@ -262,7 +262,7 @@ fn compile(project: &Project, profile: Profile) -> Result<()> {
     if profile == Profile::Debug {
         ink_compiler::compile_development(project)?;
     } else {
-        ink_compiler::compile(project)?;
+        ink_compiler::compile_native(project)?;
         crate::program::compile(project)?;
         prepare_release_assets(&project.android_assets_path(), &release_assets_path(project))?;
     }
@@ -280,10 +280,11 @@ fn prepare_release_assets(assets: &Path, release: &Path) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).with_context(|| format!("could not clear {}", release.display())),
     }
-    mirror(assets, release, &assets.join("app.js"))
+    let bundles = crate::program::BUNDLES.map(|name| assets.join(format!("{name}.js")));
+    mirror(assets, release, &bundles)
 }
 
-fn mirror(source: &Path, destination: &Path, skipped: &Path) -> Result<()> {
+fn mirror(source: &Path, destination: &Path, skipped: &[PathBuf]) -> Result<()> {
     fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
@@ -291,7 +292,7 @@ fn mirror(source: &Path, destination: &Path, skipped: &Path) -> Result<()> {
         let target = destination.join(entry.file_name());
         if entry.file_type()?.is_dir() {
             mirror(&path, &target, skipped)?;
-        } else if path != skipped && fs::hard_link(&path, &target).is_err() {
+        } else if !skipped.contains(&path) && fs::hard_link(&path, &target).is_err() {
             fs::copy(&path, &target).with_context(|| format!("could not copy {}", path.display()))?;
         }
     }

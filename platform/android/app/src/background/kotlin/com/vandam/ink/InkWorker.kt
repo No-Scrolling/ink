@@ -14,7 +14,8 @@ internal class InkWorker(private val context: Context, private val bundle: Strin
     private val stopAfterCancel = Runnable { close() }
 
     fun run(task: String, input: Any?): JSONObject {
-        val source = if (bundle != null) {
+        // A release has its worker linked into the native library, so it ignores a bundle pinned by an earlier one.
+        val source = if (!BuildConfig.DEBUG) null else if (bundle != null) {
             require(bundle.matches(Regex("[a-f0-9]{64}"))) { "Invalid worker bundle" }
             java.io.File(context.filesDir, "ink-workers/$bundle.js").readBytes()
         } else installedBundle(context)
@@ -128,7 +129,7 @@ internal class InkWorker(private val context: Context, private val bundle: Strin
         init { System.loadLibrary("ink_android") }
         fun installedBundle(context: Context): ByteArray = context.assets.open("worker.js").use { it.readBytes() }
         @JvmStatic private external fun nativeStart(
-            bundle: ByteArray, assets: android.content.res.AssetManager, storePath: String, filesPath: String,
+            bundle: ByteArray?, assets: android.content.res.AssetManager, storePath: String, filesPath: String,
         ): Long
         @JvmStatic private external fun nativeNext(handle: Long): String
         @JvmStatic private external fun nativeTakeJavaScriptBytes(handle: Long, id: Long): ByteArray?
