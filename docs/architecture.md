@@ -17,7 +17,11 @@ version = "1.0.0"
 version_code = 1
 ```
 
-Release APKs contain no JavaScript engine and no app JavaScript. The CLI bundles the app, compiles the bundle to C in `.ink/program/app.c` with [Porffor](https://github.com/CanadaHonk/porffor), and the Android NDK compiles that C into `libink_android.so`. Release builds cannot compile a background worker, an overlay entry or the split web runtime yet, and stop with an error naming the feature. Use `ink build --debug` for those apps. General code splitting and downloading executable code after installation are not supported.
+Release APKs contain no JavaScript engine and no app JavaScript. The CLI bundles the app, compiles each bundle to C in `.ink/program/` with [Porffor](https://github.com/CanadaHonk/porffor), and the Android NDK compiles that C into `libink_android.so`. General code splitting and downloading executable code after installation are not supported.
+
+The app, its [background worker](/background) and its [overlay](/overlays) are separate programs: `app.c`, `worker.c` and `overlay.c`. Each has its own memory and globals, and all three can run at once. Each repeats the runtime code it uses, so a worker or overlay adds to the size of the library. Apps without one do not carry it.
+
+A release cannot load script while it runs, so each bundle that uses the web APIs from `@ink/network` includes them. Development builds and `ink web` load those APIs for the app when it first uses them.
 
 Development builds package JavaScript source, which QuickJS-ng runs, for debugging and refresh. Cargo precompiles Ink's built-in runtime shims for these builds on the build host, using the same pinned engine. Function source text is omitted; filenames and line tables remain for stack traces.
 

@@ -192,6 +192,8 @@ Overlays can use local React state, bundled images, Store, secure storage, authe
 
 Android can stop the process; Ink does not automatically restore a dismissed or terminated overlay. After the phone restarts, Android starts the accessibility service only once the user unlocks the phone for the first time.
 
+A release build compiles the overlay entry to a program of its own, which runs beside the app.
+
 During `ink dev`, the overlay loads the latest compiled overlay code when its runtime starts. To reload it, hide the overlay with the application host, or turn the accessibility service off and on with the accessibility host.
 
 ## Try the template
