@@ -3970,12 +3970,13 @@ export const __RegExp_prototype_source$get = function (this: any) {
   const srcType: i32 = Porffor.IR.loadU8(this, 22);
   if (src == 0 || (src as bytestring).length == 0) return '(?:)';
   const pattern: any = Porffor.as(src, srcType);
+  const wide: boolean = srcType == Porffor.TYPES.string;
 
   // escape bare '/' and line terminators so /source/flags round-trips (EscapeRegExpPattern)
   let needsEscape: boolean = false;
-  const len: i32 = (pattern as bytestring).length;
+  const len: i32 = pattern.length;
   for (let i: i32 = 0; i < len; i++) {
-    const c: i32 = (pattern as bytestring).charCodeAt(i);
+    const c: i32 = pattern.charCodeAt(i);
     if (Porffor.fastOr(c == 47, c == 10, c == 13, c == 0x2028, c == 0x2029)) {
       needsEscape = true;
       break;
@@ -3984,40 +3985,32 @@ export const __RegExp_prototype_source$get = function (this: any) {
   }
   if (!needsEscape) return pattern;
 
-  const out: bytestring = Porffor.malloc(len * 6 + 8);
-  Porffor.IR.storeI32(out, 0, 0);
+  const out: i32 = Porffor.malloc(8 + len * (wide ? 12 : 6));
+  let n: i32 = 0;
   let inClass: boolean = false;
   for (let i: i32 = 0; i < len; i++) {
-    const c: i32 = (pattern as bytestring).charCodeAt(i);
+    const c: i32 = pattern.charCodeAt(i);
     if (c == 92) {
-      Porffor.bytestring.appendChar(out, c);
+      n = __Porffor_regex_escPut(out, wide, n, c);
       i += 1;
-      if (i < len) Porffor.bytestring.appendChar(out, (pattern as bytestring).charCodeAt(i));
+      if (i < len) n = __Porffor_regex_escPut(out, wide, n, pattern.charCodeAt(i));
       continue;
     }
     if (c == 91) inClass = true;
       else if (c == 93) inClass = false;
     if (c == 47 && !inClass) {
-      Porffor.bytestring.append2Char(out, 92, 47);
-      continue;
-    }
-    if (c == 10) {
-      Porffor.bytestring.append2Char(out, 92, 110);
-      continue;
-    }
-    if (c == 13) {
-      Porffor.bytestring.append2Char(out, 92, 114);
-      continue;
-    }
-    if (c == 0x2028 || c == 0x2029) {
-      Porffor.bytestring.append2Char(out, 92, 117);
-      Porffor.bytestring.append2Char(out, 50, 48);
-      Porffor.bytestring.append2Char(out, 50, c == 0x2028 ? 56 : 57);
-      continue;
-    }
-    Porffor.bytestring.appendChar(out, c);
+      n = __Porffor_regex_escPut(out, wide, n, 92);
+      n = __Porffor_regex_escPut(out, wide, n, 47);
+    } else if (c == 10 || c == 13) {
+      n = __Porffor_regex_escPut(out, wide, n, 92);
+      n = __Porffor_regex_escPut(out, wide, n, c == 10 ? 110 : 114);
+    } else if (c == 0x2028 || c == 0x2029) n = __Porffor_regex_escHex(out, wide, n, c);
+      else n = __Porffor_regex_escPut(out, wide, n, c);
   }
-  return out;
+
+  Porffor.IR.storeI32(out, 0, n);
+  if (wide) return out as string;
+  return out as bytestring;
 };
 
 export const __RegExp_prototype_lastIndex$get = function (this: RegExp) {

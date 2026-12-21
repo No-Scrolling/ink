@@ -41,3 +41,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   or Node's module system.
 - The `keepMembers` parse option keeps every object and class member in runtime
   modules. The linker removed members that only the host or `JSON.stringify` reads.
+- `RegExp.prototype.source` escapes patterns with characters above U+00FF. It read them
+  as one byte each, which broke patterns built from another pattern's source.
