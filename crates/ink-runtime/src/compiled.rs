@@ -76,6 +76,7 @@ pub(crate) struct Compiled {
 
 impl Compiled {
     /// Returns None if the runtime was stopped while another one still had the program.
+    /// `stopped` must outlive the runtime, because the program reads it.
     pub(crate) fn start(program: &'static Program, bridge: Rc<Bridge>, stopped: &AtomicBool) -> Result<Option<Self>> {
         ensure!(
             program.abi == ABI,
@@ -95,6 +96,7 @@ impl Compiled {
         });
         let host = Box::new(Host {
             context: std::ptr::from_ref::<State>(&state).cast_mut().cast(),
+            stopped: std::ptr::from_ref(stopped),
             error,
             fail,
             path,

@@ -17,6 +17,13 @@ __attribute__((noreturn)) static void ink_die(void) {
   _longjmp(ink_trap, 1);
 }
 
+#ifdef INK_INTERRUPTIBLE
+__attribute__((noreturn, noinline)) static void ink_interrupt(void) {
+  strcpy(ink_message, "InternalError: interrupted");
+  ink_die();
+}
+#endif
+
 static void ink_stack_overflow(void) {
   static const char message[] = "Maximum call stack size exceeded";
   // Room to build and unwind the error.
@@ -303,6 +310,9 @@ static int32_t ink_start(const InkHost* host) {
     memcpy(copy, ink_data_start, size);
   }
   ink_host = host;
+#ifdef INK_INTERRUPTIBLE
+  ink_stopped = host->stopped;
+#endif
   return ink_enter(ink_start_body, NULL);
 }
 

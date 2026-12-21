@@ -1,5 +1,5 @@
 use ink_runtime::{AppRuntime, Event, Script};
-use ink_test::{WAIT, command, compiled_runtime, message, next_event, source_script, spawn};
+use ink_test::{WAIT, command, compile_source, compiled_engine, compiled_runtime, message, next_event, source_script, spawn};
 use serde_json::json;
 use std::time::Instant;
 
@@ -266,6 +266,38 @@ fn stopping_interrupts_an_infinite_microtask_chain_and_closes_delivery() {
     }
     drop(runtime);
     assert!(started.elapsed() < WAIT);
+}
+
+#[test]
+fn stopping_a_program_which_never_yields_releases_it() {
+    let source = r#"
+        const branch = depth => depth && branch(depth - 1) + branch(depth - 1);
+        globalThis.__inkReceive = command => {
+            __inkPost(command);
+            if (command === "loop") for (;;) {}
+            if (command === "recurse") branch(60);
+        };
+    "#;
+    // Ink compiles workers and overlays like this.
+    let program = compiled_engine().then(|| compile_source(source, &["--interruptible"]));
+    let script = || program.map_or_else(|| source.into(), Script::Compiled);
+    for command in ["loop", "recurse", "return"] {
+        let (runtime, events) = spawn(script());
+        runtime.send(command.into()).unwrap();
+        loop {
+            match next_event(&events, Instant::now() + WAIT) {
+                Event::Message(message) => break assert_eq!(message, command),
+                Event::Ready => {}
+                _ => panic!("the runtime failed before running {command}"),
+            }
+        }
+        let (stopped, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(runtime);
+            stopped.send(())
+        });
+        done.recv_timeout(WAIT).unwrap_or_else(|_| panic!("could not stop a program in {command}"));
+    }
 }
 
 #[test]
