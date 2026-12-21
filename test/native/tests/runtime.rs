@@ -1,5 +1,5 @@
-use ink_runtime::{AppRuntime, Event};
-use ink_test::{WAIT, command, compiled_runtime, message, next_event};
+use ink_runtime::{AppRuntime, Event, Script};
+use ink_test::{WAIT, command, compiled_runtime, message, next_event, source_script, spawn};
 use serde_json::json;
 use std::time::Instant;
 
@@ -210,7 +210,7 @@ fn native_input_limits_reject_without_poisoning_the_runtime() {
 
 #[test]
 fn draining_output_releases_its_shared_byte_budget() {
-    let (runtime, events) = AppRuntime::spawn("__inkPost('é'.repeat(20000));".into()).unwrap();
+    let (runtime, events) = spawn(source_script("__inkPost('é'.repeat(20000));"));
     let deadline = Instant::now() + WAIT;
     let mut ready = false;
     let mut output = false;
@@ -231,11 +231,9 @@ fn draining_output_releases_its_shared_byte_budget() {
 
 #[test]
 fn canvas_path_queue_accounts_for_all_retained_coordinates() {
-    let (runtime, events) = AppRuntime::spawn(
-        "__inkCommit([{op:'canvaspath', id:1, create:true, props:{}, points:new Float32Array(280_000)}]);"
-            .into(),
-    )
-    .unwrap();
+    let (runtime, events) = spawn(source_script(
+        "__inkCommit([{op:'canvaspath', id:1, create:true, props:{}, points:new Float32Array(280_000)}]);",
+    ));
     let deadline = Instant::now() + WAIT;
     assert!(matches!(next_event(&events, deadline), Event::Commit(_)));
     assert!(matches!(next_event(&events, deadline), Event::Ready));
@@ -251,11 +249,9 @@ fn canvas_path_queue_accounts_for_all_retained_coordinates() {
 
 #[test]
 fn stopping_interrupts_an_infinite_microtask_chain_and_closes_delivery() {
-    let (runtime, events) = AppRuntime::spawn(
-        "Promise.resolve().then(function again() { return Promise.resolve().then(again); });"
-            .into(),
-    )
-    .unwrap();
+    let (runtime, events) = spawn(source_script(
+        "Promise.resolve().then(function again() { return Promise.resolve().then(again); });",
+    ));
     let deadline = Instant::now() + WAIT;
     assert!(matches!(next_event(&events, deadline), Event::Ready));
     let started = Instant::now();
@@ -274,7 +270,9 @@ fn stopping_interrupts_an_infinite_microtask_chain_and_closes_delivery() {
 
 #[test]
 fn unhandled_rejection_is_terminal_but_a_same_turn_handler_is_not() {
-    let (runtime, events) = AppRuntime::spawn("Promise.reject(Error('handled')).catch(() => {}); Promise.reject(Error('terminal rejection'));".into()).unwrap();
+    let (runtime, events) = spawn(source_script(
+        "Promise.reject(Error('handled')).catch(() => {}); Promise.reject(Error('terminal rejection'));",
+    ));
     let deadline = Instant::now() + WAIT;
     let mut error = false;
     loop {
@@ -299,18 +297,15 @@ fn gated_runtime() -> (
 ) {
     let (entered, entering) = std::sync::mpsc::channel();
     let (release, waiting) = std::sync::mpsc::channel();
-    let (runtime, events) = AppRuntime::spawn_with_web_loader(
-        "__inkLoadWeb(); globalThis.__inkReceive = message => __inkPost(message);".into(),
-        || {},
-        move || {
-            entered.send(()).unwrap();
-            waiting
-                .recv_timeout(WAIT)
-                .expect("test did not release its startup gate");
-            Ok(String::new())
-        },
-    )
-    .unwrap();
+    let script = source_script("globalThis.__inkReceive = message => __inkPost(message);");
+    // Holds the JavaScript thread before the app starts, so commands stay queued.
+    let (runtime, events) = spawn(Script::Load(Box::new(move || {
+        entered.send(()).unwrap();
+        waiting
+            .recv_timeout(WAIT)
+            .expect("test did not release its startup gate");
+        Ok(script)
+    })));
     entering.recv_timeout(WAIT).unwrap();
     (runtime, events, release)
 }
@@ -382,7 +377,7 @@ fn outbound_binary_byte_budget_recovers_after_consuming_an_owned_buffer() {
         catch (error) { __inkPost(JSON.stringify({type:'full', message:error.message})); }
         globalThis.__inkReceive = () => __inkPostBytes(JSON.stringify({type:'call', binary:true, id:18}), new Uint8Array([18]));
     "#;
-    let (runtime, events) = AppRuntime::spawn(source.into()).unwrap();
+    let (runtime, events) = spawn(source_script(source));
     let full = message(&events, |value| value["type"] == "full");
     assert!(
         full["message"]

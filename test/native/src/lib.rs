@@ -1,8 +1,11 @@
 use ink_core::{Engine, ReactTree};
-use ink_runtime::{AppRuntime, Event, EventReceiver};
+use ink_runtime::{AppRuntime, Event, EventReceiver, Program, Script};
 use serde_json::{Value, json};
 use std::{
-    path::PathBuf,
+    env::consts::DLL_EXTENSION,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
@@ -16,15 +19,70 @@ pub fn fixture_path(suite: &str, fixture: &str) -> PathBuf {
         .join(".ink/android/assets")
 }
 
+/// `INK_ENGINE=compiled` runs the contracts on apps compiled to machine code.
+pub fn compiled_engine() -> bool {
+    std::env::var_os("INK_ENGINE").is_some_and(|engine| engine == "compiled")
+}
+
+fn temporary_path(extension: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let name = format!("ink-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    std::env::temp_dir().join(name).with_extension(extension)
+}
+
+/// A program runs once at a time and tests run in parallel, so each runtime loads its own copy.
+fn load_program(library: &Path) -> Script {
+    let copy = temporary_path(DLL_EXTENSION);
+    std::fs::copy(library, &copy)
+        .unwrap_or_else(|error| panic!("copy {}: {error}", library.display()));
+    let program = Program::open(&copy);
+    std::fs::remove_file(&copy).unwrap();
+    Script::Compiled(program.unwrap())
+}
+
+/// The app of a prepared fixture, for the selected engine.
+pub fn fixture_script(suite: &str, fixture: &str) -> Script {
+    let assets = fixture_path(suite, fixture);
+    let path = if compiled_engine() {
+        assets.join("../../program/app").with_extension(DLL_EXTENSION)
+    } else {
+        assets.join("app.js")
+    };
+    assert!(path.exists(), "{} is missing; run bun test/native/prepare.ts {suite}", path.display());
+    if compiled_engine() {
+        load_program(&path)
+    } else {
+        Script::Source(std::fs::read_to_string(path).unwrap())
+    }
+}
+
+/// A program written as source, for the selected engine.
+pub fn source_script(source: &str) -> Script {
+    if !compiled_engine() {
+        return source.into();
+    }
+    let bundle = temporary_path("js");
+    let library = bundle.with_extension(DLL_EXTENSION);
+    std::fs::write(&bundle, source).unwrap();
+    let status = Command::new("bun")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("program.ts"))
+        .args([&bundle, &library])
+        .status()
+        .expect("could not run bun");
+    assert!(status.success(), "could not compile {}", bundle.display());
+    let script = load_program(&library);
+    for path in [bundle.with_extension("c"), bundle, library] {
+        std::fs::remove_file(path).unwrap();
+    }
+    script
+}
+
+pub fn spawn(script: Script) -> (AppRuntime, EventReceiver) {
+    AppRuntime::spawn_script(script, || {}, None::<fn() -> anyhow::Result<Script>>, None).unwrap()
+}
+
 pub fn compiled_runtime(suite: &str, fixture: &str) -> (AppRuntime, EventReceiver) {
-    let path = fixture_path(suite, fixture).join("app.js");
-    let source = std::fs::read_to_string(&path).unwrap_or_else(|error| {
-        panic!(
-            "read {}: {error}; run bun test/native/prepare.ts {suite}",
-            path.display()
-        )
-    });
-    AppRuntime::spawn(source).unwrap()
+    spawn(fixture_script(suite, fixture))
 }
 
 pub fn next_event(events: &EventReceiver, deadline: Instant) -> Event {

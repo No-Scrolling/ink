@@ -5,6 +5,7 @@ use std::{
 };
 
 use ink_data::{Config, DataHost};
+use ink_test::source_script;
 use ink_runtime::{AppRuntime, Event, EventReceiver, NativeHost, Script};
 use serde_json::{Value, json};
 
@@ -56,7 +57,7 @@ impl Fixture {
 
     fn run(&self, script: &str) -> (AppRuntime, EventReceiver) {
         AppRuntime::spawn_script(
-            Script::Source(format!("{HARNESS}\n{script}")),
+            source_script(&format!("{HARNESS}\n{script}")),
             || {},
             None::<fn() -> anyhow::Result<Script>>,
             Some(self.host.clone() as Arc<dyn NativeHost>),
