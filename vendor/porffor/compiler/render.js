@@ -2228,9 +2228,10 @@ static void porf_arena_init(void) {
     fprintf(stderr, "porffor: failed to reserve arena\\n");
     exit(1);
   }
+  #ifdef PORF_MAP
+  PORF_MAP((u8*)got);
+#else
   porf_mem = (u8*)got;
-#ifdef PORF_MAPPED
-  PORF_MAPPED;
 #endif
 #ifdef MADV_NOHUGEPAGE
   // transparent huge pages would make every touched 4K of the arena (and the gc's tables) resident 2M
@@ -2500,9 +2501,10 @@ static void porf_arena_init(void) {
     fprintf(stderr, "porffor: failed to reserve arena\\n");
     exit(1);
   }
+  #ifdef PORF_MAP
+  PORF_MAP((u8*)got);
+#else
   porf_mem = (u8*)got;
-#ifdef PORF_MAPPED
-  PORF_MAPPED;
 #endif
 #ifdef MADV_NOHUGEPAGE
   // transparent huge pages would make every touched 4K of the arena (and the gc's tables) resident 2M

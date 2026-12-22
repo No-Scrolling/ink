@@ -32,9 +32,12 @@
 #if defined(__aarch64__)
 register char* ink_state __asm__("x28");
 register uint8_t* porf_mem __asm__("x27");
+// For an assignment which must outlast its function. See `ink_bound`.
+#define INK_SET_MEM(mem) __asm__ volatile("mov x27, %0" : : "r"(mem) : "memory")
 #else
 static __thread char* ink_state;
 static __thread uint8_t* porf_mem;
+#define INK_SET_MEM(mem) (porf_mem = (mem))
 #endif
 #define INK_STATE ink_state
 static size_t ink_state_size(void);
@@ -45,7 +48,7 @@ static void ink_state_initialise(void);
 static uintptr_t ink_stack_limit;
 // The instance's heap, kept while no call has it in `porf_mem`.
 static uint8_t* ink_mem;
-#define PORF_MAPPED (ink_mem = porf_mem)
+#define PORF_MAP(mem) do { ink_mem = (mem); INK_SET_MEM(ink_mem); } while (0)
 // Which bundle the instance evaluates.
 static uint32_t ink_entry;
 // Becomes 1 when the host stops the program.

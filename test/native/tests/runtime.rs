@@ -440,6 +440,24 @@ fn entries_of_a_linked_program_evaluate_modules_in_their_own_order() {
 }
 
 #[test]
+fn a_program_built_as_releases_are_keeps_its_instance_between_calls() {
+    if !compiled_engine() {
+        return;
+    }
+    let program = compile_source(
+        "let count = 0; globalThis.__inkReceive = message => __inkPost(message + ++count); __inkPost('ready');",
+        &["--release"],
+    );
+    let (runtime, events) = spawn(Script::Compiled(program, Entry::App));
+    let posted = || first_message_or_error(&events).unwrap();
+    assert_eq!(posted(), "ready");
+    for expected in ["a1", "b2"] {
+        runtime.send(expected[..1].into()).unwrap();
+        assert_eq!(posted(), expected);
+    }
+}
+
+#[test]
 fn unhandled_rejection_is_terminal_but_a_same_turn_handler_is_not() {
     let (runtime, events) = spawn(source_script(
         "Promise.reject(Error('handled')).catch(() => {}); Promise.reject(Error('terminal rejection'));",

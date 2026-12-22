@@ -232,19 +232,40 @@ static int ink_packed(uint32_t array, uint32_t from, uint32_t count) {
 
 typedef int32_t (*InkBody)(void* context);
 
-// The registers that hold the running instance are its caller's to keep.
-typedef struct { char* state; uint8_t* mem; } InkCaller;
+// Runs `body` with the registers holding `instance`, and gives them back to the caller.
+typedef int64_t (*InkBound)(void* context);
 
-static InkCaller ink_bind(InkInstance* instance) {
-  const InkCaller caller = { ink_state, porf_mem };
-  ink_state = (char*)instance;
-  porf_mem = ink_mem;
-  return caller;
+#if defined(__aarch64__)
+// In assembly because C cannot say this: Clang puts a register variable's register back when a
+// function which assigns it returns, and may read its old value after assigning the new one.
+__attribute__((naked, noinline)) static int64_t ink_bound(char* state, uint8_t* mem, InkBound body, void* context) {
+  __asm__(
+    "stp x29, x30, [sp, #-32]!\n"
+    "mov x29, sp\n"
+    "stp x27, x28, [sp, #16]\n"
+    "mov x28, x0\n"
+    "mov x27, x1\n"
+    "mov x0, x3\n"
+    "blr x2\n"
+    "ldp x27, x28, [sp, #16]\n"
+    "ldp x29, x30, [sp], #32\n"
+    "ret\n");
 }
+#else
+static int64_t ink_bound(char* state, uint8_t* mem, InkBound body, void* context) {
+  char* const caller_state = ink_state;
+  uint8_t* const caller_mem = porf_mem;
+  ink_state = state;
+  porf_mem = mem;
+  const int64_t result = body(context);
+  ink_state = caller_state;
+  porf_mem = caller_mem;
+  return result;
+}
+#endif
 
-static void ink_unbind(InkCaller caller) {
-  ink_state = caller.state;
-  porf_mem = caller.mem;
+static int64_t ink_on(InkInstance* instance, InkBound body, void* context) {
+  return ink_bound((char*)instance, *(uint8_t**)((char*)instance + INK_AT_ink_mem), body, context);
 }
 
 static void ink_report(const char* message, size_t length) {
@@ -274,6 +295,8 @@ static void ink_report_value(jsval value, int rejection) {
 // on anything it throws or cannot recover from.
 __attribute__((noinline)) static int32_t ink_guard(InkBody body, void* context) {
   if (_setjmp(ink_trap) != 0) {
+    // The jump restores the registers, which predate the heap when starting fails.
+    INK_SET_MEM(ink_mem);
     porf_try_depth = 0;
     // Porffor's own wording describes its allocator.
     if (strncmp(ink_message, "porffor: out of memory", 22) == 0) strcpy(ink_message, "InternalError: out of memory");
@@ -283,6 +306,7 @@ __attribute__((noinline)) static int32_t ink_guard(InkBody body, void* context) 
   porf_try_depth = 1;
   porf_try_ensure();
   if (_setjmp(porf_try_data[0]) != 0) {
+    INK_SET_MEM(ink_mem);
     porf_try_depth = 0;
     ink_report_value(porf_exception, 0);
     return INK_FAILED;
@@ -305,22 +329,34 @@ __attribute__((noinline)) static int32_t ink_enter_bound(InkBody body, void* con
   return ink_guard(body, context);
 }
 
+typedef struct { InkBody body; void* context; } InkEntering;
+
+static int64_t ink_enter_body(void* context) {
+  const InkEntering* entering = context;
+  return ink_enter_bound(entering->body, entering->context);
+}
+
 static int32_t ink_enter(InkInstance* instance, InkBody body, void* context) {
-  const InkCaller caller = ink_bind(instance);
-  const int32_t result = ink_enter_bound(body, context);
-  ink_unbind(caller);
-  return result;
+  InkEntering entering = { body, context };
+  return (int32_t)ink_on(instance, ink_enter_body, &entering);
+}
+
+typedef struct { const InkHost* host; uint32_t entry; } InkCreation;
+
+static int64_t ink_create_body(void* context) {
+  const InkCreation* creation = context;
+  ink_state_initialise();
+  ink_host = creation->host;
+  ink_entry = creation->entry;
+  ink_stopped = creation->host->stopped;
+  return 0;
 }
 
 static InkInstance* ink_create(const InkHost* host, uint32_t entry) {
   char* const state = calloc(1, ink_state_size());
   if (!state) return NULL;
-  const InkCaller caller = ink_bind((InkInstance*)state);
-  ink_state_initialise();
-  ink_host = host;
-  ink_entry = entry;
-  ink_stopped = host->stopped;
-  ink_unbind(caller);
+  InkCreation creation = { host, entry };
+  ink_on((InkInstance*)state, ink_create_body, &creation);
   return (InkInstance*)state;
 }
 
@@ -411,36 +447,37 @@ static int32_t ink_idle_body(void* context) {
   return INK_DONE;
 }
 
-static int64_t ink_idle(InkInstance* instance) {
-  const InkCaller caller = ink_bind(instance);
-  int64_t due = -1;
-  if (!ink_failed) {
-    due = porf_gc_idle_due();
-    if (due == 0) {
-      ink_enter_bound(ink_idle_body, NULL);
-      due = ink_failed ? -1 : porf_gc_idle_due();
-    }
+static int64_t ink_idle_due(void* context) {
+  (void)context;
+  if (ink_failed) return -1;
+  int64_t due = porf_gc_idle_due();
+  if (due == 0) {
+    ink_enter_bound(ink_idle_body, NULL);
+    due = ink_failed ? -1 : porf_gc_idle_due();
   }
-  ink_unbind(caller);
   return due;
 }
 
-static void ink_collect(InkInstance* instance) {
-  const InkCaller caller = ink_bind(instance);
+static int64_t ink_idle(InkInstance* instance) { return ink_on(instance, ink_idle_due, NULL); }
+
+static int64_t ink_collect_all(void* context) {
+  (void)context;
   if (!ink_failed) {
     porf_gc_busy = 1;
     ink_enter_bound(ink_idle_body, NULL);
   }
-  ink_unbind(caller);
+  return 0;
 }
+
+static void ink_collect(InkInstance* instance) { ink_on(instance, ink_collect_all, NULL); }
 
 // From any thread, so it touches no register.
 static void ink_interrupt_instance(InkInstance* instance) {
   __atomic_store_n((uintptr_t*)((char*)instance + INK_AT_ink_stack_limit), UINTPTR_MAX, __ATOMIC_SEQ_CST);
 }
 
-static void ink_stop(InkInstance* instance) {
-  const InkCaller caller = ink_bind(instance);
+static int64_t ink_free(void* context) {
+  (void)context;
   if (porf_mem) munmap(porf_mem, PORF_ARENA_RESERVE);
   // One mapping holds the collector's tables, `porf_gc_kinds` first.
   if (porf_gc_kinds) munmap(porf_gc_kinds, (size_t)(PORF_ARENA_RESERVE >> 4) + (size_t)(PORF_ARENA_RESERVE >> 7) * 4
@@ -456,7 +493,11 @@ static void ink_stop(InkInstance* instance) {
   free(porf_gc_native_root_free_slots);
   free(porf_gc_native_root_active);
   free(porf_gc_native_root_active_pos);
-  ink_unbind(caller);
+  return 0;
+}
+
+static void ink_stop(InkInstance* instance) {
+  ink_on(instance, ink_free, NULL);
   free(instance);
   ink_release();
 }
