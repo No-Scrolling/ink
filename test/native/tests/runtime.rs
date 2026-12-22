@@ -574,6 +574,14 @@ fn reflect_set_reports_refusals_and_throws_what_a_setter_throws() {
 }
 
 #[test]
+fn a_repeated_group_matches_past_65535_times() {
+    let (_runtime, events) = spawn(source_script(
+        "__inkPost(String(/^(?:a|bc)+$/.test('bc'.repeat(70000))));",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "true");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();
