@@ -2273,8 +2273,9 @@ const generateCall = (scope, decl) => {
     }
   }
 
-  // new Function with compile-time-known strings compiles right here
-  if (!decl._funcIdx && name === 'Function') {
+  // new Function with compile-time-known strings compiles right here. A library cannot evaluate any
+  // other string, so it evaluates none, and a probe for it gets the answer that holds.
+  if (!decl._funcIdx && name === 'Function' && !Prefs.library) {
     const knowns = decl.arguments.map(x => knownValue(x));
     if (knowns.at(-1) === unknownValue) knowns[knowns.length - 1] = depdWrapperBody(scope, decl.arguments.at(-1));
     if (knowns.every(x => x !== unknownValue)) {

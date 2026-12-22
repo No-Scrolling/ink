@@ -332,6 +332,27 @@ fn a_regular_expression_source_escapes_slashes_around_wide_characters() {
     assert_eq!(source["value"], "(?:\\/|\u{ff5c})[/]");
 }
 
+/// What a script posts first, on either engine.
+fn posted(source: &str) -> serde_json::Value {
+    let (_runtime, events) = spawn(source_script(source));
+    serde_json::from_str(&first_message_or_error(&events).unwrap()).unwrap()
+}
+
+#[test]
+fn a_probe_for_evaluating_strings_answers_for_every_string() {
+    // Zod probes with an empty function, then writes its parsers as source.
+    let report = posted(
+        r#"
+        let probed = true;
+        try { new Function(""); } catch { probed = false; }
+        let evaluated = true;
+        try { new Function("return " + Date.now())(); } catch { evaluated = false; }
+        __inkPost(JSON.stringify({ agree: probed === evaluated }));
+    "#,
+    );
+    assert_eq!(report, json!({ "agree": true }));
+}
+
 fn gated_runtime() -> (
     AppRuntime,
     ink_runtime::EventReceiver,
