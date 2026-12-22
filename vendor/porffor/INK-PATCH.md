@@ -30,6 +30,12 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
 - Library: the top level does not drain the promise queue. The host runs the jobs.
 - With `Prefs.interruptible`, every loop calls `porf_interrupt_check`, which the host
   defines, so it can end a program that never yields.
+- The arena calls `PORF_MAPPED` when it maps the heap, so a host which keeps `porf_mem`
+  in a register can remember it. The flag that stops an uncaught error reporting itself
+  is a file variable, so a host can give each instance of a program its own.
+- With the `segments` parse option, a comment naming a segment starts it. A program's
+  `_entries` lists the segments of each entry in order, and the program evaluates the
+  entry that `ink_entry` holds. Statements outside a segment run for every entry.
 
 ### Globals that match the previous engine
 
