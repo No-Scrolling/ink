@@ -598,6 +598,14 @@ fn bigints_read_padded_strings_and_serialise_through_to_json() {
 }
 
 #[test]
+fn a_bigint_literal_names_a_property() {
+    let (_runtime, events) = spawn(source_script(
+        "__inkPost(Object.keys({ 999999999999999999n: 1, 1n() {}, 0x10n: 3 }).join());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "1,16,999999999999999999");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();
