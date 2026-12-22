@@ -264,34 +264,36 @@ export const BigInt = (value: any): bigint => {
   return __ecma262_ToBigInt(prim);
 };
 
+// the low `bits` of a two's complement value, read back as signed or unsigned
+export const __Porffor_bigint_wrap = (bits: number, bigint: any, signed: boolean): bigint => {
+  const mag: number[] = __Porffor_bigint_mag(bigint);
+  const negative: boolean = __Porffor_bigint_isNegative(bigint);
+  if (mag.length * 16 < bits) if (Porffor.fastOr(signed, !negative)) return bigint;
+
+  const len: i32 = Math.ceil(bits / 16);
+  if (len > 4096) throw new RangeError('Maximum BigInt size exceeded');
+
+  const t: number[] = __Porffor_bigint_twos(mag, negative, len);
+  const rest: number = bits % 16;
+  if (rest != 0) t[len - 1] = t[len - 1] % (2 ** rest);
+
+  const below: boolean = signed && t[len - 1] >= 2 ** ((bits - 1) % 16);
+  if (below) if (rest != 0) t[len - 1] += 65536 - 2 ** rest;
+  return __Porffor_bigint_fromTwos(t, below);
+};
+
 export const __BigInt_asIntN = (bits: any, bigint: any): bigint => {
   bits = ecma262.ToIndex(bits);
   bigint = __ecma262_ToBigInt(bigint);
   if (bits == 0) return 0n;
-  if (bits == 64) {
-    return __Porffor_bigint_fromS64(__Porffor_bigint_toI64(bigint));
-  }
-
-  const mod: number = 2 ** bits;
-  const sign: number = 2 ** (bits - 1);
-  let n: number = __Porffor_bigint_toNumber(bigint) % mod;
-  if (n < 0) n += mod;
-  if (n >= sign) n -= mod;
-  return __Porffor_bigint_fromNumber(n);
+  return __Porffor_bigint_wrap(bits, bigint, true);
 };
 
 export const __BigInt_asUintN = (bits: any, bigint: any): bigint => {
   bits = ecma262.ToIndex(bits);
   bigint = __ecma262_ToBigInt(bigint);
   if (bits == 0) return 0n;
-  if (bits == 64) {
-    return __Porffor_bigint_fromU64(__Porffor_bigint_toI64(bigint));
-  }
-
-  const mod: number = 2 ** bits;
-  let n: number = __Porffor_bigint_toNumber(bigint) % mod;
-  if (n < 0) n += mod;
-  return __Porffor_bigint_fromNumber(n);
+  return __Porffor_bigint_wrap(bits, bigint, false);
 };
 
 export const __BigInt_prototype_toString = function (this: bigint, radix: any) {

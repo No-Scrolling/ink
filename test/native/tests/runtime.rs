@@ -630,6 +630,14 @@ fn a_template_tag_gets_one_frozen_strings_object_per_call_site() {
 }
 
 #[test]
+fn bigint_as_int_n_wraps_at_any_width() {
+    let (_runtime, events) = spawn(source_script(
+        "__inkPost([BigInt.asIntN(64, 2n ** 63n), BigInt.asUintN(65, -1n), -0x80000001n].join());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "-9223372036854775808,36893488147419103231,-2147483649");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();

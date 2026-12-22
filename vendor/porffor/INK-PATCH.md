@@ -76,3 +76,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   itself failed on it.
 - A template tag receives the same frozen strings object each time its call site
   runs, so libraries can cache by it. Before, every call built a new one.
+- `BigInt.asIntN` and `BigInt.asUintN` wrap exactly at any width. Before,
+  `asIntN(64, 2n ** 63n)` stayed positive and widths past 53 bits lost digits.
