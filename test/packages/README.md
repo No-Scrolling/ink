@@ -1,0 +1,55 @@
+# Package tests
+
+Run popular npm packages through Ink's compiler and runtime:
+
+```sh
+bun run test packages
+bun run test packages --engine compiled
+```
+
+Each directory in `apps/` is an Ink app. It runs checks and posts each result, and the harness compares them with `expected.json`. Expected results come from each package's documentation, a specification or a calculation by hand. Do not copy them from a run.
+
+Dependencies are pinned in this directory's `package.json` and `bun.lock`, so they stay out of Ink's workspace. The suite installs them without lifecycle scripts.
+
+## Apps
+
+The packages differ in how they use JavaScript.
+
+| App | Package | What it exercises |
+| --- | --- | --- |
+| `effect_core`, `effect_concurrency`, `effect_stream`, `effect_schema`, `effect_react` | Effect | Generators, fibres, scopes, transactions, streams, schemas and a React component |
+| `zod`, `zod_published` | Zod | Schemas, and Zod's own test files |
+| `valibot` | Valibot | Function composition |
+| `immer` | Immer | Proxies, `Map`, `Set` and patches |
+| `zustand`, `xstate`, `mobx` | Zustand, XState, MobX | Stores, state machines, and classes with standard decorators |
+| `query` | TanStack Query | Promises, timers and private fields |
+| `rxjs` | RxJS | Class hierarchies and schedulers |
+| `date_fns` | date-fns | `Date` and time zones |
+| `lodash` | lodash | CommonJS written for ES5 |
+| `markdown`, `htmlparser`, `entities`, `linkify` | markdown-it, htmlparser2, entities, linkify-it | Regular expressions and wide characters |
+| `hashes`, `curves`, `decimal` | @noble/hashes, @noble/curves, decimal.js | Typed arrays, BigInt and number arithmetic |
+| `fflate` | fflate | Bit manipulation on typed arrays |
+| `ids` | uuid, nanoid | Randomness |
+| `polyglot` | node-polyglot | Messages and plurals without `Intl` |
+| `fuse` | Fuse.js | Fuzzy search |
+| `longevity` | Effect and React | Repeated work over a long time |
+
+`zod_published` runs Zod's test files through a small stand-in for Vitest in `vitest.js`. `expected.json` lists each test that fails, by reason. A listed test that passes fails the suite, so remove it from the list.
+
+## Memory over time
+
+`test/native/tests/longevity.rs` asks one app for 200 rounds of fibres, subscriptions, timers, promises, map churn, strings, typed arrays and React updates. The process's memory late in the run must be within 24 MiB of its memory early in the run. To run more rounds and read the round and pause times:
+
+```sh
+bun test/native/prepare.ts packages --engine compiled
+INK_ENGINE=compiled INK_ROUNDS=4000 cargo test --profile ink-dev -p ink-test --test longevity -- --nocapture
+```
+
+## What does not work
+
+Ink's runtime is neither Node.js nor a browser.
+
+- A package that needs Node's APIs does not run.
+- `Intl`, `crypto`, `URL` and `File` are not provided. `@ink/network` provides `URL`. Packages that need randomness must be given a source of it.
+- Compiled apps cannot evaluate strings, so `eval` and `new Function` throw. This affects `_.template` in lodash, `compile` in `@messageformat/core` and `z.compile` in Zod.
+- Release bundles are minified, which renames classes and functions. Do not rely on `constructor.name`.

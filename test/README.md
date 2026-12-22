@@ -12,7 +12,7 @@ bun run test android-app --serial emulator-5554
 bun run test visual --serial emulator-5554
 ```
 
-The default suites are `unit`, `compiler`, `sdk`, `runtime`, `scene` and `audio`. `--profile` selects `ink-dev` (default) or `release`; `--filter` selects a Rust test-name substring or Bun test-name regular expression. A host suite selecting no tests fails. Device suites are opt-in and require an explicit serial. Run `bun run test --help` for available options.
+The default suites are `unit`, `compiler`, `sdk`, `runtime`, `scene`, `audio` and `packages`. `--profile` selects `ink-dev` (default) or `release`; `--filter` selects a Rust test-name substring or Bun test-name regular expression. A host suite selecting no tests fails. `--engine compiled` runs the `runtime`, `scene` and `packages` suites on apps compiled to machine code instead of QuickJS. Device suites are opt-in and require an explicit serial. Run `bun run test --help` for available options.
 
 Android suites also work with a headless emulator. Start `emulator -avd Light_Phone_III -writable-system -no-window`, wait for boot, then run the same commands with `--serial`. ADB still supplies input and captures rendered screenshots. The test runners leave emulator startup and shutdown to the caller.
 
@@ -23,6 +23,7 @@ Android suites also work with a headless emulator. Start `emulator -avd Light_Ph
 | `sdk` | Portable SDK data/validation contracts executed in Bun. Native IO and Android lifecycle require the integration suites. |
 | `runtime` | Fixtures compiled by Ink's compiler, executed by `AppRuntime` in real QuickJS, including source/bytecode loading, lazy split-web loading, Rust database workers with the host embedded SQLite backend, encryption and direct runtime transport/lifetime checks. |
 | `scene` | Compiled fixtures through QuickJS, React commits, `ReactTree`, layout and interaction, including navigation. No Vulkan, Android activity lifetime or physical display measurements. |
+| `packages` | Popular npm packages through Ink's compiler and runtime, and memory over a long run. See `packages/README.md`. |
 | `audio` | Production level/pitch processors with analytically known signal inputs. No microphone or playback-device claims. |
 | `android` | Selected production Kotlin adapters on Android, using a separate fixture APK. See `android/README.md` for prerequisites and cleanup. |
 | `android-app` | Public store, network, background and overlay SDKs through a real Android app, Rust/JNI and Kotlin, run by QuickJS or, with `--engine compiled`, from a release APK. Uses SQLite, a local HTTP server and process restarts. See `android/app.md`. |
