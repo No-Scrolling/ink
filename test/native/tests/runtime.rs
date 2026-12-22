@@ -662,6 +662,14 @@ fn a_negative_bigint_is_truthy() {
 }
 
 #[test]
+fn a_function_declared_after_a_var_of_its_name_is_kept() {
+    let (_runtime, events) = spawn(source_script(
+        "var held;\nfunction held(value) { return value; }\n__inkPost(held(\"kept\"));",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "kept");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();
