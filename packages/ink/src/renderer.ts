@@ -5,7 +5,7 @@ import { Activity, activityChanged, isComponentVisible } from "./visibility";
 import { onNativeMessage } from "./native";
 import { pressHandler } from "./press";
 import type { Destination } from "./navigation";
-import { ListData, listPatch, type NativeListItem } from "./list-patch";
+import { ListRows } from "./list-rows";
 
 declare const __inkCommit: (operations: Operation[]) => void;
 declare const __inkPost: (message: string) => void;
@@ -132,7 +132,7 @@ function nativeProps(props: Props, type: string): Props {
     if (name === "children" || name === "ref") continue;
     const value = props[name];
     if (value === undefined) continue;
-    result[name] = value instanceof ListData ? value.toArray() : nativeValue(value);
+    result[name] = value instanceof ListRows ? value.toArray() : nativeValue(value);
   }
   const text = textContent(type, props);
   if (text !== null) result.text = text;
@@ -162,41 +162,9 @@ function forget(instance: Instance) {
   for (let child = instance.firstChild; child; child = child.nextSibling) forget(child);
 }
 
-function sameListValue(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((value, index) => sameListValue(value, b[index]));
-  if (Array.isArray(b)) return false;
-  const previous = a as Props, next = b as Props;
-  const keys = Object.keys(previous);
-  return keys.length === Object.keys(next).length && keys.every(key => Object.hasOwn(next, key) && sameListValue(previous[key], next[key]));
-}
-
 function updateCompiledList(id: number, previous: Props, props: Props) {
-  const before = previous.items as ListData, after = props.items as ListData;
-  const patch = listPatch(before, after);
-  let reordered = patch ? patch.keys !== undefined : before.length !== after.length;
-  const changes: NativeListItem[] = patch?.changes ?? [];
-  const indices = patch?.indices ?? [];
-  let afterRows: NativeListItem[] | undefined;
-  if (!patch && before !== after) {
-    const beforeRows = before.toArray();
-    afterRows = after.toArray();
-    let byKey: Map<string, NativeListItem> | undefined;
-    for (let index = 0; index < afterRows.length; index++) {
-      const item = afterRows[index];
-      let old: NativeListItem | undefined = beforeRows[index];
-      if (old?.key !== item.key) {
-        reordered = true;
-        byKey ??= new Map(beforeRows.map(item => [item.key, item]));
-        old = byKey.get(item.key);
-      }
-      if (!old || !sameListValue(old.measurementKey, item.measurementKey) || !sameListValue(old.values, item.values)) {
-        changes.push(item);
-        indices.push(index);
-      }
-    }
-  }
+  const rows = props.items as ListRows;
+  const { patch, changes, indices, reordered, afterRows } = rows.changesSince(previous.items as ListRows);
   const next = nativeProps({ ...props, items: undefined, template: undefined }, "NativeList");
   const metadataChanged = Object.keys({ ...previous, ...props }).some(name =>
     name !== "items" && name !== "template" && !Object.is(nativeValue(previous[name]), nativeValue(props[name])));
@@ -228,7 +196,7 @@ function update(instance: Instance, type: string, _oldProps: Props, props: Props
     }
     return;
   }
-  if (type === "NativeList" && props.items instanceof ListData && previous.items instanceof ListData && previous.template === props.template) {
+  if (type === "NativeList" && props.items instanceof ListRows && previous.items instanceof ListRows && previous.template === props.template) {
     updateCompiledList(instance.id, previous, props);
     return;
   }

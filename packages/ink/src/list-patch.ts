@@ -1,5 +1,7 @@
-export type NativeListItem = { key: string; values: unknown; measurementKey: string | number | null };
-export type ListSplice = { index: number; remove: number; items: NativeListItem[] };
+import { ListRows, type NativeListItem, type ListSplice } from "./list-rows";
+
+export type { NativeListItem, ListSplice };
+
 type Patch = { previous: ListData; changes: NativeListItem[]; indices?: number[]; keys?: string[]; splices?: ListSplice[] };
 
 type Leaf = { rows: readonly NativeListItem[]; length: number; height: 1 };
@@ -84,8 +86,20 @@ function appendRows(node: Node | null, rows: NativeListItem[]) {
 
 const patches = new WeakMap<ListData, Patch>();
 
-export class ListData {
-  private constructor(private readonly root: Node | null) {}
+type Values = Record<string, unknown>;
+
+function sameListValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((value, index) => sameListValue(value, b[index]));
+  if (Array.isArray(b)) return false;
+  const previous = a as Values, next = b as Values;
+  const keys = Object.keys(previous);
+  return keys.length === Object.keys(next).length && keys.every(key => Object.hasOwn(next, key) && sameListValue(previous[key], next[key]));
+}
+
+export class ListData extends ListRows {
+  private constructor(private readonly root: Node | null) { super(); }
 
   static from(rows: readonly NativeListItem[]) {
     return new ListData(build(rows, 0, rows.length));
@@ -121,13 +135,41 @@ export class ListData {
     appendRows(this.root, rows);
     return rows;
   }
+
+  changesSince(previous: ListRows) {
+    const before = previous as ListData;
+    const patch = listPatch(before, this);
+    let reordered = patch ? patch.keys !== undefined : before.length !== this.length;
+    const changes: NativeListItem[] = patch?.changes ?? [];
+    const indices = patch?.indices ?? [];
+    let afterRows: NativeListItem[] | undefined;
+    if (!patch && before !== this) {
+      const beforeRows = before.toArray();
+      afterRows = this.toArray();
+      let byKey: Map<string, NativeListItem> | undefined;
+      for (let index = 0; index < afterRows.length; index++) {
+        const item = afterRows[index];
+        let old: NativeListItem | undefined = beforeRows[index];
+        if (old?.key !== item.key) {
+          reordered = true;
+          byKey ??= new Map(beforeRows.map(item => [item.key, item]));
+          old = byKey.get(item.key);
+        }
+        if (!old || !sameListValue(old.measurementKey, item.measurementKey) || !sameListValue(old.values, item.values)) {
+          changes.push(item);
+          indices.push(index);
+        }
+      }
+    }
+    return { patch, changes, indices, reordered, afterRows };
+  }
 }
 
 export function rememberListPatch(items: ListData, patch: Patch) {
   patches.set(items, patch);
 }
 
-export function listPatch(previous: ListData, items: ListData) {
+function listPatch(previous: ListData, items: ListData) {
   const patch = patches.get(items);
   patches.delete(items);
   return patch?.previous === previous ? patch : undefined;
