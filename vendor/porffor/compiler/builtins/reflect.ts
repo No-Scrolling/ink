@@ -14,14 +14,17 @@ export const __Reflect_set = (target: any, prop: any, value: any, receiver: any 
     if (Porffor.type(target) == Porffor.TYPES.proxy) return __Porffor_proxy_set(target, ecma262.ToPropertyKey(prop), value, receiver);
   }
 
-  // typed array [[Set]] with another receiver ignores invalid integer indices
-  if (Porffor.fastAnd(
-    Porffor.type(target) >= Porffor.TYPES.uint8clampedarray,
-    Porffor.type(target) <= Porffor.TYPES.float64array,
-    Porffor.type(prop) == Porffor.TYPES.number,
-    receiver !== target
-  )) {
-    if (!__Porffor_typedArray_validIndex(target, prop)) return true;
+  // typed array [[Set]] of an integer index never refuses, an invalid one does nothing
+  if (Porffor.fastAnd(Porffor.type(target) >= Porffor.TYPES.uint8clampedarray, Porffor.type(target) <= Porffor.TYPES.float64array)) {
+    prop = ecma262.ToPropertyKey(prop);
+    const n: any = __Porffor_typedArray_numericKey(prop);
+    if (Porffor.type(n) == Porffor.TYPES.number) {
+      if (receiver === target) {
+        __Porffor_typedArray_setIndex(target, n, value);
+        return true;
+      }
+      if (!__Porffor_typedArray_validIndex(target, n)) return true;
+    }
   }
   return __Porffor_object_setWithReceiver(target, prop, value, receiver);
 };

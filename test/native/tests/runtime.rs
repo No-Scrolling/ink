@@ -638,6 +638,14 @@ fn bigint_as_int_n_wraps_at_any_width() {
 }
 
 #[test]
+fn reflect_set_writes_typed_array_elements() {
+    let (_runtime, events) = spawn(source_script(
+        "const bytes = new Uint8Array([42]);\n__inkPost([Reflect.set(bytes, '0', 7), Reflect.set(bytes, '-0', 1), Reflect.set(bytes, 9, 1), bytes[0], Object.keys(bytes)].join());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "true,true,true,7,0");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();
