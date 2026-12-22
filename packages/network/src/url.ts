@@ -101,11 +101,14 @@ export interface URL {
 }
 
 // The application/x-www-form-urlencoded parser and serialiser.
-const decoder = () => new TextDecoder("utf-8", { ignoreBOM: true });
+// Only a run which is not UTF-8 needs the replacing decoder.
+function decodeRun(run: string) {
+  try { return decodeURIComponent(run); }
+  catch { return new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(run.slice(1).split("%"), byte => parseInt(byte, 16))); }
+}
 function decode(text: string): string {
   if (text.includes("+")) text = text.replaceAll("+", " ");
-  if (!text.includes("%")) return text;
-  return text.replace(/(?:%[\da-fA-F]{2})+/g, run => decoder().decode(Uint8Array.from(run.slice(1).split("%"), byte => parseInt(byte, 16))));
+  return text.includes("%") ? text.replace(/(?:%[\da-fA-F]{2})+/g, decodeRun) : text;
 }
 const encode = (text: string) => encodeURIComponent(text)
   .replace(/[!'()~]|%20/g, match => match === "%20" ? "+" : `%${match.charCodeAt(0).toString(16).toUpperCase()}`);
