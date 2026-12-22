@@ -1,4 +1,4 @@
-import { ReadableStream } from "web-streams-polyfill";
+import { ReadableStream } from "./streams/readable";
 import { callNative, callNativeBytes, NativeError } from "ink/native";
 
 interface HttpRequest { url: string; method: string; headers: Readonly<Record<string, string>>; nativeParts?: Iterable<{ bytes: Uint8Array } | { src: string; offset: number; size: number }> }

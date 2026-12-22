@@ -8,14 +8,13 @@
     "./downloads": "./src/downloads.ts",
     "./images": "./src/images.ts"
   },
-  "dependencies": {
-    "web-streams-polyfill": "4.3.0"
-  },
   "peerDependencies": {
     "ink": "0.1.0-alpha.26",
     "@ink/files": "0.1.0-alpha.26"
   },
   "sideEffects": [
-    "./src/index.ts"
+    "./src/index.ts",
+    "./src/streams/bytes.ts",
+    "./src/streams/writable.ts"
   ]
 }
