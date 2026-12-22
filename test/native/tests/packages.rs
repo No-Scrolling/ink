@@ -65,7 +65,7 @@ macro_rules! apps {
             let mut found: Vec<_> = std::fs::read_dir(apps)
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                .filter(|name| !name.starts_with(['_', '.']) && name != "zod_published")
+                .filter(|name| !name.starts_with(['_', '.']) && name != "zod_published" && name != "longevity")
                 .collect();
             found.sort();
             let mut listed = vec![$(stringify!($app)),*];
