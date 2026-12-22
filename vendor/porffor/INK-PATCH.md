@@ -60,3 +60,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
 - Frozen arrays refuse writes, deletes and redefinitions of their elements, and
   arrays which are not extensible refuse new indices. Before, `array[0] = value`
   changed a frozen array.
+- `Reflect.set` returns false for a refused write and lets a setter throw. Before,
+  it returned true for a read-only property and caught every exception.

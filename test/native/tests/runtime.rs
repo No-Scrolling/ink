@@ -566,6 +566,14 @@ fn frozen_arrays_refuse_every_write() {
 }
 
 #[test]
+fn reflect_set_reports_refusals_and_throws_what_a_setter_throws() {
+    let (_runtime, events) = spawn(source_script(
+        "const list = [1];\nObject.defineProperty(list, 0, { writable: false });\nlet thrown = 'nothing';\ntry { Reflect.set({ set value(next) { throw new RangeError('no'); } }, 'value', 1); } catch (error) { thrown = error.name; }\n__inkPost(JSON.stringify([Reflect.set(list, 0, 2), list[0], thrown]));",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "[false,1,\"RangeError\"]");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();

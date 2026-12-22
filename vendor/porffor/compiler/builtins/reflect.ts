@@ -23,14 +23,7 @@ export const __Reflect_set = (target: any, prop: any, value: any, receiver: any 
   )) {
     if (!__Porffor_typedArray_validIndex(target, prop)) return true;
   }
-  if (receiver !== target) return __Porffor_object_setWithReceiver(target, prop, value, receiver);
-
-  try {
-    target[prop] = value;
-    return true;
-  } catch {
-    return false;
-  }
+  return __Porffor_object_setWithReceiver(target, prop, value, receiver);
 };
 
 export const __Reflect_has = (target: any, prop: any) => {
