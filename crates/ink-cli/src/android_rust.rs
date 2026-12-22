@@ -84,6 +84,10 @@ cc = "1.2"
         .cloned()
         .unwrap_or(Value::Table(Table::new()));
     if let Some(app_profiles) = app_root.as_ref().and_then(|root| root.get("profile")) {
+        // Release builds use ink-release, whose own settings would otherwise beat the app's.
+        if let (Some(release), Some(ink_release)) = (app_profiles.get("release"), profiles.get_mut("ink-release")) {
+            merge(ink_release, release);
+        }
         merge(&mut profiles, app_profiles);
     }
     root.insert("profile".into(), profiles);
@@ -527,5 +531,18 @@ mod tests {
             first_build.library,
             prepare(&first.0, &sdk).unwrap().library
         );
+    }
+
+    #[test]
+    fn an_apps_release_profile_applies_to_the_release_library() {
+        let app = App::new("profile", "[\"rlib\"]");
+        let manifest = app.0.join("android/rust/Cargo.toml");
+        let mut source = fs::read_to_string(&manifest).unwrap();
+        source.push_str("[profile.release]\nopt-level = 3\n");
+        fs::write(&manifest, source).unwrap();
+        let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let build = prepare(&app.0, &sdk).unwrap();
+        let combined: Table = toml::from_str(&fs::read_to_string(build.manifest).unwrap()).unwrap();
+        assert_eq!(combined["profile"]["ink-release"]["opt-level"].as_integer(), Some(3));
     }
 }
