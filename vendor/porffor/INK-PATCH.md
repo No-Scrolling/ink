@@ -57,3 +57,6 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   signatures failed to verify.
 - `Date.prototype.toLocaleString`, `toLocaleDateString` and `toLocaleTimeString` write the
   numeric en-US forms. They repeated `toString`, so an app showed weekdays and time zones.
+- Frozen arrays refuse writes, deletes and redefinitions of their elements, and
+  arrays which are not extensible refuse new indices. Before, `array[0] = value`
+  changed a frozen array.
