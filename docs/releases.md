@@ -84,7 +84,7 @@ Blume defines the `/install.sh` redirect to `scripts/install.sh` on GitHub in `d
 
 Interactive installs run `ink setup` automatically, which asks before installing missing tools. CI and non-interactive installs skip setup; set `INK_SKIP_SETUP=1` to skip it explicitly. Run `ink setup` later if prerequisites remain incomplete. Linux ARM64 skips Android setup because its host tools are unsupported.
 
-`ink setup` reuses existing tools and asks before installing missing Rust versions, the Android Rust target, cargo-ndk or Android SDK packages. Java, rustup and Android command-line tools have manual installation guidance when absent. Ink leaves global defaults unchanged. `ink doctor` performs the same checks without installing anything.
+`ink setup` reuses existing tools and asks before installing missing Rust versions, the Android Rust target, the `rust-src` component, cargo-ndk or Android SDK packages. Java, rustup and Android command-line tools have manual installation guidance when absent. Ink leaves global defaults unchanged. `ink doctor` performs the same checks without installing anything.
 
 ```sh
 ink update
@@ -106,7 +106,7 @@ Install Git, Bun, Rust through rustup, Java 17 and the Android SDK command-line 
 git clone https://github.com/No-Scrolling/ink.git
 cd ink
 bun install
-rustup toolchain install 1.96.0 --component clippy --component rustfmt --target aarch64-linux-android
+rustup toolchain install 1.96.0 --component clippy --component rustfmt --component rust-src --target aarch64-linux-android
 cargo +1.96.0 install cargo-ndk --version 4.1.2 --locked
 sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
 sdkmanager --licenses

@@ -229,6 +229,20 @@ async function prerequisites(install) {
     targets?.includes("aarch64-linux-android") ? "aarch64-linux-android" : "not installed",
     `Run rustup target add --toolchain ${sdk.rust} aarch64-linux-android`,
   );
+  // Release builds rebuild std from its source.
+  const hasSource = () =>
+    !!capture(["rustup", "component", "list", "--installed", "--toolchain", sdk.rust])?.includes("rust-src");
+  let source = hasSource();
+  if (rust && !source && install && (await confirm("Install the Rust source component?"))) {
+    run(["rustup", "component", "add", "--toolchain", sdk.rust, "rust-src"]);
+    source = hasSource();
+  }
+  report(
+    "Rust source",
+    source,
+    source ? "rust-src" : "not installed",
+    `Run rustup component add --toolchain ${sdk.rust} rust-src`,
+  );
   let ndkTool = capture(["cargo", "ndk", "--version"]);
   if (
     !ndkTool &&

@@ -426,6 +426,10 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         ))
         addAll(listOf("--manifest-path", providers.gradleProperty("inkRustManifest").get()))
         addAll(profile)
+        // Releases rebuild std for size, and without the code that prints backtraces.
+        if (variant == "release") {
+            addAll(listOf("-Zbuild-std=std,panic_abort", "-Zbuild-std-features=optimize_for_size"))
+        }
         // Release builds link the compiled app; debug builds run its JavaScript.
         addAll(listOf("--features", if (variant == "release") "compiled" else "quickjs"))
         for ((feature, enabled) in listOf(
@@ -453,6 +457,10 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
             if (enabled.get()) addAll(listOf("--features", feature))
         }
     })
+    if (variant == "release") {
+        // The pinned toolchain is stable, and rebuilding std needs its unstable flags.
+        environment("RUSTC_BOOTSTRAP", "1")
+    }
     doFirst {
         delete(generatedJniRoot.get().dir(variant))
         val prebuilt = android.ndkDirectory.resolve("toolchains/llvm/prebuilt")
