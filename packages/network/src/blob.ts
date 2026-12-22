@@ -1,6 +1,6 @@
 import { URLSearchParams } from "./url";
 import { callNativeBytes } from "ink/native";
-import { ReadableStream } from "./streams/readable";
+import { Source, streamOf } from "./source";
 
 type BlobPart = string | ArrayBuffer | ArrayBufferView | Blob;
 type NativePart = { src: string; offset: number; size: number };
@@ -30,6 +30,21 @@ export function nativeBlobParts(blob: Blob): Iterable<{ bytes: Uint8Array } | Na
       } else yield part;
     }
   })();
+}
+export function blobSource(blob: Blob): Source {
+  let index = 0, offset = 0;
+  const parts = partsOf(blob);
+  return new Source(async () => {
+    while (index < parts.length && offset === partSize(parts[index])) { index++; offset = 0; }
+    if (index === parts.length) return { done: true, value: undefined };
+    const part = parts[index];
+    const end = Math.min(offset + 32 * 1024, partSize(part));
+    const value = part instanceof Uint8Array ? part.slice(offset, end)
+      : (await callNativeBytes("network", "stream-file-read-bytes", { src: part.src, offset: part.offset + offset, size: end - offset })).bytes;
+    if (value.length !== end - offset) throw new TypeError("Managed file changed while reading");
+    offset = end;
+    return { done: false, value };
+  });
 }
 export class Blob {
   readonly size: number;
@@ -66,31 +81,13 @@ export class Blob {
   async bytes() {
     const bytes = new Uint8Array(this.size);
     let offset = 0;
-    const reader = this.stream().getReader();
-    try {
-      for (;;) { const chunk = await reader.read(); if (chunk.done) break; bytes.set(chunk.value, offset); offset += chunk.value.length; }
-    } finally { reader.releaseLock(); }
+    const source = blobSource(this);
+    for (;;) { const chunk = await source.read(); if (chunk.done) break; bytes.set(chunk.value, offset); offset += chunk.value.length; }
     return bytes;
   }
   async arrayBuffer() { return (await this.bytes()).buffer; }
   async text() { return new TextDecoder().decode(await this.bytes()); }
-  stream(): ReadableStream<Uint8Array> {
-    let index = 0, offset = 0;
-    const parts = partsOf(this);
-    return new ReadableStream({
-      async pull(controller) {
-        while (index < parts.length && offset === partSize(parts[index])) { index++; offset = 0; }
-        if (index === parts.length) { controller.close(); return; }
-        const part = parts[index];
-        const end = Math.min(offset + 32 * 1024, partSize(part));
-        const bytes = part instanceof Uint8Array ? part.slice(offset, end)
-          : (await callNativeBytes("network", "stream-file-read-bytes", { src: part.src, offset: part.offset + offset, size: end - offset })).bytes;
-        if (bytes.length !== end - offset) throw new TypeError("Managed file changed while reading");
-        controller.enqueue(bytes);
-        offset = end;
-      },
-    }, { highWaterMark: 0 });
-  }
+  stream() { return streamOf(blobSource(this)); }
   get [Symbol.toStringTag]() { return "Blob"; }
 }
 export class File extends Blob {
