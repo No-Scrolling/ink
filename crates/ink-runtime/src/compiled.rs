@@ -63,7 +63,7 @@ struct State {
     failure: RefCell<Option<String>>,
     paths: RefCell<Vec<commit::Points>>,
     #[cfg(feature = "network")]
-    domain: RefCell<String>,
+    url: RefCell<String>,
 }
 
 pub(crate) struct Compiled {
@@ -92,7 +92,7 @@ impl Compiled {
             failure: RefCell::default(),
             paths: RefCell::default(),
             #[cfg(feature = "network")]
-            domain: RefCell::default(),
+            url: RefCell::default(),
         });
         let host = Box::new(Host {
             context: std::ptr::from_ref::<State>(&state).cast_mut().cast(),
@@ -107,7 +107,7 @@ impl Compiled {
             schedule,
             cancel,
             now,
-            domain_to_ascii,
+            url,
         });
         // Built before starting, so a failed start still stops the program.
         let engine = Self { program, host, state, _claim: claim };
@@ -275,17 +275,21 @@ unsafe extern "C" fn now(context: *mut c_void) -> f64 {
     unsafe { state(context) }.bridge.now()
 }
 
-unsafe extern "C" fn domain_to_ascii(context: *mut c_void, domain: Bytes) -> Bytes {
+unsafe extern "C" fn url(context: *mut c_void, operation: u32, input: Bytes, base: *const Bytes) -> Bytes {
     let invalid = Bytes { data: std::ptr::null(), length: 0 };
     #[cfg(feature = "network")]
-    if let Ok(domain) = unsafe { text(domain) }
-        && let Some(ascii) = crate::idna::to_ascii(domain)
     {
-        let mut result = unsafe { state(context) }.domain.borrow_mut();
-        *result = ascii.into_owned();
-        return borrow(result.as_bytes());
+        let base = unsafe { base.as_ref() }.map(|&base| unsafe { text(base) }).transpose();
+        if let Ok(base) = base
+            && let Ok(input) = unsafe { text(input) }
+            && let Some(href) = crate::url::url(operation, input, base)
+        {
+            let mut result = unsafe { state(context) }.url.borrow_mut();
+            *result = href;
+            return borrow(result.as_bytes());
+        }
     }
     #[cfg(not(feature = "network"))]
-    let _ = (context, domain);
+    let _ = (context, operation, input, base);
     invalid
 }

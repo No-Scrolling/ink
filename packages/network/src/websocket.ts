@@ -1,4 +1,4 @@
-import { URL } from "whatwg-url";
+import { URL } from "./url";
 import { Blob } from "./blob";
 import { callNative, callNativeBytes } from "ink/native";
 

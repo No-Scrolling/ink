@@ -82,11 +82,15 @@ export const __inkNextId = () => {
   return id;
 };
 
-export const __inkDomainToASCII = domain => {
-  string(domain);
-  let ascii;
-  Porffor.c`${ascii} = ink_domain_to_ascii(porf_jv_ptr(${domain}), porf_jv_type(${domain}));`;
-  return ascii;
+export const __inkUrl = (operation, input, base) => {
+  string(input);
+  let href;
+  if (base === undefined) Porffor.c`${href} = ink_url((u32)porf_jv_val(${operation}), porf_jv_ptr(${input}), porf_jv_type(${input}), 0, 0);`;
+  else {
+    string(base);
+    Porffor.c`${href} = ink_url((u32)porf_jv_val(${operation}), porf_jv_ptr(${input}), porf_jv_type(${input}), porf_jv_ptr(${base}), porf_jv_type(${base}));`;
+  }
+  return href;
 };
 
 export const __inkIsProxy = value => Porffor.type(value) === Porffor.TYPES.proxy;

@@ -201,12 +201,17 @@ static void ink_schedule(double id, double delay) { ink_host->schedule(ink_host-
 static void ink_cancel(double id) { ink_host->cancel(ink_host->context, (uint32_t)id); }
 static double ink_now(void) { return ink_host->now(ink_host->context); }
 
-static jsval ink_domain_to_ascii(uint32_t text, int type) {
-  u8* owned;
-  const InkBytes ascii = ink_host->domain_to_ascii(ink_host->context, ink_text(text, type, &owned));
+// `base_type` is 0 without a base.
+static jsval ink_url(uint32_t operation, uint32_t text, int type, uint32_t base, int base_type) {
+  u8 *owned, *owned_base = NULL;
+  const InkBytes input = ink_text(text, type, &owned);
+  InkBytes against = { NULL, 0 };
+  if (base_type) against = ink_text(base, base_type, &owned_base);
+  const InkBytes href = ink_host->url(ink_host->context, operation, input, base_type ? &against : NULL);
   free(owned);
-  if (!ascii.data) return porf_box(0, 7);
-  return ink_string(ascii.data, ascii.length);
+  free(owned_base);
+  if (!href.data) return porf_box(0, 7);
+  return ink_string(href.data, href.length);
 }
 
 // An accessor or a read-only element leaves a hole here and lives in the array's underlying object.

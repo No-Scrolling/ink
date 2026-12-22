@@ -27,7 +27,7 @@ const { default: render } = await import("../../../vendor/porffor/compiler/rende
 const modules = {
   core: ["__inkRuntime"],
   host: ["__inkCommit", "__inkPost", "__inkPostBytes", "__inkSchedule", "__inkCancelTimer", "__inkNow", "__inkNextId",
-    "__inkDomainToASCII", "__inkIsProxy", "__inkIsDenseArray", "__inkSameArrayRange", "__inkEncodeUtf8", "__inkDecodeUtf8"],
+    "__inkUrl", "__inkIsProxy", "__inkIsDenseArray", "__inkSameArrayRange", "__inkEncodeUtf8", "__inkDecodeUtf8"],
   timers: ["setTimeout", "setInterval", "clearTimeout", "clearInterval", "queueMicrotask", "performance", "console"],
   encoding: ["TextEncoder", "TextDecoder"],
   events: ["DOMException", "Event", "CustomEvent", "EventTarget", "AbortSignal", "AbortController"],
