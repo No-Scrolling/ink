@@ -241,6 +241,8 @@ function buildOptions(bootstrap = false) { return {
         "react/jsx-dev-runtime": resolve(frameworkDirectory, "jsx-runtime.ts"),
         "react/compiler-runtime": resolve(frameworkDirectory, "compiler-runtime.ts"),
       };
+      // Bun resolves other packages for the browser, as `resolveSync` does not.
+      if (!development && !(path in aliases) && !/^(?:[./]|(?:react|ink|preact|@ink|@prefresh)(?:\/|$))/.test(path)) return;
       const target = aliases[path] ?? path;
       const found = Bun.resolveSync(target, /^@prefresh(?:\/|$)/.test(path) ? toolingDirectory : path in aliases || /^preact(?:\/|$)/.test(path) ? frameworkDirectory : /^(?:react|ink)(?:\/|$)/.test(path) ? root : importer ? dirname(importer) : root);
       // Node's modules have no file. Bun supplies its browser versions.
