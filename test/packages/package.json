@@ -2,7 +2,6 @@
   "name": "ink-package-tests",
   "private": true,
   "dependencies": {
-    "@messageformat/core": "3.4.1",
     "@noble/curves": "2.5.1",
     "@noble/hashes": "2.5.1",
     "@tanstack/query-core": "5.108.9",
