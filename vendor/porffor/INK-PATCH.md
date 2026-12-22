@@ -64,3 +64,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   it returned true for a read-only property and caught every exception.
 - A regular expression group under `+`, `*` or `{n,}` repeats without limit.
   Before, it stopped after 65,535 times and the match silently failed.
+- A test comparing two literals with `==` or `!=` is folded with those operators.
+  Before, `if (true == 1)` compiled to its `else` branch.

@@ -541,8 +541,10 @@ const constValue = node => {
     const l = constValue(node.left), r = constValue(node.right);
     if (l === undefined || r === undefined) return undefined;
     switch (node.operator) {
-      case '===': case '==': return l === r;
-      case '!==': case '!=': return l !== r;
+      case '===': return l === r;
+      case '!==': return l !== r;
+      case '==': return l == r;
+      case '!=': return l != r;
     }
   }
   return undefined;

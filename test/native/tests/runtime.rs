@@ -582,6 +582,14 @@ fn a_repeated_group_matches_past_65535_times() {
 }
 
 #[test]
+fn a_loosely_compared_constant_keeps_its_branch() {
+    let (_runtime, events) = spawn(source_script(
+        "let taken = 'neither';\nif (true == 1) taken = 'then'; else taken = 'else';\n__inkPost(taken);",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "then");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();
