@@ -1,5 +1,5 @@
 // Readable byte streams and BYOB readers. https://streams.spec.whatwg.org/#rbs-controller-class
-import { clear, deferred, later, method, noop, Queue, rejected, resetQueue, resolved, starter, strategy, tag, upon } from "./common";
+import { clear, deferred, later, method, noop, Queue, rejected, resetQueue, resolved, starter, tag, upon } from "./common";
 import {
   cancelStream, closeStream, emptyStream, errorStream, extensions, Puller, Reader, readDefault, ReadableStream,
   ReadableStreamDefaultReader, releaseReader, cancelSteps, pullSteps, releaseSteps, teeSteps, type Controller, type ReadRequest,
@@ -18,8 +18,6 @@ const transfer = (buffer: ArrayBuffer): ArrayBuffer => {
   if ((buffer as any).detached) throw new TypeError("The buffer is detached");
   return (buffer as any).transfer();
 };
-const emptyView = (view: ArrayBufferView, buffer = view.buffer as ArrayBuffer) =>
-  new (view.constructor as ViewType)(buffer, view.byteOffset, 0);
 
 function checkView(view: unknown): asserts view is ArrayBufferView {
   if (!ArrayBuffer.isView(view)) throw new TypeError("Expected a view of an ArrayBuffer");
