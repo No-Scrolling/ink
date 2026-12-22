@@ -1,6 +1,6 @@
 // Runs the slice of test262 in `slice.ts` on one engine and compares it with `expected/`.
 // Usage: bun run test conformance [--engine quickjs|compiled] [--filter TEXT]
-//        bun test/conformance/run.ts [--engine ...] [--filter TEXT] [--release] [--update]
+//        bun test/conformance/run.ts [--engine ...] [--filter TEXT] [--jobs N] [--release] [--update]
 import { parseArgs } from "node:util";
 import { mkdir, readdir, readFile, rm, writeFile, appendFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -14,6 +14,7 @@ const { values } = parseArgs({
     filter: { type: "string" },
     release: { type: "boolean" },
     update: { type: "boolean" },
+    jobs: { type: "string", default: "5" },
   },
 });
 const engine = values.engine!;
@@ -24,7 +25,10 @@ const root = resolve(import.meta.dir, "../..");
 const output = resolve(root, "target/conformance");
 const work = join(output, "work", `${engine}-${process.pid}`);
 const runner = resolve(root, "target/ink-dev/ink-conformance");
-const jobs = 5;
+const jobs = Number(values.jobs);
+if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a positive number.");
+// Compiled tests share a library in groups, because macOS takes a while to check each new one.
+const groupSize = 10;
 // Most tests compile without optimisation to save time.
 const quickFlags = ["-O0"];
 // The flags of release apps, as in `crates/ink-cli/src/app-build.rs`.
@@ -131,43 +135,96 @@ async function openCache() {
   }
 }
 
-async function execute(test: Test, id: string, flags: string[]): Promise<Outcome> {
-  const script = join(work, `${id}.js`);
-  const source = join(work, `${id}.c`);
-  const library = join(work, `${id}.${process.platform === "darwin" ? "dylib" : "so"}`);
-  try {
-    await writeFile(script, test.script);
-    let program: string | Uint8Array = test.script;
-    if (engine === "compiled") {
-      const compiled = await spawn([process.execPath, resolve(root, "crates/ink-runtime/program/compile.js"), script, source, "app"], 110_000);
-      if (compiled.timedOut) return { failure: "compiler: timed out" };
-      if (compiled.code !== 0) return { failure: `compiler: ${compiled.stderr.trim().split("\n")[0] || compiled.signal}` };
-      program = await readFile(source);
-    }
-    const key = sha(tools, engine === "compiled" ? flags.join(" ") : "", String(test.async), test.negative ?? "", program);
-    const cached = cache.get(key);
-    if (cached) return cached;
-    if (engine === "compiled") {
-      const linked = await spawn(["/usr/bin/cc", ...flags, "-w", "-fPIC", "-ffp-contract=off", "-shared", source, "-o", library, "-lm"], 180_000);
-      if (linked.timedOut) return { failure: "C compiler: timed out" };
-      if (linked.code !== 0) return { failure: `C compiler: ${linked.stderr.trim().split("\n")[0] || linked.signal}` };
-    }
-    const result = await spawn([runner, engine, engine === "compiled" ? library : script], 10_000);
-    // A timeout can come from a busy machine, so it is not cached.
-    if (result.timedOut) return { failure: "timed out" };
-    let outcome: Outcome;
-    if (result.signal || result.code !== 0) {
-      outcome = { failure: `crashed: ${result.signal ?? `exit ${result.code}`} ${result.stderr.trim().split("\n")[0]}` };
-    } else {
-      const [kind, ...text] = result.stdout.split("\t");
-      outcome = judge(test, kind, text.join("\t"));
-    }
-    cache.set(key, outcome);
-    await appendFile(cacheFile, JSON.stringify([key, outcome]) + "\n");
-    return outcome;
-  } finally {
-    await Promise.all([script, source, library].map(path => rm(path, { force: true })));
+async function run(test: Test, key: string, argv: string[]): Promise<Outcome> {
+  const result = await spawn([runner, engine, ...argv], 10_000);
+  // A timeout can come from a busy machine, so it is not cached.
+  if (result.timedOut) return { failure: "timed out" };
+  let outcome: Outcome;
+  if (result.signal || result.code !== 0) {
+    outcome = { failure: `crashed: ${result.signal ?? `exit ${result.code}`} ${result.stderr.trim().split("\n")[0]}` };
+  } else {
+    const [kind, ...text] = result.stdout.split("\t");
+    outcome = judge(test, kind, text.join("\t"));
   }
+  cache.set(key, outcome);
+  await appendFile(cacheFile, JSON.stringify([key, outcome]) + "\n");
+  return outcome;
+}
+
+function failedStep(step: string, result: Awaited<ReturnType<typeof spawn>>): Outcome {
+  if (result.timedOut) return { failure: `${step}: timed out` };
+  // Temporary file names change from run to run.
+  const message = result.stderr.trim().split("\n")[0].replace(/\/\S*\/p\d+\.(js|c)/g, "test.$1");
+  return { failure: `${step}: ${message || result.signal}` };
+}
+
+const keyOf = (test: Test, flags: string[], program: string) =>
+  sha(tools, flags.join(" "), String(test.async), test.negative ?? "", program);
+
+// A program's name is all that differs between the C of a test in one place in a group and in another.
+const programName = /(#define INK_PROGRAM |__i[bd]_|ink_(?:bss|data)_)p\d+\b/g;
+
+async function execute(group: Test[], id: string, flags: string[]): Promise<Outcome[]> {
+  const directory = join(work, id);
+  await mkdir(directory);
+  try {
+    const outcomes = new Array<Outcome>(group.length);
+    const built: { index: number; name: string; key: string; object: string }[] = [];
+    for (const [index, test] of group.entries()) {
+      const name = `p${index}`;
+      const script = join(directory, `${name}.js`);
+      await writeFile(script, test.script);
+      if (engine === "quickjs") {
+        const key = keyOf(test, [], test.script);
+        outcomes[index] = cache.get(key) ?? await run(test, key, [script]);
+        continue;
+      }
+      const source = join(directory, `${name}.c`);
+      const compiled = await spawn([process.execPath, resolve(root, "crates/ink-runtime/program/compile.js"), script, source, name], 120_000);
+      if (compiled.code !== 0) {
+        outcomes[index] = failedStep("compiler", compiled);
+        continue;
+      }
+      const key = keyOf(test, flags, (await readFile(source, "utf8")).replace(programName, "$1app"));
+      const cached = cache.get(key);
+      if (cached) {
+        outcomes[index] = cached;
+        continue;
+      }
+      const object = join(directory, `${name}.o`);
+      const result = await spawn(["/usr/bin/cc", ...flags, "-w", "-fPIC", "-ffp-contract=off", "-c", source, "-o", object], 180_000);
+      if (result.code !== 0) outcomes[index] = failedStep("C compiler", result);
+      else built.push({ index, name, key, object });
+    }
+    if (!built.length) return outcomes;
+    const extension = process.platform === "darwin" ? "dylib" : "so";
+    const link = (objects: string[], library: string) =>
+      spawn(["/usr/bin/cc", "-shared", "-fPIC", ...objects, "-o", library, "-lm"], 180_000);
+    const shared = join(directory, `group.${extension}`);
+    const together = (await link(built.map(program => program.object), shared)).code === 0;
+    for (const { index, name, key, object } of built) {
+      let library = shared;
+      // One program can fail to link, so then each gets a library of its own.
+      if (!together) {
+        library = join(directory, `${name}.${extension}`);
+        const result = await link([object], library);
+        if (result.code !== 0) {
+          outcomes[index] = failedStep("linker", result);
+          continue;
+        }
+      }
+      outcomes[index] = await run(group[index], key, [library, name]);
+    }
+    return outcomes;
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+async function executeAll(tests: Test[], phase: string, flags: string[]) {
+  const size = engine === "compiled" ? groupSize : 1;
+  const groups = Array.from({ length: Math.ceil(tests.length / size) }, (_, index) => tests.slice(index * size, (index + 1) * size));
+  return (await pool(groups, (group, index) => execute(group, `${phase}-${index}`, flags))).flat();
 }
 
 async function pool<T, R>(items: T[], run: (item: T, index: number) => Promise<R>) {
@@ -204,15 +261,15 @@ await openCache();
 
 const started = Date.now();
 const flags = values.release ? releaseFlags : quickFlags;
-const results = await pool(tests, (test, index) => execute(test, `${index}`, flags));
+const results = await executeAll(tests, "main", flags);
 const failures = new Map(tests.flatMap((test, index) =>
   results[index].failure === undefined ? [] : [[test.path, results[index].failure!.slice(0, 300)] as const]));
 
 const differences: string[] = [];
 if (engine === "compiled" && !values.release) {
-  const sample = tests.filter(test => values.filter || parseInt(sha(test.path).slice(0, 8), 16) % sampleInterval === 0);
+  const sample = tests.filter(test => parseInt(sha(test.path).slice(0, 8), 16) % sampleInterval === 0);
   console.log(`Running ${sample.length} tests with the release flags`);
-  const release = await pool(sample, (test, index) => execute(test, `${index}-release`, releaseFlags));
+  const release = await executeAll(sample, "release", releaseFlags);
   for (const [index, test] of sample.entries()) {
     const quick = failures.get(test.path);
     if ((release[index].failure === undefined) !== (quick === undefined)) {

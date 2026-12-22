@@ -5,11 +5,14 @@ use ink_runtime::{AppRuntime, Event, Program, Script};
 fn main() -> anyhow::Result<()> {
     let mut arguments = std::env::args().skip(1);
     let (Some(engine), Some(path)) = (arguments.next(), arguments.next()) else {
-        anyhow::bail!("usage: ink-conformance <quickjs|compiled> <script.js|program library>");
+        anyhow::bail!("usage: ink-conformance quickjs <script.js> | compiled <library> <program name>");
     };
     let script = match engine.as_str() {
         "quickjs" => Script::Source(std::fs::read_to_string(path)?),
-        "compiled" => Script::Compiled(Program::open(path)?),
+        "compiled" => {
+            let name = arguments.next().ok_or_else(|| anyhow::anyhow!("missing program name"))?;
+            Script::Compiled(Program::open_named(path, &name)?)
+        }
         _ => anyhow::bail!("unknown engine {engine}"),
     };
     let (_runtime, events) = AppRuntime::spawn_script(script, || {}, None::<fn() -> anyhow::Result<Script>>, None)?;
