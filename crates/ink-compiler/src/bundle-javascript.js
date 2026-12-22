@@ -5,6 +5,7 @@ import { parseEnv } from "node:util";
 import { collectIconSizes } from "./icon-usage.js";
 import { compileDataViews } from "./data-views.js";
 import { compileNativeLists } from "./native-lists.js";
+import { webEntry } from "./web-usage.js";
 const [root, entry, output, profile = "release", routing, target] = Bun.argv.slice(2);
 const development = profile === "development";
 
@@ -438,9 +439,16 @@ if (development && result.success) {
   result = await Bun.build(options);
 }
 let inlineWeb = "";
-if (!development && networkEntry) {
+if (!development && networkEntry && result.success) {
+  const webDirectory = dirname(networkEntry);
+  const webGlobals = resolve(webDirectory, "web-globals.ts");
+  // A shared web runtime serves two bundles, so only a compiled program leaves parts of it out.
+  const reached = profile === "native"
+    ? webEntry(ts, await result.outputs.find(item => item.kind !== "sourcemap").text(), await Bun.file(webGlobals).text(), webDirectory)
+    : undefined;
   const web = await Bun.build({
-    entrypoints: [resolve(dirname(networkEntry), "web-globals.ts")],
+    entrypoints: [webGlobals],
+    files: reached === undefined ? {} : { [webGlobals]: reached },
     target: "browser", format: "cjs", minify: true,
     define: { "process.env.NODE_ENV": '"production"' },
     plugins: [{ name: "ink-web-shared-native", setup(build) {
