@@ -49,6 +49,18 @@ opt-level = 3
 panic = "abort"
 strip = "symbols"
 
+# The native library of release apps, which people download. Drawing and glyph rasterising keep
+# -O3: it is the hot code whose speed -Os costs most, for about 12 KB.
+[profile.ink-release]
+inherits = "release"
+opt-level = "s"
+
+[profile.ink-release.package]
+ab_glyph.opt-level = 3
+ab_glyph_rasterizer.opt-level = 3
+ink-renderer-vulkan.opt-level = 3
+ttf-parser.opt-level = 3
+
 [profile.ink-dev]
 inherits = "dev"
 debug = 1

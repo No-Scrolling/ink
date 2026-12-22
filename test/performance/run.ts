@@ -120,9 +120,9 @@ await build("prepare", [
   "--engine",
   engine,
 ]);
-await build("build", ["cargo", "build", "--release", "-p", "ink-test", "--bin", "ink-performance"]);
+await build("build", ["cargo", "build", "--profile", "ink-release", "-p", "ink-test", "--bin", "ink-performance"]);
 await mkdir(bundle, { recursive: true });
-await copyFile(resolve(root, "target/release/ink-performance"), resolve(bundle, "ink-performance"));
+await copyFile(resolve(root, "target/ink-release/ink-performance"), resolve(bundle, "ink-performance"));
 await chmod(resolve(bundle, "ink-performance"), 0o755);
 const assetHashes: Record<string, string> = {};
 for (const fixture of fixtures) {
@@ -311,7 +311,7 @@ const result = {
   status: "passed",
   revision: git("rev-parse", "HEAD").trim(),
   dirty: git("status", "--porcelain").length > 0,
-  profile: "release",
+  profile: "ink-release",
   bun: Bun.version,
   rustc: Bun.spawnSync(["rustc", "--version"], { stdout: "pipe" }).stdout.toString().trim(),
   rounds,

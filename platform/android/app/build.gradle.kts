@@ -474,7 +474,7 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
 }
 
 val cargoBuildDebug = registerCargoBuild("debug", listOf("--profile", "ink-dev"))
-val cargoBuildRelease = registerCargoBuild("release", listOf("--release"))
+val cargoBuildRelease = registerCargoBuild("release", listOf("--profile", "ink-release"))
 
 tasks.configureEach {
     when (name) {
