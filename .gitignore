@@ -54,3 +54,4 @@ Thumbs.db
 /docs/.astro/
 /docs/dist/
 /docs/.wrangler/
+/test/conformance/test262/
