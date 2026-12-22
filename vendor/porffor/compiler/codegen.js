@@ -506,7 +506,9 @@ const materializeFunctionValue = (scope, func, markReferenced = true) => {
 
 // one record per activation: shared within it, fresh next call (cache resets to undefined)
 const cachedFunctionValue = (scope, func, markReferenced = true) => {
-  const cache = local(scope, `#func_cache_${func.start ?? func.index}`, T.jsval);
+  // a source position is only unique in its own unit, and may equal the index of a function without one
+  const key = func.start == null ? func.index : `${func.unit ?? 'main'}_${func.start}`;
+  const cache = local(scope, `#func_cache_${key}`, T.jsval);
   emitIf(scope, Bin('!=', T.i32, JvType(cache), Const(T.i32, TYPES.function)),
     () => assign(scope, cache, makeFunctionValue(scope, func, markReferenced)));
   return cache;
