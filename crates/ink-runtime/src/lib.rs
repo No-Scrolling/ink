@@ -88,6 +88,7 @@ pub(crate) enum Command {
 }
 
 pub struct AppRuntime {
+    interrupt: compiled::Interrupt,
     commands: queue::Sender<Command>,
     stopped: Arc<AtomicBool>,
     delivery_failed: Arc<Mutex<Option<String>>>,
@@ -148,6 +149,8 @@ impl AppRuntime {
         let wake = outgoing.wake.clone();
         let stopped = Arc::new(AtomicBool::new(false));
         let cancelled = stopped.clone();
+        let interrupt = compiled::Interrupt::default();
+        let running = interrupt.clone();
         let delivery_failed = Arc::new(Mutex::new(None));
         let failure = delivery_failed.clone();
         let latest_messages = Arc::new(Mutex::new(HashMap::new()));
@@ -169,6 +172,7 @@ impl AppRuntime {
                     load_web,
                     binary_runtime,
                     responder,
+                    running,
                 );
                 pending_messages.lock().unwrap().clear();
                 if let Err(error) = result {
@@ -180,6 +184,7 @@ impl AppRuntime {
             .context("could not start the JavaScript thread")?;
         Ok((
             Self {
+                interrupt,
                 commands,
                 stopped,
                 delivery_failed,
@@ -279,7 +284,9 @@ impl AppRuntime {
     pub fn queue_metrics(&self) -> (usize, usize) { self.budget.metrics() }
 
     pub fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
+        // Compiled programs order their own load of this against the interrupt.
+        self.stopped.store(true, Ordering::SeqCst);
+        self.interrupt.interrupt();
         let _ = self.commands.try_send(Command::Stop, 0);
     }
 }
@@ -387,12 +394,13 @@ fn start(
     bridge: Rc<Bridge>,
     stopped: &Arc<AtomicBool>,
     load_web: Option<WebLoader>,
+    interrupt: compiled::Interrupt,
 ) -> Result<Box<dyn Engine>> {
     while let Script::Load(load) = script {
         script = load()?;
     }
     if let Script::Compiled(program) = script {
-        return Ok(Box::new(compiled::Compiled::start(program, bridge, stopped)?));
+        return Ok(Box::new(compiled::Compiled::start(program, bridge, stopped, interrupt)?));
     }
     #[cfg(feature = "quickjs")]
     {
@@ -416,12 +424,13 @@ fn run(
     load_web: Option<WebLoader>,
     binary: binary::Buffers,
     host: Option<(Arc<dyn NativeHost>, Responder)>,
+    interrupt: compiled::Interrupt,
 ) -> Result<()> {
     #[cfg(target_os = "android")]
     let mut work_affinity = cpu_affinity::prefer_performance();
     let requests = host.map(|(host, responder)| host::Requests::new(host, responder));
     let bridge = Rc::new(Bridge::new(events.clone(), binary, requests));
-    let mut engine = start(source, bridge.clone(), &stopped, load_web)?;
+    let mut engine = start(source, bridge.clone(), &stopped, load_web, interrupt)?;
     events
         .try_send(Event::Ready)
         .map_err(|_| anyhow!("native event queue is unavailable"))?;

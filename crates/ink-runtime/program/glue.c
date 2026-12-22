@@ -17,21 +17,27 @@ __attribute__((noreturn)) static void ink_die(void) {
   _longjmp(ink_trap, 1);
 }
 
-#ifdef INK_INTERRUPTIBLE
-__attribute__((noreturn, noinline)) static void ink_interrupt(void) {
+__attribute__((noreturn)) static void ink_interrupt(void) {
   strcpy(ink_message, "InternalError: interrupted");
   ink_die();
 }
-#endif
 
-static void ink_stack_overflow(void) {
+static int ink_interrupted(void) { return __atomic_load_n(ink_stopped, __ATOMIC_SEQ_CST); }
+
+// The stack is used up, or the host has raised the limit to stop the program.
+__attribute__((noinline)) static void ink_stack_overflow(void) {
   static const char message[] = "Maximum call stack size exceeded";
+  // Pairs with the host's store, so that the flag it set before is read.
+  __atomic_thread_fence(__ATOMIC_ACQUIRE);
+  if (ink_interrupted()) ink_interrupt();
   // Room to build and unwind the error.
-  char* const limit = ink_stack_limit;
-  ink_stack_limit -= 64 * 1024;
+  const uintptr_t limit = ink_stack_limit;
+  __atomic_store_n(&ink_stack_limit, limit - 64 * 1024, __ATOMIC_SEQ_CST);
   const u32 error = porf_alloc(8, INK_RANGE_ERROR_TYPE);
   *(jsbits*)(MEM + error) = porf_pack(porf_bstr_of(message, sizeof message - 1));
-  ink_stack_limit = limit;
+  __atomic_store_n(&ink_stack_limit, limit, __ATOMIC_SEQ_CST);
+  // The host may have stopped the program meanwhile, and the limit it raised is gone.
+  if (ink_interrupted()) ink_interrupt();
   porf_throw(porf_box((f64)error, INK_RANGE_ERROR_TYPE));
 }
 
@@ -289,8 +295,13 @@ __attribute__((noinline)) static int32_t ink_guard(InkBody body, void* context) 
 __attribute__((noinline)) static int32_t ink_enter_bound(InkBody body, void* context) {
   if (ink_failed) return INK_FAILED;
   porf_c_stack_top = __builtin_frame_address(0);
-  ink_stack_limit = (char*)porf_c_stack_top - INK_STACK_BYTES;
+  // Ordered against `interrupt`: either its limit stays or its flag is seen here.
+  __atomic_store_n(&ink_stack_limit, (uintptr_t)porf_c_stack_top - INK_STACK_BYTES, __ATOMIC_SEQ_CST);
   ink_message[0] = 0;
+  if (ink_interrupted()) {
+    ink_report("InternalError: interrupted", 26);
+    return INK_FAILED;
+  }
   return ink_guard(body, context);
 }
 
@@ -422,6 +433,11 @@ static void ink_collect(InkInstance* instance) {
   ink_unbind(caller);
 }
 
+// From any thread, so it touches no register.
+static void ink_interrupt_instance(InkInstance* instance) {
+  __atomic_store_n((uintptr_t*)((char*)instance + INK_AT_ink_stack_limit), UINTPTR_MAX, __ATOMIC_SEQ_CST);
+}
+
 static void ink_stop(InkInstance* instance) {
   const InkCaller caller = ink_bind(instance);
   if (porf_mem) munmap(porf_mem, PORF_ARENA_RESERVE);
@@ -447,5 +463,5 @@ static void ink_stop(InkInstance* instance) {
 #define INK_SYMBOL_(name) ink_program_##name
 #define INK_SYMBOL(name) INK_SYMBOL_(name)
 __attribute__((visibility("default"))) const InkProgram INK_SYMBOL(INK_PROGRAM) = {
-  INK_PROGRAM_ABI, ink_create, ink_start, ink_receive, ink_resolve, ink_fire_timer, ink_run_jobs, ink_idle, ink_collect, ink_stop,
+  INK_PROGRAM_ABI, ink_create, ink_start, ink_receive, ink_resolve, ink_fire_timer, ink_run_jobs, ink_idle, ink_collect, ink_interrupt_instance, ink_stop,
 };

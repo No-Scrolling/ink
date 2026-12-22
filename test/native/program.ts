@@ -1,5 +1,5 @@
 // Compiles a bundle to a shared library that the runtime can load.
-// Usage: bun test/native/program.ts <bundle.js> <library> [--interruptible] [--release]
+// Usage: bun test/native/program.ts <bundle.js> <library> [--release]
 import { dirname, resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
 

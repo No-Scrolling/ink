@@ -49,7 +49,7 @@ typedef struct InkInstance InkInstance;
 
 // Exported by each program as `ink_program_<name>`. Instances share nothing, so any number can run
 // at once. Calls on one instance happen on the thread that created it, and never from inside a host
-// call.
+// call. Only `interrupt` comes from other threads.
 typedef struct InkProgram {
   uint32_t abi;
   // Returns null if there is no memory for an instance. The host outlives the instance.
@@ -70,6 +70,9 @@ typedef struct InkProgram {
   int64_t (*idle)(InkInstance *instance);
   // Collects everything now and returns unused memory to the system.
   void (*collect)(InkInstance *instance);
+  // Ends the call in progress, even inside a loop that never yields, and fails every later one. The
+  // host sets `stopped` first. Any thread may call this until `stop` is called.
+  void (*interrupt)(InkInstance *instance);
   // Frees the instance and everything it holds.
   void (*stop)(InkInstance *instance);
 } InkProgram;

@@ -1,16 +1,14 @@
 // Compiles a JavaScript bundle to one C file exporting `ink_program_<name>`.
-// Usage: bun compile.js <bundle.js> <output.c> <name> [--interruptible]
-// An interruptible program ends when the host stops it, even inside an endless loop.
+// Usage: bun compile.js <bundle.js> <output.c> <name>
 import fs from "node:fs";
 import path from "node:path";
 import { TYPES } from "../../../vendor/porffor/compiler/types.js";
 import { instanceState } from "./state.js";
 import { unicodeTables } from "./unicode.js";
 
-const [input, output, name, option] = process.argv.slice(2);
-const interruptible = option === "--interruptible";
+const [input, output, name] = process.argv.slice(2);
 if (!name || !/^[A-Za-z][A-Za-z0-9_]{0,10}$/.test(name)) {
-  console.error("usage: bun compile.js <bundle.js> <output.c> <name> [--interruptible]\n<name> is a C identifier part of at most 11 characters");
+  console.error("usage: bun compile.js <bundle.js> <output.c> <name>\n<name> is a C identifier part of at most 11 characters");
   process.exit(2);
 }
 
@@ -45,7 +43,7 @@ try {
   globalThis.pageSize = 16384;
   // A fixed path, so that the output depends only on the bundle.
   globalThis.file = "/ink/bundle.js";
-  Object.assign(Prefs, { target: "c", O: 2, library: true, interruptible, rawHead: read("declarations.h") });
+  Object.assign(Prefs, { target: "c", O: 2, library: true, interruptible: true, rawHead: read("declarations.h") });
   // Strict, as the previous engine evaluates bundles, which come from modules.
   const source = '"use strict";' + fs.readFileSync(input, "utf8").replace(/^#!.*/, "") + "\n;__inkRuntime;\n";
   const program = parse(source, { file: globalThis.file, runtimeImports, runtimeGlobals, classicScript: true, noPolyfills: true, keepMembers: true });
@@ -64,6 +62,5 @@ const state = instanceState();
 const program = state.apply(read("prologue.h") + c.replace(heapDeclaration, ""));
 // Only String.prototype.normalize needs the compatibility forms.
 const tables = unicodeTables(c.includes("= ink_normalize("));
-const defines = `#define INK_PROGRAM ${name}\n#define INK_RANGE_ERROR_TYPE ${TYPES.rangeerror}\n`
-  + (interruptible ? "#define INK_INTERRUPTIBLE\n" : "");
+const defines = `#define INK_PROGRAM ${name}\n#define INK_RANGE_ERROR_TYPE ${TYPES.rangeerror}\n`;
 fs.writeFileSync(output, [defines, header, program, tables, read("unicode.c"), state.apply(glue), state.finish()].join(""));

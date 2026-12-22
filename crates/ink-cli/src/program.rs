@@ -32,10 +32,6 @@ pub fn compile(project: &Project) -> Result<()> {
             .arg(bundle)
             .arg(&next)
             .arg(name);
-        // Android stops workers, and the user closes overlays, while the app's process lives on.
-        if name != "app" {
-            command.arg("--interruptible");
-        }
         let result = command.output().context("could not run Bun")?;
         ensure!(
             result.status.success(),

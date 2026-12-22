@@ -40,26 +40,21 @@ static __thread uint8_t* porf_mem;
 static size_t ink_state_size(void);
 static void ink_state_initialise(void);
 
-static char* ink_stack_limit;
+// A call may not use the stack below this. The host ends a program from another thread by raising
+// it above every address, so one check in each function and loop covers both.
+static uintptr_t ink_stack_limit;
 // The instance's heap, kept while no call has it in `porf_mem`.
 static uint8_t* ink_mem;
 #define PORF_MAPPED (ink_mem = porf_mem)
-static void ink_stack_overflow(void);
-// The host sets this from another thread. Loops and function calls end the program once it is set.
+// Becomes 1 when the host stops the program.
 static const uint8_t* ink_stopped;
-#ifdef INK_INTERRUPTIBLE
-__attribute__((noreturn)) static void ink_interrupt(void);
-__attribute__((always_inline)) static inline void porf_interrupt_check(void) {
-  if (__builtin_expect(__atomic_load_n(ink_stopped, __ATOMIC_RELAXED), 0)) ink_interrupt();
-}
-#endif
+
+__attribute__((noreturn)) static void ink_stack_overflow(void);
 // Every function starts with this, so a call would cost more than the check.
 __attribute__((always_inline)) static inline void porf_stack_check(void) {
-#ifdef INK_INTERRUPTIBLE
-  porf_interrupt_check();
-#endif
-  if (__builtin_expect((char*)__builtin_frame_address(0) < ink_stack_limit, 0)) ink_stack_overflow();
+  if (__builtin_expect((uintptr_t)__builtin_frame_address(0) < __atomic_load_n(&ink_stack_limit, __ATOMIC_RELAXED), 0)) ink_stack_overflow();
 }
+__attribute__((always_inline)) static inline void porf_interrupt_check(void) { porf_stack_check(); }
 
 // Porffor reports what it cannot recover from on stderr, then ends the process. A program
 // instead fails the call in progress.
