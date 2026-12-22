@@ -78,7 +78,7 @@ jobs:
           PLATFORM_VERSION: ${{ steps.tools.outputs.platform }}
           BUILD_TOOLS_VERSION: ${{ steps.tools.outputs.build_tools }}
         run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-linux-android
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-linux-android --component rust-src
           cargo +"$RUST_VERSION" install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
             platform-tools "platforms;android-$PLATFORM_VERSION" \

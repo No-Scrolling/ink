@@ -579,6 +579,18 @@ pub fn doctor() -> Result<()> {
                 "aarch64-linux-android is not installed".to_owned(),
             ));
         }
+        // Release builds rebuild std from its source, with the SDK's toolchain.
+        let components = framework.as_ref().map(|framework| {
+            Command::new("rustup")
+                .args(["component", "list", "--installed"])
+                .current_dir(framework)
+                .output()
+        });
+        if components.is_some_and(|result| {
+            !result.is_ok_and(|result| String::from_utf8_lossy(&result.stdout).contains("rust-src"))
+        }) {
+            android_issues.push(("Rust source", "rust-src is not installed".to_owned()));
+        }
     }
     if let Err(error) = apksigner() {
         android_issues.push(("APK signer", error.to_string()));
