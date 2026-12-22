@@ -1,6 +1,6 @@
 // WritableStream, and piping into one from a ReadableStream.
 import {
-  clear, deferred, dequeueSized, dictionary, enqueueSized, failed, handled, later, method, noop, Queue, rejected,
+  clear, deferred, dequeueSized, dictionary, enqueueSized, failed, handled, method, noop, Queue, rejected,
   resetQueue, resolved, starter, strategy, tag, then, upon, type Deferred, type Sized, type Sizer,
 } from "./common";
 import type { QueuingStrategy, UnderlyingSink } from "./types";
