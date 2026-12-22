@@ -368,6 +368,7 @@ static int32_t ink_start_body(void* context) {
 }
 
 static int32_t ink_start(InkInstance* instance) { return ink_enter(instance, ink_start_body, NULL); }
+
 typedef struct { InkBytes message; const InkBytes* bytes; } InkMessage;
 
 static int32_t ink_receive_body(void* context) {
