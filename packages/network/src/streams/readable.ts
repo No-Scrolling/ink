@@ -1,7 +1,7 @@
 // ReadableStream with default readers. Byte streams, piping, `tee` and `from` are added by their own
 // modules, which a release leaves out unless the app can reach them.
 import {
-  clear, deferred, dequeueSized, dictionary, enqueueSized, failed, handled, isObject, later, method, noop, Queue,
+  clear, deferred, dequeueSized, dictionary, enqueueSized, failed, handled, later, method, noop, Queue,
   rejected, resetQueue, resolved, starter, strategy, tag, then, upon, type Deferred, type Sized, type Sizer,
 } from "./common";
 import type { PipeOptions, QueuingStrategy, ReadResult, TransformPair, UnderlyingByteSource, UnderlyingSource } from "./types";

@@ -1,5 +1,5 @@
 // TransformStream. https://streams.spec.whatwg.org/#ts
-import { clear, deferred, dictionary, method, noop, resolved, starter, strategy, tag, then, upon, type Deferred } from "./common";
+import { clear, deferred, dictionary, method, resolved, starter, strategy, tag, then, upon, type Deferred } from "./common";
 import type { QueuingStrategy, Transformer } from "./types";
 import { createReadable, ReadableStream, ReadableStreamDefaultController } from "./readable";
 import { createWritable, WritableStream } from "./writable";
