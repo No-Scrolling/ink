@@ -1,29 +1,93 @@
-// Unicode normalisation, over the tables unicode.js generates.
+// Normalisation, over the tables unicode.js packs.
 
-#define INK_ROWS(table) (sizeof(table) / sizeof(table[0]))
+typedef struct {
+  uint32_t point, start, length;
+} InkDecomposition;
+typedef struct {
+  uint32_t first, second, composed;
+} InkComposition;
+typedef struct {
+  uint32_t start, end, rank;
+} InkRanks;
 
-static const uint32_t* ink_row(const uint32_t (*table)[3], size_t rows, uint32_t first, uint32_t second, int pair) {
-  size_t low = 0, high = rows;
-  while (low < high) {
-    const size_t middle = (low + high) / 2;
-    const uint32_t* row = table[middle];
-    if (row[0] == first && (!pair || row[1] == second)) return row;
-    if (row[0] < first || (row[0] == first && row[1] < second)) low = middle + 1;
-    else high = middle;
+// The tables are unpacked on first use. `stop` clears them with the rest of the program.
+static uint32_t ink_decomposed[INK_DECOMPOSED_POINTS], ink_unpacked;
+static InkDecomposition ink_canonical[INK_CANONICAL_ROWS], ink_compatible[INK_COMPATIBLE_ROWS + 1];
+static InkComposition ink_compositions[INK_COMPOSITION_ROWS];
+static InkRanks ink_combining[INK_COMBINING_RUNS];
+
+static uint32_t ink_number(const uint8_t** at) {
+  uint32_t value = 0, shift = 0;
+  uint8_t byte;
+  do {
+    byte = *(*at)++;
+    value |= (uint32_t)(byte & 127) << shift;
+    shift += 7;
+  } while (byte & 128);
+  return value;
+}
+
+static int ink_composition_order(const void* left, const void* right) {
+  const InkComposition* a = left;
+  const InkComposition* b = right;
+  if (a->first != b->first) return a->first < b->first ? -1 : 1;
+  return (a->second > b->second) - (a->second < b->second);
+}
+
+static void ink_unpack_rows(const uint8_t* at, InkDecomposition* rows, size_t count, uint32_t* used,
+                            InkComposition* composition) {
+  uint32_t point = 0;
+  for (size_t i = 0; i < count; i++) {
+    point += ink_number(&at);
+    const uint32_t tail = ink_number(&at);
+    const uint32_t length = tail >> 1;
+    rows[i] = (InkDecomposition){point, *used, length};
+    for (uint32_t j = 0; j < length; j++) ink_decomposed[(*used)++] = ink_number(&at);
+    if (tail & 1) {
+      const uint32_t first = length > 2 ? ink_number(&at) : ink_decomposed[*used - 2];
+      *composition++ = (InkComposition){first, ink_decomposed[*used - 1], point};
+    }
   }
-  return NULL;
+}
+
+static void ink_unpack_tables(void) {
+  if (ink_unpacked) return;
+  uint32_t used = 0;
+  ink_unpack_rows(ink_packed_canonical, ink_canonical, INK_CANONICAL_ROWS, &used, ink_compositions);
+  ink_unpack_rows(ink_packed_compatible, ink_compatible, INK_COMPATIBLE_ROWS, &used, NULL);
+  qsort(ink_compositions, INK_COMPOSITION_ROWS, sizeof(InkComposition), ink_composition_order);
+  const uint8_t* at = ink_packed_combining;
+  uint32_t end = 0;
+  for (size_t i = 0; i < INK_COMBINING_RUNS; i++) {
+    const uint32_t start = end + ink_number(&at);
+    end = start + ink_number(&at);
+    ink_combining[i] = (InkRanks){start, end, ink_number(&at)};
+  }
+  ink_unpacked = 1;
+}
+
+static int ink_point_order(const void* key, const void* row) {
+  const uint32_t point = *(const uint32_t*)key, other = ((const InkDecomposition*)row)->point;
+  return (point > other) - (point < other);
+}
+
+static int ink_run_order(const void* key, const void* row) {
+  const uint32_t point = *(const uint32_t*)key;
+  const InkRanks* run = row;
+  return point < run->start ? -1 : point >= run->end;
 }
 
 static uint32_t ink_rank(uint32_t c) {
-  const uint32_t* row = ink_row(ink_combining, INK_ROWS(ink_combining), c, 0, 0);
-  return row ? row[1] : 0;
+  const InkRanks* run = bsearch(&c, ink_combining, INK_COMBINING_RUNS, sizeof(InkRanks), ink_run_order);
+  return run ? run->rank : 0;
 }
 
 static uint32_t ink_compose(uint32_t a, uint32_t b) {
   if (a >= 0x1100 && a <= 0x1112 && b >= 0x1161 && b <= 0x1175) return 0xac00 + ((a - 0x1100) * 21 + b - 0x1161) * 28;
   if (a >= 0xac00 && a <= 0xd7a3 && (a - 0xac00) % 28 == 0 && b > 0x11a7 && b <= 0x11c2) return a + b - 0x11a7;
-  const uint32_t* row = ink_row(ink_compositions, INK_ROWS(ink_compositions), a, b, 1);
-  return row ? row[2] : 0;
+  const InkComposition key = {a, b, 0};
+  const InkComposition* row = bsearch(&key, ink_compositions, INK_COMPOSITION_ROWS, sizeof key, ink_composition_order);
+  return row ? row->composed : 0;
 }
 
 typedef struct {
@@ -55,18 +119,20 @@ static void ink_decompose(InkScalars* out, uint32_t c, int compatibility) {
     if (index % 28) ink_append(out, 0x11a7 + index % 28);
     return;
   }
-  const uint32_t* row = compatibility ? ink_row(ink_compatible, INK_ROWS(ink_compatible), c, 0, 0) : NULL;
-  if (!row) row = ink_row(ink_canonical, INK_ROWS(ink_canonical), c, 0, 0);
+  const InkDecomposition* row =
+      compatibility ? bsearch(&c, ink_compatible, INK_COMPATIBLE_ROWS, sizeof *row, ink_point_order) : NULL;
+  if (!row) row = bsearch(&c, ink_canonical, INK_CANONICAL_ROWS, sizeof *row, ink_point_order);
   if (!row) {
     ink_append(out, c);
     return;
   }
-  for (uint32_t i = 0; i < row[2]; i++) ink_append(out, ink_decomposed[row[1] + i]);
+  for (uint32_t i = 0; i < row->length; i++) ink_append(out, ink_decomposed[row->start + i]);
 }
 
 // Forms in order: NFC, NFD, NFKC, NFKD. The caller frees the points.
 static InkScalars ink_normal_form(uint32_t text, int type, int form) {
   InkScalars out = {0};
+  ink_unpack_tables();
   const uint32_t units = *(u32*)(MEM + text);
   const u8* at = MEM + text + 4;
   for (uint32_t i = 0; i < units; i++) {
