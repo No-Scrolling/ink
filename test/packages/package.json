@@ -1,0 +1,33 @@
+{
+  "name": "ink-package-tests",
+  "private": true,
+  "dependencies": {
+    "@messageformat/core": "3.4.1",
+    "@noble/curves": "2.5.1",
+    "@noble/hashes": "2.5.1",
+    "@tanstack/query-core": "5.108.9",
+    "@types/lodash": "4.17.24",
+    "@types/markdown-it": "14.1.2",
+    "@types/node-polyglot": "2.5.0",
+    "date-fns": "4.4.0",
+    "effect": "4.2.1",
+    "entities": "9.0.0",
+    "fflate": "0.8.4",
+    "fuse.js": "7.5.0",
+    "htmlparser2": "12.0.0",
+    "immer": "11.2.16",
+    "linkify-it": "6.1.2",
+    "lodash": "4.18.1",
+    "markdown-it": "15.2.0",
+    "mobx": "7.1.8",
+    "nanoid": "6.0.2",
+    "node-polyglot": "2.6.0",
+    "pretty-format": "29.7.0",
+    "rxjs": "7.8.2",
+    "uuid": "14.0.3",
+    "valibot": "1.6.0",
+    "xstate": "5.33.5",
+    "zod": "4.6.7",
+    "zustand": "5.1.0"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "retries": [4, "attempt 2", 4],
+  "testClock": [3, [0, 100, 300, 700], "Fail"],
+  "timeouts": ["fast", "TimeoutError", "None"],
+  "interruptionOrder": [["acquire a", "acquire b", "interrupted", "ensuring", "release b after Interrupt", "release a", "exit Interrupt"], "Interrupt"],
+  "uninterruptible": ["finished critical section"],
+  "concurrencyLimit": [[0, 10, 20, 30, 40, 50], 2, true, 6],
+  "race": ["quick", { "a": 1, "b": "two" }, "first failure", ["slow interrupted", "sibling interrupted"]],
+  "queue": [2, [1, 2, 3, 4, 5], true],
+  "pubSub": [["one", "two", "three"], ["two", "three"]],
+  "refAndSemaphore": [200, ["a in", "a out", "b in", "b out", "c in", "c out"]],
+  "deferred": [false, ["broken promise", "broken promise"]],
+  "scope": [["fibre stopped", "second added", "first added"], "Interrupt"],
+  "deepChain": 100000
+}
