@@ -428,11 +428,11 @@ fn image_arrival(samples: usize, warmup: usize) -> Value {
 }
 
 fn startup(samples: usize, warmup: usize) -> Value {
-    let (source, icons) = App::assets("navigation");
+    let (script, icons) = App::assets("navigation");
     let mut times = Vec::new();
     for step in 0..warmup + samples {
         let start = Instant::now();
-        let mut app = App::start(source.clone(), &icons);
+        let mut app = App::start(script(), &icons);
         app.wait_for(|app| app.has_label("Open album"));
         let time = app.sample(start);
         assert!(app.has_label("No selection"));

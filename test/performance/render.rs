@@ -5,6 +5,7 @@ use ink_core::{
 };
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
 use ink_runtime::{AppRuntime, Event, EventReceiver};
+use ink_test::{asset_script, spawn};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -313,9 +314,8 @@ impl App {
             None => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../fixtures/performance/rows/.ink/android/assets"),
         };
-        let source = std::fs::read_to_string(assets.join("app.js")).expect("prepared app.js");
         let icons = std::fs::read(assets.join("ink-icons-v1.bin")).expect("prepared icons");
-        let (runtime, events) = AppRuntime::spawn(source).unwrap();
+        let (runtime, events) = spawn(asset_script(&assets)());
         let mut engine = Engine::new();
         engine.set_viewport(WIDTH, HEIGHT);
         let mut app = Self { runtime, events, tree: ReactTree::with_icons(&icons).unwrap(), engine };
