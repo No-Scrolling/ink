@@ -29,13 +29,15 @@ export function webEntry(ts, bundle, webGlobals, directory) {
     if (used.has(name)) lines.push(`export { ${name} } from ${from(module)};`);
     else if (tested.has(name)) lines.push(`export function ${name}() {}`);
   }
-  // These install the parts of ReadableStream which need another class.
-  if (["WritableStream", "TransformStream", "pipeTo", "pipeThrough"].some(name => used.has(name))) {
-    lines.push(`import ${from("./streams/writable")};`);
-  }
-  // A byte stream cannot be asked for without writing one of these.
-  if (used.has("ReadableStream") && (used.has("bytes") || used.has("byob"))) {
-    lines.push(`import ${from("./streams/bytes")};`);
+  // These install the parts of the other APIs which an app must name to reach.
+  const install = (module, names) => { if (names.some(name => used.has(name))) lines.push(`import ${from(module)};`); };
+  install("./streams/writable", ["WritableStream", "TransformStream", "pipeTo", "pipeThrough"]);
+  install("./streams/tee", ["tee", "clone"]);
+  install("./form", ["formData"]);
+  // A byte stream cannot be asked for, and `from` cannot be called, without naming the class.
+  if (used.has("ReadableStream")) {
+    install("./streams/bytes", ["bytes", "byob"]);
+    install("./streams/from", ["from"]);
   }
   return lines.join("\n") + "\n";
 }

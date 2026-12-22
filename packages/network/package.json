@@ -14,7 +14,10 @@
   },
   "sideEffects": [
     "./src/index.ts",
+    "./src/form.ts",
     "./src/streams/bytes.ts",
+    "./src/streams/from.ts",
+    "./src/streams/tee.ts",
     "./src/streams/writable.ts"
   ]
 }
