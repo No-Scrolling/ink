@@ -471,7 +471,12 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         environment("RUSTC_BOOTSTRAP", "1")
         environment(
             "RUSTFLAGS",
-            listOfNotNull(System.getenv("RUSTFLAGS"), "-Cforce-unwind-tables=no").joinToString(" "),
+            listOfNotNull(
+                System.getenv("RUSTFLAGS"),
+                "-Cforce-unwind-tables=no",
+                // A panic traps where it happens, without its message.
+                "-Zunstable-options -Cpanic=immediate-abort",
+            ).joinToString(" "),
         )
     }
     doFirst {
