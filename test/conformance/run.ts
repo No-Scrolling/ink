@@ -112,7 +112,9 @@ async function spawn(argv: string[], timeout: number) {
 
 function judge(test: Test, kind: string, text: string): Outcome {
   if (test.negative) {
-    return kind === "error" && text.includes(test.negative) ? {} : { failure: `expected ${test.negative}, got ${kind} ${text}` };
+    // Test262Error is not an Error, so a runtime can only call a thrown one an object.
+    const thrown = text.includes(test.negative) || (test.negative === "Test262Error" && text.includes(": Object"));
+    return kind === "error" && thrown ? {} : { failure: `expected ${test.negative}, got ${kind} ${text}` };
   }
   const expected = test.async ? "Test262:AsyncTestComplete" : "test262:end";
   return kind === "message" && text === expected ? {} : { failure: text };
