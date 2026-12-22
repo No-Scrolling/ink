@@ -53,6 +53,22 @@ function nativePreact(contents) {
   contents = contents.replace("p.__u&=-7);return u.__e=y,f", "p.__u&=-7,h!==d&&h!==p&&(h.__=null,h.__k=null));return u.__e=y,f");
   return contents + "\nl.__inkNative = true;\n";
 }
+// Ink has no DOM, so its compatibility layer does not need to rewrite attribute and
+// event names. The renderer's vnode hook already kept that from Ink's elements.
+function nativeCompat(contents) {
+  const hash = new Bun.CryptoHasher("sha256").update(contents).digest("hex");
+  if (hash !== "76007ad86b994ca2707fc8f03a35c72cd9e59c1e498c3d6f596093aa4f990edc")
+    throw new Error("Preact compatibility layer changed: update what Ink leaves out of it");
+  const cut = (from, to, replacement = "") => {
+    const start = contents.indexOf(from);
+    contents = contents.slice(0, start) + replacement + contents.slice(contents.indexOf(to, start));
+  };
+  // The tables of names that the rewriting matched.
+  cut(",G=/^(?:accent", ";function nn(");
+  cut("var en=e.event;", "n.$$typeof=q", "var rn,on=e.vnode;e.vnode=function(n){");
+  cut("var t=n.props,e=n.__e;null!=e", "rn=null}");
+  return contents;
+}
 if (routing === "routes") {
   const { generateFileRoutes } = await import("./file-routes.js");
   await generateFileRoutes(root, resolve(dirname(entry), "routes.tsx"));
@@ -257,6 +273,7 @@ function buildOptions(bootstrap = false) { return {
       const extension = extname(path).slice(1);
       let contents = await Bun.file(path).text();
       if (packageName === "preact" && path.endsWith("/dist/preact.mjs")) contents = nativePreact(contents);
+      if (path.endsWith("/compat/dist/compat.mjs")) contents = nativeCompat(contents);
       if (packageName === "linkify-it") contents = contents.replace("tlds: unpackTlds(),", "tlds: /* @__PURE__ */ unpackTlds(),");
       if (deferHtmlDecodeTree && path.endsWith("/node_modules/entities/dist/esm/decode.js")) {
         const initializer = "const htmlDecoder = /* #__PURE__ */ getDecoder(htmlDecodeTree);";
