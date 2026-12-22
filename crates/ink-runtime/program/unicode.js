@@ -1,4 +1,5 @@
 // Normalisation tables for unicode.c, derived from the compiler host's own tables.
+// They are packed as variable-length integers, which unicode.c unpacks on first use.
 const HANGUL = [0xac00, 0xd7a3];
 const points = (text) => Array.from(text, (c) => c.codePointAt(0));
 const differs = (text) => text.normalize("NFD") !== text;
@@ -20,43 +21,67 @@ const combiningRanks = () => {
   return ranks.sort((a, b) => a[0] - b[0]);
 };
 
+const pack = (bytes, ...values) => {
+  for (let value of values) {
+    for (; value > 127; value >>>= 7) bytes.push((value & 127) | 128);
+    bytes.push(value);
+  }
+};
+const array = (name, bytes) => `static const uint8_t ${name}[] = {${bytes}};\n`;
+
 export const unicodeTables = (compatibility) => {
-  const data = [];
-  const canonical = [];
-  const compatible = [];
-  const compositions = [];
-  const add = (table, c, text) => {
-    const list = points(text);
-    table.push([c, data.length, list.length]);
-    data.push(...list);
+  // Each row: the step from the last code point, the length of its decomposition and whether
+  // it composes back, then the decomposition. A longer one also gives what it composes from.
+  const canonical = { bytes: [], rows: 0, points: 0, last: 0 };
+  const compatible = { bytes: [], rows: 0, points: 0, last: 0 };
+  let compositions = 0;
+  const add = (table, c, list, first) => {
+    pack(table.bytes, c - table.last, list.length * 2 + (first === undefined ? 0 : 1), ...list);
+    if (first !== undefined && list.length > 2) pack(table.bytes, first);
+    table.last = c;
+    table.rows++;
+    table.points += list.length;
   };
   for (let c = 0; c < 0x30000; c++) {
     if ((c >= 0xd800 && c <= 0xdfff) || (c >= HANGUL[0] && c <= HANGUL[1])) continue;
     const x = String.fromCodePoint(c);
     const d = x.normalize("NFD");
     if (d !== x) {
-      add(canonical, c, d);
       const list = Array.from(d);
       const last = list.pop();
       const first = list.join("").normalize("NFC");
-      if (last && Array.from(first).length === 1 && (first + last).normalize("NFC") === x) {
-        compositions.push([first.codePointAt(0), last.codePointAt(0), c]);
-      }
+      const composes = last && Array.from(first).length === 1 && (first + last).normalize("NFC") === x;
+      if (composes) compositions++;
+      add(canonical, c, points(d), composes ? first.codePointAt(0) : undefined);
     }
     if (compatibility) {
       const k = x.normalize("NFKD");
-      if (k !== d) add(compatible, c, k);
+      if (k !== d) add(compatible, c, points(k));
     }
   }
-  compositions.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
-  const table = (name, rows) =>
-    `static const uint32_t ${name}[][3] = {${(rows.length ? rows : [[0, 0, 0]]).map((r) => `{${r}}`).join(",")}};\n`;
+  // Runs of consecutive marks with one rank.
+  const runs = [];
+  for (const [c, rank] of combiningRanks()) {
+    const run = runs.at(-1);
+    if (run && run.start + run.length === c && run.rank === rank) run.length++;
+    else runs.push({ start: c, length: 1, rank });
+  }
+  const combining = [];
+  let end = 0;
+  for (const { start, length, rank } of runs) {
+    pack(combining, start - end, length, rank);
+    end = start + length;
+  }
+
   return (
-    `static const uint32_t ink_decomposed[] = {${data}};\n` +
-    table("ink_canonical", canonical) +
-    table("ink_compatible", compatible) +
-    table("ink_compositions", compositions) +
-    table("ink_combining", combiningRanks().map(([c, rank]) => [c, rank, 0]))
+    array("ink_packed_canonical", canonical.bytes) +
+    array("ink_packed_compatible", compatible.rows ? compatible.bytes : [0]) +
+    array("ink_packed_combining", combining) +
+    `#define INK_CANONICAL_ROWS ${canonical.rows}\n` +
+    `#define INK_COMPATIBLE_ROWS ${compatible.rows}\n` +
+    `#define INK_DECOMPOSED_POINTS ${canonical.points + compatible.points}\n` +
+    `#define INK_COMPOSITION_ROWS ${compositions}\n` +
+    `#define INK_COMBINING_RUNS ${runs.length}\n`
   );
 };
