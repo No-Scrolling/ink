@@ -51,6 +51,8 @@ function nativePreact(contents) {
   // Reparent cached host children first; placement still sees the old links.
   contents = contents.replace("?(u.__k=t.__k,u.__e=t.__e):f=u.__e=G", "?(u.__k=t.__k,u.__e=t.__e,u.__k&&u.__k.length&&u.__k.forEach(function(child){if(child)child.__=u})):f=u.__e=G");
   contents = contents.replace("p.__u&=-7);return u.__e=y,f", "p.__u&=-7,h!==d&&h!==p&&(h.__=null,h.__k=null));return u.__e=y,f");
+  // Only the browser driver used these, and a regular expression brings its engine with it.
+  contents = contents.replace("s=/(PointerCapture)$|Capture$/i,h=0,p=V(!1),v=V(!0),", "");
   return contents + "\nl.__inkNative = true;\n";
 }
 // Ink has no DOM, so its compatibility layer does not need to rewrite attribute and
