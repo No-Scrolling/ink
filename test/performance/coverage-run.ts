@@ -113,12 +113,12 @@ if (phase !== "run") {
   const assets = [...new Set(selection.suites.flatMap(suite => suites[suite].assets))];
   if (binaries.length) {
     await command("prepare", [process.execPath, "test/native/prepare.ts", "performance", "--profile", "release", "--engine", engine]);
-    await command("build-host", ["cargo", "build", "--release", "-p", "ink-test", ...binaries.flatMap(name => ["--bin", name])]);
+    await command("build-host", ["cargo", "build", "--profile", "ink-release", "-p", "ink-test", ...binaries.flatMap(name => ["--bin", name])]);
   }
   await mkdir(bundle, { recursive: true });
   const hashes: Record<string, string> = {};
   for (const name of binaries) {
-    await copyFile(resolve(root, "target/release", name), resolve(bundle, name));
+    await copyFile(resolve(root, "target/ink-release", name), resolve(bundle, name));
     await chmod(resolve(bundle, name), 0o755);
     hashes[name] = hash(await Bun.file(resolve(bundle, name)).bytes());
   }
