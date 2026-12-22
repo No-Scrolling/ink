@@ -18,7 +18,13 @@ The output is one self-contained C file. It exports `const InkProgram ink_progra
 
 The host compiles the output with one C compiler and no extra libraries but `libm`. On arm64 it must pass `-ffixed-x27 -ffixed-x28`. A program uses at most 128 MiB of heap and 1 MiB of stack below the frame that entered it.
 
-A release compiles the app, its worker and its overlay into one program, so that they share the runtime and the built-ins. `create` takes the entry to evaluate, and each instance evaluates only that bundle, with its own heap and globals. The bundles' names do not clash. A patch to a built-in prototype in one bundle costs the others the fast paths that depend on it, but they do not see the patch.
+A release compiles the app, its worker and its overlay into one program, so that they share the runtime and the built-ins. `create` takes the entry to evaluate, and each instance evaluates only that entry's code, with its own heap and globals. A patch to a built-in prototype in one bundle costs the others the fast paths that depend on it, but they do not see the patch.
+
+## Shared code
+
+For an app with a worker or overlay, `ink-compiler` also links the entries into chunks that they share, and `compile.js` takes the `program.json` it writes instead of the bundles. Each module is compiled once. An instance evaluates its entry's modules in the order that the entry's own bundle would, which the order of the chunks does not give. Porffor's module linker keeps the entries' names apart.
+
+An app which loads a module on demand has no `program.json`, so its bundles are compiled side by side and share only the runtime and built-ins.
 
 ## Stopping
 
