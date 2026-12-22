@@ -82,6 +82,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     write_if_changed(&project.work_path().join("icon-usage.js"), include_bytes!("icon-usage.js"))?;
     write_if_changed(&project.work_path().join("data-views.js"), include_bytes!("data-views.js"))?;
     write_if_changed(&project.work_path().join("native-lists.js"), include_bytes!("native-lists.js"))?;
+    write_if_changed(&project.work_path().join("web-usage.js"), include_bytes!("web-usage.js"))?;
     write_if_changed(&project.work_path().join("file-routes.js"), include_bytes!("file-routes.js"))?;
     let app = serde_json::json!({ "name": project.config.name, "package": project.config.package, "version": project.config.version }).to_string();
     run(Command::new("bun")

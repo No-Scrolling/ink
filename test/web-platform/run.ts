@@ -30,6 +30,7 @@ const runner = resolve(root, "target/ink-dev/ink-web-platform");
 const files = [
   ...new Bun.Glob("{url,streams}/**/*.{any,window}.js").scanSync({ cwd: wpt }),
   "../percent-encoding.any.js",
+  "../reachability.any.js",
 ].filter(file => !values.filter || file.includes(values.filter)).sort();
 if (!files.length) throw new Error("No tests selected.");
 
