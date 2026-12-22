@@ -38,8 +38,8 @@ data. Invalid punycode labels are rejected, as in Ink's previous URL implementat
 
 The URL regression fixtures compare 1,014 WPT URL parsing and host setter cases
 against frozen results from the previous `whatwg-url` 14.2.0/tr46 parser. Both
-split and inline web runtimes run the comparison through QuickJS and Ink's native
-IDNA function. See `test/fixtures/runtime/split-web/update-url-cases.ts` for the
+split and inline web runtimes run the comparison through QuickJS and Ink's URL
+parser. See `test/fixtures/runtime/split-web/update-url-cases.ts` for the
 pinned upstream revision and snapshot procedure.
 
 For services that require unencrypted HTTP, opt in explicitly in `ink.toml`:
