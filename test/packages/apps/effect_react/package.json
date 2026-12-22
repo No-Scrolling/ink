@@ -1,0 +1,1 @@
+{ "name": "packages-effect-react", "private": true, "dependencies": { "ink": "workspace:*" } }

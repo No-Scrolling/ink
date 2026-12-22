@@ -14,10 +14,10 @@ const { values, positionals } = parseArgs({
     help: { type: "boolean" },
   },
 });
-const hostSuites = ["unit", "compiler", "sdk", "runtime", "scene", "audio"];
+const hostSuites = ["unit", "compiler", "sdk", "runtime", "scene", "audio", "packages"];
 const suites = positionals.length ? [...new Set(positionals)] : hostSuites;
 if (values.help) {
-  console.log("Usage: bun run test [unit|compiler|sdk|runtime|scene|audio|android|android-app|visual ...] [--profile ink-dev|release] [--engine quickjs|compiled] [--filter NAME] [--serial SERIAL]");
+  console.log("Usage: bun run test [unit|compiler|sdk|runtime|scene|audio|packages|android|android-app|visual ...] [--profile ink-dev|release] [--engine quickjs|compiled] [--filter NAME] [--serial SERIAL]");
   console.log("Default: host correctness suites. Android requires an explicit serial. Performance is not timed by this runner.");
   process.exit(0);
 }
@@ -87,7 +87,7 @@ async function run(name: string, argv: string[]) {
   return exitCode === 0;
 }
 
-const nativeSuites = suites.filter(suite => ["runtime", "scene", "audio"].includes(suite));
+const nativeSuites = suites.filter(suite => ["runtime", "scene", "audio", "packages"].includes(suite));
 const fixtures = nativeSuites.filter(suite => suite !== "audio");
 const prepared = !fixtures.length || await run("prepare", [process.execPath, "test/native/prepare.ts", ...fixtures, "--profile", values.profile!, "--engine", values.engine!]);
 for (const suite of suites) {

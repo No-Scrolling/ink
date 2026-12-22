@@ -1,0 +1,1 @@
+{ "name": "packages-effect-schema", "private": true, "dependencies": { "ink": "workspace:*" } }

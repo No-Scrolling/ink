@@ -12,9 +12,12 @@ use std::{
 pub const WAIT: Duration = Duration::from_secs(10);
 
 pub fn fixture_path(suite: &str, fixture: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fixtures")
-        .join(suite)
+    let tests = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let suite = match suite {
+        "packages" => tests.join("packages/apps"),
+        suite => tests.join("fixtures").join(suite),
+    };
+    suite
         .join(fixture)
         .join(".ink/android/assets")
 }

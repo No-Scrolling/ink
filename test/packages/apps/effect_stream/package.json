@@ -1,0 +1,1 @@
+{ "name": "packages-effect-stream", "private": true, "dependencies": { "ink": "workspace:*" } }

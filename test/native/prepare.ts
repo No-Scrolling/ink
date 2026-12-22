@@ -1,5 +1,5 @@
 import { dirname, resolve } from "node:path";
-import { copyFile, mkdir, realpath, symlink } from "node:fs/promises";
+import { copyFile, mkdir, readdir, realpath, symlink } from "node:fs/promises";
 import { compileProgram, libraryExtension } from "./program";
 
 const arguments_ = Bun.argv.slice(2);
@@ -14,17 +14,27 @@ if (!["quickjs", "compiled"].includes(engine))
   throw new Error("Expected --engine quickjs or compiled");
 if (engineIndex >= 0) arguments_.splice(engineIndex, 2);
 const suites = arguments_.length ? arguments_ : ["runtime", "scene"];
-if (suites.some((suite) => !["runtime", "scene", "performance"].includes(suite)))
-  throw new Error("Expected runtime, scene or performance");
+if (suites.some((suite) => !["runtime", "scene", "performance", "packages"].includes(suite)))
+  throw new Error("Expected runtime, scene, performance or packages");
 const root = resolve(import.meta.dir, "../..");
 const fixtures = {
   runtime: ["bridge", "split-web"],
   scene: ["lists", "input", "navigation", "images", "canvas", "gestures"],
   performance: ["react", "list", "rows", "navigation", "conversation", "playback", "automatic", "journeys"],
+  packages: (await readdir(resolve(root, "test/packages/apps"))).filter((name) => !name.startsWith("_")),
 };
+if (suites.includes("packages")) {
+  // Their dependencies stay out of Ink's own workspace and lockfile.
+  const code = await Bun.spawn([process.execPath, "install", "--frozen-lockfile", "--ignore-scripts"], {
+    cwd: resolve(root, "test/packages"), stdout: "inherit", stderr: "inherit",
+  }).exited;
+  if (code) process.exit(code);
+  await import("../packages/generate");
+}
+const programs: [string, string][] = [];
 for (const suite of suites) {
   for (const fixture of fixtures[suite as keyof typeof fixtures]) {
-    const fixtureRoot = resolve(root, "test/fixtures", suite, fixture);
+    const fixtureRoot = resolve(root, suite === "packages" ? "test/packages/apps" : `test/fixtures/${suite}`, fixture);
     const modules = resolve(fixtureRoot, "node_modules");
     await mkdir(modules, { recursive: true });
     const dependencies = [
@@ -77,10 +87,15 @@ for (const suite of suites) {
     if (engine === "compiled") {
       // Compiled apps have no lazy web runtime, so split-web builds its inline bundle.
       const bundle = fixture === "split-web" ? "app-inline.js" : "app.js";
-      await compileProgram(
+      programs.push([
         resolve(fixtureRoot, ".ink/android/assets", bundle),
         resolve(fixtureRoot, ".ink/program", `app.${libraryExtension}`),
-      );
+      ]);
     }
   }
 }
+// A large app takes tens of seconds to compile.
+let next = 0;
+await Promise.all(Array.from({ length: 4 }, async () => {
+  while (next < programs.length) await compileProgram(...programs[next++]);
+}));
