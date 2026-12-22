@@ -34,7 +34,8 @@ export class URL {
   }
   static parse(url: string | URL, base?: string | URL): URL | null {
     required(arguments.length, 1);
-    try { return new URL(url, base); } catch { return null; }
+    const input = usv(url), against = base === undefined ? undefined : usv(base);
+    try { return new URL(input, against); } catch { return null; }
   }
   static canParse(url: string | URL, base?: string | URL): boolean {
     required(arguments.length, 1);
