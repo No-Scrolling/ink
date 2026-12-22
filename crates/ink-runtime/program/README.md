@@ -8,6 +8,8 @@ bun crates/ink-runtime/program/compile.js <bundle.js> <output.c> <name> [--inter
 
 `<name>` is a C identifier of at most 11 characters. An `--interruptible` program ends when the host stops it, even inside a loop that never yields. It checks the host's flag in every loop and function call, so Ink uses it for workers and overlays, which stop while the app's process lives on.
 
+The bundle runs in strict mode, as the modules it comes from do.
+
 The output is one self-contained C file. It exports `const InkProgram ink_program_<name>` and nothing else.
 
 - [`ink_program.h`](ink_program.h) defines the calls between a program and the Rust runtime. [`src/program.rs`](../src/program.rs) mirrors it.
