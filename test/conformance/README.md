@@ -12,7 +12,7 @@ bun run test conformance --engine quickjs
 bun run test conformance --engine compiled
 ```
 
-The suite is not part of the default suites. On a 12-core Mac, QuickJS takes under a minute. The compiled engine takes about two hours, then only reruns tests whose generated C changed.
+The suite is not part of the default suites. On a 12-core Mac, QuickJS takes under a minute. The compiled engine takes about 80 minutes the first time. Later runs take about 20 minutes, because only tests whose generated C changed are built and run again.
 
 Add `--filter TEXT` to run the tests whose path contains the text.
 
