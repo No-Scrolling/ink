@@ -84,3 +84,4 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   not.
 - A top-level or function-body function in strict code is hoisted like a `var`.
   Before, sharing its name with a `var` threw at run time or kept the function.
+- A negative BigInt is truthy. Before, `-5n ? a : b` chose `b`.

@@ -654,6 +654,14 @@ fn a_var_may_share_its_name_with_a_function() {
 }
 
 #[test]
+fn a_negative_bigint_is_truthy() {
+    let (_runtime, events) = spawn(source_script(
+        "const at = (value) => value;\n__inkPost([!at(-1n), at(-5n) ? 1 : 0, Boolean(at(-5n)), !at(0n), at(-(2n ** 70n)) && 2].map(String).join());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "false,1,true,true,2");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();
