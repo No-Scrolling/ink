@@ -1,6 +1,7 @@
 use ink_core::{Engine, ReactTree};
 use ink_protocol::{HostKind, Operation, ReactCommit};
-use ink_runtime::{AppRuntime, Event, EventReceiver};
+use ink_runtime::{AppRuntime, Event, EventReceiver, Script};
+use ink_test::{asset_script, spawn};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -21,13 +22,13 @@ struct App {
 
 impl App {
     fn new(fixture: &str) -> Self {
-        let (source, icons) = Self::assets(fixture);
-        let mut app = Self::start(source, &icons);
+        let (script, icons) = Self::assets(fixture);
+        let mut app = Self::start(script(), &icons);
         app.engine.take_perf_metrics();
         app
     }
 
-    fn assets(fixture: &str) -> (String, Vec<u8>) {
+    fn assets(fixture: &str) -> (Box<dyn Fn() -> Script>, Vec<u8>) {
         let assets = match std::env::var_os("INK_PERF_ASSETS") {
             Some(root) => PathBuf::from(root).join(fixture),
             None => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -35,13 +36,12 @@ impl App {
                 .join(fixture)
                 .join(".ink/android/assets"),
         };
-        let source = std::fs::read_to_string(assets.join("app.js")).expect("prepared app.js");
         let icons = std::fs::read(assets.join("ink-icons-v1.bin")).expect("prepared icons");
-        (source, icons)
+        (asset_script(&assets), icons)
     }
 
-    fn start(source: String, icons: &[u8]) -> Self {
-        let (runtime, events) = AppRuntime::spawn(source).unwrap();
+    fn start(script: Script, icons: &[u8]) -> Self {
+        let (runtime, events) = spawn(script);
         let mut engine = Engine::new();
         engine.set_viewport(1080, 1240);
         let mut app = Self {

@@ -59,6 +59,31 @@ pub fn fixture_script(suite: &str, fixture: &str) -> Script {
     }
 }
 
+/// The prepared app in an asset directory, for the selected engine. A compiled app is loaded once,
+/// as a phone loads it with the process.
+pub fn asset_script(assets: &Path) -> Box<dyn Fn() -> Script> {
+    if compiled_engine() {
+        let library = assets.join("app").with_extension(DLL_EXTENSION);
+        let program = Program::open(library).expect("prepared program");
+        Box::new(move || Script::Compiled(program))
+    } else {
+        let source = std::fs::read_to_string(assets.join("app.js")).expect("prepared app.js");
+        Box::new(move || Script::Source(source.clone()))
+    }
+}
+
+/// Compile a bundle to a library, passing `options` on to `program.ts`.
+pub fn compile_program(bundle: &Path, library: &Path, options: &[&str]) {
+    let status = Command::new("bun")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("program.ts"))
+        .args([bundle, library])
+        .args(options)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("could not run bun");
+    assert!(status.success(), "could not compile {}", bundle.display());
+}
+
 /// A program written as source, for the selected engine.
 pub fn source_script(source: &str) -> Script {
     if compiled_engine() {
@@ -68,18 +93,12 @@ pub fn source_script(source: &str) -> Script {
     }
 }
 
-/// Compile source as a program of its own, passing `options` on to `compile.js`.
+/// Compile source as a program of its own, passing `options` on to `program.ts`.
 pub fn compile_source(source: &str, options: &[&str]) -> &'static Program {
     let bundle = temporary_path("js");
     let library = bundle.with_extension(DLL_EXTENSION);
     std::fs::write(&bundle, source).unwrap();
-    let status = Command::new("bun")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("program.ts"))
-        .args([&bundle, &library])
-        .args(options)
-        .status()
-        .expect("could not run bun");
-    assert!(status.success(), "could not compile {}", bundle.display());
+    compile_program(&bundle, &library, options);
     let program = load_program(&library);
     for path in [bundle.with_extension("c"), bundle, library] {
         std::fs::remove_file(path).unwrap();

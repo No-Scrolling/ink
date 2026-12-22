@@ -18,6 +18,15 @@ bun run bench --rounds 1 --samples 20 --warmup 4
 | `journeys` | 21 | Search, structural changes, persisted startup and resource/navigation states |
 | `renderer` | 17 | All existing renderer cases and the five new text, upload and artwork cases |
 
+To measure apps compiled to machine code instead of QuickJS, add `--engine compiled`:
+
+```sh
+bun run bench --engine compiled
+bun run bench:core --engine compiled
+```
+
+A compiled run uses the flags of an Android release and loads each program once per process, so `startup-runtime-to-library` excludes loading it. Compiled apps have no native data search, so the journey that waits for its cache to warm runs the same JavaScript search as the first one. Compare engines by alternating separate runs.
+
 No emulator is needed for host workloads. Add `--serial SERIAL` to build and run Android media, lifecycle and sustained-usage coverage after the host suites. Start the LP3 emulator with `emulator -avd Light_Phone_III -writable-system` and use its actual serial. Without `--serial`, the report explicitly records Android as not requested. Physical energy requires eligible physical hardware.
 
 The renderer needs the Vulkan runtime from `scripts/setup-design-renderer`, or `INK_VULKAN_LIBRARY`. The core suite requires even sample and warm-up counts. Renderer caps/floors and automatic typing job caps remain in force; reports preserve actual counts and distinguish CPU submission, list readiness and input acknowledgement endpoints.

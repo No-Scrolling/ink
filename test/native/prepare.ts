@@ -87,9 +87,10 @@ for (const suite of suites) {
     if (engine === "compiled") {
       // Compiled apps have no lazy web runtime, so split-web builds its inline bundle.
       const bundle = fixture === "split-web" ? "app-inline.js" : "app.js";
+      // Benchmarks save a fixture's assets together, so their program is one of them.
       programs.push([
         resolve(fixtureRoot, ".ink/android/assets", bundle),
-        resolve(fixtureRoot, ".ink/program", `app.${libraryExtension}`),
+        resolve(fixtureRoot, suite === "performance" ? ".ink/android/assets" : ".ink/program", `app.${libraryExtension}`),
       ]);
     }
   }
@@ -97,5 +98,5 @@ for (const suite of suites) {
 // A large app takes tens of seconds to compile.
 let next = 0;
 await Promise.all(Array.from({ length: 4 }, async () => {
-  while (next < programs.length) await compileProgram(...programs[next++]);
+  while (next < programs.length) await compileProgram(...programs[next++], profile === "release" ? ["--release"] : []);
 }));
