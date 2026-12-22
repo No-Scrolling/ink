@@ -6034,6 +6034,7 @@ const generateTemplate = (scope, decl) => {
   return generate(scope, parts[0]);
 };
 
+let templateSites = 0;
 const generateTaggedTemplate = (scope, decl) => {
   const isRawCDefinitionBlock = str => /^\s*(?:static\s+)?(?:[A-Za-z_][A-Za-z0-9_]*\s+)+(?:\*\s*)?[A-Za-z_][A-Za-z0-9_]*\s*\([^;]*\)\s*\{/.test(str);
   const { quasis, expressions } = decl.quasi;
@@ -6061,16 +6062,24 @@ const generateTaggedTemplate = (scope, decl) => {
     return valUndefined();
   }
 
-  const strings = reuseNamed(scope, generate(scope, {
-    type: 'ArrayExpression',
-    elements: quasis.map(x => ({ type: 'Literal', value: x.value.cooked }))
-  }));
-
-  const tmpIdent = { type: 'Identifier', name: strings[N_A], _type: TYPES.array };
-  exprStmt(scope, generate(scope, setObjProp(tmpIdent, 'raw', {
-    type: 'ArrayExpression',
-    elements: quasis.map(x => ({ type: 'Literal', value: x.value.raw }))
-  })));
+  // each call site has one frozen strings object, so tags can cache by its identity
+  const name = allocVar(scope, decl._templateName ??= `#template${++templateSites}`, true);
+  const tmpIdent = { type: 'Identifier', name, _type: TYPES.array };
+  emitIf(scope, Bin('!=', T.i32, JvType(Global(name, T.jsval)), Const(T.i32, TYPES.array)), () => {
+    const strings = reuseNamed(scope, generate(scope, {
+      type: 'ArrayExpression',
+      elements: quasis.map(x => ({ type: 'Literal', value: x.value.cooked }))
+    }));
+    const stringsIdent = { type: 'Identifier', name: strings[N_A], _type: TYPES.array };
+    const raw = reuseNamed(scope, generate(scope, {
+      type: 'ArrayExpression',
+      elements: quasis.map(x => ({ type: 'Literal', value: x.value.raw }))
+    }));
+    exprStmt(scope, builtinCall(scope, '__Object_freeze', [ raw ]));
+    exprStmt(scope, generate(scope, setObjProp(stringsIdent, 'raw', { type: 'Identifier', name: raw[N_A], _type: TYPES.array })));
+    exprStmt(scope, builtinCall(scope, '__Object_freeze', [ strings ]));
+    assign(scope, Global(name, T.jsval), strings);
+  });
 
   return generate(scope, {
     type: 'CallExpression',

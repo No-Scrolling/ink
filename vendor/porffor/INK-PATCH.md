@@ -74,3 +74,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   Before, one that was not an array could crash the program.
 - `(a?.b)()` compiles, and calls `b` with `a` as `this`. Before, the compiler
   itself failed on it.
+- A template tag receives the same frozen strings object each time its call site
+  runs, so libraries can cache by it. Before, every call built a new one.
