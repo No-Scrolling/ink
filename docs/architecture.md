@@ -83,7 +83,7 @@ paths relative to their original workspace, and rejects conflicting patches.
 The app workspace's profile settings override Ink's settings, including nested
 package and build overrides. For example, the app's `opt-level = "s"` and
 `lto = "thin"` apply to the combined release build. Without overrides, Ink uses
-its usual release profile. One final link allows LTO across Ink and app code.
+its `ink-release` profile, which optimises for size. One final link allows LTO across Ink and app code.
 JNI symbol names must be unique across both crates. A combined library has one
 `JNI_OnLoad`; apps that define it must initialise all their JNI registration there.
 
