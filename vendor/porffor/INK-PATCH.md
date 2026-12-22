@@ -95,6 +95,10 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   threw a `TypeError`.
 - An indexed write to an array with an underlying object stays inline unless the
   array is frozen or closed, or the element is an accessor or read-only.
+- A function value cached for an activation has a key of its own. It was the function's
+  source position, or its index without one, so two functions could share a cache and one
+  was read as the other. mobx's decorators failed with `Target is a non-object` when the
+  layout of the program changed.
 
 ### Smaller programs
 
