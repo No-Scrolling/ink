@@ -111,6 +111,40 @@ pub fn compile_bundles(app: &str, others: &[(Entry, &str)]) -> &'static Program 
     program
 }
 
+/// Link entries from their sources as a release does, and compile them as one program.
+pub fn link_bundles(sources: &[(&str, &str)], entries: &[(Entry, &str)]) -> &'static Program {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Any app of the repository gives the bundler its dependencies.
+    let root = repository.join("examples/counter");
+    let directory = temporary_path("linked");
+    std::fs::create_dir_all(&directory).unwrap();
+    for (name, source) in sources {
+        std::fs::write(directory.join(name), source).unwrap();
+    }
+    let files: serde_json::Map<_, _> = entries
+        .iter()
+        .map(|(entry, name)| {
+            (
+                format!("{entry:?}").to_lowercase(),
+                directory.join(name).to_str().unwrap().into(),
+            )
+        })
+        .collect();
+    let status = Command::new("bun")
+        .current_dir(&root)
+        .arg(repository.join("crates/ink-compiler/src/bundle-javascript.js"))
+        .arg(&root)
+        .arg(Value::Object(files).to_string())
+        .arg(directory.join("linked"))
+        .arg("program")
+        .status()
+        .expect("could not run bun");
+    assert!(status.success(), "could not link the entries");
+    let program = load_compiled(&directory.join("linked/program.json"), &[]);
+    std::fs::remove_dir_all(directory).unwrap();
+    program
+}
+
 fn load_compiled(bundle: &Path, options: &[&str]) -> &'static Program {
     let library = bundle.with_extension(DLL_EXTENSION);
     compile_program(bundle, &library, options);

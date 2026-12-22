@@ -18,19 +18,23 @@ pub fn compile(project: &Project) -> Result<()> {
     // Beside the linked program, so writing it does not make Cargo link it again.
     let next = project.work_path().join("app.next.c");
     let mut command = Command::new("bun");
-    command
-        .current_dir(project.root())
-        .arg("--no-env-file")
-        .arg(&driver)
-        .arg(assets.join(format!("{}.js", BUNDLES[0])))
-        .arg(&next)
-        .arg("app");
-    for entry in &BUNDLES[1..] {
-        let bundle = assets.join(format!("{entry}.js"));
-        if bundle.is_file() {
-            let mut argument = OsString::from(format!("{entry}="));
-            argument.push(bundle);
-            command.arg(argument);
+    command.current_dir(project.root()).arg("--no-env-file").arg(&driver);
+    // Written for an app with several entries, unless it loads modules on demand.
+    let linked = project.work_path().join("bundle/program/program.json");
+    if linked.is_file() {
+        command.arg(linked).arg(&next).arg("app");
+    } else {
+        command
+            .arg(assets.join(format!("{}.js", BUNDLES[0])))
+            .arg(&next)
+            .arg("app");
+        for entry in &BUNDLES[1..] {
+            let bundle = assets.join(format!("{entry}.js"));
+            if bundle.is_file() {
+                let mut argument = OsString::from(format!("{entry}="));
+                argument.push(bundle);
+                command.arg(argument);
+            }
         }
     }
     let result = command.output().context("could not run Bun")?;

@@ -1,4 +1,4 @@
-import { dirname, resolve, relative, extname } from "node:path";
+import { basename, dirname, resolve, relative, extname } from "node:path";
 import { realpath } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { parseEnv } from "node:util";
@@ -8,6 +8,10 @@ import { compileNativeLists } from "./native-lists.js";
 import { webEntry } from "./web-usage.js";
 const [root, entry, output, profile = "release", routing, target] = Bun.argv.slice(2);
 const development = profile === "development";
+// Links the entries of a release, which already have a bundle each, into what one program compiles.
+// `entry` is then JSON naming each entry's file, and `output` a directory.
+const linking = profile === "program";
+const native = profile === "native" || linking;
 
 // Keep Preact's component/key/ref reconciliation, replacing only its browser
 // element driver. The hash guards the private helper ABI of Preact 10.29.3.
@@ -57,7 +61,7 @@ const appMetadata = Bun.file(resolve(dirname(output), "app.js.metadata.json"));
 const sharedWorkerWeb = output.endsWith("/worker.js") && await appMetadata.exists()
   && (await appMetadata.json()).assets.some(asset => asset.name === "ink-web.js");
 // A program compiled to machine code cannot load script, so it carries the web runtime itself.
-const splitWeb = !development && profile !== "native" && process.env.INK_SPLIT_WEB !== "0"
+const splitWeb = !development && !native && process.env.INK_SPLIT_WEB !== "0"
   && (output.endsWith("/app.js") || sharedWorkerWeb);
 const inputs = new Set();
 const environment = {};
@@ -392,6 +396,79 @@ function htmlDecoder(...args) {
   }}],
 }; }
 
+// The web APIs as a script, for the bundle which `networkEntry` is in.
+async function webFactory(bundle) {
+  const webDirectory = dirname(networkEntry);
+  const webGlobals = resolve(webDirectory, "web-globals.ts");
+  // A shared web runtime serves two bundles, so only a compiled program leaves parts of it out.
+  const reached = native
+    ? webEntry(ts, bundle, await Bun.file(webGlobals).text(), webDirectory)
+    : undefined;
+  const web = await Bun.build({
+    entrypoints: [webGlobals],
+    files: reached === undefined ? {} : { [webGlobals]: reached },
+    target: "browser", format: "cjs", minify: true,
+    define: { "process.env.NODE_ENV": '"production"' },
+    plugins: [{ name: "ink-web-shared-native", setup(build) {
+      build.onResolve({ filter: /.*/ }, async ({ path, importer }) => {
+        const resolved = await realpath(Bun.resolveSync(path, importer ? dirname(importer) : frameworkDirectory));
+        await inspect(resolved);
+        return resolved === resolve(frameworkDirectory, "native.ts")
+          ? { path: resolved, namespace: "ink-native" } : { path: resolved };
+      });
+      build.onLoad({ filter: /.*/, namespace: "ink-native" }, () => ({
+        contents: 'export const { NativeError, callNative, callNativeBytes, onNativeMessage } = inkNative;', loader: "js",
+      }));
+    } }],
+  });
+  if (!web.success) throw new AggregateError(web.logs, "Could not build web runtime");
+  const factory = 'globalThis.__inkWebFactory = function(inkNative) { const module = {exports:{}}; const exports = module.exports;\n' + await web.outputs[0].text() + '\nreturn module.exports; };\n';
+  return factory;
+}
+
+// A release's entries, as chunks they share and the order in which each entry evaluates the modules
+// in them. Bun's own order of the chunks' modules differs from a single bundle's.
+async function link() {
+  const entries = Object.entries(JSON.parse(entry));
+  const readable = { whitespace: false, identifiers: false, syntax: false };
+  const orders = {};
+  for (const [name, path] of entries) {
+    const single = await Bun.build({ ...buildOptions(), entrypoints: [path], format: "esm", minify: readable });
+    if (!single.success) throw new AggregateError(single.logs, `Could not order the modules of ${name}`);
+    // A module loaded on demand has no place in the order.
+    if (Object.values(single.metafile.inputs).some(input => input.imports.some(item => item.kind === "dynamic-import"))) return;
+    // Bun heads each module's code with its path.
+    const inputs = new Set(Object.keys(single.metafile.inputs));
+    const paths = [...(await single.outputs[0].text()).matchAll(/^\/\/ (.+)$/gm)].map(match => match[1]).filter(path => inputs.has(path));
+    // A module imported as a namespace is headed twice, first where Bun declares the namespace.
+    orders[name] = paths.filter((path, index) => paths.lastIndexOf(path) === index);
+  }
+  const linked = await Bun.build({
+    ...buildOptions(), entrypoints: entries.map(([, path]) => path), splitting: true, format: "esm",
+    minify: { whitespace: false, identifiers: true, syntax: true },
+  });
+  if (!linked.success) throw new AggregateError(linked.logs, "Could not link the entries");
+  const modules = [];
+  for (const artifact of linked.outputs) {
+    await Bun.write(resolve(output, artifact.path), artifact);
+    modules.push(await artifact.text());
+  }
+  // Chunks are ES modules, whatever the app's package says of its own files.
+  await Bun.write(resolve(output, "package.json"), '{"type":"module"}\n');
+  const web = networkEntry ? await webFactory(modules.join("\n")) : undefined;
+  if (web) await Bun.write(resolve(output, "web.js"), web);
+  const manifest = { web: web ? "web.js" : undefined, entries: {} };
+  for (const [name, path] of entries) {
+    const file = `${basename(path, extname(path))}.js`;
+    manifest.entries[name] = { file, order: orders[name] };
+  }
+  await Bun.write(resolve(output, "program.json"), JSON.stringify(manifest));
+}
+if (linking) {
+  await link();
+  process.exit(0);
+}
+
 let result = await Bun.build(buildOptions());
 if (result.success && deferredDecoders.size) {
   const contributions = new Set();
@@ -440,31 +517,7 @@ if (development && result.success) {
 }
 let inlineWeb = "";
 if (!development && networkEntry && result.success) {
-  const webDirectory = dirname(networkEntry);
-  const webGlobals = resolve(webDirectory, "web-globals.ts");
-  // A shared web runtime serves two bundles, so only a compiled program leaves parts of it out.
-  const reached = profile === "native"
-    ? webEntry(ts, await result.outputs.find(item => item.kind !== "sourcemap").text(), await Bun.file(webGlobals).text(), webDirectory)
-    : undefined;
-  const web = await Bun.build({
-    entrypoints: [webGlobals],
-    files: reached === undefined ? {} : { [webGlobals]: reached },
-    target: "browser", format: "cjs", minify: true,
-    define: { "process.env.NODE_ENV": '"production"' },
-    plugins: [{ name: "ink-web-shared-native", setup(build) {
-      build.onResolve({ filter: /.*/ }, async ({ path, importer }) => {
-        const resolved = await realpath(Bun.resolveSync(path, importer ? dirname(importer) : frameworkDirectory));
-        await inspect(resolved);
-        return resolved === resolve(frameworkDirectory, "native.ts")
-          ? { path: resolved, namespace: "ink-native" } : { path: resolved };
-      });
-      build.onLoad({ filter: /.*/, namespace: "ink-native" }, () => ({
-        contents: 'export const { NativeError, callNative, callNativeBytes, onNativeMessage } = inkNative;', loader: "js",
-      }));
-    } }],
-  });
-  if (!web.success) throw new AggregateError(web.logs, "Could not build web runtime");
-  const factory = 'globalThis.__inkWebFactory = function(inkNative) { const module = {exports:{}}; const exports = module.exports;\n' + await web.outputs[0].text() + '\nreturn module.exports; };\n';
+  const factory = await webFactory(await result.outputs.find(item => item.kind !== "sourcemap").text());
   if (splitWeb) {
     const path = resolve(dirname(output), "ink-web.js");
     await Bun.write(path, factory);

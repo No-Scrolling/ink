@@ -152,6 +152,34 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     } else {
         None
     };
+    if profile == Profile::Native {
+        let linked = project.work_path().join("bundle/program");
+        match fs::remove_dir_all(&linked) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        if worker.is_some() || overlay.is_some() {
+            let entries: serde_json::Map<_, _> = [
+                ("app", Some("entry.tsx")),
+                ("worker", worker.as_ref().map(|_| "worker-entry.ts")),
+                ("overlay", overlay.as_ref().map(|_| "overlay-entry.ts")),
+            ]
+            .into_iter()
+            .filter_map(|(name, file)| {
+                Some((name.into(), project.work_path().join(file?).to_str()?.into()))
+            })
+            .collect();
+            run(Command::new("bun")
+                .current_dir(project.root())
+                .env("INK_APP", &app)
+                .arg("--no-env-file")
+                .arg(&builder)
+                .arg(project.root())
+                .arg(serde_json::Value::Object(entries).to_string())
+                .arg(&linked)
+                .arg("program"))?;
+        }
+    }
     let mut capabilities = crate::Capabilities::default();
     for capability in &project.config.capabilities {
         capabilities.insert(*capability);
