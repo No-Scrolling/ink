@@ -38,3 +38,7 @@ path = "../performance/automatic.rs"
 [[bin]]
 name = "ink-journey-performance"
 path = "../performance/journeys.rs"
+
+[[bin]]
+name = "ink-web-platform"
+path = "../web-platform/runner.rs"
