@@ -1,4 +1,4 @@
-import { ReadableStream, type ReadableStreamDefaultReader } from "web-streams-polyfill";
+import { ReadableStream, type ReadableStreamDefaultReader } from "./streams/readable";
 import { Blob, FormData, multipart, parseFormData, nativeBlob, nativeBlobParts } from "./blob";
 import { URL, URLSearchParams } from "./url";
 import { requestHttp } from "./http";

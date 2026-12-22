@@ -1,6 +1,6 @@
 import { URLSearchParams } from "./url";
-import { ReadableStream } from "web-streams-polyfill";
 import { callNativeBytes } from "ink/native";
+import { ReadableStream } from "./streams/readable";
 
 type BlobPart = string | ArrayBuffer | ArrayBufferView | Blob;
 type NativePart = { src: string; offset: number; size: number };
