@@ -87,3 +87,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
 - A negative BigInt is truthy. Before, `-5n ? a : b` chose `b`.
 - A function declared after a `var` of the same name is kept. Before, calling it
   threw a `TypeError`.
+- An indexed write to an array with an underlying object stays inline unless the
+  array is frozen or closed, or the element is an accessor or read-only.

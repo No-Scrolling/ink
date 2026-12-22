@@ -3754,7 +3754,8 @@ const generateAssign = (scope, decl, valueUnused = false) => {
       const { idx, valid } = denseArrayIndexKey(scope, prop);
       const res = tmp(scope, T.jsval);
       // an underlying object may hold read-only, accessor or inextensible state the elements alone do not
-      const direct = globalThis.precompile ? valid : Bin('&&', T.i32, valid, Bin('==', T.i32, Load('i32', arr, 12), Const(T.i32, 0)));
+      const direct = globalThis.precompile ? valid : Bin('&&', T.i32, valid, Bin('||', T.i32,
+        Bin('==', T.i32, Load('i32', arr, 12), Const(T.i32, 0)), Call('porf_arr_writable', [ arr, idx ], T.i32)));
       emitIf(scope, direct, () => {
         const v = reuse(scope, op === '=' ? simpleValue
           : compound(ArrGet(arr, idx)));

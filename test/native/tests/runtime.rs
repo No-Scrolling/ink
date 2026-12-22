@@ -558,6 +558,38 @@ fn first_message_or_error(events: &ink_runtime::EventReceiver) -> Result<String,
 }
 
 #[test]
+fn indexed_writes_respect_setters_and_closed_arrays() {
+    let report = posted(
+        r#"
+        const write = (list, index, value) => { try { list[index] = value; return "ok"; } catch (error) { return error.name; } };
+        const calls = [];
+        const setter = Object.defineProperty([1, 2, 3], 1, { get: () => "get", set: value => calls.push(value) });
+        const readOnly = Object.defineProperty([1, 2, 3], 1, { value: 2, writable: false });
+        const sealed = Object.seal([1, 2, 3]);
+        const inherited = Object.setPrototypeOf([1], Object.defineProperty([], 1, { set: value => calls.push("inherited " + value) }));
+        const inspected = [1, , 3];
+        Object.keys(inspected);
+        __inkPost(JSON.stringify([
+            [write(setter, 1, 9), write(setter, 0, 9), setter.join()],
+            [write(readOnly, 1, 9), write(readOnly, 0, 9), readOnly.join()],
+            [write(sealed, 1, 9), write(sealed, 3, 9), sealed.join()],
+            [write(inherited, 1, 9), inherited.join()],
+            [write(inspected, 0, 9), write(inspected, 1, 9), write(inspected, 3, 9), inspected.join()],
+            calls,
+        ]));
+    "#,
+    );
+    assert_eq!(report, json!([
+        ["ok", "ok", "9,get,3"],
+        ["TypeError", "ok", "9,2,3"],
+        ["ok", "TypeError", "1,9,3"],
+        ["ok", "1"],
+        ["ok", "ok", "ok", "9,9,3,9"],
+        [9, "inherited 9"],
+    ]));
+}
+
+#[test]
 fn frozen_arrays_refuse_every_write() {
     let (_runtime, events) = spawn(source_script(
         "const list = Object.freeze([2, 1]);\nconst refused = [() => { list[0] = 9; }, () => { list[2] = 9; }, () => list.sort(), () => list.reverse(), () => { delete list[0]; }].map(write => { try { write(); return false; } catch { return true; } });\nconst closed = Object.preventExtensions([1]);\ntry { closed[1] = 2; } catch {}\n__inkPost(JSON.stringify([refused, list, closed.length]));",
