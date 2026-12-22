@@ -469,6 +469,10 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
     if (variant == "release") {
         // The pinned toolchain is stable, and rebuilding std needs its unstable flags.
         environment("RUSTC_BOOTSTRAP", "1")
+        environment(
+            "RUSTFLAGS",
+            listOfNotNull(System.getenv("RUSTFLAGS"), "-Cforce-unwind-tables=no").joinToString(" "),
+        )
     }
     doFirst {
         delete(generatedJniRoot.get().dir(variant))
