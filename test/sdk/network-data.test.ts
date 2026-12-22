@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
-const { ReadableStream } = await import(Bun.resolveSync("web-streams-polyfill", resolve(import.meta.dir, "../../packages/network")));
+const { ReadableStream } = await import("../../packages/network/src/streams/readable");
 import { URLSearchParams } from "../../packages/network/src/url";
 
 // Rust parses URLs inside an app. Bun's parser stands in for it here.
@@ -217,4 +217,25 @@ test.each([" ", "\t"])("multipart opening boundary accepts horizontal padding %j
 test.each(["\v", "\n"])("multipart opening boundary rejects non-horizontal padding %j", padding => {
   const bytes = new TextEncoder().encode(`--fixture${padding}\r\nContent-Disposition: form-data; name="label"\r\n\r\nhello\r\n--fixture--\r\n`);
   expect(() => parseFormData(bytes, "multipart/form-data; boundary=fixture")).toThrow("Invalid multipart framing");
+});
+
+test("a body read without asking for its stream still behaves as a consumed stream", async () => {
+  const response = new Response("data");
+  const text = response.text();
+  expect(response.bodyUsed).toBe(true);
+  expect(response.body!.locked).toBe(true);
+  await expect(response.arrayBuffer()).rejects.toThrow(TypeError);
+  expect(await text).toBe("data");
+  expect(response.body!.locked).toBe(false);
+  expect((await response.body!.getReader().read()).done).toBe(true);
+});
+
+test("a body stream taken before a clone, and both branches after it, give the same bytes", async () => {
+  const response = new Response("shared");
+  const before = response.body!;
+  const copy = response.clone();
+  expect(before.locked).toBe(true);
+  expect(response.body).not.toBe(before);
+  expect(response.bodyUsed).toBe(false);
+  expect([await copy.text(), await response.text()]).toEqual(["shared", "shared"]);
 });
