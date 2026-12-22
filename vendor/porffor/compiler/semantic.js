@@ -164,6 +164,10 @@ const undefinedCheckTarget = (left, right) => {
   if (right?.type === 'Identifier' && left?.type === 'Identifier' && left.name === 'undefined') return right;
 };
 
+// no BigInt can be an operand: a program without any, or one side ToNumeric never makes one of
+const numberOnly = (...types) => !semantic.mayHaveBigInt || types.some(x => x != null && NUMERIC_SOURCES.includes(x));
+const NUMERIC_SOURCES = [ TYPES.number, TYPES.boolean, TYPES.undefined, TYPES.string, TYPES.bytestring ];
+
 const storageExpressionType = node => {
   if (!node) return null;
   if (node._type != null) return typeof node._type === 'number' ? node._type : null;
@@ -186,10 +190,10 @@ const storageExpressionType = node => {
     if (node.operator === 'void') return TYPES.undefined;
     if (node.operator === 'delete') return TYPES.boolean;
     if (node.operator === 'typeof') return TYPES.bytestring;
-    return TYPES.number;
+    return node.operator === '+' || numberOnly(storageExpressionType(node.argument)) ? TYPES.number : null;
   }
 
-  if (node.type === 'UpdateExpression') return TYPES.number;
+  if (node.type === 'UpdateExpression') return numberOnly(storageExpressionType(node.argument)) ? TYPES.number : null;
 
   if (node.type === 'BinaryExpression' || node.type === 'LogicalExpression') {
     if (['==', '===', '!=', '!==', '>', '>=', '<', '<=', 'instanceof', 'in'].includes(node.operator)) return TYPES.boolean;
@@ -197,7 +201,7 @@ const storageExpressionType = node => {
 
     const l = storageExpressionType(node.left), r = storageExpressionType(node.right);
     if (l === TYPES.bigint || r === TYPES.bigint) return TYPES.bigint;
-    if (node.operator !== '+') return TYPES.number;
+    if (node.operator !== '+') return node.operator === '>>>' || numberOnly(l, r) ? TYPES.number : null;
     if (l === TYPES.number && r === TYPES.number) return TYPES.number;
     if (l === TYPES.string || r === TYPES.string) return TYPES.string;
     if (l === TYPES.bytestring && r === TYPES.bytestring) return TYPES.bytestring;
@@ -1258,3 +1262,4 @@ const semantic = (node, _scopes = null, direct = false) => {
 };
 export default semantic;
 semantic.objectHack = x => x;
+semantic.mayHaveBigInt = false;

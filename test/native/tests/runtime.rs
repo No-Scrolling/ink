@@ -355,6 +355,20 @@ fn a_bundle_runs_in_strict_mode() {
 }
 
 #[test]
+fn arithmetic_on_values_of_unknown_type_keeps_bigints() {
+    // Curve arithmetic keeps remainders in locals and passes them on.
+    let report = posted(
+        r#"
+        function kind(value) { return typeof value; }
+        function remainder(value) { const modulus = BigInt(3); const result = value % modulus; return kind(result); }
+        function negation(value) { const result = -value; return kind(result); }
+        __inkPost(JSON.stringify([remainder(BigInt(5), BigInt(3)), negation(BigInt(5))]));
+    "#,
+    );
+    assert_eq!(report, json!(["bigint", "bigint"]));
+}
+
+#[test]
 fn a_probe_for_evaluating_strings_answers_for_every_string() {
     // Zod probes with an empty function, then writes its parsers as source.
     let report = posted(
