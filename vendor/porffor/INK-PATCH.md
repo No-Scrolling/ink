@@ -103,6 +103,9 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   time grows with the program instead of faster. `porf_thk` checks the stack for them.
 - A compiled store into a container tests one bound on the value's type and calls the
   write barrier. Each store held the whole barrier and a test of five types.
+- A read such as `value.buffer` or `value.size` on a value of unknown type includes each
+  prototype getter only when its type is used. Each was included in every program, and
+  what it returns then became a used type too.
 - A function which no code outside the dropped ones names or makes a value of is not
   written. Such functions, mostly the methods of builtin objects nothing creates, stayed
   because `porf_thk` named them.
