@@ -95,3 +95,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
 - Library: `porf_thk` only dispatches. A function which no code names directly takes
   its signature and needs no wrapper, and no body is inlined into it, so the C compiler's
   time grows with the program instead of faster. `porf_thk` checks the stack for them.
+- A compiled store into a container tests one bound on the value's type and calls the
+  write barrier. Each store held the whole barrier and a test of five types.

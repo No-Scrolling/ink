@@ -2141,19 +2141,9 @@ const buildDirectArgs = (scope, decl, func, userArgs, newTargetVal, thisVal, env
   return out;
 };
 
-// runtime check: can this jsval hold a GC reference? (not undefined/number/boolean or their objects)
-const canReferenceCheck = (scope, v) => {
-  const t = reuse(scope, JvType(v));
-  return Bin('&&', T.i32,
-    Bin('&&', T.i32,
-      Bin('!=', T.i32, t, Const(T.i32, TYPES.undefined)),
-      Bin('!=', T.i32, t, Const(T.i32, TYPES.number))),
-    Bin('&&', T.i32,
-      Bin('!=', T.i32, t, Const(T.i32, TYPES.boolean)),
-      Bin('&&', T.i32,
-        Bin('!=', T.i32, t, Const(T.i32, TYPES.numberobject)),
-        Bin('!=', T.i32, t, Const(T.i32, TYPES.booleanobject)))));
-};
+// runtime check: can this jsval hold a GC reference? Undefined, numbers and booleans come first
+// in the types. Boolean and Number objects hold none either, and only mark a card more than needed.
+const canReferenceCheck = (scope, v) => Bin('>', T.i32, JvType(v), Const(T.i32, TYPES.boolean));
 
 const generateIRIntrinsic = (scope, op, args) => {
   const a = i => {
