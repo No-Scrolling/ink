@@ -5475,11 +5475,14 @@ const generateMember = (scope, decl, objValue = null) => {
       const types = protoOwnerTypes(protoOwnerOf(x));
       if (types.length === 0) continue;
 
-      const getter = includeBuiltin(scope, x);
-      const callGetter = recv => Call(getter.index, buildDirectArgs(scope, decl, getter, [], null, recv), getter.retType ?? T.jsval);
+      // included only where the receiver can be of this type, as a getter's result makes its type used
+      const callGetter = () => {
+        const getter = includeBuiltin(scope, x);
+        return Call(getter.index, buildDirectArgs(scope, decl, getter, [], null, obj), getter.retType ?? T.jsval);
+      };
 
-      if (types.includes(known)) return callGetter(obj);
-      bc.push([ types, () => callGetter(obj) ]);
+      if (types.includes(known)) return callGetter();
+      bc.push([ types, callGetter ]);
     }
 
     if (known == null) extraBC = bc;
