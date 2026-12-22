@@ -89,3 +89,9 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   threw a `TypeError`.
 - An indexed write to an array with an underlying object stays inline unless the
   array is frozen or closed, or the element is an accessor or read-only.
+
+### Smaller programs
+
+- Library: `porf_thk` only dispatches. A function which no code names directly takes
+  its signature and needs no wrapper, and no body is inlined into it, so the C compiler's
+  time grows with the program instead of faster. `porf_thk` checks the stack for them.

@@ -260,7 +260,10 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
     }
   }
 
-  const fnSym = f => syms[f.index] ??= uniqueName(`p_${unitOf(f)}_${f.name}`, symsUsed);
+  const declSym = f => syms[f.index] ??= uniqueName(`p_${unitOf(f)}_${f.name}`, symsUsed);
+  // functions some code names, so they keep their own signature
+  const named = new Set();
+  const fnSym = f => (named.add(f.index), declSym(f));
 
   // flags are derived here (only consumer), no stored func.flags. coroFlags = FN_* kind, fnFlags byte:
   // bits 0-2 coroutine kind, 3 callable (has return type), 4 constructor, 5 generator init suspension, 6 sloppy ordinary function
@@ -1415,8 +1418,14 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
     const volatiles = hasTry(f.body) ? tryVolatiles(f.body) : null;
     const qual = name => volatiles?.has(name) ? 'volatile ' : '';
     const params = f.params.map(p => `${qual(p.name)}${CT[p.type]} ${local(p.name)}`).join(', ');
-    emit(`${own}${f.ast?._module ? 'PORF_ONCE ' : NEVER_INLINE.has(f.name) ? 'PORF_NOINLINE ' : ALWAYS_INLINE.has(f.name) ? '__attribute__((always_inline)) ' : ''}PORF_CC ${ret} ${fnSym(f)}(${params || 'void'}) {\n`);
-    if (prefs.library) emit('  porf_stack_check();\n');
+    const head = `${own}${f.ast?._module ? 'PORF_ONCE ' : NEVER_INLINE.has(f.name) ? 'PORF_NOINLINE ' : ALWAYS_INLINE.has(f.name) ? '__attribute__((always_inline)) ' : ''}PORF_CC ${ret} ${declSym(f)}(${params || 'void'}) {\n`;
+    if (mayTakeThunkShape(f)) {
+      heads.set(f.index, { head, params: f.params.map(p => [ `${qual(p.name)}${CT[p.type]} ${local(p.name)}`, p ]) });
+      emit(`\x01${f.index}\x01`);
+    } else {
+      emit(head);
+      if (prefs.library) emit('  porf_stack_check();\n');
+    }
     depth = 1;
     activeTryDepth = 0;
     loopStack.length = 0;
@@ -1430,6 +1439,14 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
     renderStmts(f.body);
     emit(`}\n\n`);
   };
+
+  // A function reached only through porf_thk can take its signature, and needs no wrapper.
+  // Its header is written last, once every direct use of a function is known.
+  const heads = new Map();
+  const mayTakeThunkShape = f => !split && dynRegThunk(f) && f.retType === T.jsval && !isSyncAsync(f) &&
+    !f.ast?._module && !ALWAYS_INLINE.has(f.name) && !hasParam(f, '#newtarget') && !guardOf(f) &&
+    f.params.filter(p => p.name[0] !== '#').length <= DYN_REGS;
+  const takesThunkShape = f => heads.has(f.index) && !named.has(f.index);
 
   for (const f of linkFuncs) renderFunc(f);
 
@@ -1584,7 +1601,8 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
     link.push('static void porf_data_init(void) {}\n\n');
   }
 
-  const proto = f => `${own}${needsCoro(f) ? '' : 'PORF_CC '}${CT[f.retType]} ${fnSym(f)}(${needsCoro(f) ? 'porf_coro_call*' : f.params.map(p => CT[p.type]).join(', ') || 'void'});\n`;
+  const proto = f => takesThunkShape(f) ? `${own}PORF_CC jsval ${declSym(f)}(${dynThunkParams});\n` :
+    `${own}${needsCoro(f) ? '' : 'PORF_CC '}${CT[f.retType]} ${declSym(f)}(${needsCoro(f) ? 'porf_coro_call*' : f.params.map(p => CT[p.type]).join(', ') || 'void'});\n`;
   const guard = f => {
     if (!guardOf(f)) return '';
     localNames = Object.create(null);
@@ -1677,6 +1695,15 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
     f.retType === T.jsval ? `return ${call};` :
     `return porf_box_num((f64)${call});`;
 
+  // where porf_thk's arguments hold what a function takes
+  const thunkValues = {
+    env: '(*(u32*)(MEM + (u32)ra + 4))',
+    thisv: 'thisv',
+    callee: `porf_box((f64)(u32)ra, ${TYPES.function})`,
+    newtv: 'JV_UNDEFINED',
+    arg: j => j < DYN_REGS ? `a${j}` : 'JV_UNDEFINED'
+  };
+
   // adapt a uniform dynamic-call ABI to f's signature
   const dynInvokeCall = (f, v, sym = fnSym(f)) => {
     const { pre, args } = invokeArgs(f, v);
@@ -1686,7 +1713,7 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
 
   if (usesDynReg) {
     const regsVoid = dynRegs().map((_, j) => `(void)a${j};`).join(' ');
-    emit(`${st}PORF_CC jsval porf_thk_slow(${dynThunkParams}) {
+    emit(`${st}PORF_NOINLINE PORF_CC jsval porf_thk_slow(${dynThunkParams}) {
   jsbits argv[${DYN_REGS}] = { ${dynRegs().map((_, j) => `porf_pack(a${j})`).join(', ')} };
   return porf_call_dynamic(porf_box((f64)(u32)ra, ${TYPES.function}), thisv, JV_UNDEFINED, (i32)(ra >> 32), argv);
 }
@@ -1698,25 +1725,29 @@ ${st}PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
 `);
     // a switch, not a pointer table which needs a relocation per entry
     const thunked = [], slow = [];
+    const thunkArgs = [ 'ra', 'thisv', ...dynRegs().map((_, j) => `a${j}`) ].join(', ');
     for (let i = 0; i < linkFuncs.length; i++) {
       const f = linkFuncs[i];
       if (!dynRegThunk(f)) {
         if (f.indirect || needsCoro(f) || isSyncAsync(f)) slow.push(i);
         continue;
       }
-      const body = dynInvokeCall(f, {
-        env: '(*(u32*)(MEM + (u32)ra + 4))',
-        thisv: 'thisv',
-        callee: `porf_box((f64)(u32)ra, ${TYPES.function})`,
-        newtv: 'JV_UNDEFINED',
-        arg: j => j < DYN_REGS ? `a${j}` : 'JV_UNDEFINED'
-      });
-      emit(`${st}PORF_CC jsval porf_thk_${i}(${dynThunkParams}) { (void)ra; (void)thisv; ${regsVoid} ${body} }\n`);
+      if (takesThunkShape(f)) {
+        thunked.push(i);
+        continue;
+      }
+      const body = dynInvokeCall(f, thunkValues);
+      emit(`${st}PORF_NOINLINE PORF_CC jsval porf_thk_${i}(${dynThunkParams}) { (void)ra; (void)thisv; ${regsVoid} ${body} }\n`);
       thunked.push(i);
     }
-    const thunkArgs = [ 'ra', 'thisv', ...dynRegs().map((_, j) => `a${j}`) ].join(', ');
-    emit(`${st}PORF_NOINLINE PORF_CC jsval porf_thk(${dynThunkParams}) {\n  switch (*(u32*)(MEM + (u32)ra)) {\n`);
-    for (const i of thunked) emit(`    case ${i}u: return porf_thk_${i}(${thunkArgs});\n`);
+    emit(`${st}PORF_NOINLINE PORF_CC jsval porf_thk(${dynThunkParams}) {\n`);
+    // checks the stack for the functions in its shape, which only it calls
+    if (prefs.library) emit('  porf_stack_check();\n');
+    emit(`  switch (*(u32*)(MEM + (u32)ra)) {\n`);
+    for (const i of thunked) {
+      const f = linkFuncs[i];
+      emit(`    case ${i}u: return ${takesThunkShape(f) ? declSym(f) : `porf_thk_${i}`}(${thunkArgs});\n`);
+    }
     if (slow.length > 0) emit(`    ${slow.map(i => `case ${i}u:`).join(' ')} return porf_thk_slow(${thunkArgs});\n`);
     emit(`  }\n  return porf_thk_bad(${thunkArgs});\n}\n\n`);
 
@@ -2034,11 +2065,18 @@ ${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr) 
     }
     return text.concat(parts.chunks, parts.out).join('');
   };
+  const writeHeads = text => text.replace(/\x01(\d+)\x01/g, (_, id) => {
+    const f = funcs.find(x => x && x.index === +id), { head, params } = heads.get(f.index);
+    if (!takesThunkShape(f)) return head + (prefs.library ? '  porf_stack_check();\n' : '');
+    const { args } = invokeArgs(f, thunkValues);
+    return `${own}PORF_NOINLINE PORF_CC jsval ${declSym(f)}(${dynThunkParams}) {\n  (void)ra; (void)thisv; ${dynRegs().map((_, j) => `(void)a${j};`).join(' ')}\n` +
+      params.map(([ decl ], k) => `  ${decl} = ${args[k]};\n`).join('');
+  });
 
   if (!split) {
     const text = prelude.concat(link, rawHead);
     for (const u of unitOrder) if (unitParts[u]) text.push(unitText(u, unitParts[u]));
-    return text.join('');
+    return writeHeads(text.join(''));
   }
 
   const rt = splitRuntime(prelude.join('') + rawHead);
