@@ -80,3 +80,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   runs, so libraries can cache by it. Before, every call built a new one.
 - `BigInt.asIntN` and `BigInt.asUintN` wrap exactly at any width. Before,
   `asIntN(64, 2n ** 63n)` stayed positive and widths past 53 bits lost digits.
+- `Reflect.set` on a typed array returns true for any integer index, in range or
+  not.
