@@ -646,6 +646,14 @@ fn reflect_set_writes_typed_array_elements() {
 }
 
 #[test]
+fn a_var_may_share_its_name_with_a_function() {
+    let (_runtime, events) = spawn(source_script(
+        "const before = typeof twice;\nvar twice = 1;\nfunction twice() {}\n__inkPost([before, twice].join());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "function,1");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();
