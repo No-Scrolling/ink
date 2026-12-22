@@ -1,7 +1,7 @@
 //! Apps compiled to machine code. These declarations mirror `program/ink_program.h`.
 use std::{ffi::c_void, sync::atomic::AtomicBool};
 
-pub const ABI: u32 = 3;
+pub const ABI: u32 = 4;
 
 pub(crate) const FAILED: i32 = -1;
 pub(crate) const PENDING: i32 = 1;
@@ -30,18 +30,27 @@ pub struct Host {
     pub url: unsafe extern "C" fn(*mut c_void, u32, Bytes, *const Bytes) -> Bytes,
 }
 
-/// An app compiled to machine code. Its symbol is `ink_program_<name>`.
+/// One run of a program, with a heap and variables of its own.
+#[repr(C)]
+pub(crate) struct Instance {
+    _private: [u8; 0],
+}
+
+/// An app compiled to machine code. Its symbol is `ink_program_<name>`. Any number of runtimes can
+/// run one program at once.
 #[repr(C)]
 pub struct Program {
     pub(crate) abi: u32,
-    pub(crate) start: unsafe extern "C" fn(*const Host) -> i32,
-    pub(crate) receive: unsafe extern "C" fn(Bytes, *const Bytes) -> i32,
-    pub(crate) resolve: unsafe extern "C" fn(f64, *const Bytes, *const Bytes, *const Bytes, i32) -> i32,
-    pub(crate) fire_timer: unsafe extern "C" fn(u32) -> i32,
-    pub(crate) run_jobs: unsafe extern "C" fn(u32) -> i32,
-    pub(crate) idle: unsafe extern "C" fn() -> i64,
-    pub(crate) collect: unsafe extern "C" fn(),
-    pub(crate) stop: unsafe extern "C" fn(),
+    pub(crate) create: unsafe extern "C" fn(*const Host) -> *mut Instance,
+    pub(crate) start: unsafe extern "C" fn(*mut Instance) -> i32,
+    pub(crate) receive: unsafe extern "C" fn(*mut Instance, Bytes, *const Bytes) -> i32,
+    pub(crate) resolve:
+        unsafe extern "C" fn(*mut Instance, f64, *const Bytes, *const Bytes, *const Bytes, i32) -> i32,
+    pub(crate) fire_timer: unsafe extern "C" fn(*mut Instance, u32) -> i32,
+    pub(crate) run_jobs: unsafe extern "C" fn(*mut Instance, u32) -> i32,
+    pub(crate) idle: unsafe extern "C" fn(*mut Instance) -> i64,
+    pub(crate) collect: unsafe extern "C" fn(*mut Instance),
+    pub(crate) stop: unsafe extern "C" fn(*mut Instance),
 }
 
 #[cfg(unix)]

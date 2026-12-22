@@ -10,8 +10,8 @@ typedef struct {
   uint32_t start, end, rank;
 } InkRanks;
 
-// The tables are unpacked on first use. `stop` clears them with the rest of the program.
-static uint32_t ink_decomposed[INK_DECOMPOSED_POINTS], ink_unpacked;
+// The tables are unpacked on first use, once in the process: every instance reads the same ones.
+static uint32_t ink_decomposed[INK_DECOMPOSED_POINTS];
 static InkDecomposition ink_canonical[INK_CANONICAL_ROWS], ink_compatible[INK_COMPATIBLE_ROWS + 1];
 static InkComposition ink_compositions[INK_COMPOSITION_ROWS];
 static InkRanks ink_combining[INK_COMBINING_RUNS];
@@ -50,8 +50,7 @@ static void ink_unpack_rows(const uint8_t* at, InkDecomposition* rows, size_t co
   }
 }
 
-static void ink_unpack_tables(void) {
-  if (ink_unpacked) return;
+static void ink_unpack(void) {
   uint32_t used = 0;
   ink_unpack_rows(ink_packed_canonical, ink_canonical, INK_CANONICAL_ROWS, &used, ink_compositions);
   ink_unpack_rows(ink_packed_compatible, ink_compatible, INK_COMPATIBLE_ROWS, &used, NULL);
@@ -63,7 +62,11 @@ static void ink_unpack_tables(void) {
     end = start + ink_number(&at);
     ink_combining[i] = (InkRanks){start, end, ink_number(&at)};
   }
-  ink_unpacked = 1;
+}
+
+static void ink_unpack_tables(void) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, ink_unpack);
 }
 
 static int ink_point_order(const void* key, const void* row) {

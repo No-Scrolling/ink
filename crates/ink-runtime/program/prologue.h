@@ -1,5 +1,6 @@
 // Precedes Porffor's output. INK_PROGRAM is the program's name.
 #include <math.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
@@ -26,11 +27,27 @@
 #define PORF_HEAP_LIMIT (128ull << 20)
 #define INK_STACK_BYTES (1024u * 1024u)
 
+// The running instance. Its variables are offsets from `ink_state`, and `porf_mem` is its heap. The
+// host's C is compiled with these registers reserved, and calls into it keep them.
+#if defined(__aarch64__)
+register char* ink_state __asm__("x28");
+register uint8_t* porf_mem __asm__("x27");
+#else
+static __thread char* ink_state;
+static __thread uint8_t* porf_mem;
+#endif
+#define INK_STATE ink_state
+static size_t ink_state_size(void);
+static void ink_state_initialise(void);
+
 static char* ink_stack_limit;
+// The instance's heap, kept while no call has it in `porf_mem`.
+static uint8_t* ink_mem;
+#define PORF_MAPPED (ink_mem = porf_mem)
 static void ink_stack_overflow(void);
-#ifdef INK_INTERRUPTIBLE
 // The host sets this from another thread. Loops and function calls end the program once it is set.
 static const uint8_t* ink_stopped;
+#ifdef INK_INTERRUPTIBLE
 __attribute__((noreturn)) static void ink_interrupt(void);
 __attribute__((always_inline)) static inline void porf_interrupt_check(void) {
   if (__builtin_expect(__atomic_load_n(ink_stopped, __ATOMIC_RELAXED), 0)) ink_interrupt();

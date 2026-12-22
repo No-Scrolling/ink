@@ -6,6 +6,9 @@ import { mkdir } from "node:fs/promises";
 export const libraryExtension = process.platform === "darwin" ? "dylib" : "so";
 
 // The flags Android releases use, for measurements. See crates/ink-cli/src/app-build.rs.
+// A program keeps its instance and heap in these on arm64.
+export const programFlags = process.arch === "arm64" ? ["-ffixed-x27", "-ffixed-x28"] : [];
+
 const releaseFlags = ["-Oz", "-mno-outline", "-fvisibility=hidden", "-fno-asynchronous-unwind-tables", "-fno-ident"];
 
 export async function compileProgram(bundle: string, library: string, options: string[] = []) {
@@ -14,7 +17,7 @@ export async function compileProgram(bundle: string, library: string, options: s
   await mkdir(dirname(library), { recursive: true });
   for (const command of [
     [process.execPath, resolve(root, "crates/ink-runtime/program/compile.js"), bundle, source, "app", ...options.filter(option => option !== "--release")],
-    ["/usr/bin/cc", ...options.includes("--release") ? releaseFlags : ["-O1"], "-w", "-fPIC", "-fno-unwind-tables", "-ffp-contract=off", "-shared", source, "-o", library, "-lm"],
+    ["/usr/bin/cc", ...programFlags, ...options.includes("--release") ? releaseFlags : ["-O1"], "-w", "-fPIC", "-fno-unwind-tables", "-ffp-contract=off", "-shared", source, "-o", library, "-lm"],
   ]) {
     const code = await Bun.spawn(command, { cwd: root, stdout: "inherit", stderr: "inherit" }).exited;
     if (code) throw new Error(`Could not compile ${bundle}: ${command[0]} exited with ${code}`);

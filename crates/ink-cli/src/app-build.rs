@@ -36,6 +36,10 @@ fn main() {
     table.push_str(&format!("const InkProgram *const ink_worker = {worker};\n"));
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("programs.c");
     fs::write(&path, table).unwrap();
+    // A program keeps its instance and heap in these, so no C of the library may use them.
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
+        build.flags(["-ffixed-x27", "-ffixed-x28"]);
+    }
     build
         .file(path)
         .opt_level_str("z")

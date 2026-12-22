@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define INK_PROGRAM_ABI 3
+#define INK_PROGRAM_ABI 4
 
 // Borrowed for one call. Text is UTF-8 without a terminator.
 typedef struct InkBytes {
@@ -44,28 +44,34 @@ typedef struct InkHost {
   InkBytes (*url)(void *context, uint32_t operation, InkBytes input, const InkBytes *base);
 } InkHost;
 
-// Exported by each program as `ink_program_<name>`. A program's state is static, so it runs once at
-// a time. Every call happens on the thread that called `start`, and never from inside a host call.
+// One run of a program, with a heap and variables of its own.
+typedef struct InkInstance InkInstance;
+
+// Exported by each program as `ink_program_<name>`. Instances share nothing, so any number can run
+// at once. Calls on one instance happen on the thread that created it, and never from inside a host
+// call.
 typedef struct InkProgram {
   uint32_t abi;
-  // Evaluates the app. The host outlives the program.
-  int32_t (*start)(const InkHost *host);
+  // Returns null if there is no memory for an instance. The host outlives the instance.
+  InkInstance *(*create)(const InkHost *host);
+  // Evaluates the app, once.
+  int32_t (*start)(InkInstance *instance);
   // Delivers a message. `bytes` is null when the message has no binary payload.
-  int32_t (*receive)(InkBytes message, const InkBytes *bytes);
+  int32_t (*receive)(InkInstance *instance, InkBytes message, const InkBytes *bytes);
   // Settles a native call. Null fields are undefined, and so is a negative `retryable`.
-  int32_t (*resolve)(double id, const InkBytes *value, const InkBytes *kind,
+  int32_t (*resolve)(InkInstance *instance, double id, const InkBytes *value, const InkBytes *kind,
                      const InkBytes *message, int32_t retryable);
-  int32_t (*fire_timer)(uint32_t id);
+  int32_t (*fire_timer)(InkInstance *instance, uint32_t id);
   // Runs up to `limit` promise jobs. Returns INK_PENDING while more remain, and fails once the
   // queue is empty if a rejection was never handled.
-  int32_t (*run_jobs)(uint32_t limit);
+  int32_t (*run_jobs)(InkInstance *instance, uint32_t limit);
   // Collects garbage when that is due and returns unused memory to the system. Returns the
   // milliseconds until it should be called again, or -1 when nothing is waiting.
-  int64_t (*idle)(void);
+  int64_t (*idle)(InkInstance *instance);
   // Collects everything now and returns unused memory to the system.
-  void (*collect)(void);
-  // Frees the program's memory and restores its initial state, so `start` can run again.
-  void (*stop)(void);
+  void (*collect)(InkInstance *instance);
+  // Frees the instance and everything it holds.
+  void (*stop)(InkInstance *instance);
 } InkProgram;
 
 #endif

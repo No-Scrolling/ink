@@ -33,16 +33,6 @@ fn temporary_path(extension: &str) -> PathBuf {
     std::env::temp_dir().join(name).with_extension(extension)
 }
 
-/// A program runs once at a time and tests run in parallel, so each runtime loads its own copy.
-fn load_program(library: &Path) -> &'static Program {
-    let copy = temporary_path(DLL_EXTENSION);
-    std::fs::copy(library, &copy)
-        .unwrap_or_else(|error| panic!("copy {}: {error}", library.display()));
-    let program = Program::open(&copy);
-    std::fs::remove_file(&copy).unwrap();
-    program.unwrap()
-}
-
 /// The app of a prepared fixture, for the selected engine.
 pub fn fixture_script(suite: &str, fixture: &str) -> Script {
     let assets = fixture_path(suite, fixture);
@@ -53,7 +43,7 @@ pub fn fixture_script(suite: &str, fixture: &str) -> Script {
     };
     assert!(path.exists(), "{} is missing; run bun test/native/prepare.ts {suite}", path.display());
     if compiled_engine() {
-        Script::Compiled(load_program(&path))
+        Script::Compiled(Program::open(&path).expect("prepared program"))
     } else {
         Script::Source(std::fs::read_to_string(path).unwrap())
     }
@@ -99,7 +89,8 @@ pub fn compile_source(source: &str, options: &[&str]) -> &'static Program {
     let library = bundle.with_extension(DLL_EXTENSION);
     std::fs::write(&bundle, source).unwrap();
     compile_program(&bundle, &library, options);
-    let program = load_program(&library);
+    // The library stays loaded, so its file is not needed again.
+    let program = Program::open(&library).unwrap();
     for path in [bundle.with_extension("c"), bundle, library] {
         std::fs::remove_file(path).unwrap();
     }

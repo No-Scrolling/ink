@@ -16,6 +16,12 @@ The output is one self-contained C file. It exports `const InkProgram ink_progra
 - `compile.js` runs Porffor and adds the C entry points.
 - `runtime/` holds the globals Ink provides, such as timers and `AbortController`. Porffor links only the ones a bundle uses.
 
-The host compiles the output with one C compiler and no extra libraries but `libm`. A program uses at most 128 MiB of heap and 1 MiB of stack below the frame that entered it.
+The host compiles the output with one C compiler and no extra libraries but `libm`. On arm64 it must pass `-ffixed-x27 -ffixed-x28`. A program uses at most 128 MiB of heap and 1 MiB of stack below the frame that entered it.
 
-All of a program's state is static. An app, a worker and an overlay are separate programs, named `app`, `worker` and `overlay`, so each has its own heap and globals and they run at once on different threads. One program cannot run twice at the same time.
+An app, a worker and an overlay are separate programs, named `app`, `worker` and `overlay`, so each has its own heap and globals and they run at once on different threads.
+
+## Instances
+
+`create` returns an instance of a program. Everything a run writes, from globals to the collector's tables, belongs to it, so any number of instances can run one program at once. [`state.js`](state.js) moves each of the C's variables into the instance's block, which keeps the variable's name. It refuses to compile a variable it cannot move, such as a function's `static`.
+
+On arm64 the running instance's block is in `x28` and its heap in `x27`. Every file linked with a program is compiled with `-ffixed-x27 -ffixed-x28`, and every entry from the host sets both registers and restores them. Other hosts use thread-local variables.

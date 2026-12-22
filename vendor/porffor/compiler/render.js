@@ -2229,6 +2229,9 @@ static void porf_arena_init(void) {
     exit(1);
   }
   porf_mem = (u8*)got;
+#ifdef PORF_MAPPED
+  PORF_MAPPED;
+#endif
 #ifdef MADV_NOHUGEPAGE
   // transparent huge pages would make every touched 4K of the arena (and the gc's tables) resident 2M
   (void)madvise(got, PORF_ARENA_RESERVE, MADV_NOHUGEPAGE);
@@ -2498,6 +2501,9 @@ static void porf_arena_init(void) {
     exit(1);
   }
   porf_mem = (u8*)got;
+#ifdef PORF_MAPPED
+  PORF_MAPPED;
+#endif
 #ifdef MADV_NOHUGEPAGE
   // transparent huge pages would make every touched 4K of the arena (and the gc's tables) resident 2M
   (void)madvise(got, PORF_ARENA_RESERVE, MADV_NOHUGEPAGE);
@@ -4863,6 +4869,8 @@ ${toStr ? `${prefs.library ? 'static ' : ''}PORF_CC jsval ${toStr}(jsval);
 ` : ''}\
 ${fatal ? `${prefs.library ? 'static ' : ''}PORF_CC jsval ${fatal}(jsval);
 ` : ''}\
+${toStr ? `static i32 porf_uncaught_busy = 0;
+` : ''}\
 PORF_NORETURN ${st}void porf_throw(jsval v) {
   porf_exception = v;
 ${iterClose ? `  porf_iter_unwind();
@@ -4871,9 +4879,8 @@ ${iterClose ? `  porf_iter_unwind();
 ${fatal ? `  ${fatal}(v);
 ` : ''}\
 ${toStr ? `
-  static i32 _uncaught_busy = 0;
-  if (!_uncaught_busy) {
-    _uncaught_busy = 1;
+  if (!porf_uncaught_busy) {
+    porf_uncaught_busy = 1;
     const jsval _s = ${toStr}(v);
     const i32 _st = porf_jv_type(_s);
     const u32 _sp = (u32)_s.val;
