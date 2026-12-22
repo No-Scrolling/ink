@@ -558,6 +558,14 @@ fn first_message_or_error(events: &ink_runtime::EventReceiver) -> Result<String,
 }
 
 #[test]
+fn frozen_arrays_refuse_every_write() {
+    let (_runtime, events) = spawn(source_script(
+        "const list = Object.freeze([2, 1]);\nconst refused = [() => { list[0] = 9; }, () => { list[2] = 9; }, () => list.sort(), () => list.reverse(), () => { delete list[0]; }].map(write => { try { write(); return false; } catch { return true; } });\nconst closed = Object.preventExtensions([1]);\ntry { closed[1] = 2; } catch {}\n__inkPost(JSON.stringify([refused, list, closed.length]));",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "[[true,true,true,true,true],[2,1],1]");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();

@@ -375,7 +375,7 @@ export const __Porffor_array_get = (O: any, k: number): any => {
 
 export const __Porffor_array_set = (O: any, k: number, V: any): void => {
   if (Porffor.type(O) == Porffor.TYPES.array) {
-    if (__Porffor_array_has(O as any[], k)) {
+    if (__Porffor_array_has(O as any[], k)) if (!__Porffor_array_isFrozen(O)) {
       (O as any[])[k] = V;
       return;
     }

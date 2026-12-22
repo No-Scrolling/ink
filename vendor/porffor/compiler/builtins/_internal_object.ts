@@ -1069,6 +1069,18 @@ export const __Porffor_object_preventExtensions = (obj: any): void => {
   Porffor.IR.storeU8(obj, 4, Porffor.IR.loadU8(obj, 4) | 0b0001);
 };
 
+// freeze cannot mark dense elements, so it marks the array's underlying object
+export const __Porffor_array_isFrozen = (arr: any): boolean => {
+  const u: i32 = Porffor.IR.loadI32(arr, 12);
+  if (u == 0) return false;
+  return (Porffor.IR.loadU8(u, 4) & 0b10000000) != 0;
+};
+
+export const __Porffor_array_markFrozen = (arr: any): void => {
+  const u: any = __Porffor_object_underlying(arr);
+  Porffor.IR.storeU8(u, 4, Porffor.IR.loadU8(u, 4) | 0b10000000);
+};
+
 export const __Porffor_object_isInextensible = (obj: any): boolean => {
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(obj) == Porffor.TYPES.proxy) return !__Porffor_proxy_isExtensible(obj);
@@ -1742,6 +1754,7 @@ export const __Porffor_object_set = (_obj: any, key: any, value: any): any => {
       // a new index may hit setters or read-only props on the prototype chain
       if (Porffor.fastOr(indexKeysUsed != 0, Porffor.IR.loadU8(obj, 5) != 0)) if (!__Porffor_array_has(_obj as any[], index)) if (__Porffor_object_setIndexProto(_obj, key, hash, value, false)) return value;
 
+      if (__Porffor_array_isFrozen(_obj)) if (__Porffor_array_has(_obj as any[], index)) return value;
       if (!__Porffor_array_has(_obj as any[], index)) if (__Porffor_object_isInextensible(obj)) return value;
       let arr: i32 = Porffor.IR.ptr(_obj);
       const needed: i32 = index + 1;
@@ -2008,6 +2021,7 @@ export const __Porffor_object_setStrict = (_obj: any, key: any, value: any): any
       // a new index may hit setters or read-only props on the prototype chain
       if (Porffor.fastOr(indexKeysUsed != 0, Porffor.IR.loadU8(obj, 5) != 0)) if (!__Porffor_array_has(_obj as any[], index)) if (__Porffor_object_setIndexProto(_obj, key, hash, value, true)) return value;
 
+      if (__Porffor_array_isFrozen(_obj)) if (__Porffor_array_has(_obj as any[], index)) throw new TypeError('Cannot assign to read only array element');
       if (!__Porffor_array_has(_obj as any[], index)) if (__Porffor_object_isInextensible(obj)) throw new TypeError('Cannot add property to inextensible object');
       let arr: i32 = Porffor.IR.ptr(_obj);
       const needed: i32 = index + 1;
@@ -2445,6 +2459,7 @@ export const __Porffor_object_delete = (obj: any, key: any): boolean => {
     const index: i32 = __Porffor_array_propertyKeyIndex(key);
     if (index != -1) {
       if (__Porffor_array_has(obj as any[], index)) {
+        if (__Porffor_array_isFrozen(obj)) return false;
         __Porffor_array_delete(obj as any[], index);
         return true;
       }
@@ -2497,6 +2512,7 @@ export const __Porffor_object_deleteStrict = (obj: any, key: any): boolean => {
     const index: i32 = __Porffor_array_propertyKeyIndex(key);
     if (index != -1) {
       if (__Porffor_array_has(obj as any[], index)) {
+        if (__Porffor_array_isFrozen(obj)) throw new TypeError('Cannot delete property of a frozen array');
         __Porffor_array_delete(obj as any[], index);
         return true;
       }

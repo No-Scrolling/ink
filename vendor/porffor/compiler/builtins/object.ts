@@ -389,6 +389,7 @@ export const __Object_freeze = (obj: any): any => {
   // make all properties non-configurable and non-writable (if data descriptor)
   Porffor.object.overrideAllFlags(obj, 0b0000, 0b10101);
   __Porffor_object_markAllSetKeys(obj);
+  if (Porffor.type(obj) == Porffor.TYPES.array) __Porffor_array_markFrozen(obj);
 
   return obj;
 };
@@ -466,10 +467,11 @@ export const __Object_getOwnPropertyDescriptor = (obj: any, prop: any): object|u
     if (idx != -1) {
       if (!__Porffor_array_has(arr, idx)) return undefined;
       const out: object = {};
+      const frozen: boolean = __Porffor_array_isFrozen(arr);
       out.value = arr[idx];
-      out.writable = true;
+      out.writable = !frozen;
       out.enumerable = true;
-      out.configurable = true;
+      out.configurable = !frozen;
       return out;
     }
 
@@ -595,6 +597,13 @@ export const __Object_defineProperty = (target: any, prop: any, desc: any): any 
   let accessor: boolean = Porffor.fastOr(hasGet, hasSet);
   const existingDesc: any = __Object_getOwnPropertyDescriptor(target, p);
   if (existingDesc) {
+    // only a redefinition which changes nothing is allowed on a frozen element
+    if (arrayIndex != -1) if (__Porffor_array_isFrozen(target)) if (__Porffor_array_has(target as any[], arrayIndex)) {
+      if (Porffor.fastOr(accessor, !!configurable && hasConfigurable, !!writable && hasWritable, hasEnumerable && !enumerable)) throw new TypeError('Cannot redefine property');
+      if (hasValue) if (!Object.is(value, existingDesc.value)) throw new TypeError('Cannot redefine property');
+      return target;
+    }
+
     // generic descriptors keep the existing kind
     if (Porffor.fastAnd(!accessor, !hasValue, !hasWritable)) accessor = 'get' in existingDesc;
 
