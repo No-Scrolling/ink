@@ -50,6 +50,7 @@ pub struct Program {
     pub(crate) run_jobs: unsafe extern "C" fn(*mut Instance, u32) -> i32,
     pub(crate) idle: unsafe extern "C" fn(*mut Instance) -> i64,
     pub(crate) collect: unsafe extern "C" fn(*mut Instance),
+    pub(crate) interrupt: unsafe extern "C" fn(*mut Instance),
     pub(crate) stop: unsafe extern "C" fn(*mut Instance),
 }
 

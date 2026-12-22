@@ -3,10 +3,10 @@
 A release app contains no JavaScript engine. Ink compiles each JavaScript bundle to C with [Porffor](../../../vendor/porffor/INK-PATCH.md), then the Android NDK compiles that C into `libink_android.so`.
 
 ```sh
-bun crates/ink-runtime/program/compile.js <bundle.js> <output.c> <name> [--interruptible]
+bun crates/ink-runtime/program/compile.js <bundle.js> <output.c> <name>
 ```
 
-`<name>` is a C identifier of at most 11 characters. An `--interruptible` program ends when the host stops it, even inside a loop that never yields. It checks the host's flag in every loop and function call, so Ink uses it for workers and overlays, which stop while the app's process lives on.
+`<name>` is a C identifier of at most 11 characters.
 
 The bundle runs in strict mode, as the modules it comes from do.
 
@@ -19,6 +19,10 @@ The output is one self-contained C file. It exports `const InkProgram ink_progra
 The host compiles the output with one C compiler and no extra libraries but `libm`. On arm64 it must pass `-ffixed-x27 -ffixed-x28`. A program uses at most 128 MiB of heap and 1 MiB of stack below the frame that entered it.
 
 An app, a worker and an overlay are separate programs, named `app`, `worker` and `overlay`, so each has its own heap and globals and they run at once on different threads.
+
+## Stopping
+
+A program ends when the host stops it, even inside a loop that never yields. Every function and loop compares the stack pointer with the instance's limit, and `interrupt` raises the limit from another thread.
 
 ## Instances
 

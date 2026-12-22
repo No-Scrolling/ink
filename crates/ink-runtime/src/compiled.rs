@@ -4,7 +4,7 @@ use std::{
     cell::RefCell,
     ffi::c_void,
     rc::Rc,
-    sync::atomic::AtomicBool,
+    sync::{Arc, Mutex, PoisonError, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -17,6 +17,29 @@ use crate::{
     host::NativeResult,
     program::{ABI, Bytes, FAILED, Host, Instance, PENDING, Program},
 };
+
+/// The instance a runtime is running, which other threads may interrupt.
+#[derive(Clone, Default)]
+pub(crate) struct Interrupt(Arc<Mutex<Option<Running>>>);
+
+struct Running(&'static Program, *mut Instance);
+
+// SAFETY: `interrupt` is the one call a program takes from any thread, and the lock keeps the
+// instance from being stopped during it.
+unsafe impl Send for Running {}
+
+impl Interrupt {
+    /// End whatever the program is doing. The runtime's stop flag must be set.
+    pub(crate) fn interrupt(&self) {
+        if let Some(Running(program, instance)) = *self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            unsafe { (program.interrupt)(instance) }
+        }
+    }
+
+    fn set(&self, running: Option<Running>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = running;
+    }
+}
 
 /// What host calls reach. No host call runs JavaScript, so none of these borrows nest.
 struct State {
@@ -34,11 +57,17 @@ pub(crate) struct Compiled {
     // The instance holds a pointer to the host, which points to the state.
     _host: Box<Host>,
     state: Box<State>,
+    interrupt: Interrupt,
 }
 
 impl Compiled {
     /// `stopped` must outlive the runtime, because the program reads it.
-    pub(crate) fn start(program: &'static Program, bridge: Rc<Bridge>, stopped: &AtomicBool) -> Result<Self> {
+    pub(crate) fn start(
+        program: &'static Program,
+        bridge: Rc<Bridge>,
+        stopped: &AtomicBool,
+        interrupt: Interrupt,
+    ) -> Result<Self> {
         ensure!(
             program.abi == ABI,
             "compiled app uses program ABI {}, but this runtime needs {ABI}",
@@ -70,7 +99,8 @@ impl Compiled {
         let instance = unsafe { (program.create)(&*host) };
         ensure!(!instance.is_null(), "there is no memory to run the compiled app");
         // Built before starting, so a failed start still stops the instance.
-        let engine = Self { program, instance, _host: host, state };
+        interrupt.set(Some(Running(program, instance)));
+        let engine = Self { program, instance, _host: host, state, interrupt };
         engine.check(unsafe { (program.start)(instance) })?;
         Ok(engine)
     }
@@ -86,6 +116,7 @@ impl Compiled {
 
 impl Drop for Compiled {
     fn drop(&mut self) {
+        self.interrupt.set(None);
         unsafe { (self.program.stop)(self.instance) }
     }
 }

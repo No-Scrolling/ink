@@ -278,8 +278,7 @@ fn stopping_a_program_which_never_yields_releases_it() {
             if (command === "recurse") branch(60);
         };
     "#;
-    // Ink compiles workers and overlays like this.
-    let program = compiled_engine().then(|| compile_source(source, &["--interruptible"]));
+    let program = compiled_engine().then(|| compile_source(source, &[]));
     let script = || program.map_or_else(|| source.into(), Script::Compiled);
     for command in ["loop", "recurse", "return"] {
         let (runtime, events) = spawn(script());
@@ -298,6 +297,16 @@ fn stopping_a_program_which_never_yields_releases_it() {
         });
         done.recv_timeout(WAIT).unwrap_or_else(|_| panic!("could not stop a program in {command}"));
     }
+
+    // The app is still being evaluated, so it has not reported that it is ready.
+    let (runtime, events) = spawn(source_script("__inkPost('evaluating'); for (;;) {}"));
+    assert!(matches!(next_event(&events, Instant::now() + WAIT), Event::Message(message) if message == "evaluating"));
+    let (stopped, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(runtime);
+        stopped.send(())
+    });
+    done.recv_timeout(WAIT).expect("could not stop a program that is still being evaluated");
 }
 
 #[test]
@@ -312,7 +321,7 @@ fn runtimes_of_one_program_share_nothing_while_they_run_at_once() {
             __inkPost(kept.map(entry => entry.message).join());
         };
     "#;
-    let program = compiled_engine().then(|| compile_source(source, &["--interruptible"]));
+    let program = compiled_engine().then(|| compile_source(source, &[]));
     let script = || program.map_or_else(|| source.into(), Script::Compiled);
     let posted = |events: &ink_runtime::EventReceiver| loop {
         match next_event(events, Instant::now() + WAIT) {
