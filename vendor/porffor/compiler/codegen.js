@@ -6681,7 +6681,7 @@ const generateFunc = (scope, decl, forceNoExpr = false) => {
 
       if (decl._baseClassFieldInit) stmt(func, CLASS_FIELD_INIT_MARKER);
 
-      if (moduleInits) generateModules(func, body.body);
+      if (moduleInits) generateModules(func, body.body, decl._entries);
       else genStmt(func, body);
 
       if (func.topLevel && !decl._module) {
@@ -6802,25 +6802,38 @@ const generateFunc = (scope, decl, forceNoExpr = false) => {
   return [ func, out ];
 };
 
-// each module's top level becomes an init function in its unit, unitless statements stay in #main
-const generateModules = (scope, body) => {
-  let unit = null, group = [];
+// each module's top level becomes an init function in its unit, unitless statements stay in #main.
+// with `entries`, lists of segments, a segment only runs in the entries which list it, in their order
+const generateModules = (scope, body, entries) => {
+  let unit = null, segment = null, group = [];
+  const segments = new Map();
+  const call = func => exprStmt(scope, Call(func.index, [], T.none));
   const flush = () => {
     if (group.length === 0) return;
     const [ func ] = generateFunc(scope, {
-      type: 'Program', id: { name: `#mod_${unit}` }, _module: true, _unit: unit, strict: scope.strict,
+      type: 'Program', id: { name: `#mod_${unit}${segment == null ? '' : '_' + segments.size}` }, _module: true, _unit: unit, strict: scope.strict,
       _capturedVars: scope.ast._capturedVars, _capturedThis: scope.ast._capturedThis, _variables: scope.ast._variables,
       body: { type: 'BlockStatement', body: group }
     });
-    exprStmt(scope, Call(func.index, [], T.none));
+    if (segment == null) call(func);
+      else segments.set(segment, [ ...segments.get(segment) ?? [], func ]);
     group = [];
   };
   for (const x of body) {
     if (x._unit == null) { flush(); genStmt(scope, x); continue; }
-    if (x._unit !== unit) { flush(); unit = x._unit; }
+    // a statement the linker made has no segment of its own, so it stays with the one before it
+    const next = x._segment ?? (x._unit === unit ? segment : null);
+    if (x._unit !== unit || next !== segment) { flush(); unit = x._unit; segment = next; }
     group.push(x);
   }
   flush();
+
+  if (segments.size === 0) return;
+  const entry = Global(allocVar(scope, '#inkEntry', true, T.i32), T.i32);
+  stmt(scope, RawC([ '', ' = ink_entry;' ], entry));
+  entries.forEach((names, i) => emitIf(scope, Bin('==', T.i32, entry, Const(T.i32, i)), () => {
+    for (const name of names) for (const func of segments.get(name) ?? []) call(func);
+  }));
 };
 
 const identifierNames = (node, names) => {
@@ -7139,6 +7152,7 @@ export default (program, opts = {}) => {
     type: 'Program',
     id: { name: entryName },
     _topLevel: true,
+    _entries: program._entries,
     // linked modules' statements can come before the script's own directives
     strict: Prefs.module || program.body.some(x => x._unit == null && x.directive === 'use strict'),
     _captures: program._captures,

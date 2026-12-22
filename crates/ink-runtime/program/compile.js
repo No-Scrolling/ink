@@ -9,8 +9,12 @@ import { unicodeTables } from "./unicode.js";
 // In the order of `InkEntry` in `ink_program.h`.
 const entries = ["app", "worker", "overlay"];
 const [input, output, name, ...others] = process.argv.slice(2);
-const bundles = [input, ...entries.slice(1).map(entry => others.find(other => other.startsWith(`${entry}=`))?.slice(entry.length + 1))];
-if (!name || !/^[A-Za-z][A-Za-z0-9_]{0,10}$/.test(name) || others.length !== bundles.slice(1).filter(Boolean).length) {
+// A `.json` input is what `ink-compiler` links a release's entries into.
+const linked = input?.endsWith(".json") ? JSON.parse(fs.readFileSync(input, "utf8")) : undefined;
+const bundles = linked
+  ? entries.map(entry => linked.entries[entry]?.file)
+  : [input, ...entries.slice(1).map(entry => others.find(other => other.startsWith(`${entry}=`))?.slice(entry.length + 1))];
+if (!name || !/^[A-Za-z][A-Za-z0-9_]{0,10}$/.test(name) || !linked && others.length !== bundles.slice(1).filter(Boolean).length) {
   console.error("usage: bun compile.js <app.js> <output.c> <name> [worker=<bundle.js>] [overlay=<bundle.js>]\n<name> is a C identifier part of at most 11 characters");
   process.exit(2);
 }
@@ -47,13 +51,23 @@ try {
   // A fixed path, so that the output depends only on the bundle.
   globalThis.file = "/ink/bundle.js";
   Object.assign(Prefs, { target: "c", O: 2, library: true, interruptible: true, rawHead: read("declarations.h") });
-  // Strict, as the previous engine evaluates bundles, which come from modules.
-  const sources = bundles.map(bundle => bundle && fs.readFileSync(bundle, "utf8").replace(/^#!.*/, ""));
-  // Each instance evaluates one bundle. A bundle's names are its own, so only one of several needs a branch.
-  const body = sources.length === 1 || sources.every((source, entry) => entry === 0 || !source) ? sources[0]
-    : sources.map((source, entry) => source && `if (__inkEntry() === ${entry}) {\n${source}\n;}\n`).join("");
-  const source = '"use strict";' + body + "\n;__inkRuntime;\n";
-  const program = parse(source, { file: globalThis.file, runtimeImports, runtimeGlobals, classicScript: true, noPolyfills: true, keepMembers: true });
+  let source, options = { classicScript: true };
+  if (linked) {
+    // The chunks are linked here, and each instance evaluates its entry's modules of them.
+    Prefs.module = true;
+    globalThis.file = path.join(path.dirname(path.resolve(input)), "program.js");
+    source = [linked.web, ...bundles].filter(Boolean).map(file => `import ${JSON.stringify(`./${file}`)};\n`).join("");
+    options = { segments: new Set(Object.values(linked.entries).flatMap(entry => entry.order)) };
+  } else {
+    const sources = bundles.map(bundle => bundle && fs.readFileSync(bundle, "utf8").replace(/^#!.*/, ""));
+    // Each instance evaluates one bundle. A bundle's names are its own, so only one of several needs a branch.
+    const body = sources.length === 1 || sources.every((source, entry) => entry === 0 || !source) ? sources[0]
+      : sources.map((source, entry) => source && `if (__inkEntry() === ${entry}) {\n${source}\n;}\n`).join("");
+    // Strict, as the previous engine evaluates bundles, which come from modules.
+    source = '"use strict";' + body;
+  }
+  const program = parse(source + "\n;__inkRuntime;\n", { file: globalThis.file, runtimeImports, runtimeGlobals, noPolyfills: true, keepMembers: true, ...options });
+  if (linked) program._entries = entries.map(entry => linked.entries[entry]?.order ?? []);
   c = render({ ...codegen(program), prefs: { ...Prefs, split: false } });
 } catch (error) {
   console.error(`could not compile ${input}: ${error.message ?? error}`);

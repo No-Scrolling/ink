@@ -1,5 +1,5 @@
 use ink_runtime::{AppRuntime, Entry, Event, Script};
-use ink_test::{WAIT, command, compile_bundles, compile_source, compiled_engine, compiled_runtime, message, next_event, source_script, spawn};
+use ink_test::{WAIT, command, compile_bundles, link_bundles, compile_source, compiled_engine, compiled_runtime, message, next_event, source_script, spawn};
 use serde_json::json;
 use std::time::Instant;
 
@@ -393,6 +393,50 @@ fn an_instance_evaluates_only_its_own_bundle_of_a_program() {
 
     let (_missing, events) = spawn(Script::Compiled(program, Entry::Overlay));
     assert!(matches!(next_event(&events, Instant::now() + WAIT), Event::Error(_)));
+}
+
+#[test]
+fn entries_of_a_linked_program_evaluate_modules_in_their_own_order() {
+    if !compiled_engine() {
+        return;
+    }
+    // The shared module comes second in one entry and first in the other, which no order of
+    // chunks alone gives both.
+    let program = link_bundles(
+        &[
+            (
+                "shared.ts",
+                "__inkPost('shared'); export const name = 'shared';",
+            ),
+            ("first.ts", "__inkPost('first');"),
+            ("second.ts", "__inkPost('second');"),
+            (
+                "app.ts",
+                "import './first'; import * as shared from './shared'; __inkPost(Object.keys(shared).join());",
+            ),
+            (
+                "worker.ts",
+                "import { name } from './shared'; import './second'; __inkPost(name + ' worker');",
+            ),
+        ],
+        &[(Entry::App, "app.ts"), (Entry::Worker, "worker.ts")],
+    );
+    for (entry, expected) in [
+        (Entry::App, ["first", "shared", "name"]),
+        (Entry::Worker, ["shared", "second", "shared worker"]),
+    ] {
+        let (_runtime, events) = spawn(Script::Compiled(program, entry));
+        let posted: Vec<String> =
+            std::iter::from_fn(|| Some(next_event(&events, Instant::now() + WAIT)))
+                .filter_map(|event| match event {
+                    Event::Message(message) => Some(message),
+                    Event::Ready => None,
+                    _ => panic!("a runtime failed"),
+                })
+                .take(3)
+                .collect();
+        assert_eq!(posted, expected);
+    }
 }
 
 #[test]

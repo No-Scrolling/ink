@@ -24,6 +24,17 @@ export const hashId = str => {
   return (h >>> 0).toString(36);
 };
 
+// A comment naming one of `segments` starts that segment. Its statements keep the name, so that
+// codegen can evaluate the segments of a module in another order.
+const markSegments = (body, source, segments) => {
+  const marks = [ ...source.matchAll(/^\/\/ (.+)$/gm) ].filter(x => segments.has(x[1]));
+  let next = 0, segment = null;
+  for (const x of body) {
+    while (next < marks.length && marks[next].index < x.start) segment = marks[next++][1];
+    if (segment != null) x._segment = segment;
+  }
+};
+
 // names (or dotted Object.member reads) from `names` referenced in an ast, ignoring keys and member properties
 export const usedNames = (node, names, out = new Set()) => {
   if (node == null || typeof node !== 'object') return out;
@@ -967,6 +978,7 @@ export default (entrySource, entryFile, opts = {}) => {
     const ast = parse(source, { module: mod.esm, ts, topReturn: !mod.esm && !(entry && opts.script) });
     if (ts) lowerTs(ast);
     mod.body = ast.body;
+    if (opts.segments && !entry) markSegments(mod.body, source, opts.segments);
     literalImports(mod.body);
     modules.set(file, mod);
     if (mod.esm) collectModule(mod);
