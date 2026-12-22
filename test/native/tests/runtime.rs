@@ -389,6 +389,44 @@ fn dates_have_numeric_locale_formats() {
 }
 
 #[test]
+fn list_checks_accept_only_plain_elements() {
+    // `List` reads rows directly once these pass, so a getter must not run and a hole must not count.
+    let report = posted(
+        r#"
+        let reads = 0;
+        const rows = [0, undefined, null, "a", {}];
+        const getter = Object.defineProperty([...rows], 1, { get() { reads++; } });
+        const inspected = [...rows];
+        Object.keys(inspected);
+        const readOnly = Object.defineProperty([...rows], 1, { value: undefined, writable: false });
+        const restored = Object.defineProperty([...rows], 1, { get() { reads++; }, configurable: true });
+        Object.defineProperty(restored, 1, { value: undefined, writable: true, enumerable: true });
+        const same = (before, earlier, after, later, count) => __inkSameArrayRange(before, earlier, after, later, count);
+        __inkPost(JSON.stringify({
+            plain: [[], rows, inspected, readOnly, restored, Object.freeze([...rows])].map(__inkIsDenseArray),
+            other: [getter, [1, , 2], new Array(2), new Proxy(rows, {}), { length: 0 }, "ab"].map(__inkIsDenseArray),
+            same: [
+                same(rows, 0, inspected, 0, 5), same(rows, 1, inspected, 1, 4), same(inspected, 3, ["a"], 0, 1),
+                same([NaN], 0, [NaN], 0, 1), same(rows, 0, readOnly, 0, 5),
+            ],
+            different: [
+                same([0], 0, [-0], 0, 1), same(rows, 0, inspected, 0, 6), same(rows, 0, getter, 0, 5),
+                same(rows, 0, inspected, 1, 2), same([,], 0, [undefined], 0, 1),
+            ],
+            reads,
+        }));
+    "#,
+    );
+    assert_eq!(report, json!({
+        "plain": [true, true, true, true, true, true],
+        "other": [false, false, false, false, false, false],
+        "same": [true, true, true, true, true],
+        "different": [false, false, false, false, false],
+        "reads": 0,
+    }));
+}
+
+#[test]
 fn a_probe_for_evaluating_strings_answers_for_every_string() {
     // Zod probes with an empty function, then writes its parsers as source.
     let report = posted(

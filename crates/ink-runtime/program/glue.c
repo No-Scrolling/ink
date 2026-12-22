@@ -209,8 +209,9 @@ static jsval ink_domain_to_ascii(uint32_t text, int type) {
   return ink_string(ascii.data, ascii.length);
 }
 
+// An accessor or a read-only element leaves a hole here and lives in the array's underlying object.
 static int ink_packed(uint32_t array, uint32_t from, uint32_t count) {
-  if (PORF_ARR_UNDERLYING(array) != 0 || (uint64_t)from + count > (uint32_t)PORF_ARR_LEN(array)) return 0;
+  if ((uint64_t)from + count > (uint32_t)PORF_ARR_LEN(array)) return 0;
   const jsbits* elements = (const jsbits*)(MEM + PORF_ARR_ENT(array)) + from;
   for (uint32_t i = 0; i < count; i++) if (elements[i] == 0) return 0;
   return 1;
