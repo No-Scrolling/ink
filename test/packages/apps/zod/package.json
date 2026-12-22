@@ -1,0 +1,1 @@
+{ "name": "packages-zod", "private": true, "dependencies": { "ink": "workspace:*" } }

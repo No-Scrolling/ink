@@ -1,0 +1,1 @@
+{ "name": "packages-ids", "private": true, "dependencies": { "ink": "workspace:*" } }

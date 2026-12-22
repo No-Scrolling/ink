@@ -1,0 +1,1 @@
+{ "name": "packages-fuse", "private": true, "dependencies": { "ink": "workspace:*" } }

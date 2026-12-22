@@ -1,0 +1,1 @@
+{ "name": "packages-zustand", "private": true, "dependencies": { "ink": "workspace:*" } }

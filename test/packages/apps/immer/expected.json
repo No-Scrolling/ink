@@ -1,0 +1,13 @@
+{
+  "sharing": [true, true, true, true, false, true, "TypeError"],
+  "unchanged": true,
+  "arrays": [1, 9, 9, 3, 5],
+  "mapAndSet": [[["a", { "n": 2 }], ["b", { "n": 3 }]], [2, 3], 1, [1, 2]],
+  "patches": [
+    [{ "op": "replace", "path": ["todos", 0, "done"], "value": true }, { "op": "add", "path": ["todos", 2], "value": { "title": "c", "done": false } }],
+    [{ "op": "replace", "path": ["todos", 0, "done"], "value": false }, { "op": "remove", "path": ["todos", 2] }],
+    3,
+    { "todos": [{ "title": "a", "done": false }, { "title": "b", "done": false }], "other": { "kept": true } }
+  ],
+  "drafts": [[true, true, false], false, "TypeError", true, true]
+}
