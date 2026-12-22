@@ -2892,7 +2892,7 @@ export const __Porffor_regex_attempt = (code: i32, inputPtr: i32, inputLen: i32,
           Porffor.IR.storeI32(loopSp + slot * 4, 0, sp);
 
           pc += 11;
-        } else if (count < max) {
+        } else if (count < max || max == 0xFFFF) { // 0xFFFF is unbounded
           if (lazy) {
             // lazy: take exit, the body becomes the backtrack alternative
             if ((btTop + 1) * 20 > __Porffor_regex_capBt) __Porffor_regex_btEnsure(btTop);

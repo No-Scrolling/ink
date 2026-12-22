@@ -62,3 +62,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   changed a frozen array.
 - `Reflect.set` returns false for a refused write and lets a setter throw. Before,
   it returned true for a read-only property and caught every exception.
+- A regular expression group under `+`, `*` or `{n,}` repeats without limit.
+  Before, it stopped after 65,535 times and the match silently failed.
