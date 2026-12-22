@@ -69,7 +69,9 @@ try {
   }
   const program = parse(source + "\n;__inkRuntime;\n", { file: globalThis.file, runtimeImports, runtimeGlobals, noPolyfills: true, keepMembers: true, ...options });
   if (linked) program._entries = entries.map(entry => linked.entries[entry]?.order ?? []);
-  c = render({ ...codegen(program), prefs: { ...Prefs, split: false } });
+  const ir = codegen(program);
+  if (process.env.INK_WHY) (await import("./why.js")).why(ir, process.env.INK_WHY.split(","));
+  c = render({ ...ir, prefs: { ...Prefs, split: false } });
 } catch (error) {
   console.error(`could not compile ${input}: ${error.message ?? error}`);
   process.exit(1);

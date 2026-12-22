@@ -10,6 +10,12 @@ bun crates/ink-runtime/program/compile.js <app.js> <output.c> <name> [worker=<bu
 
 The bundle runs in strict mode, as the modules it comes from do.
 
+To see why a function is in a program, set `INK_WHY` to its name, or to a prefix followed by `*`. The compiler prints the chain of references from the top level to each match.
+
+```sh
+INK_WHY='__Porffor_regex*' bun crates/ink-runtime/program/compile.js <bundle.js> <output.c> app
+```
+
 The output is one self-contained C file. It exports `const InkProgram ink_program_<name>` and nothing else.
 
 - [`ink_program.h`](ink_program.h) defines the calls between a program and the Rust runtime. [`src/program.rs`](../src/program.rs) mirrors it.
