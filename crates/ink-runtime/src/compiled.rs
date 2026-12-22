@@ -4,10 +4,7 @@ use std::{
     cell::RefCell,
     ffi::c_void,
     rc::Rc,
-    sync::{
-        Condvar, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::AtomicBool,
     time::Duration,
 };
 
@@ -18,43 +15,8 @@ use crate::{
     bridge::{Bridge, Thrown},
     commit,
     host::NativeResult,
-    program::{ABI, Bytes, FAILED, Host, PENDING, Program},
+    program::{ABI, Bytes, FAILED, Host, Instance, PENDING, Program},
 };
-
-/// Programs with a running runtime. A program's state is static, so there is one at most.
-static RUNNING: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-static RELEASED: Condvar = Condvar::new();
-
-/// Lets a runtime that is waiting for its program notice that it has been stopped.
-pub(crate) fn wake_waiters() {
-    // Taking the lock orders this after a waiter's check of its stop flag.
-    drop(RUNNING.lock().unwrap_or_else(PoisonError::into_inner));
-    RELEASED.notify_all();
-}
-
-struct Claim(usize);
-
-impl Claim {
-    fn wait(program: &'static Program, stopped: &AtomicBool) -> Option<Self> {
-        let key = std::ptr::from_ref(program) as usize;
-        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-        while !stopped.load(Ordering::Acquire) {
-            if !running.contains(&key) {
-                running.push(key);
-                return Some(Self(key));
-            }
-            running = RELEASED.wait(running).unwrap_or_else(PoisonError::into_inner);
-        }
-        None
-    }
-}
-
-impl Drop for Claim {
-    fn drop(&mut self) {
-        RUNNING.lock().unwrap_or_else(PoisonError::into_inner).retain(|key| *key != self.0);
-        RELEASED.notify_all();
-    }
-}
 
 /// What host calls reach. No host call runs JavaScript, so none of these borrows nest.
 struct State {
@@ -68,24 +30,20 @@ struct State {
 
 pub(crate) struct Compiled {
     program: &'static Program,
-    host: Box<Host>,
+    instance: *mut Instance,
+    // The instance holds a pointer to the host, which points to the state.
+    _host: Box<Host>,
     state: Box<State>,
-    // Released after `drop` has stopped the program.
-    _claim: Claim,
 }
 
 impl Compiled {
-    /// Returns None if the runtime was stopped while another one still had the program.
     /// `stopped` must outlive the runtime, because the program reads it.
-    pub(crate) fn start(program: &'static Program, bridge: Rc<Bridge>, stopped: &AtomicBool) -> Result<Option<Self>> {
+    pub(crate) fn start(program: &'static Program, bridge: Rc<Bridge>, stopped: &AtomicBool) -> Result<Self> {
         ensure!(
             program.abi == ABI,
             "compiled app uses program ABI {}, but this runtime needs {ABI}",
             program.abi
         );
-        let Some(claim) = Claim::wait(program, stopped) else {
-            return Ok(None);
-        };
         let state = Box::new(State {
             bridge,
             error: RefCell::default(),
@@ -109,10 +67,12 @@ impl Compiled {
             now,
             url,
         });
-        // Built before starting, so a failed start still stops the program.
-        let engine = Self { program, host, state, _claim: claim };
-        engine.check(unsafe { (program.start)(&*engine.host) })?;
-        Ok(Some(engine))
+        let instance = unsafe { (program.create)(&*host) };
+        ensure!(!instance.is_null(), "there is no memory to run the compiled app");
+        // Built before starting, so a failed start still stops the instance.
+        let engine = Self { program, instance, _host: host, state };
+        engine.check(unsafe { (program.start)(instance) })?;
+        Ok(engine)
     }
 
     fn check(&self, status: i32) -> Result<i32> {
@@ -126,19 +86,19 @@ impl Compiled {
 
 impl Drop for Compiled {
     fn drop(&mut self) {
-        unsafe { (self.program.stop)() }
+        unsafe { (self.program.stop)(self.instance) }
     }
 }
 
 impl Engine for Compiled {
     fn run_jobs(&mut self, limit: u32, _stopped: &AtomicBool) -> Result<bool> {
-        Ok(self.check(unsafe { (self.program.run_jobs)(limit) })? == PENDING)
+        Ok(self.check(unsafe { (self.program.run_jobs)(self.instance, limit) })? == PENDING)
     }
 
     fn receive(&mut self, message: String, bytes: Option<Vec<u8>>) -> Result<()> {
         let bytes = bytes.as_deref().map(borrow);
         let bytes = bytes.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-        self.check(unsafe { (self.program.receive)(borrow(message.as_bytes()), bytes) })?;
+        self.check(unsafe { (self.program.receive)(self.instance, borrow(message.as_bytes()), bytes) })?;
         Ok(())
     }
 
@@ -148,6 +108,7 @@ impl Engine for Compiled {
         let pointer = |field: &Option<Bytes>| field.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
         self.check(unsafe {
             (self.program.resolve)(
+                self.instance,
                 result.id as f64,
                 pointer(&value),
                 pointer(&kind),
@@ -159,18 +120,18 @@ impl Engine for Compiled {
     }
 
     fn fire_timer(&mut self, id: u32) -> Result<()> {
-        self.check(unsafe { (self.program.fire_timer)(id) })?;
+        self.check(unsafe { (self.program.fire_timer)(self.instance, id) })?;
         Ok(())
     }
 
     fn collect(&mut self) -> bool {
-        unsafe { (self.program.collect)() };
+        unsafe { (self.program.collect)(self.instance) };
         // Collection can queue finalisers, and only running jobs tells.
         true
     }
 
     fn idle(&mut self) -> Option<Duration> {
-        u64::try_from(unsafe { (self.program.idle)() }).ok().map(Duration::from_millis)
+        u64::try_from(unsafe { (self.program.idle)(self.instance) }).ok().map(Duration::from_millis)
     }
 
     #[cfg(all(debug_assertions, feature = "quickjs"))]

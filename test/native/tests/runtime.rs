@@ -301,6 +301,58 @@ fn stopping_a_program_which_never_yields_releases_it() {
 }
 
 #[test]
+fn runtimes_of_one_program_share_nothing_while_they_run_at_once() {
+    let source = r#"
+        const kept = [];
+        globalThis.__inkReceive = message => {
+            if (message === "loop") { __inkPost(message); for (;;) {} }
+            // Enough short-lived objects to make each collector run while the other one works.
+            for (let i = 0; i < 30000; i++) ({ text: message + i, list: [i] });
+            kept.push({ message });
+            __inkPost(kept.map(entry => entry.message).join());
+        };
+    "#;
+    let program = compiled_engine().then(|| compile_source(source, &["--interruptible"]));
+    let script = || program.map_or_else(|| source.into(), Script::Compiled);
+    let posted = |events: &ink_runtime::EventReceiver| loop {
+        match next_event(events, Instant::now() + WAIT) {
+            Event::Message(message) => break message,
+            Event::Ready => {}
+            _ => panic!("a runtime failed"),
+        }
+    };
+    let (first, first_events) = spawn(script());
+    let (second, second_events) = spawn(script());
+    let rounds: Vec<usize> = (0..20).collect();
+    for round in &rounds {
+        first.send(format!("a{round}")).unwrap();
+        second.send(format!("b{round}")).unwrap();
+    }
+    for round in 1..=rounds.len() {
+        let expected = |name: &str| (0..round).map(|round| format!("{name}{round}")).collect::<Vec<_>>().join(",");
+        assert_eq!(posted(&first_events), expected("a"));
+        assert_eq!(posted(&second_events), expected("b"));
+    }
+
+    first.send("loop".into()).unwrap();
+    assert_eq!(posted(&first_events), "loop");
+    second.send("on".into()).unwrap();
+    assert!(posted(&second_events).ends_with("b19,on"));
+    let (stopped, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(first);
+        stopped.send(())
+    });
+    done.recv_timeout(WAIT).expect("could not stop a runtime in a loop");
+    second.send("still".into()).unwrap();
+    assert!(posted(&second_events).ends_with("b19,on,still"));
+
+    let (restarted, events) = spawn(script());
+    restarted.send("new".into()).unwrap();
+    assert_eq!(posted(&events), "new");
+}
+
+#[test]
 fn unhandled_rejection_is_terminal_but_a_same_turn_handler_is_not() {
     let (runtime, events) = spawn(source_script(
         "Promise.reject(Error('handled')).catch(() => {}); Promise.reject(Error('terminal rejection'));",

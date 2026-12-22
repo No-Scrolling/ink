@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { checkout, fetched } from "./fetch";
 import { excludedCode, excludedDirectories, excludedFeatures, excludedFlags, excludedParse, included } from "./slice";
+import { programFlags } from "../native/program";
 
 const { values } = parseArgs({
   options: {
@@ -168,7 +169,7 @@ const keyOf = (test: Test, flags: string[], program: string) =>
   sha(tools, flags.join(" "), String(test.async), test.negative ?? "", program);
 
 // A program's name is all that differs between the C of a test in one place in a group and in another.
-const programName = /(#define INK_PROGRAM |__i[bd]_|ink_(?:bss|data)_)p\d+\b/g;
+const programName = /(#define INK_PROGRAM )p\d+\b/g;
 
 async function execute(group: Test[], id: string, flags: string[]): Promise<Outcome[]> {
   const directory = join(work, id);
@@ -198,7 +199,7 @@ async function execute(group: Test[], id: string, flags: string[]): Promise<Outc
         continue;
       }
       const object = join(directory, `${name}.o`);
-      const result = await spawn(["/usr/bin/cc", ...flags, "-w", "-fPIC", "-ffp-contract=off", "-c", source, "-o", object], 600_000);
+      const result = await spawn(["/usr/bin/cc", ...programFlags, ...flags, "-w", "-fPIC", "-ffp-contract=off", "-c", source, "-o", object], 600_000);
       if (result.code !== 0) outcomes[index] = failedStep("C compiler", result);
       else built.push({ index, name, key, object });
     }

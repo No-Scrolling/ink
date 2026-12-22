@@ -224,26 +224,22 @@ static int ink_packed(uint32_t array, uint32_t from, uint32_t count) {
 
 // Entry points
 
-#define INK_STRING_(x) #x
-#define INK_STRING(x) INK_STRING_(x)
-#ifdef __APPLE__
-#define INK_EDGE(edge, kind) __asm(edge "$__DATA$__i" kind "_" INK_STRING(INK_PROGRAM))
-#else
-#define INK_EDGE(edge, kind) __asm(edge "ink_" kind "_" INK_STRING(INK_PROGRAM))
-#endif
-#ifdef __APPLE__
-extern char ink_data_start[] INK_EDGE("section$start", "d"), ink_data_end[] INK_EDGE("section$end", "d");
-extern char ink_bss_start[] INK_EDGE("section$start", "b"), ink_bss_end[] INK_EDGE("section$end", "b");
-#else
-// the linker makes these, and would otherwise export them
-#pragma GCC visibility push(hidden)
-extern char ink_data_start[] INK_EDGE("__start_", "data"), ink_data_end[] INK_EDGE("__stop_", "data");
-extern char ink_bss_start[] INK_EDGE("__start_", "bss"), ink_bss_end[] INK_EDGE("__stop_", "bss");
-#pragma GCC visibility pop
-#endif
+typedef int32_t (*InkBody)(void* context);
 
-// What the program's variables held before it first ran.
-static char* ink_initial;
+// The registers that hold the running instance are its caller's to keep.
+typedef struct { char* state; uint8_t* mem; } InkCaller;
+
+static InkCaller ink_bind(InkInstance* instance) {
+  const InkCaller caller = { ink_state, porf_mem };
+  ink_state = (char*)instance;
+  porf_mem = ink_mem;
+  return caller;
+}
+
+static void ink_unbind(InkCaller caller) {
+  ink_state = caller.state;
+  porf_mem = caller.mem;
+}
 
 static void ink_report(const char* message, size_t length) {
   ink_failed = 1;
@@ -268,8 +264,6 @@ static void ink_report_value(jsval value, int rejection) {
   porf_try_depth = 0;
 }
 
-typedef int32_t (*InkBody)(void* context);
-
 // Runs `body` with the stack the collector scans ending below `anchor`, failing the call
 // on anything it throws or cannot recover from.
 __attribute__((noinline)) static int32_t ink_guard(InkBody body, void* context) {
@@ -292,12 +286,30 @@ __attribute__((noinline)) static int32_t ink_guard(InkBody body, void* context) 
   return result;
 }
 
-__attribute__((noinline)) static int32_t ink_enter(InkBody body, void* context) {
-  if (ink_failed || !ink_host) return INK_FAILED;
+__attribute__((noinline)) static int32_t ink_enter_bound(InkBody body, void* context) {
+  if (ink_failed) return INK_FAILED;
   porf_c_stack_top = __builtin_frame_address(0);
   ink_stack_limit = (char*)porf_c_stack_top - INK_STACK_BYTES;
   ink_message[0] = 0;
   return ink_guard(body, context);
+}
+
+static int32_t ink_enter(InkInstance* instance, InkBody body, void* context) {
+  const InkCaller caller = ink_bind(instance);
+  const int32_t result = ink_enter_bound(body, context);
+  ink_unbind(caller);
+  return result;
+}
+
+static InkInstance* ink_create(const InkHost* host) {
+  char* const state = calloc(1, ink_state_size());
+  if (!state) return NULL;
+  const InkCaller caller = ink_bind((InkInstance*)state);
+  ink_state_initialise();
+  ink_host = host;
+  ink_stopped = host->stopped;
+  ink_unbind(caller);
+  return (InkInstance*)state;
 }
 
 static int32_t ink_start_body(void* context) {
@@ -307,21 +319,7 @@ static int32_t ink_start_body(void* context) {
   return INK_DONE;
 }
 
-static int32_t ink_start(const InkHost* host) {
-  if (!ink_initial) {
-    const size_t size = ink_data_end - ink_data_start;
-    char* copy = malloc(size);
-    if (!copy) return INK_FAILED;
-    ink_initial = copy;
-    memcpy(copy, ink_data_start, size);
-  }
-  ink_host = host;
-#ifdef INK_INTERRUPTIBLE
-  ink_stopped = host->stopped;
-#endif
-  return ink_enter(ink_start_body, NULL);
-}
-
+static int32_t ink_start(InkInstance* instance) { return ink_enter(instance, ink_start_body, NULL); }
 typedef struct { InkBytes message; const InkBytes* bytes; } InkMessage;
 
 static int32_t ink_receive_body(void* context) {
@@ -337,9 +335,9 @@ static int32_t ink_receive_body(void* context) {
   return INK_DONE;
 }
 
-static int32_t ink_receive(InkBytes message, const InkBytes* bytes) {
+static int32_t ink_receive(InkInstance* instance, InkBytes message, const InkBytes* bytes) {
   InkMessage input = { message, bytes };
-  return ink_enter(ink_receive_body, &input);
+  return ink_enter(instance, ink_receive_body, &input);
 }
 
 typedef struct { double id; const InkBytes *value, *kind, *message; int32_t retryable; } InkResult;
@@ -360,9 +358,9 @@ static int32_t ink_resolve_body(void* context) {
   return INK_DONE;
 }
 
-static int32_t ink_resolve(double id, const InkBytes* value, const InkBytes* kind, const InkBytes* message, int32_t retryable) {
+static int32_t ink_resolve(InkInstance* instance, double id, const InkBytes* value, const InkBytes* kind, const InkBytes* message, int32_t retryable) {
   InkResult result = { id, value, kind, message, retryable };
-  return ink_enter(ink_resolve_body, &result);
+  return ink_enter(instance, ink_resolve_body, &result);
 }
 
 static int32_t ink_fire_timer_body(void* context) {
@@ -373,7 +371,7 @@ static int32_t ink_fire_timer_body(void* context) {
   return INK_DONE;
 }
 
-static int32_t ink_fire_timer(uint32_t id) { return ink_enter(ink_fire_timer_body, &id); }
+static int32_t ink_fire_timer(InkInstance* instance, uint32_t id) { return ink_enter(instance, ink_fire_timer_body, &id); }
 
 static int32_t ink_run_jobs_body(void* context) {
   jsbits limit = porf_pack(porf_box_num(*(uint32_t*)context));
@@ -385,7 +383,7 @@ static int32_t ink_run_jobs_body(void* context) {
   return INK_FAILED;
 }
 
-static int32_t ink_run_jobs(uint32_t limit) { return ink_enter(ink_run_jobs_body, &limit); }
+static int32_t ink_run_jobs(InkInstance* instance, uint32_t limit) { return ink_enter(instance, ink_run_jobs_body, &limit); }
 
 static void ink_release(void) {
 #ifdef __ANDROID__
@@ -394,28 +392,38 @@ static void ink_release(void) {
 }
 
 static int32_t ink_idle_body(void* context) {
+  (void)context;
   porf_scrub_stack();
   porf_gc_idle();
   ink_release();
   return INK_DONE;
 }
 
-static int64_t ink_idle(void) {
-  if (ink_failed || !ink_host) return -1;
-  const int64_t due = porf_gc_idle_due();
-  if (due != 0) return due;
-  ink_enter(ink_idle_body, NULL);
-  return ink_failed ? -1 : porf_gc_idle_due();
+static int64_t ink_idle(InkInstance* instance) {
+  const InkCaller caller = ink_bind(instance);
+  int64_t due = -1;
+  if (!ink_failed) {
+    due = porf_gc_idle_due();
+    if (due == 0) {
+      ink_enter_bound(ink_idle_body, NULL);
+      due = ink_failed ? -1 : porf_gc_idle_due();
+    }
+  }
+  ink_unbind(caller);
+  return due;
 }
 
-static void ink_collect(void) {
-  if (ink_failed || !ink_host) return;
-  porf_gc_busy = 1;
-  ink_enter(ink_idle_body, NULL);
+static void ink_collect(InkInstance* instance) {
+  const InkCaller caller = ink_bind(instance);
+  if (!ink_failed) {
+    porf_gc_busy = 1;
+    ink_enter_bound(ink_idle_body, NULL);
+  }
+  ink_unbind(caller);
 }
 
-static void ink_stop(void) {
-  if (!ink_initial) return;
+static void ink_stop(InkInstance* instance) {
+  const InkCaller caller = ink_bind(instance);
   if (porf_mem) munmap(porf_mem, PORF_ARENA_RESERVE);
   // One mapping holds the collector's tables, `porf_gc_kinds` first.
   if (porf_gc_kinds) munmap(porf_gc_kinds, (size_t)(PORF_ARENA_RESERVE >> 4) + (size_t)(PORF_ARENA_RESERVE >> 7) * 4
@@ -431,17 +439,13 @@ static void ink_stop(void) {
   free(porf_gc_native_root_free_slots);
   free(porf_gc_native_root_active);
   free(porf_gc_native_root_active_pos);
-  char* const initial = ink_initial;
-  memcpy(ink_data_start, initial, ink_data_end - ink_data_start);
-  memset(ink_bss_start, 0, ink_bss_end - ink_bss_start);
-  free(initial);
+  ink_unbind(caller);
+  free(instance);
   ink_release();
 }
-
-#pragma clang section bss="" data=""
 
 #define INK_SYMBOL_(name) ink_program_##name
 #define INK_SYMBOL(name) INK_SYMBOL_(name)
 __attribute__((visibility("default"))) const InkProgram INK_SYMBOL(INK_PROGRAM) = {
-  INK_PROGRAM_ABI, ink_start, ink_receive, ink_resolve, ink_fire_timer, ink_run_jobs, ink_idle, ink_collect, ink_stop,
+  INK_PROGRAM_ABI, ink_create, ink_start, ink_receive, ink_resolve, ink_fire_timer, ink_run_jobs, ink_idle, ink_collect, ink_stop,
 };

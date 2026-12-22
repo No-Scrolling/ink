@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { TYPES } from "../../../vendor/porffor/compiler/types.js";
+import { instanceState } from "./state.js";
 import { unicodeTables } from "./unicode.js";
 
 const [input, output, name, option] = process.argv.slice(2);
@@ -56,15 +57,13 @@ try {
 
 const header = read("ink_program.h");
 const glue = read("glue.c");
-// Every variable the program can write goes in two sections of its own, so `stop` can restore them.
-const sections = `#ifdef __APPLE__
-#pragma clang section bss="__DATA,__ib_${name}" data="__DATA,__id_${name}"
-#else
-#pragma clang section bss="ink_bss_${name}" data="ink_data_${name}"
-#endif
-`;
+// Porffor declares the heap's address itself, and `prologue.h` keeps it in a register.
+const heapDeclaration = "static u8* PORF_SET_ONCE porf_mem;\n";
+if (!c.includes(heapDeclaration)) throw new Error("Porffor no longer declares porf_mem as expected");
+const state = instanceState();
+const program = state.apply(read("prologue.h") + c.replace(heapDeclaration, ""));
 // Only String.prototype.normalize needs the compatibility forms.
 const tables = unicodeTables(c.includes("= ink_normalize("));
 const defines = `#define INK_PROGRAM ${name}\n#define INK_RANGE_ERROR_TYPE ${TYPES.rangeerror}\n`
   + (interruptible ? "#define INK_INTERRUPTIBLE\n" : "");
-fs.writeFileSync(output, [defines, header, read("prologue.h"), sections, c, tables, read("unicode.c"), glue].join(""));
+fs.writeFileSync(output, [defines, header, program, tables, read("unicode.c"), state.apply(glue), state.finish()].join(""));

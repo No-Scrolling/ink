@@ -280,7 +280,6 @@ impl AppRuntime {
 
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
-        compiled::wake_waiters();
         let _ = self.commands.try_send(Command::Stop, 0);
     }
 }
@@ -383,24 +382,22 @@ pub(crate) trait Engine {
     fn evaluate_development(&mut self, source: String) -> Result<()>;
 }
 
-/// Returns None if the runtime was stopped before the app could start.
 fn start(
     mut script: Script,
     bridge: Rc<Bridge>,
     stopped: &Arc<AtomicBool>,
     load_web: Option<WebLoader>,
-) -> Result<Option<Box<dyn Engine>>> {
+) -> Result<Box<dyn Engine>> {
     while let Script::Load(load) = script {
         script = load()?;
     }
     if let Script::Compiled(program) = script {
-        let engine = compiled::Compiled::start(program, bridge, stopped)?;
-        return Ok(engine.map(|engine| Box::new(engine) as Box<dyn Engine>));
+        return Ok(Box::new(compiled::Compiled::start(program, bridge, stopped)?));
     }
     #[cfg(feature = "quickjs")]
     {
         let engine = quickjs::QuickJs::start(script, bridge, stopped.clone(), load_web)?;
-        Ok(Some(Box::new(engine)))
+        Ok(Box::new(engine))
     }
     #[cfg(not(feature = "quickjs"))]
     {
@@ -424,9 +421,7 @@ fn run(
     let mut work_affinity = cpu_affinity::prefer_performance();
     let requests = host.map(|(host, responder)| host::Requests::new(host, responder));
     let bridge = Rc::new(Bridge::new(events.clone(), binary, requests));
-    let Some(mut engine) = start(source, bridge.clone(), &stopped, load_web)? else {
-        return Ok(());
-    };
+    let mut engine = start(source, bridge.clone(), &stopped, load_web)?;
     events
         .try_send(Event::Ready)
         .map_err(|_| anyhow!("native event queue is unavailable"))?;
