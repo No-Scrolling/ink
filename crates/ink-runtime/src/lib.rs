@@ -45,7 +45,7 @@ impl EventReceiver {
     }
 }
 pub use host::{NativeCall, NativeHost, NativeSession, Responder};
-pub use program::Program;
+pub use program::{Entry, Program};
 #[cfg(feature = "quickjs")]
 pub use quickjs::bytecode::compile;
 pub use script::Script;
@@ -399,8 +399,8 @@ fn start(
     while let Script::Load(load) = script {
         script = load()?;
     }
-    if let Script::Compiled(program) = script {
-        return Ok(Box::new(compiled::Compiled::start(program, bridge, stopped, interrupt)?));
+    if let Script::Compiled(program, entry) = script {
+        return Ok(Box::new(compiled::Compiled::start(program, entry, bridge, stopped, interrupt)?));
     }
     #[cfg(feature = "quickjs")]
     {

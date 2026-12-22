@@ -17,8 +17,8 @@ use super::{ANDROID_LOG_ERROR, android_log};
 
 #[cfg(feature = "compiled")]
 unsafe extern "C" {
-    // Written by the app crate's build script.
-    static ink_worker: Option<&'static ink_runtime::Program>;
+    // The app's bundles, which the app crate's build script links into this library.
+    static ink_program_app: ink_runtime::Program;
 }
 
 struct Worker {
@@ -71,9 +71,10 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
     #[cfg(feature = "compiled")]
     let (script, load_web) = {
         let _ = (bundle, assets);
-        // Null when the app declares background work but has no worker entry.
-        let program = unsafe { ink_worker }.map(Script::Compiled);
-        (program.context("this app has no background worker"), None::<fn() -> anyhow::Result<Script>>)
+        // The app may declare background work but have no worker entry.
+        let program = unsafe { &ink_program_app };
+        let script = program.has(ink_runtime::Entry::Worker).then_some(Script::Compiled(program, ink_runtime::Entry::Worker));
+        (script.context("this app has no background worker"), None::<fn() -> anyhow::Result<Script>>)
     };
     #[cfg(not(feature = "compiled"))]
     let (script, load_web) = (

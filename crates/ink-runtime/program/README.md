@@ -3,7 +3,7 @@
 A release app contains no JavaScript engine. Ink compiles each JavaScript bundle to C with [Porffor](../../../vendor/porffor/INK-PATCH.md), then the Android NDK compiles that C into `libink_android.so`.
 
 ```sh
-bun crates/ink-runtime/program/compile.js <bundle.js> <output.c> <name>
+bun crates/ink-runtime/program/compile.js <app.js> <output.c> <name> [worker=<bundle.js>] [overlay=<bundle.js>]
 ```
 
 `<name>` is a C identifier of at most 11 characters.
@@ -18,7 +18,7 @@ The output is one self-contained C file. It exports `const InkProgram ink_progra
 
 The host compiles the output with one C compiler and no extra libraries but `libm`. On arm64 it must pass `-ffixed-x27 -ffixed-x28`. A program uses at most 128 MiB of heap and 1 MiB of stack below the frame that entered it.
 
-An app, a worker and an overlay are separate programs, named `app`, `worker` and `overlay`, so each has its own heap and globals and they run at once on different threads.
+A release compiles the app, its worker and its overlay into one program, so that they share the runtime and the built-ins. `create` takes the entry to evaluate, and each instance evaluates only that bundle, with its own heap and globals. The bundles' names do not clash. A patch to a built-in prototype in one bundle costs the others the fast paths that depend on it, but they do not see the patch.
 
 ## Stopping
 

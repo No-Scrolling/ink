@@ -27,7 +27,7 @@ pub(crate) fn evaluate(ctx: &Ctx<'_>, script: Script, filename: &str) -> Result<
                 rquickjs::CaughtError::from_error(ctx, error)
             )
         }),
-        Script::Compiled(_) => Err(anyhow!("{filename}: QuickJS cannot load a compiled program")),
+        Script::Compiled(..) => Err(anyhow!("{filename}: QuickJS cannot load a compiled program")),
         Script::Load(load) => evaluate(ctx, load()?, filename),
     }
 }

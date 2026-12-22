@@ -312,12 +312,13 @@ static int32_t ink_enter(InkInstance* instance, InkBody body, void* context) {
   return result;
 }
 
-static InkInstance* ink_create(const InkHost* host) {
+static InkInstance* ink_create(const InkHost* host, uint32_t entry) {
   char* const state = calloc(1, ink_state_size());
   if (!state) return NULL;
   const InkCaller caller = ink_bind((InkInstance*)state);
   ink_state_initialise();
   ink_host = host;
+  ink_entry = entry;
   ink_stopped = host->stopped;
   ink_unbind(caller);
   return (InkInstance*)state;
@@ -463,5 +464,5 @@ static void ink_stop(InkInstance* instance) {
 #define INK_SYMBOL_(name) ink_program_##name
 #define INK_SYMBOL(name) INK_SYMBOL_(name)
 __attribute__((visibility("default"))) const InkProgram INK_SYMBOL(INK_PROGRAM) = {
-  INK_PROGRAM_ABI, ink_create, ink_start, ink_receive, ink_resolve, ink_fire_timer, ink_run_jobs, ink_idle, ink_collect, ink_interrupt_instance, ink_stop,
+  INK_PROGRAM_ABI, INK_ENTRIES, ink_create, ink_start, ink_receive, ink_resolve, ink_fire_timer, ink_run_jobs, ink_idle, ink_collect, ink_interrupt_instance, ink_stop,
 };

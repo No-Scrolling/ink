@@ -1,5 +1,5 @@
 use ink_core::{Engine, ReactTree};
-use ink_runtime::{AppRuntime, Event, EventReceiver, Program, Script};
+use ink_runtime::{AppRuntime, Entry, Event, EventReceiver, Program, Script};
 use serde_json::{Value, json};
 use std::{
     env::consts::DLL_EXTENSION,
@@ -43,7 +43,7 @@ pub fn fixture_script(suite: &str, fixture: &str) -> Script {
     };
     assert!(path.exists(), "{} is missing; run bun test/native/prepare.ts {suite}", path.display());
     if compiled_engine() {
-        Script::Compiled(Program::open(&path).expect("prepared program"))
+        Script::Compiled(Program::open(&path).expect("prepared program"), Entry::App)
     } else {
         Script::Source(std::fs::read_to_string(path).unwrap())
     }
@@ -55,7 +55,7 @@ pub fn asset_script(assets: &Path) -> Box<dyn Fn() -> Script> {
     if compiled_engine() {
         let library = assets.join("app").with_extension(DLL_EXTENSION);
         let program = Program::open(library).expect("prepared program");
-        Box::new(move || Script::Compiled(program))
+        Box::new(move || Script::Compiled(program, Entry::App))
     } else {
         let source = std::fs::read_to_string(assets.join("app.js")).expect("prepared app.js");
         Box::new(move || Script::Source(source.clone()))
@@ -77,7 +77,7 @@ pub fn compile_program(bundle: &Path, library: &Path, options: &[&str]) {
 /// A program written as source, for the selected engine.
 pub fn source_script(source: &str) -> Script {
     if compiled_engine() {
-        Script::Compiled(compile_source(source, &[]))
+        Script::Compiled(compile_source(source, &[]), Entry::App)
     } else {
         source.into()
     }
@@ -86,12 +86,37 @@ pub fn source_script(source: &str) -> Script {
 /// Compile source as a program of its own, passing `options` on to `program.ts`.
 pub fn compile_source(source: &str, options: &[&str]) -> &'static Program {
     let bundle = temporary_path("js");
-    let library = bundle.with_extension(DLL_EXTENSION);
     std::fs::write(&bundle, source).unwrap();
-    compile_program(&bundle, &library, options);
+    let program = load_compiled(&bundle, options);
+    std::fs::remove_file(bundle).unwrap();
+    program
+}
+
+/// Compile the app's source and that of other entries as one program.
+pub fn compile_bundles(app: &str, others: &[(Entry, &str)]) -> &'static Program {
+    let bundle = temporary_path("js");
+    std::fs::write(&bundle, app).unwrap();
+    let mut files = Vec::new();
+    let mut options = Vec::new();
+    for (entry, source) in others {
+        let file = temporary_path("js");
+        std::fs::write(&file, source).unwrap();
+        options.push(format!("{}={}", format!("{entry:?}").to_lowercase(), file.display()));
+        files.push(file);
+    }
+    let program = load_compiled(&bundle, &options.iter().map(String::as_str).collect::<Vec<_>>());
+    for file in files.into_iter().chain([bundle]) {
+        std::fs::remove_file(file).unwrap();
+    }
+    program
+}
+
+fn load_compiled(bundle: &Path, options: &[&str]) -> &'static Program {
+    let library = bundle.with_extension(DLL_EXTENSION);
+    compile_program(bundle, &library, options);
     // The library stays loaded, so its file is not needed again.
     let program = Program::open(&library).unwrap();
-    for path in [bundle.with_extension("c"), bundle, library] {
+    for path in [bundle.with_extension("c"), library] {
         std::fs::remove_file(path).unwrap();
     }
     program

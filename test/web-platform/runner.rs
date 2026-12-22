@@ -1,6 +1,6 @@
 //! Runs a bundled Web Platform Test and prints each report it posts, one to a line, until it says
 //! it is done or the app fails.
-use ink_runtime::{AppRuntime, Event, Program, Script};
+use ink_runtime::{Entry, AppRuntime, Event, Program, Script};
 
 fn main() -> anyhow::Result<()> {
     let mut arguments = std::env::args().skip(1);
@@ -9,7 +9,7 @@ fn main() -> anyhow::Result<()> {
     };
     let script = match engine.as_str() {
         "quickjs" => Script::Source(std::fs::read_to_string(path)?),
-        "compiled" => Script::Compiled(Program::open(path)?),
+        "compiled" => Script::Compiled(Program::open(path)?, Entry::App),
         _ => anyhow::bail!("unknown engine {engine}"),
     };
     let (_runtime, events) = AppRuntime::spawn_script(script, || {}, None::<fn() -> anyhow::Result<Script>>, None)?;

@@ -10,8 +10,8 @@ pub enum Script {
     /// Output of `compile`, produced by the same QuickJS build as this runtime.
     /// Needs the `quickjs` feature.
     Bytecode(Vec<u8>),
-    /// An app compiled to machine code and linked into this process.
-    Compiled(&'static crate::Program),
+    /// One bundle of an app compiled to machine code and linked into this process.
+    Compiled(&'static crate::Program, crate::Entry),
     /// Read the script on the JavaScript thread, keeping file IO off the caller's thread.
     Load(Box<dyn FnOnce() -> Result<Script> + Send>),
 }

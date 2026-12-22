@@ -7,6 +7,13 @@ export const hook = (slot, callback) => {
 
 export const __inkRuntime = true;
 
+// Which of the program's bundles this instance evaluates.
+export const __inkEntry = () => {
+  let entry = 0;
+  Porffor.c`${entry} = ink_entry;`;
+  return entry;
+};
+
 // libraries call this unguarded; there is no stack to record
 Error.captureStackTrace ??= (target) => {
   Object.defineProperty(target, "stack", { value: "", writable: true, configurable: true });
