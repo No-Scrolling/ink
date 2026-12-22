@@ -30,7 +30,18 @@ export const __inkPostBytes = (message, bytes) => {
 };
 
 // JSON.stringify escapes only unpaired surrogates, which the host cannot read.
-const loneSurrogate = /(?<!\\)((?:\\\\)*)\\ud[89a-f][0-9a-f]{2}/g;
+const replaceLoneSurrogates = json => {
+  let out = "", from = 0;
+  for (let at = json.indexOf("\\ud"); at >= 0; at = json.indexOf("\\ud", at + 3)) {
+    let slashes = 0;
+    while (json[at - slashes - 1] === "\\") slashes++;
+    // After an odd number, this backslash is itself escaped and the rest is text.
+    if (slashes % 2 !== 0) continue;
+    out += json.slice(from, at) + "\uFFFD";
+    from = at + 6;
+  }
+  return out + json.slice(from);
+};
 
 export const __inkCommit = batch => {
   if (!Array.isArray(batch)) throw new TypeError("Expected an array of React operations");
@@ -49,7 +60,7 @@ export const __inkCommit = batch => {
     paths.push(points);
   }
   let json = JSON.stringify(operations);
-  if (json.includes("\\ud")) json = json.replace(loneSurrogate, "$1\uFFFD");
+  if (json.includes("\\ud")) json = replaceLoneSurrogates(json);
   let status = 0;
   for (const points of paths) {
     const length = points.length;

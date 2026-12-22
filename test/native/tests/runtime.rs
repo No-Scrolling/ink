@@ -897,3 +897,24 @@ fn deferred_loaders_supply_bytecode_for_the_app_and_web_runtime() {
     ).unwrap();
     assert_eq!(first_message_or_error(&events).unwrap(), "web ready");
 }
+
+#[test]
+fn a_commit_replaces_only_unpaired_surrogates() {
+    // An escaped backslash before "ud800" is text, not an escape to replace.
+    let (_runtime, events) = spawn(Script::Compiled(compile_source(
+        r"__inkCommit([{op:'text', changes:[1, 'a\ud800b\\ud800\\\udc00\ud83d\ude00\udfff']}]);",
+        &[],
+    )));
+    let deadline = Instant::now() + WAIT;
+    let commit = loop {
+        match next_event(&events, deadline) {
+            Event::Commit(commit) => break serde_json::to_value(&commit).unwrap(),
+            Event::Error(error) => panic!("{error}"),
+            _ => {}
+        }
+    };
+    assert_eq!(
+        commit[0]["values"][0],
+        "a\u{fffd}b\\ud800\\\u{fffd}\u{1f600}\u{fffd}"
+    );
+}
