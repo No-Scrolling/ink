@@ -261,9 +261,14 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
   }
 
   const declSym = f => syms[f.index] ??= uniqueName(`p_${unitOf(f)}_${f.name}`, symsUsed);
+  // Which functions each function body names or makes a value of. Those no code outside the
+  // bodies reaches are left out: nothing can call them.
+  const uses = new Map(), roots = new Set();
+  let owner = null;
+  const use = f => owner === null ? roots.add(f.index) : uses.get(owner).add(f.index);
   // functions some code names, so they keep their own signature
   const named = new Set();
-  const fnSym = f => (named.add(f.index), declSym(f));
+  const fnSym = f => (named.add(f.index), use(f), declSym(f));
 
   // flags are derived here (only consumer), no stored func.flags. coroFlags = FN_* kind, fnFlags byte:
   // bits 0-2 coroutine kind, 3 callable (has return type), 4 constructor, 5 generator init suspension, 6 sloppy ordinary function
@@ -376,6 +381,7 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
   const fnIdxExpr = f => {
     // tree-shaken func captured by a closure: traps if ever called
     if (!f) return '0xffffffffu';
+    use(f);
     if (!split) return `${linkIdx[f.index]}u`;
     const u = unitOf(f);
     cur.fnbases[u] = true;
@@ -514,6 +520,7 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
         return [fnIdxExpr(funcOf(node[N_A])), P_PRIM];
       case K.FuncRec: {
         const f = funcOf(node[N_A]);
+        if (f) use(f);
         return [`${f ? fnrecOff[linkIdx[f.index]] : shakenRec}u`, P_PRIM];
       }
 
@@ -648,8 +655,10 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
             else if (!rawArgv) argv.push(a);
           });
           // static (envless) generators still know their function: instances get its .prototype
-          if (callee === 'JV_UNDEFINED' && f.generator && !f.params.some(p => p.name === '#env'))
+          if (callee === 'JV_UNDEFINED' && f.generator && !f.params.some(p => p.name === '#env')) {
+            use(f);
             callee = `porf_box((f64)${fnrecOff[linkIdx[f.index]]}u, ${TYPES.function})`;
+          }
           const argvArr = argv.length ? `(jsbits[]){ ${argv.map(a => packArg(a)).join(', ')} }` : '(jsbits[]){JV_UNDEFINED_BITS}';
           return [needsCoro(f)
             ? `porf_coro_start(${coroFlags(f)}u, ${fnIdxExpr(f)}, ${callee}, ${env}, ${thisv}, ${newtv}, ${argv.length}, ${argvArr})`
@@ -1448,7 +1457,16 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
     f.params.filter(p => p.name[0] !== '#').length <= DYN_REGS;
   const takesThunkShape = f => heads.has(f.index) && !named.has(f.index);
 
-  for (const f of linkFuncs) renderFunc(f);
+  for (const f of linkFuncs) {
+    owner = f.index;
+    uses.set(owner, new Set());
+    // renderFunc writes to the part of f's unit, so the marks must go there too
+    cur = partsOf(unitOf(f));
+    if (!split) emit(`\x02${f.index}\x02`);
+    renderFunc(f);
+    if (!split) emit('\x03');
+  }
+  owner = null;
 
   // runtime prelude: porf.h + porf_runtime.c in split mode
   const runtimeRefs = [];
@@ -1463,6 +1481,20 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
   prelude.push(RUNTIME_HEAD(prefs, toStr ? fnSym(toStr) : null, iterClose ? fnSym(iterClose) : null, bigints, fatal ? fnSym(fatal) : null));
   if (usesCoro || usesSyncAsync) prelude.push(PROMISE_DIRECT_RUNTIME());
   if (usesCoro) prelude.push(CORO_RUNTIME());
+
+  // reached from the runtime, the dispatch of proxies and the entry, or from all units of a split build
+  const reached = new Set();
+  const reach = [ ...roots, proxyCall?.index, funcByName.get(entry)?.index, promiseResolveFunc?.index, promiseRejectFunc?.index ];
+  while (reach.length > 0) {
+    const index = reach.pop();
+    if (index === undefined || reached.has(index) || !uses.has(index)) continue;
+    reached.add(index);
+    reach.push(...uses.get(index));
+  }
+  const isReached = f => split || reached.has(f.index);
+  // the tables below name functions without reaching them
+  owner = -1;
+  uses.set(owner, new Set());
 
   // link unit head: static data image, globals, gc roots, per-function tables
   const link = [];
@@ -1633,13 +1665,13 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
     linkProtos.push(`${st}jsval __Porffor_coroutine_callee(jsval gen);\n`);
   }
   if (!split) {
-    for (const f of linkFuncs) link.push(proto(f));
+    for (const f of linkFuncs) if (isReached(f)) link.push(proto(f));
     for (const x of linkProtos) link.push(x);
   }
 
   // module globals (top-level JS bindings)
   for (const g of globals) link.push(`${st}${CT[g.type]} ${globalNames[g.name]}${g.type === T.jsval ? ` = {0.0, ${TYPES.undefined}}` : ''};\n`);
-  if (!split) for (const f of linkFuncs) link.push(guard(f));
+  if (!split) for (const f of linkFuncs) if (isReached(f)) link.push(guard(f));
   link.push('\n');
   if (gcEnabled) {
     const markGlobalRootLines = [];
@@ -1728,6 +1760,7 @@ ${st}PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
     const thunkArgs = [ 'ra', 'thisv', ...dynRegs().map((_, j) => `a${j}`) ].join(', ');
     for (let i = 0; i < linkFuncs.length; i++) {
       const f = linkFuncs[i];
+      if (!isReached(f)) continue;
       if (!dynRegThunk(f)) {
         if (f.indirect || needsCoro(f) || isSyncAsync(f)) slow.push(i);
         continue;
@@ -1776,7 +1809,7 @@ ${st}PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
   for (let i = 0; i < linkFuncs.length; i++) {
     const f = linkFuncs[i];
     invokeSlot.push(0);
-    if (needsCoro(f) || (!f.indirect && !isSyncAsync(f))) continue;
+    if (!isReached(f) || needsCoro(f) || (!f.indirect && !isSyncAsync(f))) continue;
     if (usesDynReg && dynRegThunk(f) && !hasParam(f, '#newtarget') && f.params.filter(p => p.name[0] !== '#').length <= DYN_REGS) continue;
     const call = dynInvokeCall(f, {
       env: 'env', thisv: 'thisv', callee: 'callee', newtv: 'newtv', argc: 'argc', argv: 'argv',
@@ -1804,13 +1837,13 @@ ${st}PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
       emit(`${st}jsval porf_coro_dispatch(porf_coro_call* call) {\n  switch (call->idx) {\n`);
       for (let i = 0; i < linkFuncs.length; i++) {
         const f = linkFuncs[i];
-        if (needsCoro(f)) emit(`    case ${i}: ${returnBoxed(f, `${fnSym(f)}(call)`)}\n`);
+        if (needsCoro(f) && isReached(f)) emit(`    case ${i}: ${returnBoxed(f, `${fnSym(f)}(call)`)}\n`);
       }
       emit('  }\n  porf_unreachable("uncompiled coroutine");\n  return JV_UNDEFINED;\n}\n');
       emit(`${st}u32 porf_coro_frame_bytes(u32 idx) {\n  switch (idx) {\n`);
       for (let i = 0; i < linkFuncs.length; i++) {
         const f = linkFuncs[i];
-        if (needsCoro(f)) emit(`    case ${i}: return ${coroFrameBytes[f.index]}u;\n`);
+        if (needsCoro(f) && isReached(f)) emit(`    case ${i}: return ${coroFrameBytes[f.index]}u;\n`);
       }
       emit('  }\n  return 0;\n}\n');
     }
@@ -2065,6 +2098,7 @@ ${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr) 
     }
     return text.concat(parts.chunks, parts.out).join('');
   };
+  const dropUnreached = text => text.replace(/\x02(\d+)\x02[^\x03]*\x03/g, (body, id) => reached.has(+id) ? body.slice(id.length + 2, -1) : '');
   const writeHeads = text => text.replace(/\x01(\d+)\x01/g, (_, id) => {
     const f = funcs.find(x => x && x.index === +id), { head, params } = heads.get(f.index);
     if (!takesThunkShape(f)) return head + (prefs.library ? '  porf_stack_check();\n' : '');
@@ -2076,7 +2110,7 @@ ${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr) 
   if (!split) {
     const text = prelude.concat(link, rawHead);
     for (const u of unitOrder) if (unitParts[u]) text.push(unitText(u, unitParts[u]));
-    return writeHeads(text.join(''));
+    return writeHeads(dropUnreached(text.join('')));
   }
 
   const rt = splitRuntime(prelude.join('') + rawHead);
