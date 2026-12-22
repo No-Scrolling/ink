@@ -10,6 +10,10 @@ fn main() {
     if env::var_os("CARGO_FEATURE_COMPILED").is_none() {
         return;
     }
+    // Android's unwinder reads `.eh_frame` without the index, which only speeds lookups up.
+    println!("cargo:rustc-link-arg=-Wl,--no-eh-frame-hdr");
+    // Lets strings share their tails.
+    println!("cargo:rustc-link-arg=-Wl,-O2");
     let directory = PathBuf::from("../../program");
     // Watching the directory notices a program which was added or removed.
     println!("cargo:rerun-if-changed={}", directory.display());
