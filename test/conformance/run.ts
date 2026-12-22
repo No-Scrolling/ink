@@ -56,10 +56,14 @@ async function files(directory: string): Promise<string[]> {
 
 const harness = new Map<string, string>();
 async function include(name: string) {
-  // The one harness file that builds a function from source.
+  // Harness files which build from source what can be written out.
   if (name === "fnGlobalObject.js") return "function fnGlobalObject() { return globalThis; }\n";
   let source = harness.get(name);
-  if (source === undefined) harness.set(name, source = await readFile(join(checkout, "harness", name), "utf8"));
+  if (source === undefined) {
+    source = await readFile(join(checkout, "harness", name), "utf8");
+    if (name === "resizableArrayBufferUtils.js") source = source.replace(/const (\w+) = subClass\('(\w+)'\);/g, "class $1 extends $2 {}");
+    harness.set(name, source);
+  }
   return source;
 }
 
