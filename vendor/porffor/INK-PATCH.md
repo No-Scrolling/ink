@@ -50,3 +50,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   modules. The linker removed members that only the host or `JSON.stringify` reads.
 - `RegExp.prototype.source` escapes patterns with characters above U+00FF. It read them
   as one byte each, which broke patterns built from another pattern's source.
+- Library: `Function` never compiles its argument strings. It compiled literal ones, so a probe
+  such as `new Function("")` succeeded and the program then failed on the first other string.
