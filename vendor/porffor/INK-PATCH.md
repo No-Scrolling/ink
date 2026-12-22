@@ -72,3 +72,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   Before, the compiled program crashed.
 - `Reflect.construct` reads an array-like argument list as `Reflect.apply` does.
   Before, one that was not an array could crash the program.
+- `(a?.b)()` compiles, and calls `b` with `a` as `this`. Before, the compiler
+  itself failed on it.
