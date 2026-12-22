@@ -2,6 +2,11 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    // `scripts/app-size.ts` reads this to say where the library's bytes come from.
+    println!("cargo:rerun-if-env-changed=INK_LINK_MAP");
+    if let Some(map) = env::var_os("INK_LINK_MAP") {
+        println!("cargo:rustc-link-arg=-Wl,-Map={}", map.display());
+    }
     if env::var_os("CARGO_FEATURE_COMPILED").is_none() {
         return;
     }

@@ -245,3 +245,13 @@ The report separates host scene-application latency, renderer CPU submission tim
 `ink-automatic-performance SAMPLES WARMUP 1000,5000` measures one-row edits, complete replacements and input acknowledgements during a 5,000-row replacement. `INK_AUTOMATIC_ASSETS` selects the fixture's asset directory. Input arrives every two milliseconds; each job checks the final controlled value and current row content. The harness also checks current requested callbacks, supersession, unmount/remount and bounded native row windows.
 
 These current-build workloads run through `bun run bench` or `bun run bench:automatic`. For a historical comparison, build the same fixture and harness with both SDK versions before measuring. Each bundle must contain its executable and `assets/automatic`. Use `bun run bench:compare:automatic --baseline BUNDLE --candidate BUNDLE --output DIRECTORY` for four fresh processes in baseline/candidate/candidate/baseline order. Add `--controls` to run the 30 existing workloads too; those bundles also need `ink-performance` and its six fixture assets. The runner refuses to measure while compiler processes are active and saves every raw run with a summary.
+
+## Release size
+
+To see what a release APK contains, run the size tool on an app that has release signing configured:
+
+```sh
+bun run size examples/counter
+```
+
+It builds the release and prints the size of the APK, of each file and of each part of `libink_android.so`. The compressed column uses the highest zip level, because `libink_android.so` is stored without compression in the APK. Add `--json FILE` to save the numbers for a comparison.
