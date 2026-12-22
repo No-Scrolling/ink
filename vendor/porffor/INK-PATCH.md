@@ -55,3 +55,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
 - Arithmetic on values of unknown type no longer makes a local a number in a program that
   uses BigInt. Such a local passed to a function arrived as a number, so curve25519
   signatures failed to verify.
+- `Date.prototype.toLocaleString`, `toLocaleDateString` and `toLocaleTimeString` write the
+  numeric en-US forms. They repeated `toString`, so an app showed weekdays and time zones.

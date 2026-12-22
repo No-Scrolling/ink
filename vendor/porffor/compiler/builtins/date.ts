@@ -1943,22 +1943,60 @@ export const __Date_prototype_toGMTString = function (this: any) {
   return Porffor.callThis(__Date_prototype_toUTCString, this);
 };
 
+// Without Intl, the locale methods write the numeric en-US forms: 01/05/2026, 12:07:09 AM
+export const __Porffor_date_localeString = (tv: number, date: boolean, time: boolean): bytestring => {
+  if (Number.isNaN(tv)) return 'Invalid Date';
+  const t: number = __ecma262_LocalTime(tv);
+
+  const out: bytestring = Porffor.malloc(64);
+  Porffor.IR.storeI32(out, 0, 0);
+  if (date) {
+    __Porffor_bytestring_appendPadNum(out, __ecma262_MonthFromTime(t) + 1, 2);
+    __Porffor_bytestring_appendChar(out, 47); // '/'
+    __Porffor_bytestring_appendPadNum(out, __ecma262_DateFromTime(t), 2);
+    __Porffor_bytestring_appendChar(out, 47); // '/'
+
+    const yv: number = __ecma262_YearFromTime(t);
+    if (yv < 0) __Porffor_bytestring_appendChar(out, 45); // sign
+    __Porffor_bytestring_appendPadNum(out, Math.abs(yv), 4);
+  }
+
+  if (date && time) {
+    __Porffor_bytestring_appendChar(out, 44); // ','
+    __Porffor_bytestring_appendChar(out, 32); // ' '
+  }
+
+  if (time) {
+    const hour: number = __ecma262_HourFromTime(t);
+    __Porffor_bytestring_appendPadNum(out, (hour + 11) % 12 + 1, 2);
+    __Porffor_bytestring_appendChar(out, 58); // ':'
+    __Porffor_bytestring_appendPadNum(out, __ecma262_MinFromTime(t), 2);
+    __Porffor_bytestring_appendChar(out, 58); // ':'
+    __Porffor_bytestring_appendPadNum(out, __ecma262_SecFromTime(t), 2);
+    __Porffor_bytestring_appendChar(out, 32); // ' '
+    __Porffor_bytestring_appendChar(out, hour < 12 ? 65 : 80); // 'A' or 'P'
+    __Porffor_bytestring_appendChar(out, 77); // 'M'
+  }
+
+  return out;
+};
+
 // 21.4.4.38 Date.prototype.toLocaleDateString ([ reserved1 [, reserved2 ]])
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-date.prototype.tolocaledatestring
 export const __Date_prototype_toLocaleDateString = function (this: any) {
-  return Porffor.callThis(__Date_prototype_toDateString, this);
+  return __Porffor_date_localeString(__Porffor_date_read(this), true, false);
 };
 
 // 21.4.4.39 Date.prototype.toLocaleString ([ reserved1 [, reserved2 ]])
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-date.prototype.tolocalestring
 export const __Date_prototype_toLocaleString = function (this: any) {
-  return Porffor.callThis(__Date_prototype_toString, this);
+  return __Porffor_date_localeString(__Porffor_date_read(this), true, true);
 };
 
 // 21.4.4.40 Date.prototype.toLocaleTimeString ([ reserved1 [, reserved2 ]])
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-date.prototype.tolocaletimestring
 export const __Date_prototype_toLocaleTimeString = function (this: any) {
-  return Porffor.callThis(__Date_prototype_toTimeString, this);
+  return __Porffor_date_localeString(__Porffor_date_read(this), false, true);
 };
 
 // 21.4.4.44 Date.prototype.valueOf ()

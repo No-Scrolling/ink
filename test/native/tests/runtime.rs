@@ -369,6 +369,26 @@ fn arithmetic_on_values_of_unknown_type_keeps_bigints() {
 }
 
 #[test]
+fn dates_have_numeric_locale_formats() {
+    let report = posted(
+        r#"
+        const night = new Date(2026, 0, 5, 0, 7, 9), noon = new Date(2026, 10, 25, 12, 30, 0);
+        __inkPost(JSON.stringify([
+            night.toLocaleString(), night.toLocaleDateString(), night.toLocaleTimeString(),
+            noon.toLocaleString(), new Date(NaN).toLocaleDateString(),
+        ]));
+    "#,
+    );
+    assert_eq!(
+        report,
+        json!([
+            "01/05/2026, 12:07:09 AM", "01/05/2026", "12:07:09 AM",
+            "11/25/2026, 12:30:00 PM", "Invalid Date"
+        ])
+    );
+}
+
+#[test]
 fn a_probe_for_evaluating_strings_answers_for_every_string() {
     // Zod probes with an empty function, then writes its parsers as source.
     let report = posted(
