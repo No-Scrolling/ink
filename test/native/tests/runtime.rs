@@ -918,3 +918,23 @@ fn a_commit_replaces_only_unpaired_surrogates() {
         "a\u{fffd}b\\ud800\\\u{fffd}\u{1f600}\u{fffd}"
     );
 }
+
+#[test]
+fn bytes_for_a_program_which_posts_none_are_dropped() {
+    let (runtime, events) = spawn(Script::Compiled(compile_source(
+        "globalThis.__inkReceive = (message, bytes) => __inkPost(message + ':' + typeof bytes);",
+        &[],
+    )));
+    runtime.send_bytes("reply".into(), vec![1, 2, 3]).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match next_event(&events, deadline) {
+            Event::Message(value) => {
+                assert_eq!(value, "reply:undefined");
+                break;
+            }
+            Event::Error(error) => panic!("{error}"),
+            _ => {}
+        }
+    }
+}

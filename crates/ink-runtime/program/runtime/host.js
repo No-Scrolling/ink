@@ -1,5 +1,5 @@
 // The host functions Ink's SDK calls, as in the QuickJS runtime.
-const check = status => {
+export const check = status => {
   if (status == 0) return;
   let message;
   Porffor.c`${message} = ink_error_text();`;
@@ -8,7 +8,7 @@ const check = status => {
   throw new Error(message);
 };
 
-const string = (value, name) => {
+export const string = (value, name) => {
   if (typeof value !== "string") throw new TypeError("Error converting from js '" + typeof value + "' into type 'string'");
   return value;
 };
@@ -17,15 +17,6 @@ export const __inkPost = message => {
   string(message);
   let status = 0;
   Porffor.c`${status} = ink_post(porf_jv_ptr(${message}), porf_jv_type(${message}));`;
-  check(status);
-};
-
-export const __inkPostBytes = (message, bytes) => {
-  string(message);
-  if (!(bytes instanceof Uint8Array)) throw new TypeError("Expected Uint8Array");
-  let status = 0;
-  const length = bytes.length;
-  Porffor.c`${status} = ink_post_bytes(porf_jv_ptr(${message}), porf_jv_type(${message}), porf_jv_ptr(${bytes}), (u32)porf_jv_val(${length}));`;
   check(status);
 };
 
