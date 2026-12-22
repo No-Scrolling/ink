@@ -20,6 +20,10 @@ miniz_oxide.workspace = true
 ab_glyph.workspace = true
 
 [[bin]]
+name = "ink-conformance"
+path = "../conformance/runner.rs"
+
+[[bin]]
 name = "ink-performance"
 path = "../performance/main.rs"
 
