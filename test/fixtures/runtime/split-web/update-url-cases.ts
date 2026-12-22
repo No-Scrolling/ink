@@ -1,7 +1,9 @@
 // Freeze URL behaviour using the independent, published whatwg-url/tr46 parser.
-// Run from the repository root with Bun. Native contracts consume the snapshots.
+// Ink no longer depends on it: run `bun add whatwg-url@14.2.0` in an empty directory, then run this
+// from the repository root with that directory as the argument. Native contracts consume the snapshots.
 import { createRequire } from "node:module";
-const require = createRequire(import.meta.resolve("../../../../packages/network/package.json"));
+import { resolve } from "node:path";
+const require = createRequire(resolve(process.argv[2], "package.json"));
 const { URL } = require("whatwg-url");
 const revision = "8c17bfeb3e66a2986be16b0e004f85ace68db647";
 const base = `https://raw.githubusercontent.com/web-platform-tests/wpt/${revision}/url/resources/`;
@@ -16,7 +18,11 @@ const cases = [
   ...urls.map((test: { input: string; base: string | null }) => ({ input: test.input, base: test.base })),
   ...["host", "hostname"].flatMap(property => setters[property].map((test: { href: string; new_value: string }) => ({ input: test.href, property, value: test.new_value }))),
 ];
-const expected = cases.map(test => {
+// whatwg-url 14.2.0 misreads a character outside the Basic Multilingual Plane before `@`, and takes
+// the scheme `constructor` for a special one. The Web Platform Tests' own answers stand for those.
+const misread = /[\u{10000}-\u{10ffff}][^/?#]*@|^constructor:/u;
+const expected = cases.map((test, index) => {
+  if (misread.test(test.input) && urls[index]?.href) return urls[index].href;
   try {
     const url = new URL(test.input, test.base ?? undefined);
     if (test.property) url[test.property] = test.value;
