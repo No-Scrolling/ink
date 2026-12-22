@@ -52,3 +52,6 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   as one byte each, which broke patterns built from another pattern's source.
 - Library: `Function` never compiles its argument strings. It compiled literal ones, so a probe
   such as `new Function("")` succeeded and the program then failed on the first other string.
+- Arithmetic on values of unknown type no longer makes a local a number in a program that
+  uses BigInt. Such a local passed to a function arrived as a number, so curve25519
+  signatures failed to verify.

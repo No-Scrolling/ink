@@ -7080,6 +7080,7 @@ export default (program, opts = {}) => {
   hackScopeStack = globalThis.precompile ? null : [];
   program = objectHack(program);
   hackScopeStack = null;
+  semantic.mayHaveBigInt = !globalThis.precompile && usesBigInt(program);
   if (Prefs.closures) program = semantic(program);
   // module classes are declared before their unit runs, their hidden bindings with them
   for (const x of program.body) if (x._unit != null && x._home && x.type === 'ClassDeclaration') {
