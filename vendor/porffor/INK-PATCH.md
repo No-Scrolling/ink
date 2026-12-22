@@ -57,6 +57,8 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   signatures failed to verify.
 - `Date.prototype.toLocaleString`, `toLocaleDateString` and `toLocaleTimeString` write the
   numeric en-US forms. They repeated `toString`, so an app showed weekdays and time zones.
+- `compile.js` compiles a bundle as strict code, as QuickJS runs it. Before, a write
+  to a frozen object was silently ignored.
 - Frozen arrays refuse writes, deletes and redefinitions of their elements, and
   arrays which are not extensible refuse new indices. Before, `array[0] = value`
   changed a frozen array.
