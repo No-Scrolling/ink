@@ -46,7 +46,7 @@ try {
   globalThis.file = "/ink/bundle.js";
   Object.assign(Prefs, { target: "c", O: 2, library: true, interruptible, rawHead: read("declarations.h") });
   // Strict, as the previous engine evaluates bundles, which come from modules.
-  const source = '"use strict";' + fs.readFileSync(input, "utf8") + "\n;__inkRuntime;\n";
+  const source = '"use strict";' + fs.readFileSync(input, "utf8").replace(/^#!.*/, "") + "\n;__inkRuntime;\n";
   const program = parse(source, { file: globalThis.file, runtimeImports, runtimeGlobals, classicScript: true, noPolyfills: true, keepMembers: true });
   c = render({ ...codegen(program), prefs: { ...Prefs, split: false } });
 } catch (error) {
