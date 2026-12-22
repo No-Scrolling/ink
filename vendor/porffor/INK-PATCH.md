@@ -70,3 +70,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   and `JSON.stringify` calls `BigInt.prototype.toJSON`. Both threw before.
 - A BigInt literal used as a property key names it by its decimal digits.
   Before, the compiled program crashed.
+- `Reflect.construct` reads an array-like argument list as `Reflect.apply` does.
+  Before, one that was not an array could crash the program.

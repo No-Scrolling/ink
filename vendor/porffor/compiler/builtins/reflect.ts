@@ -127,6 +127,7 @@ export const __Reflect_construct = (target: any, argumentsList: any, newTarget: 
   // todo: giving undefined/null to newTarget should not default
   if (!__ecma262_IsConstructor(target)) throw new TypeError('Target is not a constructor');
   if (!__ecma262_IsConstructor(newTarget)) throw new TypeError('newTarget is not a constructor');
+  if (Porffor.type(argumentsList) != Porffor.TYPES.array) argumentsList = __ecma262_CreateListFromArrayLike(argumentsList);
   const out: any = Porffor.call(target, argumentsList, null, newTarget);
 
   // builtins create instances with their default prototype: swap in newTarget's

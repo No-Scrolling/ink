@@ -606,6 +606,14 @@ fn a_bigint_literal_names_a_property() {
 }
 
 #[test]
+fn reflect_construct_reads_an_array_like() {
+    let (_runtime, events) = spawn(source_script(
+        "let thrown; try { Reflect.construct(function () {}, { get length() { throw new Error('length'); } }); } catch (error) { thrown = error.message; }\n__inkPost(thrown + ',' + Reflect.construct(Array, { length: 2, 0: 'a', 1: 'b' }).join(''));",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "length,ab");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();
