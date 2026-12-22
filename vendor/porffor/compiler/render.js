@@ -2228,7 +2228,7 @@ static void porf_arena_init(void) {
     fprintf(stderr, "porffor: failed to reserve arena\\n");
     exit(1);
   }
-  #ifdef PORF_MAP
+#ifdef PORF_MAP
   PORF_MAP((u8*)got);
 #else
   porf_mem = (u8*)got;
@@ -2501,7 +2501,7 @@ static void porf_arena_init(void) {
     fprintf(stderr, "porffor: failed to reserve arena\\n");
     exit(1);
   }
-  #ifdef PORF_MAP
+#ifdef PORF_MAP
   PORF_MAP((u8*)got);
 #else
   porf_mem = (u8*)got;
