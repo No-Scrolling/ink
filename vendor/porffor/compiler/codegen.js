@@ -3374,6 +3374,9 @@ const getProperty = (decl, forceValueStr = false) => {
   const prop = decl.property ?? decl.key;
   if (decl.computed) return prop;
 
+  // a BigInt key names the property by its decimal digits
+  if (prop.bigint != null) return { type: 'Literal', value: BigInt(prop.bigint).toString() };
+
   if (prop.name != null) return {
     type: 'Literal',
     value: prop.name,

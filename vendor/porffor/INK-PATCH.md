@@ -68,3 +68,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   Before, `if (true == 1)` compiled to its `else` branch.
 - `BigInt()` ignores whitespace around a string and reads an empty one as zero,
   and `JSON.stringify` calls `BigInt.prototype.toJSON`. Both threw before.
+- A BigInt literal used as a property key names it by its decimal digits.
+  Before, the compiled program crashed.
