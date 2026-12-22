@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 const { ReadableStream } = await import(Bun.resolveSync("web-streams-polyfill", resolve(import.meta.dir, "../../packages/network")));
-const { URLSearchParams } = await import(Bun.resolveSync("whatwg-url", resolve(import.meta.dir, "../../packages/network")));
+import { URLSearchParams } from "../../packages/network/src/url";
+
+// Rust parses URLs inside an app. Bun's parser stands in for it here.
+Object.assign(globalThis, {
+  __inkUrl: (_: number, input: string, base?: string) => URL.parse(input, base)?.href ?? null,
+});
 import { Headers, Request, Response } from "../../packages/network/src/fetch";
 import { Blob, File, FormData, multipart, parseFormData, nativeBlob, nativeBlobParts } from "../../packages/network/src/blob";
 

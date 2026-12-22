@@ -1,5 +1,5 @@
 import type * as Streams from "web-streams-polyfill";
-import type * as URLs from "whatwg-url";
+import type * as URLs from "./src/url";
 import type * as Bodies from "./src/blob";
 import type * as HTTP from "./src/fetch";
 import type * as Sockets from "./src/websocket";

@@ -7,6 +7,8 @@ mod compiled;
 mod host;
 #[cfg(feature = "network")]
 mod idna;
+#[cfg(feature = "network")]
+mod url;
 mod program;
 mod queue;
 #[cfg(feature = "quickjs")]

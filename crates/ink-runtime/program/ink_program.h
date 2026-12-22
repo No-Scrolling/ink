@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define INK_PROGRAM_ABI 2
+#define INK_PROGRAM_ABI 3
 
 // Borrowed for one call. Text is UTF-8 without a terminator.
 typedef struct InkBytes {
@@ -38,8 +38,10 @@ typedef struct InkHost {
   void (*schedule)(void *context, uint32_t id, uint32_t delay);
   void (*cancel)(void *context, uint32_t id);
   double (*now)(void *context);
-  // Null data means the domain is invalid. The result lives until the next host call.
-  InkBytes (*domain_to_ascii)(void *context, InkBytes domain);
+  // Parses `input` against an optional base when `operation` is 0, and otherwise sets that
+  // component of the URL `base`. Null data means the URL or its base is invalid. The result
+  // lives until the next host call.
+  InkBytes (*url)(void *context, uint32_t operation, InkBytes input, const InkBytes *base);
 } InkHost;
 
 // Exported by each program as `ink_program_<name>`. A program's state is static, so it runs once at

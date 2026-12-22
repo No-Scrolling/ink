@@ -1,4 +1,4 @@
-import { URLSearchParams } from "whatwg-url";
+import { URLSearchParams } from "./url";
 import { ReadableStream } from "web-streams-polyfill";
 import { callNativeBytes } from "ink/native";
 

@@ -20,6 +20,8 @@ use anyhow::{Result, anyhow};
 use rquickjs::CatchResultExt;
 #[cfg(feature = "network")]
 use rquickjs::IntoJs;
+#[cfg(feature = "network")]
+use rquickjs::function::Opt;
 use rquickjs::{Context, Ctx, Exception, Function, Persistent, Runtime, TypedArray, Value};
 
 use crate::{Engine, Script, WebLoader, bridge::{Bridge, Thrown}, host::NativeResult};
@@ -180,9 +182,9 @@ fn throw(ctx: &Ctx<'_>, error: Thrown) -> rquickjs::Error {
 }
 
 #[cfg(feature = "network")]
-fn domain_to_ascii<'js>(ctx: Ctx<'js>, domain: String) -> rquickjs::Result<Value<'js>> {
-    match crate::idna::to_ascii(&domain) {
-        Some(ascii) => ascii.as_ref().into_js(&ctx),
+fn url<'js>(ctx: Ctx<'js>, operation: u32, input: String, base: Opt<Option<String>>) -> rquickjs::Result<Value<'js>> {
+    match crate::url::url(operation, &input, base.0.flatten().as_deref()) {
+        Some(href) => href.into_js(&ctx),
         None => Ok(Value::new_null(ctx)),
     }
 }
@@ -191,10 +193,7 @@ fn install(ctx: &Ctx<'_>, bridge: Rc<Bridge>) -> rquickjs::Result<()> {
     encoding::install(ctx)?;
     let global = ctx.globals();
     #[cfg(feature = "network")]
-    global.set(
-        "__inkDomainToASCII",
-        Function::new(ctx.clone(), domain_to_ascii)?,
-    )?;
+    global.set("__inkUrl", Function::new(ctx.clone(), url)?)?;
     array::install(ctx)?;
     let state = bridge.clone();
     global.set(

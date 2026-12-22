@@ -1,6 +1,6 @@
 import { ReadableStream, type ReadableStreamDefaultReader } from "web-streams-polyfill";
 import { Blob, FormData, multipart, parseFormData, nativeBlob, nativeBlobParts } from "./blob";
-import { URL, URLSearchParams } from "whatwg-url";
+import { URL, URLSearchParams } from "./url";
 import { requestHttp } from "./http";
 import { callNative } from "ink/native";
 
