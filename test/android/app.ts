@@ -125,7 +125,7 @@ async function releaseFixture() {
 
 async function observe(expectedPhase: number): Promise<Record<string, unknown>> {
   await adb(["shell", "am", "start", "-W", "-S", "-n", `${packageName}/com.vandam.ink.MainActivity`], `launch-${expectedPhase}`);
-  const deadline = Date.now() + 90_000;
+  const deadline = Date.now() + 150_000;
   while (Date.now() < deadline) {
     const pid = await appProcess(`pid-${expectedPhase}`);
     if (pid) {

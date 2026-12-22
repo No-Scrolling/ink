@@ -16,7 +16,8 @@ const decode = (value: unknown) => {
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 async function until<T>(what: string, read: () => Promise<T | undefined>): Promise<T> {
-  const deadline = Date.now() + 30_000;
+  // Android starts delayed jobs at least 30 seconds apart, across all apps, so a retry can take longer than it asked.
+  const deadline = Date.now() + 60_000;
   for (;;) {
     const value = await read();
     if (value !== undefined) return value;
