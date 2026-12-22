@@ -339,6 +339,22 @@ fn posted(source: &str) -> serde_json::Value {
 }
 
 #[test]
+fn a_bundle_runs_in_strict_mode() {
+    // Modules are strict, and libraries rely on it to reject writes, as Zod does for `_def`.
+    let report = posted(
+        r#"
+        const failure = write => { try { write(); return "silent"; } catch (error) { return error.name; } };
+        __inkPost(JSON.stringify([
+            (function () { return this; })() === undefined,
+            failure(() => { Object.freeze({ a: 1 }).a = 2; }),
+            failure(() => { undeclared = 1; }),
+        ]));
+    "#,
+    );
+    assert_eq!(report, json!([true, "TypeError", "ReferenceError"]));
+}
+
+#[test]
 fn a_probe_for_evaluating_strings_answers_for_every_string() {
     // Zod probes with an empty function, then writes its parsers as source.
     let report = posted(
