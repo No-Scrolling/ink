@@ -1,5 +1,6 @@
 import { ReadableStream, type ReadableStreamDefaultReader } from "./streams/readable";
-import { Blob, FormData, blobSource, multipart, parseFormData, nativeBlob, nativeBlobParts } from "./blob";
+import { Blob, blobSource, forms, nativeBlob, nativeBlobParts } from "./blob";
+import type { FormData } from "./form";
 import { Source, sourceOf, streamOf } from "./source";
 import { URL, URLSearchParams } from "./url";
 import { requestHttp } from "./http";
@@ -58,13 +59,15 @@ export class Headers implements Iterable<[string, string]> {
 }
 
 type BodyInput = string | ArrayBuffer | ArrayBufferView | URLSearchParams | Blob | FormData | ReadableStream<Uint8Array>;
+/** A form is sent as the multipart blob which it is when the request or response is made. */
+const encoded = <T>(body: T) => (forms.encode?.(body) ?? body) as Exclude<T, FormData> | Blob;
 function bodySource(input: BodyInput | Source | null | undefined): Source | null {
   if (input == null) return null;
   if (input instanceof Source) return input;
   if (input instanceof ReadableStream) return sourceOf(input);
-  if (input instanceof FormData) return blobSource(multipart(input));
   if (input instanceof Blob) return blobSource(input);
-  return blobSource(new Blob([input instanceof URLSearchParams ? String(input) : input]));
+  // A form has already become a blob.
+  return blobSource(new Blob([input instanceof URLSearchParams ? String(input) : input as Exclude<typeof input, FormData>]));
 }
 const takeBody = Symbol();
 class Body {
@@ -144,7 +147,7 @@ class Body {
     if (this.nativeBlob) { this.bodySignal?.throwIfAborted(); await this[takeBody]()?.cancel(); return this.nativeBlob; }
     return new Blob([await this.bytes()], { type: this.contentType });
   }
-  async formData() { return parseFormData(await this.bytes(), this.contentType); }
+  async formData(): Promise<FormData> { return forms.parse!(await this.bytes(), this.contentType); }
 }
 function setContentType(headers: Headers, body: BodyInput | Source | null | undefined) {
   if (headers.has("content-type")) return;
@@ -168,7 +171,7 @@ export class Request extends Body {
   constructor(input: string | URL | Request, init: Init = {}) {
     const original = input instanceof Request ? input : undefined;
     const inherited = init.body == null ? original : undefined;
-    const body = init.body instanceof FormData ? multipart(init.body) : init.body;
+    const body = encoded(init.body);
     const signal = init.signal ?? original?.signal ?? new AbortController().signal;
     super(body, signal);
     requestBodies.set(this, inherited ? requestBodies.get(inherited)
@@ -207,7 +210,7 @@ export class Response extends Body {
   readonly type = "default";
   constructor(body?: BodyInput | null, init?: ResponseOptions);
   constructor(body?: BodyInput | Source | null, init: ResponseOptions = {}) {
-    body = body instanceof FormData ? multipart(body) : body;
+    body = encoded(body);
     super(body, init.signal);
     this.status = init.status ?? 200;
     if (!Number.isInteger(this.status) || this.status < 200 || this.status > 599) throw new RangeError("Invalid HTTP response status");

@@ -1,5 +1,5 @@
 import { Source } from "./source";
-import { callNative, callNativeBytes, NativeError } from "ink/native";
+import { callNative, callNativeBytes } from "ink/native";
 
 interface HttpRequest { url: string; method: string; headers: Readonly<Record<string, string>>; nativeParts?: Iterable<{ bytes: Uint8Array } | { src: string; offset: number; size: number }> }
 interface HttpResponse { status: number; statusText: string; url: string; headers: [string, string][]; body: Source }
@@ -42,23 +42,14 @@ export async function requestHttp(request: HttpRequest, body: Source | null, sig
       signal.removeEventListener("abort", abort);
     }
   }
-  let value: unknown;
+  // The host is Ink's own, so the shape of its answers is not checked again here.
+  let value: { status: number; statusText: string; url: string; headers: [string, string][]; stream: string };
   try { value = JSON.parse(await callNative("network", "stream-open", { url: request.url, method: request.method, headers: request.headers, upload }, { signal })); }
   catch (error) {
     if (upload) await callNative("network", "stream-upload-close", { upload }).catch(() => {});
     throw error;
   }
-  if (typeof value !== "object" || value === null
-    || !("status" in value) || typeof value.status !== "number"
-    || !("statusText" in value) || typeof value.statusText !== "string"
-    || !("url" in value) || typeof value.url !== "string"
-    || !("headers" in value) || !Array.isArray(value.headers)
-    || !("stream" in value) || typeof value.stream !== "string") throw new NativeError("protocol", "Invalid HTTP response");
-  const headers = value.headers.map((entry: unknown): [string, string] => {
-    if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string" || typeof entry[1] !== "string") throw new NativeError("protocol", "Invalid HTTP response header");
-    return [entry[0], entry[1]];
-  });
-  const stream = value.stream;
+  const { headers, stream } = value;
   let closed = false;
   const abort = () => { void close().catch(() => {}); };
   const close = async () => {
@@ -72,9 +63,7 @@ export async function requestHttp(request: HttpRequest, body: Source | null, sig
   const responseBody = new Source(async () => {
     try {
       const result = await callNativeBytes("network", "stream-read-bytes", { stream }, { signal });
-      const chunk: unknown = JSON.parse(result.value);
-      if (typeof chunk !== "object" || chunk === null || !("done" in chunk) || typeof chunk.done !== "boolean") throw new NativeError("protocol", "Invalid HTTP stream chunk");
-      if (!chunk.done) return { done: false, value: result.bytes };
+      if (!JSON.parse(result.value).done) return { done: false, value: result.bytes };
       await close();
       return { done: true, value: undefined };
     } catch (error) { await close().catch(() => {}); throw error; }

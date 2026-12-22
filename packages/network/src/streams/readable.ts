@@ -1,5 +1,5 @@
-// ReadableStream with default readers. Byte streams and piping are added by their own modules,
-// which a release leaves out unless the app can reach them.
+// ReadableStream with default readers. Byte streams, piping, `tee` and `from` are added by their own
+// modules, which a release leaves out unless the app can reach them.
 import {
   clear, deferred, dequeueSized, dictionary, enqueueSized, failed, handled, isObject, later, method, noop, Queue,
   rejected, resetQueue, resolved, starter, strategy, tag, then, upon, type Deferred, type Sized, type Sizer,
@@ -81,7 +81,7 @@ export class ReadableStream<R = any> {
     const preventCancel = Boolean(dictionary(options, "options").preventCancel);
     return new StreamIterator(new ReadableStreamDefaultReader(this), preventCancel) as unknown as AsyncIterableIterator<R>;
   }
-  static from<T>(iterable: Iterable<T | PromiseLike<T>> | AsyncIterable<T>): ReadableStream<T> { return from(iterable); }
+  declare static from: <T>(iterable: Iterable<T | PromiseLike<T>> | AsyncIterable<T>) => ReadableStream<T>;
 }
 export interface ReadableStream<R = any> {
   [Symbol.asyncIterator](options?: { preventCancel?: boolean }): AsyncIterableIterator<R>;
@@ -310,51 +310,7 @@ export class ReadableStreamDefaultController<R = any> extends Puller implements 
     return this._finish(reason);
   }
   [releaseSteps]() {}
-  [teeSteps](): [ReadableStream<any>, ReadableStream<any>] {
-    const reader = new ReadableStreamDefaultReader(this._stream);
-    const branches: ReadableStream<any>[] = [];
-    const canceled = [false, false], reasons: unknown[] = [];
-    let reading = false, again = false;
-    const cancelled = deferred();
-    const each = (run: (controller: ReadableStreamDefaultController) => void) => {
-      for (let index = 0; index < 2; index++) if (!canceled[index]) run(branches[index]._controller as ReadableStreamDefaultController);
-    };
-    const pull = () => {
-      if (reading) {
-        again = true;
-        return resolved();
-      }
-      reading = true;
-      readDefault(reader, {
-        chunk: chunk => later(() => {
-          again = false;
-          each(controller => { if (controller._canClose()) controller.enqueue(chunk); });
-          reading = false;
-          if (again) void pull();
-        }),
-        close: () => {
-          reading = false;
-          each(controller => { if (controller._canClose()) controller.close(); });
-          if (!canceled[0] || !canceled[1]) cancelled.resolve();
-        },
-        error: () => { reading = false; },
-      });
-      return resolved();
-    };
-    for (let index = 0; index < 2; index++) {
-      branches.push(createReadable(noop, pull, reason => {
-        canceled[index] = true;
-        reasons[index] = reason;
-        if (canceled[1 - index]) cancelled.resolve(cancelStream(this._stream, [reasons[0], reasons[1]]));
-        return cancelled.promise;
-      }));
-    }
-    upon(reader._closed.promise, noop, error => {
-      for (let index = 0; index < 2; index++) (branches[index]._controller as ReadableStreamDefaultController).error(error);
-      if (!canceled[0] || !canceled[1]) cancelled.resolve();
-    });
-    return [branches[0], branches[1]];
-  }
+  declare [teeSteps]: () => [ReadableStream<any>, ReadableStream<any>];
 }
 tag(ReadableStreamDefaultController, "ReadableStreamDefaultController");
 
@@ -401,65 +357,3 @@ class StreamIterator {
 }
 // So that iterators are async iterables, as the built-in ones are.
 Object.setPrototypeOf(StreamIterator.prototype, Object.getPrototypeOf(Object.getPrototypeOf(async function* () {}).prototype));
-
-function from(input: any): ReadableStream<any> {
-  let next: () => Promise<any>, cancel: (reason: unknown) => Promise<any>;
-  if (isObject(input) && typeof (input as any).getReader === "function") {
-    const reader = (input as any).getReader();
-    next = () => resolved(reader.read());
-    cancel = reason => resolved(reader.cancel(reason));
-  } else {
-    const iterator = asyncIterator(input);
-    const step = iterator.next;
-    next = () => {
-      try { return resolved(Reflect.apply(step, iterator, [])); } catch (error) { return rejected(error); }
-    };
-    cancel = reason => {
-      try {
-        const finish = iterator.return;
-        if (finish === undefined || finish === null) return resolved();
-        return then(resolved(Reflect.apply(finish, iterator, [reason])), result => {
-          if (!isObject(result)) throw new TypeError("The iterator's return() must fulfil with an object");
-        });
-      } catch (error) { return rejected(error); }
-    };
-  }
-  const stream: ReadableStream<any> = createReadable(noop, () => then(next(), result => {
-    if (!isObject(result)) throw new TypeError("The iterator's next() must fulfil with an object");
-    const controller = stream._controller as ReadableStreamDefaultController;
-    if ((result as any).done) controller.close();
-    else controller.enqueue((result as any).value);
-  }), cancel, 0);
-  return stream;
-}
-
-function asyncIterator(input: any): any {
-  if (input === undefined || input === null) throw new TypeError("Expected an iterable");
-  const method = input[Symbol.asyncIterator];
-  if (method !== undefined && method !== null) {
-    const iterator = Reflect.apply(method, input, []);
-    if (!isObject(iterator)) throw new TypeError("The iterator must be an object");
-    return iterator;
-  }
-  const iterator = Reflect.apply(input[Symbol.iterator], input, []);
-  if (!isObject(iterator)) throw new TypeError("The iterator must be an object");
-  // A synchronous iterator's values may be promises.
-  const wrap = (result: any) => {
-    if (!isObject(result)) throw new TypeError("The iterator result must be an object");
-    const done = Boolean((result as any).done);
-    return then(Promise.resolve((result as any).value), value => ({ value, done }));
-  };
-  const step = (iterator as any).next;
-  return {
-    next() {
-      try { return wrap(Reflect.apply(step, iterator, [])); } catch (error) { return rejected(error); }
-    },
-    return(value: unknown) {
-      try {
-        const finish = (iterator as any).return;
-        if (finish === undefined || finish === null) return resolved({ done: true, value });
-        return wrap(Reflect.apply(finish, iterator, [value]));
-      } catch (error) { return rejected(error); }
-    },
-  };
-}
