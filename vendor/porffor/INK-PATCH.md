@@ -66,3 +66,5 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   Before, it stopped after 65,535 times and the match silently failed.
 - A test comparing two literals with `==` or `!=` is folded with those operators.
   Before, `if (true == 1)` compiled to its `else` branch.
+- `BigInt()` ignores whitespace around a string and reads an empty one as zero,
+  and `JSON.stringify` calls `BigInt.prototype.toJSON`. Both threw before.

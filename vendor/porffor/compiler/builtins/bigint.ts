@@ -75,7 +75,8 @@ export const __Porffor_bigint_toNumber = (x: f64): f64 => {
   return m;
 };
 
-export const __Porffor_bigint_fromString = (n: string|bytestring): bigint => {
+export const __Porffor_bigint_fromString = (text: string|bytestring): bigint => {
+  const n: any = text.trim();
   const len: i32 = n.length;
 
   let negative: boolean = false;
@@ -101,6 +102,8 @@ export const __Porffor_bigint_fromString = (n: string|bytestring): bigint => {
       offset += 2;
     }
   }
+  // only a decimal may have a sign
+  if (radix != 10) if (Porffor.fastOr(n[0] == '-', n[0] == '+')) throw new SyntaxError('Invalid character in BigInt string');
   if (Porffor.fastAnd(offset > 0, offset == len)) throw new SyntaxError('Invalid character in BigInt string');
 
   // n -> base 2^32 digits (most to least significant)
