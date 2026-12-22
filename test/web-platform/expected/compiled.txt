@@ -27,7 +27,7 @@ streams/readable-byte-streams/non-transferable-buffers.any.js | ReadableStream w
 streams/readable-byte-streams/non-transferable-buffers.any.js | ReadableStream with byte source: respondWithNewView() with a non-transferable buffer
 streams/readable-byte-streams/read-min.any.js | ReadableStream with byte source: read({ min }), then respondWithNewView() with a transferred ArrayBuffer
 
-# Compiled apps do not call a patched then on an object which is not a promise
+# Compiled apps do not look for a then patched onto Object.prototype when an object resolves a promise
 streams/readable-byte-streams/patched-global.any.js | Patched then() sees byobRequest after filling all pending pull-into descriptors
 
 # Behaviour kept from web-streams-polyfill: from() accepts a string
