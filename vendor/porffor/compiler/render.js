@@ -947,7 +947,7 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null, 
 
       case K.GcBarrier:
         if (node[N_C]) emit(`${ind()}porf_gc_card(${rx(node[N_A], P_COMMA)});\n`);
-          else emit(`${ind()}porf_gc_barrier(${rx(node[N_A], P_COMMA)}, ${rx(node[N_B], P_COMMA)});\n`);
+          else emit(`${ind()}porf_gc_barrier_call(${rx(node[N_A], P_COMMA)}, ${rx(node[N_B], P_COMMA)});\n`);
         return;
 
       case K.ArrSet:
@@ -2235,6 +2235,7 @@ static inline u32 porf_gc_barrier_ptr_i32(i32 p) { return (u32)p; }
 static inline u32 porf_gc_barrier_ptr_jsval(jsval v) { return (u32)v.val; }
 #define porf_gc_barrier(p, type) porf_gc_barrier_impl(_Generic((p), jsval: porf_gc_barrier_ptr_jsval, i32: porf_gc_barrier_ptr_i32, default: porf_gc_barrier_ptr_u32)(p), (type))
 #define porf_gc_card(p) ((void)(p))
+#define porf_gc_barrier_call(p, type) porf_gc_barrier(p, type)
 static void* porf_c_stack_top = NULL;
 ${st}i32 porf_gc_native_root_add(f64 value, i32 type) { (void)value; (void)type; return -1; }
 ${st}void porf_gc_native_root_remove(i32 slot) { (void)slot; }
@@ -2906,6 +2907,9 @@ static inline u32 porf_gc_barrier_ptr_jsval(jsval v) { return (u32)v.val; }
 ${st}PORF_NOINLINE void porf_gc_card_call(u32 p) { if (porf_heap_base != 0 && porf_gc_old_block(p)) porf_gc_cards[p >> 9] = 1; }
 static inline void porf_gc_card_impl(u32 p) { porf_gc_card_call(p); }
 #define porf_gc_card(p) porf_gc_card_impl(porf_gc_ptr(p))
+// compiled stores call the barrier rather than each holding a copy of it
+static PORF_NOINLINE void porf_gc_barrier_impl_call(u32 p, i32 type) { porf_gc_barrier_impl(p, type); }
+#define porf_gc_barrier_call(p, type) porf_gc_barrier_impl_call(porf_gc_ptr(p), (type))
 
 static void* porf_c_stack_top = NULL;
 
