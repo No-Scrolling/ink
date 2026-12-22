@@ -97,3 +97,6 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   time grows with the program instead of faster. `porf_thk` checks the stack for them.
 - A compiled store into a container tests one bound on the value's type and calls the
   write barrier. Each store held the whole barrier and a test of five types.
+- A function which no code outside the dropped ones names or makes a value of is not
+  written. Such functions, mostly the methods of builtin objects nothing creates, stayed
+  because `porf_thk` named them.
