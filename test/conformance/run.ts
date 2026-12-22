@@ -98,7 +98,7 @@ async function load(path: string): Promise<Test | undefined> {
     ];
     script = [...prelude, ...await Promise.all(includes.map(include)), source].join("\n");
   }
-  if (!async && !meta.negative) script += '\n;__inkPost("test262:end");\n';
+  if (!async) script += '\n;__inkPost("test262:end");\n';
   return { path: name, script, async, negative: meta.negative?.type };
 }
 
