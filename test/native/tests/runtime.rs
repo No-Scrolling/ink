@@ -590,6 +590,14 @@ fn a_loosely_compared_constant_keeps_its_branch() {
 }
 
 #[test]
+fn bigints_read_padded_strings_and_serialise_through_to_json() {
+    let (_runtime, events) = spawn(source_script(
+        "BigInt.prototype.toJSON = function () { return String(this); };\n__inkPost(JSON.stringify([BigInt(' 12 '), BigInt(''), BigInt('\\n0x1f')]));",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "[\"12\",\"0\",\"31\"]");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();

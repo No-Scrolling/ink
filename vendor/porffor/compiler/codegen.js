@@ -3964,7 +3964,7 @@ const generateUnary = (scope, decl) => {
     case '-':
       if (decl.prefix && decl.argument.type === 'Literal') {
         if (decl.argument.bigint != null)
-          return generate(scope, { type: 'Literal', bigint: `-${decl.argument.bigint}` });
+          return generate(scope, { type: 'Literal', bigint: `-${BigInt(decl.argument.bigint)}` });
         if (typeof decl.argument.value === 'number')
           return generate(scope, { type: 'Literal', value: -decl.argument.value });
       }

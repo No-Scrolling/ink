@@ -59,7 +59,7 @@ export const __Porffor_json_canSerialize = (value: any): boolean => {
 };
 
 export const __Porffor_json_toJSON = (value: any, key: any): any => {
-  if (Porffor.object.isObject(value)) {
+  if (Porffor.fastOr(Porffor.object.isObject(value), Porffor.type(value) == Porffor.TYPES.bigint)) {
     const toJSON: any = value.toJSON;
     if (Porffor.type(toJSON) == Porffor.TYPES.function) return toJSON.call(value, ecma262.ToString(key));
   }
