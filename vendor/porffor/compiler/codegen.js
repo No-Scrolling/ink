@@ -1912,24 +1912,29 @@ const generateSequence = (scope, decl) => {
   return generate(scope, exprs[exprs.length - 1]);
 };
 
-const generateChain = (scope, decl) => {
-  const expression = decl.expression.type === 'CallExpression' && decl.expression.callee?.optional ?
-    { ...decl.expression, optional: true } :
-    decl.expression;
-
+// a `?.` inside `value` short-circuits to here
+const chain = (scope, value) => {
   const label = fresh(scope);
   const res = tmp(scope, T.jsval);
   const prevLabel = scope.chainLabel, prevRes = scope.chainRes;
   scope.chainLabel = label;
   scope.chainRes = res;
 
-  const body = collect(scope, () => assign(scope, res, generate(scope, expression)));
+  const body = collect(scope, () => assign(scope, res, value()));
 
   scope.chainLabel = prevLabel;
   scope.chainRes = prevRes;
 
   stmt(scope, BlockStmt(body, label));
   return res;
+};
+
+const generateChain = (scope, decl) => {
+  const expression = decl.expression.type === 'CallExpression' && decl.expression.callee?.optional ?
+    { ...decl.expression, optional: true } :
+    decl.expression;
+
+  return chain(scope, () => generate(scope, expression));
 };
 
 const getObjProp = (obj, prop) => objectHack(memberNode(
@@ -2538,8 +2543,12 @@ const generateCall = (scope, decl) => {
     thisVal = reuse(scope, generate(scope, callee.object._this));
     calleeVal = generateSuperMember(scope, callee, thisVal);
   } else if (!decl._new && callee.type === 'MemberExpression') {
-    thisVal = reuseBefore(scope, generate(scope, callee.object), decl.arguments);
-    calleeVal = generateMember(scope, callee, thisVal);
+    const member = () => {
+      thisVal = reuseBefore(scope, generate(scope, callee.object), decl.arguments);
+      return generateMember(scope, callee, thisVal);
+    };
+    // the parentheses in `(a?.b)()` end the chain but keep `a` as this
+    calleeVal = decl.callee.type === 'ChainExpression' ? chain(scope, member) : member();
   } else {
     calleeVal = generate(scope, decl.callee);
     if (!decl._new) thisVal = decl._thisArg ? reuse(scope, generate(scope, decl._thisArg)) : createThisArg(scope, decl);
