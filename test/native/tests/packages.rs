@@ -76,7 +76,28 @@ macro_rules! apps {
 }
 
 apps! {
+    curves
+    date_fns
+    decimal
     effect_concurrency
+    entities
+    fflate
+    fuse
+    hashes
+    htmlparser
+    ids
+    immer
+    linkify
+    lodash
+    markdown
+    mobx
+    polyglot
+    query
+    rxjs
+    valibot
+    xstate
+    zod
+    zustand
     effect_core
     effect_react
     effect_schema

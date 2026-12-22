@@ -1,0 +1,6 @@
+{
+  "operators": [1, 9, 25],
+  "combine": [["1x", "2x", "2y"], false, 3],
+  "time": ["ab", [0, 1, 2, 3], [3], [1, 2, 3], [15, 1], [1, 100], true],
+  "errors": ["ok", 3, "TypeError", 1, 1]
+}

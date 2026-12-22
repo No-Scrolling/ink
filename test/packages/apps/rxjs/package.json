@@ -1,0 +1,1 @@
+{ "name": "packages-rxjs", "private": true, "dependencies": { "ink": "workspace:*" } }

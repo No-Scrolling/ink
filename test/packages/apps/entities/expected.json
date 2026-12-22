@@ -1,0 +1,4 @@
+{
+  "decode": ["&lt; © 😀 ∉ ⋙̸ & &x", "&ampx &amp=", "€��", "'A<&copy;"],
+  "encode": ["&lt;a href=&quot;x&quot;&gt;&amp;&apos;é&lt;/a&gt;", "&eacute;&copy;&lt;&#128512;"]
+}

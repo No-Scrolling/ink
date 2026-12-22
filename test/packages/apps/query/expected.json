@@ -1,0 +1,7 @@
+{
+  "caching": [1, 1, 2, 41],
+  "observer": ["pending fetching undefined", "success idle 1", "success fetching 1", "success idle 2"],
+  "retry": ["yes", 3],
+  "cancel": [true, "cancelled"],
+  "mutation": [8, ["mutate 4", "success 8", "settled"], true]
+}

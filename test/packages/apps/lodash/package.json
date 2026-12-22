@@ -1,0 +1,1 @@
+{ "name": "packages-lodash", "private": true, "dependencies": { "ink": "workspace:*" } }

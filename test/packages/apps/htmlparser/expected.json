@@ -1,0 +1,4 @@
+{
+  "events": "<div {\"class\":\"a & b\"}>x 😀<br {}></br>!c</div>",
+  "tree": [2, ["a", "b < c"], "<ul><li>a</li><li>b &lt; c</li></ul><p>d</p>"]
+}
