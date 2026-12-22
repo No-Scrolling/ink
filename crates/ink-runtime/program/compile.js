@@ -1,14 +1,17 @@
-// Compiles a JavaScript bundle to one C file exporting `ink_program_<name>`.
-// Usage: bun compile.js <bundle.js> <output.c> <name>
+// Compiles JavaScript bundles to one C file exporting `ink_program_<name>`.
+// Usage: bun compile.js <app.js> <output.c> <name> [worker=<bundle.js>] [overlay=<bundle.js>]
 import fs from "node:fs";
 import path from "node:path";
 import { TYPES } from "../../../vendor/porffor/compiler/types.js";
 import { instanceState } from "./state.js";
 import { unicodeTables } from "./unicode.js";
 
-const [input, output, name] = process.argv.slice(2);
-if (!name || !/^[A-Za-z][A-Za-z0-9_]{0,10}$/.test(name)) {
-  console.error("usage: bun compile.js <bundle.js> <output.c> <name>\n<name> is a C identifier part of at most 11 characters");
+// In the order of `InkEntry` in `ink_program.h`.
+const entries = ["app", "worker", "overlay"];
+const [input, output, name, ...others] = process.argv.slice(2);
+const bundles = [input, ...entries.slice(1).map(entry => others.find(other => other.startsWith(`${entry}=`))?.slice(entry.length + 1))];
+if (!name || !/^[A-Za-z][A-Za-z0-9_]{0,10}$/.test(name) || others.length !== bundles.slice(1).filter(Boolean).length) {
+  console.error("usage: bun compile.js <app.js> <output.c> <name> [worker=<bundle.js>] [overlay=<bundle.js>]\n<name> is a C identifier part of at most 11 characters");
   process.exit(2);
 }
 
@@ -24,7 +27,7 @@ const { default: render } = await import("../../../vendor/porffor/compiler/rende
 
 // The globals Ink provides. A module is linked only when the bundle names one of its globals.
 const modules = {
-  core: ["__inkRuntime"],
+  core: ["__inkRuntime", "__inkEntry"],
   host: ["__inkCommit", "__inkPost", "__inkPostBytes", "__inkSchedule", "__inkCancelTimer", "__inkNow", "__inkNextId",
     "__inkUrl", "__inkIsProxy", "__inkIsDenseArray", "__inkSameArrayRange", "__inkEncodeUtf8", "__inkDecodeUtf8"],
   timers: ["setTimeout", "setInterval", "clearTimeout", "clearInterval", "queueMicrotask", "performance", "console"],
@@ -45,7 +48,11 @@ try {
   globalThis.file = "/ink/bundle.js";
   Object.assign(Prefs, { target: "c", O: 2, library: true, interruptible: true, rawHead: read("declarations.h") });
   // Strict, as the previous engine evaluates bundles, which come from modules.
-  const source = '"use strict";' + fs.readFileSync(input, "utf8").replace(/^#!.*/, "") + "\n;__inkRuntime;\n";
+  const sources = bundles.map(bundle => bundle && fs.readFileSync(bundle, "utf8").replace(/^#!.*/, ""));
+  // Each instance evaluates one bundle. A bundle's names are its own, so only one of several needs a branch.
+  const body = sources.length === 1 || sources.every((source, entry) => entry === 0 || !source) ? sources[0]
+    : sources.map((source, entry) => source && `if (__inkEntry() === ${entry}) {\n${source}\n;}\n`).join("");
+  const source = '"use strict";' + body + "\n;__inkRuntime;\n";
   const program = parse(source, { file: globalThis.file, runtimeImports, runtimeGlobals, classicScript: true, noPolyfills: true, keepMembers: true });
   c = render({ ...codegen(program), prefs: { ...Prefs, split: false } });
 } catch (error) {
@@ -62,5 +69,6 @@ const state = instanceState();
 const program = state.apply(read("prologue.h") + c.replace(heapDeclaration, ""));
 // Only String.prototype.normalize needs the compatibility forms.
 const tables = unicodeTables(c.includes("= ink_normalize("));
-const defines = `#define INK_PROGRAM ${name}\n#define INK_RANGE_ERROR_TYPE ${TYPES.rangeerror}\n`;
+const defines = `#define INK_PROGRAM ${name}\n#define INK_RANGE_ERROR_TYPE ${TYPES.rangeerror}\n`
+  + `#define INK_ENTRIES ${bundles.reduce((mask, bundle, entry) => bundle ? mask | 1 << entry : mask, 0)}u\n`;
 fs.writeFileSync(output, [defines, header, program, tables, read("unicode.c"), state.apply(glue), state.finish()].join(""));

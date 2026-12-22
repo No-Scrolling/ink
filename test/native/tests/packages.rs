@@ -110,7 +110,7 @@ fn zod_published() {
     let script = fixture_script("packages", "zod_published");
     let start = || {
         spawn(match &script {
-            Script::Compiled(program) => Script::Compiled(program),
+            Script::Compiled(program, entry) => Script::Compiled(program, *entry),
             Script::Source(source) => Script::Source(source.clone()),
             _ => unreachable!(),
         })

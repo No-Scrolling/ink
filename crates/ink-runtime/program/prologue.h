@@ -46,6 +46,8 @@ static uintptr_t ink_stack_limit;
 // The instance's heap, kept while no call has it in `porf_mem`.
 static uint8_t* ink_mem;
 #define PORF_MAPPED (ink_mem = porf_mem)
+// Which bundle the instance evaluates.
+static uint32_t ink_entry;
 // Becomes 1 when the host stops the program.
 static const uint8_t* ink_stopped;
 

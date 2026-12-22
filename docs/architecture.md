@@ -19,7 +19,7 @@ version_code = 1
 
 Release APKs contain no JavaScript engine and no app JavaScript. The CLI bundles the app, compiles each bundle to C in `.ink/program/` with [Porffor](https://github.com/CanadaHonk/porffor), and the Android NDK compiles that C into `libink_android.so`. General code splitting and downloading executable code after installation are not supported.
 
-The app, its [background worker](/background) and its [overlay](/overlays) are separate programs: `app.c`, `worker.c` and `overlay.c`. Each has its own memory and globals, and all three can run at once. Each repeats the runtime code it uses, so a worker or overlay adds to the size of the library. Apps without one do not carry it.
+The app, its [background worker](/background) and its [overlay](/overlays) compile into one program, `app.c`, so the library carries the runtime and the built-ins once. Each run of one of them is an instance with its own memory and globals, and all of them can run at once. A worker or overlay adds only its own code, and the built-ins that only it uses, to the size of the library.
 
 A release cannot load script while it runs, so each bundle that uses the web APIs from `@ink/network` includes them. It includes only the APIs that the bundle names, as [Network](/network#what-a-release-includes) describes. Development builds and `ink web` load those APIs for the app when it first uses them.
 

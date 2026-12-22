@@ -15,7 +15,7 @@ use crate::{
     bridge::{Bridge, Thrown},
     commit,
     host::NativeResult,
-    program::{ABI, Bytes, FAILED, Host, Instance, PENDING, Program},
+    program::{ABI, Bytes, Entry, FAILED, Host, Instance, PENDING, Program},
 };
 
 /// The instance a runtime is running, which other threads may interrupt.
@@ -64,6 +64,7 @@ impl Compiled {
     /// `stopped` must outlive the runtime, because the program reads it.
     pub(crate) fn start(
         program: &'static Program,
+        entry: Entry,
         bridge: Rc<Bridge>,
         stopped: &AtomicBool,
         interrupt: Interrupt,
@@ -73,6 +74,7 @@ impl Compiled {
             "compiled app uses program ABI {}, but this runtime needs {ABI}",
             program.abi
         );
+        ensure!(program.has(entry), "the compiled app has no {entry:?} bundle");
         let state = Box::new(State {
             bridge,
             error: RefCell::default(),
@@ -96,7 +98,7 @@ impl Compiled {
             now,
             url,
         });
-        let instance = unsafe { (program.create)(&*host) };
+        let instance = unsafe { (program.create)(&*host, entry as u32) };
         ensure!(!instance.is_null(), "there is no memory to run the compiled app");
         // Built before starting, so a failed start still stops the instance.
         interrupt.set(Some(Running(program, instance)));

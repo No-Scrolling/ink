@@ -36,12 +36,21 @@ pub(crate) struct Instance {
     _private: [u8; 0],
 }
 
+/// The bundles a program may hold. A runtime evaluates one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    App,
+    Worker,
+    Overlay,
+}
+
 /// An app compiled to machine code. Its symbol is `ink_program_<name>`. Any number of runtimes can
 /// run one program at once.
 #[repr(C)]
 pub struct Program {
     pub(crate) abi: u32,
-    pub(crate) create: unsafe extern "C" fn(*const Host) -> *mut Instance,
+    pub(crate) entries: u32,
+    pub(crate) create: unsafe extern "C" fn(*const Host, u32) -> *mut Instance,
     pub(crate) start: unsafe extern "C" fn(*mut Instance) -> i32,
     pub(crate) receive: unsafe extern "C" fn(*mut Instance, Bytes, *const Bytes) -> i32,
     pub(crate) resolve:
@@ -52,6 +61,13 @@ pub struct Program {
     pub(crate) collect: unsafe extern "C" fn(*mut Instance),
     pub(crate) interrupt: unsafe extern "C" fn(*mut Instance),
     pub(crate) stop: unsafe extern "C" fn(*mut Instance),
+}
+
+impl Program {
+    /// Whether the program holds this bundle.
+    pub fn has(&self, entry: Entry) -> bool {
+        self.abi == ABI && self.entries & (1 << entry as u32) != 0
+    }
 }
 
 #[cfg(unix)]

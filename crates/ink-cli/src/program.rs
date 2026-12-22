@@ -1,50 +1,50 @@
-use std::{fs, process::Command};
+use std::{ffi::OsString, fs, process::Command};
 
 use anyhow::{Context, Result, ensure};
 use ink_compiler::Project;
 
-/// A release's bundles, each compiled to a program of its own. `src/app-build.rs` links them.
+/// The bundles a release may have, the app's first.
 pub const BUNDLES: [&str; 3] = ["app", "worker", "overlay"];
 
-/// Compile the release bundles to the C files which the generated app crate links.
+/// Compile the release bundles to the one C file which the generated app crate links
+/// (`src/app-build.rs`), so that they share what they have in common.
 pub fn compile(project: &Project) -> Result<()> {
     let driver = crate::android::project_framework_root(project)?
         .join("crates/ink-runtime/program/compile.js");
     let directory = project.work_path().join("program");
     fs::create_dir_all(&directory)?;
-    for name in BUNDLES {
-        let bundle = project.android_assets_path().join(format!("{name}.js"));
-        let output = directory.join(format!("{name}.c"));
-        if !bundle.is_file() {
-            // A program left by an earlier build would still be linked.
-            match fs::remove_file(&output) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-                _ => continue,
-            }
+    let assets = project.android_assets_path();
+    let output = directory.join("app.c");
+    // Beside the linked program, so writing it does not make Cargo link it again.
+    let next = project.work_path().join("app.next.c");
+    let mut command = Command::new("bun");
+    command
+        .current_dir(project.root())
+        .arg("--no-env-file")
+        .arg(&driver)
+        .arg(assets.join(format!("{}.js", BUNDLES[0])))
+        .arg(&next)
+        .arg("app");
+    for entry in &BUNDLES[1..] {
+        let bundle = assets.join(format!("{entry}.js"));
+        if bundle.is_file() {
+            let mut argument = OsString::from(format!("{entry}="));
+            argument.push(bundle);
+            command.arg(argument);
         }
-        // Beside the linked programs, so writing it does not make Cargo link them again.
-        let next = project.work_path().join(format!("{name}.next.c"));
-        let mut command = Command::new("bun");
-        command
-            .current_dir(project.root())
-            .arg("--no-env-file")
-            .arg(&driver)
-            .arg(bundle)
-            .arg(&next)
-            .arg(name);
-        let result = command.output().context("could not run Bun")?;
-        ensure!(
-            result.status.success(),
-            "could not compile the {name} bundle to native code:\n{}{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
-        // Cargo rebuilds when the file is newer, so an unchanged program keeps its timestamp.
-        if fs::read(&output).ok() != Some(fs::read(&next)?) {
-            fs::rename(next, output)?;
-        } else {
-            fs::remove_file(next)?;
-        }
+    }
+    let result = command.output().context("could not run Bun")?;
+    ensure!(
+        result.status.success(),
+        "could not compile the app to native code:\n{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    // Cargo rebuilds when the file is newer, so an unchanged program keeps its timestamp.
+    if fs::read(&output).ok() != Some(fs::read(&next)?) {
+        fs::rename(next, output)?;
+    } else {
+        fs::remove_file(next)?;
     }
     Ok(())
 }
@@ -85,8 +85,15 @@ mod tests {
         names
     }
 
+    /// The bundles a compiled program says it holds, a bit for each `InkEntry`.
+    fn entries(program: &Path) -> u32 {
+        let program = fs::read_to_string(program).unwrap();
+        let (_, rest) = program.split_once("#define INK_ENTRIES ").unwrap();
+        rest.split_once('u').unwrap().0.parse().unwrap()
+    }
+
     #[test]
-    fn a_release_links_a_program_for_each_bundle_and_ships_no_javascript() {
+    fn a_release_links_one_program_for_its_bundles_and_ships_no_javascript() {
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
         let app: PathBuf = repository.join(format!(".test-output/release-programs-{}", std::process::id()));
         fs::create_dir_all(app.join("app")).unwrap();
@@ -117,16 +124,14 @@ mod tests {
             &format!("{APP}[background]\nentry = \"worker.ts\"\n[overlays]\nentry = \"overlay.ts\"\n"),
         );
         let programs = project.work_path().join("program");
-        assert_eq!(files(&programs), ["app.c", "overlay.c", "worker.c"]);
-        for name in BUNDLES {
-            let program = fs::read_to_string(programs.join(format!("{name}.c"))).unwrap();
-            assert!(program.contains(&format!("#define INK_PROGRAM {name}\n")), "{name}");
-        }
+        assert_eq!(files(&programs), ["app.c"]);
+        assert_eq!(entries(&programs.join("app.c")), 0b111);
         let assets = project.work_path().join("android/release-assets");
         assert!(!files(&assets).iter().any(|file| file.ends_with(".js")), "{:?}", files(&assets));
 
         let project = compile_release(&app, APP);
         assert_eq!(files(&project.work_path().join("program")), ["app.c"]);
+        assert_eq!(entries(&project.work_path().join("program/app.c")), 0b001);
         fs::remove_dir_all(&app).unwrap();
     }
 }

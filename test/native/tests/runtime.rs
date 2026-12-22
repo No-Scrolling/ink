@@ -1,5 +1,5 @@
-use ink_runtime::{AppRuntime, Event, Script};
-use ink_test::{WAIT, command, compile_source, compiled_engine, compiled_runtime, message, next_event, source_script, spawn};
+use ink_runtime::{AppRuntime, Entry, Event, Script};
+use ink_test::{WAIT, command, compile_bundles, compile_source, compiled_engine, compiled_runtime, message, next_event, source_script, spawn};
 use serde_json::json;
 use std::time::Instant;
 
@@ -279,7 +279,7 @@ fn stopping_a_program_which_never_yields_releases_it() {
         };
     "#;
     let program = compiled_engine().then(|| compile_source(source, &[]));
-    let script = || program.map_or_else(|| source.into(), Script::Compiled);
+    let script = || program.map_or_else(|| source.into(), |program| Script::Compiled(program, Entry::App));
     for command in ["loop", "recurse", "return"] {
         let (runtime, events) = spawn(script());
         runtime.send(command.into()).unwrap();
@@ -322,7 +322,7 @@ fn runtimes_of_one_program_share_nothing_while_they_run_at_once() {
         };
     "#;
     let program = compiled_engine().then(|| compile_source(source, &[]));
-    let script = || program.map_or_else(|| source.into(), Script::Compiled);
+    let script = || program.map_or_else(|| source.into(), |program| Script::Compiled(program, Entry::App));
     let posted = |events: &ink_runtime::EventReceiver| loop {
         match next_event(events, Instant::now() + WAIT) {
             Event::Message(message) => break message,
@@ -359,6 +359,40 @@ fn runtimes_of_one_program_share_nothing_while_they_run_at_once() {
     let (restarted, events) = spawn(script());
     restarted.send("new".into()).unwrap();
     assert_eq!(posted(&events), "new");
+}
+
+#[test]
+fn an_instance_evaluates_only_its_own_bundle_of_a_program() {
+    if !compiled_engine() {
+        return;
+    }
+    // The same names in every bundle, as bundlers make them.
+    let bundle = |name: &str| {
+        format!(
+            "const shared = []; shared.push('{name}'); __inkPost(shared.join()); \
+             globalThis.__inkReceive = message => __inkPost(shared.join() + message);"
+        )
+    };
+    let program = compile_bundles(&bundle("app"), &[(Entry::Worker, &bundle("worker"))]);
+    assert!(program.has(Entry::App) && program.has(Entry::Worker) && !program.has(Entry::Overlay));
+    let (app, app_events) = spawn(Script::Compiled(program, Entry::App));
+    let (worker, worker_events) = spawn(Script::Compiled(program, Entry::Worker));
+    app.send("?".into()).unwrap();
+    worker.send("!".into()).unwrap();
+    for (events, expected) in [(app_events, ["app", "app?"]), (worker_events, ["worker", "worker!"])] {
+        let posted: Vec<String> = std::iter::from_fn(|| Some(next_event(&events, Instant::now() + WAIT)))
+            .filter_map(|event| match event {
+                Event::Message(message) => Some(message),
+                Event::Ready => None,
+                _ => panic!("a runtime failed"),
+            })
+            .take(2)
+            .collect();
+        assert_eq!(posted, expected);
+    }
+
+    let (_missing, events) = spawn(Script::Compiled(program, Entry::Overlay));
+    assert!(matches!(next_event(&events, Instant::now() + WAIT), Event::Error(_)));
 }
 
 #[test]

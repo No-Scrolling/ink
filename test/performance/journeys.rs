@@ -2,7 +2,7 @@
 use ink_core::{Engine, ReactTree, TextEdit};
 use ink_data::{Config, DataHost};
 use ink_protocol::{HostKind, Operation, ReactCommit};
-use ink_runtime::{AppRuntime, Event, EventReceiver, NativeHost, NativeSession, Program, Script};
+use ink_runtime::{Entry, AppRuntime, Event, EventReceiver, NativeHost, NativeSession, Program, Script};
 use ink_test::{compile_program, compiled_engine};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Map, Value, json};
@@ -155,7 +155,7 @@ impl Assets {
     /// The fixture reads its boot settings while it loads, so they are part of the script.
     fn script(&self, boot: &Value) -> Script {
         if compiled_engine() {
-            return Script::Compiled(Program::open(self.compile(boot)).expect("compiled journey"));
+            return Script::Compiled(Program::open(self.compile(boot)).expect("compiled journey"), Entry::App);
         }
         // Runtime intrinsics are read-only. Redirect only this benchmark's helper captures
         // to transparent observers; the originals and all production files remain intact.

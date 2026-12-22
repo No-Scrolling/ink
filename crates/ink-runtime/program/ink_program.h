@@ -44,6 +44,9 @@ typedef struct InkHost {
   InkBytes (*url)(void *context, uint32_t operation, InkBytes input, const InkBytes *base);
 } InkHost;
 
+// The bundles a program may hold. An instance evaluates one of them.
+typedef enum InkEntry { INK_APP = 0, INK_WORKER = 1, INK_OVERLAY = 2 } InkEntry;
+
 // One run of a program, with a heap and variables of its own.
 typedef struct InkInstance InkInstance;
 
@@ -52,8 +55,11 @@ typedef struct InkInstance InkInstance;
 // call. Only `interrupt` comes from other threads.
 typedef struct InkProgram {
   uint32_t abi;
-  // Returns null if there is no memory for an instance. The host outlives the instance.
-  InkInstance *(*create)(const InkHost *host);
+  // A bit for each `InkEntry` the program holds.
+  uint32_t entries;
+  // Returns null if there is no memory for an instance. The host outlives the instance, and `entry`
+  // is one the program holds.
+  InkInstance *(*create)(const InkHost *host, uint32_t entry);
   // Evaluates the app, once.
   int32_t (*start)(InkInstance *instance);
   // Delivers a message. `bytes` is null when the message has no binary payload.
