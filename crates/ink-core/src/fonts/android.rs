@@ -3,7 +3,7 @@ use std::{path::Path, sync::{OnceLock, RwLock}};
 use ab_glyph::{Font, FontArc, FontRef, GlyphId};
 use rustc_hash::FxHashMap;
 
-use super::{FontWeight, PRIMARY_FACES};
+use super::{FontWeight, PRIMARY_FACES, xml::{self, Element}};
 
 /// Android's font configurations, newest first. A file that reads but does not parse or
 /// select must not hide the next one.
@@ -13,21 +13,19 @@ fn configs() -> impl Iterator<Item = String> {
         .filter_map(|path| std::fs::read_to_string(path).ok())
 }
 
-fn is_ignored(node: &roxmltree::Node) -> bool {
+fn is_ignored(node: &Element) -> bool {
     matches!(node.attribute("ignore"), Some("true" | "1"))
 }
 
-fn font_file(font: &roxmltree::Node, directory: &Path) -> Option<SystemFont> {
+fn font_file(font: &Element, directory: &Path) -> Option<SystemFont> {
     // Only direct text belongs to the filename; <axis> children carry metadata.
-    let filename: String = font.children().filter(|node| node.is_text())
-        .filter_map(|node| node.text()).collect();
-    let filename = filename.trim();
+    let filename = font.text.trim();
     if filename.is_empty() { return None; }
     let index = font.attribute("index").unwrap_or("0").parse().ok()?;
     Some(SystemFont { path: directory.join(filename), index, data: OnceLock::new(), font: OnceLock::new() })
 }
 
-fn font_weight(font: &roxmltree::Node) -> u16 {
+fn font_weight(font: &Element) -> u16 {
     font.attribute("weight").unwrap_or("400").parse().unwrap_or(400)
 }
 
@@ -75,16 +73,14 @@ impl SystemFamily {
     }
 
     pub(super) fn from_xml(xml: &str, directory: &Path) -> Option<Self> {
-        let document = roxmltree::Document::parse(xml).ok()?;
-        let root = document.root_element();
-        if !root.has_tag_name("familyset") { return None; }
-        let family = root.children().find(|node| node.has_tag_name("family"))?;
-        if is_ignored(&family) { return None; }
-        let faces: Vec<_> = family.children()
-            .filter(|node| node.has_tag_name("font"))
+        let root = xml::parse(xml).filter(|root| root.name == "familyset")?;
+        let family = root.children.iter().find(|node| node.name == "family")?;
+        if is_ignored(family) { return None; }
+        let faces: Vec<_> = family.children.iter()
+            .filter(|node| node.name == "font")
             .filter(|node| node.attribute("style").unwrap_or("normal") == "normal")
-            .filter(|node| !node.has_attribute("fallbackFor") && !node.has_attribute("supportedAxes"))
-            .filter(|node| !node.children().any(|child| child.has_tag_name("axis")))
+            .filter(|node| node.attribute("fallbackFor").is_none() && node.attribute("supportedAxes").is_none())
+            .filter(|node| !node.children.iter().any(|child| child.name == "axis"))
             .collect();
         let mut fonts: Vec<SystemFont> = Vec::new();
         let mut slots = [0; PRIMARY_FACES];
@@ -168,16 +164,14 @@ impl SystemFonts {
     }
 
     pub(super) fn from_xml(xml: &str, directory: &Path, skip_default: bool) -> Option<Self> {
-        let document = roxmltree::Document::parse(xml).ok()?;
-        let root = document.root_element();
-        if !root.has_tag_name("familyset") { return None; }
+        let root = xml::parse(xml).filter(|root| root.name == "familyset")?;
         let mut fonts = Vec::new();
-        let families: Vec<_> = root.children().filter(|node| node.has_tag_name("family")).collect();
+        let families: Vec<_> = root.children.iter().filter(|node| node.name == "family").collect();
         for (position, family) in families.iter().enumerate() {
             if is_ignored(family) || (position == 0 && skip_default) { continue; }
             // The first family is Android's default. Other named families are
             // alternatives (serif, monospace, etc.), not the sans-serif fallback.
-            if position != 0 && family.has_attribute("name") { continue; }
+            if position != 0 && family.attribute("name").is_some() { continue; }
             // Prefer non-UI metrics, as TextView does for apps targeting API 35+.
             // Keep compact-only families on devices without an elegant counterpart.
             if family.attribute("variant") == Some("compact") && families.iter().any(|other| {
@@ -185,8 +179,8 @@ impl SystemFonts {
                     && other.attribute("lang") == family.attribute("lang")
                     && !is_ignored(other)
             }) { continue; }
-            let candidates: Vec<_> = family.children()
-                .filter(|node| node.has_tag_name("font"))
+            let candidates: Vec<_> = family.children.iter()
+                .filter(|node| node.name == "font")
                 .filter(|node| node.attribute("style").unwrap_or("normal") == "normal")
                 .filter(|node| matches!(node.attribute("fallbackFor"), None | Some("sans-serif")))
                 .collect();
@@ -197,7 +191,7 @@ impl SystemFonts {
                     .unwrap_or(400).abs_diff(400));
             let Some(font) = font else { continue; };
             if font.attribute("index").is_some_and(|index| index.parse::<u32>().is_err()) { return None; }
-            let Some(font) = font_file(&font, directory) else { continue; };
+            let Some(font) = font_file(font, directory) else { continue; };
             if fonts.iter().any(|known: &SystemFont| known.path == font.path && known.index == font.index) { continue; }
             fonts.push(font);
         }

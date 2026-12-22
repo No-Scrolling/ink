@@ -9,6 +9,8 @@ use crate::is_emoji_grapheme;
 
 #[cfg(any(target_os = "android", test))]
 mod android;
+#[cfg(any(target_os = "android", test))]
+mod xml;
 
 /// A weight of the primary font family. Add a variant here, to [`FontWeight::ALL`] and to
 /// `bundled_font_bytes` to support another weight.
