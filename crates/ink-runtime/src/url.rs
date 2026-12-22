@@ -2,6 +2,18 @@
 //! A URL crosses the boundary as its serialisation, which parses back to the same record,
 //! so no state is held between calls.
 //! <https://url.spec.whatwg.org/#concept-basic-url-parser>
+//!
+//! Adapted from whatwg-url 14.2.0, copyright (c) Sebastian Mayr, under the MIT licence:
+//! Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+//! and associated documentation files (the "Software"), to deal in the Software without
+//! restriction, including without limitation the rights to use, copy, modify, merge, publish,
+//! distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+//! Software is furnished to do so, subject to the following conditions: the above copyright notice
+//! and this permission notice shall be included in all copies or substantial portions of the
+//! Software. The Software is provided "as is", without warranty of any kind, express or implied,
+//! including but not limited to the warranties of merchantability, fitness for a particular
+//! purpose and noninfringement. In no event shall the authors or copyright holders be liable for
+//! any claim, damages or other liability, arising from the Software or its use.
 use std::fmt::Write;
 
 /// What [`url`] does with its input. The others are setters, numbered as `url.ts` lists them.

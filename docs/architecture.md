@@ -21,7 +21,7 @@ Release APKs contain no JavaScript engine and no app JavaScript. The CLI bundles
 
 The app, its [background worker](/background) and its [overlay](/overlays) are separate programs: `app.c`, `worker.c` and `overlay.c`. Each has its own memory and globals, and all three can run at once. Each repeats the runtime code it uses, so a worker or overlay adds to the size of the library. Apps without one do not carry it.
 
-A release cannot load script while it runs, so each bundle that uses the web APIs from `@ink/network` includes them. Development builds and `ink web` load those APIs for the app when it first uses them.
+A release cannot load script while it runs, so each bundle that uses the web APIs from `@ink/network` includes them. It includes only the APIs that the bundle names, as [Network](/network#what-a-release-includes) describes. Development builds and `ink web` load those APIs for the app when it first uses them.
 
 Development builds package JavaScript source, which QuickJS-ng runs, for debugging and refresh. Cargo precompiles Ink's built-in runtime shims for these builds on the build host, using the same pinned engine. Function source text is omitted; filenames and line tables remain for stack traces.
 
