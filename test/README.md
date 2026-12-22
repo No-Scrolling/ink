@@ -11,9 +11,10 @@ bun run test android --serial emulator-5554
 bun run test android-app --serial emulator-5554
 bun run test visual --serial emulator-5554
 bun run test conformance --engine compiled
+bun run test web-platform --engine compiled
 ```
 
-The default suites are `unit`, `compiler`, `sdk`, `runtime`, `scene`, `audio` and `packages`. `--profile` selects `ink-dev` (default) or `release`; `--filter` selects a Rust test-name substring or Bun test-name regular expression. A host suite selecting no tests fails. `--engine compiled` runs the `runtime`, `scene` and `packages` suites on apps compiled to machine code instead of QuickJS. Device suites are opt-in and require an explicit serial. The [conformance suite](conformance/README.md) is also opt-in. Run `bun run test --help` for available options.
+The default suites are `unit`, `compiler`, `sdk`, `runtime`, `scene`, `audio` and `packages`. `--profile` selects `ink-dev` (default) or `release`; `--filter` selects a Rust test-name substring or Bun test-name regular expression. A host suite selecting no tests fails. `--engine compiled` runs the `runtime`, `scene` and `packages` suites on apps compiled to machine code instead of QuickJS. Device suites are opt-in and require an explicit serial. The [conformance](conformance/README.md) and [Web Platform Tests](web-platform/README.md) suites are also opt-in. Run `bun run test --help` for available options.
 
 Android suites also work with a headless emulator. Start `emulator -avd Light_Phone_III -writable-system -no-window`, wait for boot, then run the same commands with `--serial`. ADB still supplies input and captures rendered screenshots. The test runners leave emulator startup and shutdown to the caller.
 
@@ -29,6 +30,7 @@ Android suites also work with a headless emulator. Start `emulator -avd Light_Ph
 | `android` | Selected production Kotlin adapters on Android, using a separate fixture APK. See `android/README.md` for prerequisites and cleanup. |
 | `android-app` | Public store, network, background and overlay SDKs through a real Android app, Rust/JNI and Kotlin, run by QuickJS or, with `--engine compiled`, from a release APK. Uses SQLite, a local HTTP server and process restarts. See `android/app.md`. |
 | `conformance` | A slice of test262 on either engine, through Ink's compiler and `AppRuntime`. See [conformance/README.md](conformance/README.md). |
+| `web-platform` | The Web Platform Tests for URLs and streams, bundled with `@ink/network` and run by `AppRuntime` on either engine. See [web-platform/README.md](web-platform/README.md). |
 | `visual` | Saved pixels from the real Android renderer, compared with explicitly reviewed references. Requires prior approval; see `visual/README.md`. |
 
 Native fixtures are compiled afresh before their selected suites. Rust profiles select native optimisation settings; fixture preparation uses production JavaScript bundling, compiling the web fixture with `INK_SPLIT_WEB=0` and `1`, and the other host fixtures with `0`. Device suites build development APKs, except `android-app --engine compiled`, which builds a release APK. The runner continues independent suites and Cargo targets after failures and returns a non-zero status if preparation or a suite fails.
