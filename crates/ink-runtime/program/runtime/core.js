@@ -30,8 +30,6 @@ hook(RESOLVE, (id, value, kind, message, retryable) => {
   else globalThis.__inkReceive(JSON.stringify({ id, kind, message, retryable, type: "result", value }));
 });
 
-hook(ALLOCATE, length => new Uint8Array(length));
-
 hook(RUN_JOBS, limit => {
   for (let i = 0; i < limit; i++) {
     const reaction = __Porffor_promise_dequeueReaction();

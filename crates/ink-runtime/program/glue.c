@@ -373,7 +373,8 @@ typedef struct { InkBytes message; const InkBytes* bytes; } InkMessage;
 static int32_t ink_receive_body(void* context) {
   const InkMessage* input = context;
   jsbits argv[2] = { porf_pack(ink_string(input->message.data, input->message.length)), JV_UNDEFINED_BITS };
-  if (input->bytes) {
+  // Without the hook the program posts no bytes, so it cannot be waiting for any.
+  if (input->bytes && ink_hooks[INK_ALLOCATE]) {
     jsbits length = porf_pack(porf_box_num(input->bytes->length));
     const jsval bytes = ink_call(INK_ALLOCATE, 1, &length);
     argv[1] = porf_pack(bytes);

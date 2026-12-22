@@ -32,8 +32,9 @@ const { default: render } = await import("../../../vendor/porffor/compiler/rende
 // The globals Ink provides. A module is linked only when the bundle names one of its globals.
 const modules = {
   core: ["__inkRuntime", "__inkEntry"],
-  host: ["__inkCommit", "__inkPost", "__inkPostBytes", "__inkSchedule", "__inkCancelTimer", "__inkNow", "__inkNextId",
+  host: ["__inkCommit", "__inkPost", "__inkSchedule", "__inkCancelTimer", "__inkNow", "__inkNextId",
     "__inkUrl", "__inkIsProxy", "__inkIsDenseArray", "__inkSameArrayRange", "__inkEncodeUtf8", "__inkDecodeUtf8"],
+  bytes: ["__inkPostBytes"],
   timers: ["setTimeout", "setInterval", "clearTimeout", "clearInterval", "queueMicrotask", "performance", "console"],
   encoding: ["TextEncoder", "TextDecoder"],
   events: ["DOMException", "Event", "CustomEvent", "EventTarget", "AbortSignal", "AbortController"],
