@@ -22,6 +22,12 @@ capabilities = ["web-sockets"]
 Downloads, authentication and LightOS push use Android URL connections. Media3
 playback keeps its existing data sources. These transports do not require OkHttp.
 
+### What a release includes
+
+A release build includes a web API when the app or one of its dependencies writes its name, either as code or as a string. Byte streams, piping, `tee`, `ReadableStream.from` and form encoding follow the same rule. A name that appears only after `typeof` still reports `"function"`, but its implementation stays out. Code that assembles a global name at run time, such as `globalThis["Web" + "Socket"]`, cannot reach that API in a release.
+
+Ink parses URLs in Rust, following the [URL Standard](https://url.spec.whatwg.org/), and implements streams itself, following the [Streams Standard](https://streams.spec.whatwg.org/).
+
 `URL` converts internationalised host names to ASCII synchronously using UTS #46.
 Conversion is nontransitional: `ß` remains distinct from `ss`. It checks
 bidirectional text and joiners without enforcing DNS lengths or hyphen placement.
