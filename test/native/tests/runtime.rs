@@ -904,7 +904,7 @@ fn a_commit_replaces_only_unpaired_surrogates() {
     let (_runtime, events) = spawn(Script::Compiled(compile_source(
         r"__inkCommit([{op:'text', changes:[1, 'a\ud800b\\ud800\\\udc00\ud83d\ude00\udfff']}]);",
         &[],
-    )));
+    ), Entry::App));
     let deadline = Instant::now() + WAIT;
     let commit = loop {
         match next_event(&events, deadline) {
@@ -924,7 +924,7 @@ fn bytes_for_a_program_which_posts_none_are_dropped() {
     let (runtime, events) = spawn(Script::Compiled(compile_source(
         "globalThis.__inkReceive = (message, bytes) => __inkPost(message + ':' + typeof bytes);",
         &[],
-    )));
+    ), Entry::App));
     runtime.send_bytes("reply".into(), vec![1, 2, 3]).unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
