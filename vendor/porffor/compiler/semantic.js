@@ -616,7 +616,7 @@ const analyze = (node, strict = false) => {
     case 'FunctionDeclaration':
       if (node.id?.name) {
         node.id._binding = true;
-        declVar(node.id.name, (strict || evalLexicalConflict(node.id.name) || blockFunctionConflict(node)) ? 'let' : 'var', node);
+        declVar(node.id.name, ((strict && isBlockFunction(node)) || evalLexicalConflict(node.id.name) || blockFunctionConflict(node)) ? 'let' : 'var', node);
       }
     case 'FunctionExpression':
     case 'ArrowFunctionExpression':
