@@ -4904,6 +4904,14 @@ ${sti}jsval porf_arr_get(u32 a, u32 i) {
 }
 
 
+// for an array with an underlying object: accessors and read-only elements are holes with an entry there,
+// its flags mark a frozen (0x80) or inextensible (1) array and byte 5 a prototype of its own
+${st}PORF_NOINLINE int porf_arr_writable(u32 a, u32 i) {
+  const u8* u = (const u8*)MEM + PORF_ARR_UNDERLYING(a);
+  if (porf_arr_has_own(a, i)) return (u[4] & 0x80) == 0;
+  return (u[4] & 1) == 0 && u[5] == 0 && *(const u16*)u == 0;
+}
+
 ${st}u32 porf_arr_grow(u32 a, u32 need) {
   u64 cap = (u32)PORF_ARR_CAP(a);
   if (need <= cap) return PORF_ARR_ENT(a);
