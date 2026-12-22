@@ -48,5 +48,7 @@ export function comparePaths(left: string, right: string): number {
     const difference = Number(a[index].startsWith("[")) - Number(b[index].startsWith("["));
     if (difference) return difference;
   }
-  return left.localeCompare(right);
+  // Routes which can match the same path differ only in ASCII parameter names, so code
+  // units order them as localeCompare would, without its Unicode tables.
+  return left < right ? -1 : left > right ? 1 : 0;
 }
