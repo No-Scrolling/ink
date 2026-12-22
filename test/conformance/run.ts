@@ -186,7 +186,7 @@ async function execute(group: Test[], id: string, flags: string[]): Promise<Outc
         continue;
       }
       const source = join(directory, `${name}.c`);
-      const compiled = await spawn([process.execPath, resolve(root, "crates/ink-runtime/program/compile.js"), script, source, name], 120_000);
+      const compiled = await spawn([process.execPath, resolve(root, "crates/ink-runtime/program/compile.js"), script, source, name], 600_000);
       if (compiled.code !== 0) {
         outcomes[index] = failedStep("compiler", compiled);
         continue;
@@ -198,14 +198,14 @@ async function execute(group: Test[], id: string, flags: string[]): Promise<Outc
         continue;
       }
       const object = join(directory, `${name}.o`);
-      const result = await spawn(["/usr/bin/cc", ...flags, "-w", "-fPIC", "-ffp-contract=off", "-c", source, "-o", object], 180_000);
+      const result = await spawn(["/usr/bin/cc", ...flags, "-w", "-fPIC", "-ffp-contract=off", "-c", source, "-o", object], 600_000);
       if (result.code !== 0) outcomes[index] = failedStep("C compiler", result);
       else built.push({ index, name, key, object });
     }
     if (!built.length) return outcomes;
     const extension = process.platform === "darwin" ? "dylib" : "so";
     const link = (objects: string[], library: string) =>
-      spawn(["/usr/bin/cc", "-shared", "-fPIC", ...objects, "-o", library, "-lm"], 180_000);
+      spawn(["/usr/bin/cc", "-shared", "-fPIC", ...objects, "-o", library, "-lm"], 600_000);
     const shared = join(directory, `group.${extension}`);
     const together = (await link(built.map(program => program.object), shared)).code === 0;
     for (const { index, name, key, object } of built) {

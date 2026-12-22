@@ -615,11 +615,6 @@ test/language/statements/class/subclass/derived-class-return-override-catch-supe
 test/language/statements/class/subclass/derived-class-return-override-catch-super.js
 test/language/statements/class/subclass/derived-class-return-override-catch.js
 
-# Limits of this run: out of memory, or the C compiler timed out
-test/language/identifiers/start-unicode-10.0.0-escaped.js
-test/language/identifiers/start-unicode-10.0.0.js
-test/language/identifiers/start-unicode-9.0.0-escaped.js
-
 # Other rules which packages very rarely depend on
 test/built-ins/Array/prototype/concat/Array.prototype.concat_large-typed-array.js
 test/built-ins/Array/prototype/concat/Array.prototype.concat_small-typed-array.js
