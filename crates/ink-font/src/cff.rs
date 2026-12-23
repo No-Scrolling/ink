@@ -434,6 +434,32 @@ impl<'a> Machine<'a, '_> {
             self.budget = self.budget.checked_sub(1)?;
             let operator = code[at];
             at += 1;
+            // Operands come first, as most of a charstring is them.
+            let operand = match operator {
+                28 => {
+                    at += 2;
+                    Some(i16_at(code, at - 2)?.into())
+                }
+                32..=246 => Some(f32::from(i16::from(operator) - 139)),
+                247..=254 => {
+                    let second = i16::from(u8_at(code, at)?);
+                    at += 1;
+                    Some(f32::from(if operator <= 250 {
+                        (i16::from(operator) - 247) * 256 + second + 108
+                    } else {
+                        -(i16::from(operator) - 251) * 256 - second - 108
+                    }))
+                }
+                255 => {
+                    at += 4;
+                    Some(u32_at(code, at - 4)? as i32 as f32 / 65536.0)
+                }
+                _ => None,
+            };
+            if let Some(value) = operand {
+                self.push(value)?;
+                continue;
+            }
             let length = self.length;
             let s = self.stack;
             match operator {
@@ -582,31 +608,6 @@ impl<'a> Machine<'a, '_> {
                     if at < code.len() { return None; }
                     self.ended = true;
                     return Some(());
-                }
-                28 => {
-                    self.push(i16_at(code, at)?.into())?;
-                    at += 2;
-                    continue;
-                }
-                32..=246 => {
-                    self.push(f32::from(i16::from(operator) - 139))?;
-                    continue;
-                }
-                247..=254 => {
-                    let second = i16::from(u8_at(code, at)?);
-                    at += 1;
-                    let value = if operator <= 250 {
-                        (i16::from(operator) - 247) * 256 + second + 108
-                    } else {
-                        -(i16::from(operator) - 251) * 256 - second - 108
-                    };
-                    self.push(value.into())?;
-                    continue;
-                }
-                255 => {
-                    self.push(u32_at(code, at)? as i32 as f32 / 65536.0)?;
-                    at += 4;
-                    continue;
                 }
                 _ => return None,
             }
