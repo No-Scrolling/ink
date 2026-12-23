@@ -128,6 +128,7 @@ impl IconShape {
                     input.outline(&mut raster, scale);
                     let Some(layer) = layers.last_mut() else { break };
                     raster.for_each_pixel(|index, coverage| {
+                        if coverage == 0.0 { return; }
                         let coverage = if path & EVEN_ODD != 0 {
                             1.0 - (coverage % 2.0 - 1.0).abs()
                         } else {

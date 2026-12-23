@@ -138,12 +138,12 @@ impl Parser<'_> {
         let mut value = String::new();
         loop {
             let rest = &self.text[self.at..];
-            let plain = rest.bytes().position(|byte| byte == b'"' || byte == b'\\' || byte < 0x20).ok_or(DecodeError::Malformed)?;
+            let plain = plain(rest.as_bytes());
             value.push_str(&rest[..plain]);
             self.at += plain + 1;
-            match rest.as_bytes()[plain] {
-                b'"' => return Ok(value),
-                b'\\' => value.push(self.escape()?),
+            match rest.as_bytes().get(plain) {
+                Some(b'"') => return Ok(value),
+                Some(b'\\') => value.push(self.escape()?),
                 _ => return Err(DecodeError::Malformed),
             }
         }
@@ -268,11 +268,32 @@ fn number(value: f64, out: &mut String) {
     out.push_str("null");
 }
 
+/// How many bytes come before the first that a JSON string escapes. Texts are long, so this takes eight at a time.
+fn plain(text: &[u8]) -> usize {
+    const ONES: u64 = u64::MAX / 0xff;
+    let (words, rest) = text.as_chunks::<8>();
+    for (index, word) in words.iter().enumerate() {
+        let word = u64::from_le_bytes(*word);
+        // The top bit of each byte that is below a limit. Past the first, a borrow can set others.
+        let below = |word: u64, limit: u64| word.wrapping_sub(ONES * limit) & !word & (ONES << 7);
+        let found = below(word, 0x20) | below(word ^ (ONES * u64::from(b'"')), 1) | below(word ^ (ONES * u64::from(b'\\')), 1);
+        if found != 0 {
+            return index * 8 + found.trailing_zeros() as usize / 8;
+        }
+    }
+    let escaped = rest.iter().position(|&byte| byte == b'"' || byte == b'\\' || byte < 0x20);
+    text.len() - rest.len() + escaped.unwrap_or(rest.len())
+}
+
 fn string(value: &str, out: &mut String) {
     out.push('"');
-    let mut plain = 0;
-    for (at, byte) in value.bytes().enumerate() {
-        let escape = match byte {
+    let mut rest = value;
+    loop {
+        let (text, after) = rest.split_at(plain(rest.as_bytes()));
+        out.push_str(text);
+        let Some(&byte) = after.as_bytes().first() else { break };
+        rest = &after[1..];
+        out.push_str(match byte {
             b'"' => "\\\"",
             b'\\' => "\\\\",
             0x8 => "\\b",
@@ -280,21 +301,15 @@ fn string(value: &str, out: &mut String) {
             0xa => "\\n",
             0xc => "\\f",
             0xd => "\\r",
-            0..0x20 => "",
-            _ => continue,
-        };
-        out.push_str(&value[plain..at]);
-        plain = at + 1;
-        if escape.is_empty() {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            out.push_str("\\u00");
-            out.push(HEX[usize::from(byte >> 4)] as char);
-            out.push(HEX[usize::from(byte & 15)] as char);
-        } else {
-            out.push_str(escape);
-        }
+            _ => {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(HEX[usize::from(byte >> 4)] as char);
+                out.push(HEX[usize::from(byte & 15)] as char);
+                continue;
+            }
+        });
     }
-    out.push_str(&value[plain..]);
     out.push('"');
 }
 
@@ -310,6 +325,18 @@ mod tests {
         assert_eq!(write(&parse(CANONICAL).unwrap()), CANONICAL);
         assert_eq!(parse(r#" [ "\ud83d\ude00\/\u0041" , -0.5e+1 ] "#), Ok(vec!["😀/A".into(), (-5).into()].into()));
         assert_eq!(parse(r#""a\ud800b\udc00\ud800\u0041""#), Ok("a\u{fffd}b\u{fffd}\u{fffd}A".into()));
+    }
+
+    #[test]
+    fn strings_escape_the_same_at_every_place() {
+        for (text, written) in [("\"", r#"\""#), ("\\", r"\\"), ("\u{1f}", r"\u001f"), ("\u{7f}é\"", "\u{7f}é\\\""), ("🙂", "🙂")] {
+            for before in 0..18 {
+                let around = |text: &str| format!("{}{text} and more", "x".repeat(before));
+                let json = format!("\"{}\"", around(written));
+                assert_eq!(write(&around(text).into()), json);
+                assert_eq!(parse(&json), Ok(around(text).into()));
+            }
+        }
     }
 
     #[test]

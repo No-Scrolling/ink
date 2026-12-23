@@ -11,6 +11,7 @@ use std::{
 const IMAGE_DECODER_SUCCESS: c_int = 0;
 const IMAGE_DECODER_FINISHED: c_int = -10;
 const BITMAP_FORMAT_RGBA_8888: c_int = 1;
+const BITMAP_ALPHA_OPAQUE: c_int = 1;
 
 const ASSET_MODE_BUFFER: c_int = 3;
 
@@ -52,6 +53,7 @@ unsafe extern "C" {
     -> *const AImageDecoderHeaderInfo;
     fn AImageDecoderHeaderInfo_getWidth(info: *const AImageDecoderHeaderInfo) -> i32;
     fn AImageDecoderHeaderInfo_getHeight(info: *const AImageDecoderHeaderInfo) -> i32;
+    fn AImageDecoderHeaderInfo_getAlphaFlags(info: *const AImageDecoderHeaderInfo) -> c_int;
     fn AImageDecoder_setAndroidBitmapFormat(decoder: *mut AImageDecoder, format: i32) -> c_int;
     fn AImageDecoder_setTargetSize(decoder: *mut AImageDecoder, width: i32, height: i32) -> c_int;
     fn AImageDecoder_getMinimumStride(decoder: *mut AImageDecoder) -> usize;
@@ -135,6 +137,7 @@ pub(super) fn decode(
     .min(1.0);
     let width = (source_width as f64 * scale).round().max(1.0) as u32;
     let height = (source_height as f64 * scale).round().max(1.0) as u32;
+    let opaque = unsafe { AImageDecoderHeaderInfo_getAlphaFlags(header) } == BITMAP_ALPHA_OPAQUE;
     let format = unsafe {
         AImageDecoder_setAndroidBitmapFormat(decoder.0.as_ptr(), BITMAP_FORMAT_RGBA_8888)
     };
@@ -175,9 +178,9 @@ pub(super) fn decode(
     }
     let animated = unsafe { AImageDecoder_isAnimated(decoder.0.as_ptr()) };
     if !animated {
-        return Ok((width, height, rgba(decoded, stride, width), None));
+        return Ok((width, height, rgba(decoded, stride, width, opaque), None));
     }
-    let pixels = rgba(decoded.clone(), stride, width);
+    let pixels = rgba(decoded.clone(), stride, width, opaque);
     let info = FrameInfo(
         NonNull::new(unsafe { AImageDecoderFrameInfo_create() })
             .ok_or_else(|| "Android returned no frame information".to_owned())?,
@@ -202,7 +205,7 @@ pub(super) fn decode(
     Ok((width, height, pixels, animation))
 }
 
-fn rgba(decoded: Vec<u8>, stride: usize, width: u32) -> Vec<u8> {
+fn rgba(decoded: Vec<u8>, stride: usize, width: u32, opaque: bool) -> Vec<u8> {
     let mut pixels = if stride == width as usize * 4 {
         decoded
     } else {
@@ -212,7 +215,9 @@ fn rgba(decoded: Vec<u8>, stride: usize, width: u32) -> Vec<u8> {
         }
         pixels
     };
-    unpremultiply(&mut pixels);
+    if !opaque {
+        unpremultiply(&mut pixels);
+    }
     pixels
 }
 

@@ -31,19 +31,46 @@ static u32 utf8_next(const u8* text, size_t length, size_t* at) {
   return c;
 }
 
+// How much of the start of a text is ASCII.
+static size_t ascii_length(const u8* text, size_t length) {
+  size_t at = 0;
+  for (u64 word; at + 8 <= length; at += 8) {
+    memcpy(&word, text + at, 8);
+    if (word & 0x8080808080808080) break;
+  }
+  while (at < length && text[at] < 0x80) at++;
+  return at;
+}
+
+static void widen(u16* to, const u8* from, size_t length) {
+  typedef u8 Narrow __attribute__((vector_size(8), aligned(1), may_alias));
+  typedef u16 Wide __attribute__((vector_size(16), aligned(2), may_alias));
+  size_t at = 0;
+  for (; at + 8 <= length; at += 8) *(Wide*)(to + at) = __builtin_convertvector(*(const Narrow*)(from + at), Wide);
+  for (; at < length; at++) to[at] = from[at];
+}
+
 static Str* str_utf8(const u8* text, size_t length) {
-  size_t units = 0;
+  const size_t plain = ascii_length(text, length);
+  if (plain == length) return str_latin((const char*)text, length);
+  size_t units = plain;
   u32 largest = 0;
-  for (size_t at = 0; at < length; units++) {
+  for (size_t at = plain; at < length;) {
     const u32 c = utf8_next(text, length, &at);
     if (c > largest) largest = c;
-    units += c > 0xffff;
+    const size_t run = ascii_length(text + at, length - at);
+    units += (c > 0xffff ? 2 : 1) + run;
+    at += run;
   }
-  if (largest < 0x80) return str_latin((const char*)text, length);
   Str* s = str_alloc(units, largest > 0xff);
   u16* wide = (u16*)s->chars;
-  u32 to = 0;
+  size_t to = 0;
   for (size_t at = 0; at < length;) {
+    const size_t run = ascii_length(text + at, length - at);
+    if (largest <= 0xff) memcpy(s->chars + to, text + at, run);
+    else widen(wide + to, text + at, run);
+    to += run;
+    if ((at += run) == length) break;
     const u32 c = utf8_next(text, length, &at);
     if (largest <= 0xff) s->chars[to++] = c;
     else if (c <= 0xffff) wide[to++] = c;
@@ -64,8 +91,9 @@ static u32 str_point(const Str* s, u32* at) {
 
 // Writes UTF-8 and returns its length. With a null `out` it only measures.
 static size_t str_to_utf8(const Str* s, u8* out) {
-  size_t size = 0;
-  for (u32 at = 0; at < s->cell.length;) {
+  size_t size = s->cell.flags & STR_WIDE ? 0 : ascii_length(str_chars(s), s->cell.length);
+  if (out) memcpy(out, str_chars(s), size);
+  for (u32 at = size; at < s->cell.length;) {
     u32 c = str_point(s, &at);
     if ((c & 0xfffff800) == 0xd800) c = 0xfffd;
     const u32 more = c < 0x80 ? 0 : c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
@@ -142,7 +170,7 @@ static void copy_units(Str* to, u32 at, const Str* from, u32 start, u32 count) {
   const u8* chars = str_chars(from);
   const bool wide = to->cell.flags & STR_WIDE;
   if (wide == (from->cell.flags & STR_WIDE)) { memcpy(to->chars + ((size_t)at << wide), chars + ((size_t)start << wide), (size_t)count << wide); return; }
-  for (u32 i = 0; i < count; i++) ((u16*)to->chars)[at + i] = chars[start + i];
+  widen((u16*)to->chars + at, chars + start, count);
 }
 
 // Text that grows by `+=` would copy itself each time, so a long result keeps room to grow in place.
