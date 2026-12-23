@@ -46,6 +46,13 @@ const isSelfReferenceContext = (currentFunc, owner) => {
   return false;
 };
 
+export const patternIds = (node, out = []) => {
+  if (node?.type === 'Identifier') out.push(node);
+  else if (node?.type === 'ObjectPattern') for (const x of node.properties) patternIds(x.value ?? x.argument, out);
+  else if (node?.type === 'ArrayPattern') for (const x of node.elements) patternIds(x, out);
+  else if (node) patternIds(node.left ?? node.argument, out);
+  return out;
+};
 const isLoopScope = scope =>
   scope?.type === 'ForStatement' ||
   scope?.type === 'ForInStatement' ||
@@ -563,6 +570,7 @@ const analyze = (node, strict = false) => {
     case 'VariableDeclaration':
       for (const x of node.declarations) {
         if (x.id?.type === 'Identifier') x.id._declarator = x;
+          else for (const id of patternIds(x.id)) id._pattern = x;
         analyzePattern(node.kind, x.id);
       }
       // only an initializer at the top of the func body dominates later reads
@@ -813,7 +821,7 @@ const annotate = (node, parent = null, key = null) => {
             (beforeInit || scopes[scopes.lastFuncs[1]].type === 'FunctionDeclaration')) node._tdzCheck = variable.node._tdzCheck = true;
         }
         variable.node._refs = (variable.node._refs ?? 0) + 1;
-        if (boxRefs !== null && (variable.loopBody ??= variable.kind !== 'var' && !!(variable.node._declarator || variable.node.type === 'ClassDeclaration') && !isLoopScope(variable.scope) && bindingHasLoopScope(variable)))
+        if (boxRefs !== null && (variable.loopBody ??= variable.kind !== 'var' && !!(variable.node._declarator || variable.node._pattern || variable.node.type === 'ClassDeclaration') && !isLoopScope(variable.scope) && bindingHasLoopScope(variable)))
           (variable.refs ??= []).push([ node, parent, key ]);
         // reads from other funcs or before the dominating init can see undefined
         if (variable.func !== currentFunc || !variable.node._storageInitSeen) {
@@ -882,7 +890,7 @@ const annotate = (node, parent = null, key = null) => {
               markClosurePassThrough(currentFunc, variable.func);
               if (boxRefs !== null && variable.loopBody) {
                 boxRefs.add(variable);
-                if (node.start < (variable.node._declarator ?? variable.node).end) variable.capturedEarly = true;
+                if (node.start < (variable.node._declarator ?? variable.node._pattern ?? variable.node).end) variable.capturedEarly = true;
               }
               // pass loop captures through intermediate closures
               const capture = currentFunc._captures[node.name];

@@ -10,7 +10,7 @@ import {
 } from './ir.js';
 import { BuiltinFuncs, BuiltinVars, fullPrototypes } from './builtins.js';
 import { TYPES, TYPE_FLAGS, TYPE_NAMES, TYPED_ARRAY_TYPES, ITERATOR_TYPES } from './types.js';
-import semantic, { knownValue, unknownValue, storageInt } from './semantic.js';
+import semantic, { knownValue, unknownValue, storageInt, patternIds } from './semantic.js';
 import parse from './parse.js';
 import { patternNames } from './modules.js';
 import temporalPolyfillSource from './intl/temporal.js';
@@ -3124,6 +3124,16 @@ const generateVarDstr = (scope, kind, pattern, init, defaultValue, global) => {
   if (pattern.type === 'Identifier') {
     const name = pattern.name;
 
+    // a destructured binding in a box is read into a temporary first, for its default
+    if (pattern._boxed && pattern._pattern && init?.type !== 'ObjectExpression') {
+      if (!pattern._preBoxed) newBox(scope, kind, pattern, global);
+      const value = '#boxed' + uniqId(scope);
+      if (defaultValue && isFuncType(defaultValue.type)) setDefaultFuncName(defaultValue, name);
+      generateVarDstr(scope, 'let', value, init, defaultValue, false);
+      genStmt(scope, { type: 'AssignmentExpression', operator: '=', left: memberNode(pattern, identNode('v')), right: identNode(value) });
+      return valUndefined();
+    }
+
     if (init?.type === 'ClassExpression' && (init.decorators.length > 0 || init._inLoop)) setDefaultFuncName(init, name);
     else if (init && isFuncType(init.type)) {
       // opt: declare directly from the function expression
@@ -3353,7 +3363,7 @@ const newBox = (scope, kind, id, global) =>
 const preBox = (scope, body) => {
   for (const x of body) {
     if (x.type === 'ClassDeclaration' && x._preBoxed) newBox(scope, 'let', x.id, scope.topLevel);
-    if (x.type === 'VariableDeclaration') for (const { id } of x.declarations) {
+    if (x.type === 'VariableDeclaration') for (const id of x.declarations.flatMap(x => patternIds(x.id))) {
       if (id._preBoxed) newBox(scope, x.kind, id, x._global ?? (scope.topLevel || x._bare));
     }
   }

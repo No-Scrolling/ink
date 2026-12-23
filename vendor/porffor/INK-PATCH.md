@@ -102,7 +102,8 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
 - A class or lexical binding in a loop which a closure reads before its declaration is
   boxed when its block is entered. Before, a constructor which used its class's name,
   or a function which used a later `const`, class or function-captured binding of the
-  loop body, saw undefined and threw a `TypeError`.
+  loop body, saw undefined and threw a `TypeError`. Destructured bindings are boxed like
+  plain ones, so a closure no longer reads a previous iteration's value or misses a write.
 - A class generated twice, as `for`-`in` does with its body, adds its field
   initialisers to the constructor once. Before, a class with private members threw.
 - A private method of a class in a loop is filled into the snapshots which its
