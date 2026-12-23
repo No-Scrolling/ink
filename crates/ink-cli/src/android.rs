@@ -252,7 +252,11 @@ fn gradle_command(project: &Project, profile: Profile, light_server: &str) -> Re
         gradle
             .arg("-PinkSigning=release")
             .arg(format!("-PinkStoreFile={}", signing.keystore.display()))
-            .arg(format!("-PinkKeyAlias={}", signing.key_alias));
+            .arg(format!("-PinkKeyAlias={}", signing.key_alias))
+            .arg(format!(
+                "-PinkBuildTools={}",
+                apksigner()?.with_file_name("").display()
+            ));
     }
     gradle.arg(profile.gradle_task());
     Ok(gradle)

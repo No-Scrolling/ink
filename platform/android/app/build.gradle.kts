@@ -1,6 +1,9 @@
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import com.android.build.gradle.internal.tasks.OptimizeResourcesTask
+import com.android.ide.common.signing.KeystoreHelper
+import com.android.signflinger.SignedApk
+import com.android.signflinger.SignedApkOptions
 import java.io.ByteArrayOutputStream
 import org.gradle.api.tasks.Exec
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -654,6 +657,28 @@ tasks.configureEach {
                         commandLine(listOf(aapt2, "optimize", "--enable-compact-entries") + names + listOf("-o", compact, resource))
                     }
                     compact.copyTo(resource, overwrite = true)
+                }
+            }
+        }
+        "packageRelease" -> android.signingConfigs.findByName("inkRelease")?.let { signing ->
+            val zipalign = file(providers.gradleProperty("inkBuildTools").get()).resolve("zipalign")
+            inputs.property("zipalign", zipalign.path)
+            doLast {
+                val key = KeystoreHelper.getCertificateInfo(
+                    signing.storeType, signing.storeFile!!, signing.storePassword!!, signing.keyPassword!!, signing.keyAlias!!,
+                )
+                val options = SignedApkOptions.Builder()
+                    .setV2Enabled(true)
+                    .setMinSdkVersion(android.defaultConfig.minSdk!!)
+                    .setPrivateKey(key.key)
+                    .setCertificates(listOf(key.certificate))
+                    .build()
+                outputs.files.asFileTree.matching { include("**/*.apk") }.forEach { apk ->
+                    val packed = temporaryDir.resolve(apk.name)
+                    // Zopfli finds shorter forms of the same compressed files. Repacking them drops the signature.
+                    project.exec { commandLine(zipalign, "-f", "-z", "4", apk, packed) }
+                    SignedApk(packed, options).close()
+                    packed.copyTo(apk, overwrite = true)
                 }
             }
         }
