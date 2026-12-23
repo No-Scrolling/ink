@@ -200,8 +200,9 @@ __attribute__((naked, noinline)) static int32_t enter_with(Instance* instance, c
 static int32_t enter(InkInstance* instance, Body body, void* context) { return enter_with((Instance*)instance, &(Entering){ body, context }); }
 
 static InkInstance* program_create(const InkHost* host, uint32_t entry) {
-  Instance* instance = calloc(1, sizeof(Instance));
-  if (!instance) return NULL;
+  u8* memory = calloc(1, CACHE_BYTES + sizeof(Instance));
+  if (!memory) return NULL;
+  Instance* instance = (Instance*)(memory + CACHE_BYTES);
   instance->host = host;
   instance->read = js_get;
   instance->entry = entry;
@@ -319,5 +320,5 @@ static void program_stop(InkInstance* stopped) {
   heap_destroy(instance->heap);
   free(instance->atoms); free(instance->atom_table); free(instance->jobs.items); free(instance->functions);
   free(instance->out.data);
-  free(instance);
+  free((u8*)instance - CACHE_BYTES);
 }

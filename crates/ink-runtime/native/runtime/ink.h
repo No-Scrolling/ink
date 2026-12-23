@@ -218,10 +218,11 @@ typedef struct Instance {
   char message[128];
   Value globals[GLOBAL_COUNT + 1];
   Value texts[STRING_COUNT + 1];  // The values of the program's own atoms, where one instruction can read them.
-  CacheEntry cache[CACHE_SIZE];
   Obj* nothing;                 // The holder of properties that are not there.
   Value sites[SITE_COUNT];      // What literals in the program keep: a shape, a pattern, or a template's strings.
 } Instance;
+// Where properties are lies before the instance, so that one instruction reaches it and everything in the instance.
+#define CACHE_BYTES (CACHE_SIZE * sizeof(CacheEntry))
 
 #if defined(__aarch64__)
 register Instance* S __asm__("x28");
