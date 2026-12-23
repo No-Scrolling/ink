@@ -306,7 +306,8 @@ class Generator {
         () => `${inner(string)}.split(${this.choices.pick(["\"\"", "\",\"", "/[aX]/", "/(b)/"])}).join(${inner(string)})`,
         () => `(${inner(string)}.match(${this.choices.pick(patterns)})?.join("|") ?? ${inner(string)})`,
         () => `String(${inner(this.choices.pick([number, boolean, bigint, any]))})`,
-        () => `Math.trunc(${inner(number)}).toString(${this.choices.pick(["2", "16", "36"])})`,
+        // past 2^53, engines may differ in the digits
+        () => `Math.trunc((${inner(number)}) % 4294967296).toString(${this.choices.pick(["2", "16", "36"])})`,
         () => `${inner(number).replace(/^(-?\w.*)$/, "($1)")}.${this.choices.pick(["toFixed(2)", "toFixed(0)", "toString()", "toFixed(101)"])}`,
         () => `(typeof ${inner(any)})`,
         () => { const of = this.printableType(); return `(JSON.stringify(${inner(of)}) ?? "none")`; },
