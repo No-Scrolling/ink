@@ -1,6 +1,6 @@
 use std::{rc::Rc, sync::Arc};
 
-use ink_protocol::{Operation, ReactCommit};
+use ink_protocol::{HostKind, Operation, ReactCommit, Value as Json};
 use rquickjs::{Array, Ctx, Exception, FromJs, Function, Object, Result, TypedArray, Value};
 
 use super::throw;
@@ -34,20 +34,20 @@ fn read(batch: Array<'_>) -> Result<(ReactCommit, usize)> {
                 let kind: String = item.get("type")?;
                 Operation::Create {
                     id: item.get::<_, Id>("id")?.0,
-                    r#type: serde_json::from_value(serde_json::Value::String(kind))
-                        .map_err(|error| Exception::throw_type(ctx, &error.to_string()))?,
-                    props: json(ctx, &item, "props", &mut bytes)?,
+                    r#type: HostKind::from_name(&kind)
+                        .ok_or_else(|| Exception::throw_type(ctx, "unknown React component"))?,
+                    props: props(ctx, &item, "props", &mut bytes)?,
                 }
             }
             "update" => Operation::Update {
                 id: item.get::<_, Id>("id")?.0,
-                props: json(ctx, &item, "props", &mut bytes)?,
+                props: props(ctx, &item, "props", &mut bytes)?,
             },
             "canvaspath" => {
                 let id = item.get::<_, Id>("id")?.0;
                 let create = item.get::<_, Option<bool>>("create")?.unwrap_or(false);
                 let mut style_bytes = 0;
-                let props = json(ctx, &item, "props", &mut style_bytes)?;
+                let props = props(ctx, &item, "props", &mut style_bytes)?;
                 bytes = bytes.saturating_add(style_bytes.saturating_sub(RESET_ALLOWANCE));
                 check_size(ctx, bytes)?;
                 let points = item.get::<_, Option<TypedArray<f32>>>("points")?
@@ -128,20 +128,15 @@ fn path_points<'js>(
     Ok(pairs)
 }
 
-fn json<'js, T: serde::de::DeserializeOwned>(
-    ctx: &Ctx<'js>,
-    item: &Object<'js>,
-    key: &str,
-    bytes: &mut usize,
-) -> Result<T> {
+fn props<'js>(ctx: &Ctx<'js>, item: &Object<'js>, key: &str, bytes: &mut usize) -> Result<ink_protocol::Map> {
     let value: Value = item.get(key)?;
-    let encoded = ctx.json_stringify(value)?
-        .ok_or_else(|| Exception::throw_type(ctx, "invalid React JSON value"))?
-        .to_cstring()?;
-    *bytes = bytes.saturating_add(encoded.len());
+    let (value, length) = super::read(value)?;
+    *bytes = bytes.saturating_add(length);
     check_size(ctx, *bytes)?;
-    serde_json::from_str(&encoded)
-        .map_err(|error| Exception::throw_type(ctx, &error.to_string()))
+    match value {
+        Json::Object(props) => Ok(props),
+        _ => Err(Exception::throw_type(ctx, "invalid React properties")),
+    }
 }
 
 fn check_size(ctx: &Ctx<'_>, bytes: usize) -> Result<()> {

@@ -9,14 +9,12 @@ rust-version.workspace = true
 default = ["network", "quickjs"]
 network = ["dep:idna"]
 # Runs JavaScript source and bytecode. Compiled apps do not need it.
-quickjs = ["dep:rquickjs"]
+quickjs = ["dep:rquickjs", "ink-protocol/json-numbers"]
 
 [dependencies]
 ink-protocol = { path = "../ink-protocol" }
 anyhow.workspace = true
 rquickjs = { version = "=0.14.0", features = ["bindgen", "disable-assertions"], optional = true }
-serde_json.workspace = true
-serde.workspace = true
 idna = { version = "1.1.0", optional = true }
 
 [build-dependencies]

@@ -49,6 +49,7 @@ pub use program::{Entry, Program};
 #[cfg(feature = "quickjs")]
 pub use quickjs::bytecode::compile;
 pub use script::Script;
+pub use ink_protocol::Value;
 
 use std::{
     collections::BTreeSet,
@@ -72,7 +73,7 @@ type WebLoader = Box<dyn Fn() -> Result<Script> + Send>;
 
 pub enum Event {
     Ready,
-    Message(String),
+    Message(Value),
     Commit(ink_protocol::ReactCommit),
     Error(String),
     Stopped,
@@ -81,7 +82,8 @@ pub enum Event {
 pub(crate) enum Command {
     #[cfg(all(debug_assertions, feature = "quickjs"))]
     EvaluateDevelopment(String),
-    Message(String, Option<Vec<u8>>),
+    /// A value in its binary form, and bytes that go with it.
+    Message(Vec<u8>, Option<Vec<u8>>),
     NativeResult(host::NativeResult),
     LatestMessage(u64),
     Stop,
@@ -92,7 +94,7 @@ pub struct AppRuntime {
     commands: queue::Sender<Command>,
     stopped: Arc<AtomicBool>,
     delivery_failed: Arc<Mutex<Option<String>>>,
-    latest_messages: Arc<Mutex<ink_protocol::SmallMap<u64, queue::Retained<String>>>>,
+    latest_messages: Arc<Mutex<ink_protocol::SmallMap<u64, queue::Retained<Vec<u8>>>>>,
     thread: Option<JoinHandle<()>>,
     binary: binary::Buffers,
     budget: Arc<queue::Budget>,
@@ -198,32 +200,22 @@ impl AppRuntime {
         ))
     }
 
-    pub fn send(&self, message: String) -> Result<()> {
-        if message.len() > MAX_MESSAGE_BYTES {
-            return Err(anyhow!("native message exceeds {MAX_MESSAGE_BYTES} bytes"));
-        }
-        if self.stopped.load(Ordering::Acquire) {
-            return Err(anyhow!("JavaScript runtime is closed"));
-        }
+    pub fn send(&self, message: impl Into<Value>) -> Result<()> {
+        let message = self.encode(message.into())?;
         self.enqueue(Command::Message(message, None))
     }
 
-    pub fn send_bytes(&self, message: String, bytes: Vec<u8>) -> Result<()> {
-        anyhow::ensure!(message.len() <= MAX_MESSAGE_BYTES && bytes.len() <= binary::MAX_BYTES, "native binary result is too large");
-        anyhow::ensure!(!self.stopped.load(Ordering::Acquire), "JavaScript runtime is closed");
+    pub fn send_bytes(&self, message: impl Into<Value>, bytes: Vec<u8>) -> Result<()> {
+        anyhow::ensure!(bytes.len() <= binary::MAX_BYTES, "native binary result is too large");
+        let message = self.encode(message.into())?;
         self.enqueue(Command::Message(message, Some(bytes)))
     }
 
     pub fn take_bytes(&self, id: u64) -> Option<Vec<u8>> { self.binary.take(id) }
 
     /// Replace an undelivered message for this key, keeping a single queue entry.
-    pub fn send_latest(&self, key: u64, message: String) -> Result<()> {
-        if message.len() > MAX_MESSAGE_BYTES {
-            return Err(anyhow!("native message exceeds {MAX_MESSAGE_BYTES} bytes"));
-        }
-        if self.stopped.load(Ordering::Acquire) {
-            return Err(anyhow!("JavaScript runtime is closed"));
-        }
+    pub fn send_latest(&self, key: u64, message: impl Into<Value>) -> Result<()> {
+        let message = self.encode(message.into())?;
         let mut pending = self.latest_messages.lock().map_err(|_| anyhow!("JavaScript message queue is unavailable"))?;
         if let Some(previous) = pending.get_mut(&key) {
             let bytes = message.len();
@@ -234,6 +226,13 @@ impl AppRuntime {
         self.enqueue(Command::LatestMessage(key))?;
         pending.insert(key, message);
         Ok(())
+    }
+
+    fn encode(&self, message: Value) -> Result<Vec<u8>> {
+        let message = ink_protocol::encode(&message);
+        anyhow::ensure!(message.len() <= MAX_MESSAGE_BYTES, "native message exceeds {MAX_MESSAGE_BYTES} bytes");
+        anyhow::ensure!(!self.stopped.load(Ordering::Acquire), "JavaScript runtime is closed");
+        Ok(message)
     }
 
     fn enqueue(&self, command: Command) -> Result<()> {
@@ -331,7 +330,7 @@ impl EventSink {
     }
 
     fn try_send(&self, event: Event) -> std::result::Result<(), TrySendError<Event>> {
-        let bytes = match &event { Event::Message(value) | Event::Error(value) => value.len(), _ => 16 };
+        let bytes = match &event { Event::Error(value) => value.len(), _ => 16 };
         self.try_send_sized(event, bytes)
     }
 
@@ -376,7 +375,7 @@ pub(crate) trait Engine {
     /// Run at most `limit` promise jobs and return whether more are pending. Fails once the queue
     /// is empty if a rejection was never handled.
     fn run_jobs(&mut self, limit: u32, stopped: &AtomicBool) -> Result<bool>;
-    fn receive(&mut self, message: String, bytes: Option<Vec<u8>>) -> Result<()>;
+    fn receive(&mut self, message: Vec<u8>, bytes: Option<Vec<u8>>) -> Result<()>;
     fn resolve(&mut self, result: host::NativeResult) -> Result<()>;
     fn fire_timer(&mut self, id: u32) -> Result<()>;
     /// Collect garbage and release memory. Returns whether jobs may be pending.
@@ -420,7 +419,7 @@ fn run(
     events: EventSink,
     stopped: Arc<AtomicBool>,
     delivery_failed: Arc<Mutex<Option<String>>>,
-    latest_messages: Arc<Mutex<ink_protocol::SmallMap<u64, queue::Retained<String>>>>,
+    latest_messages: Arc<Mutex<ink_protocol::SmallMap<u64, queue::Retained<Vec<u8>>>>>,
     load_web: Option<WebLoader>,
     binary: binary::Buffers,
     host: Option<(Arc<dyn NativeHost>, Responder)>,

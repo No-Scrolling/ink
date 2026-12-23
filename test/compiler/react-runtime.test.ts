@@ -34,12 +34,13 @@ function runtime() {
   const context = createContext({
     queueMicrotask, setTimeout, clearTimeout, performance, AbortController,
     __inkCommit: (batch: Operation[]) => batches.push(JSON.parse(JSON.stringify(batch))),
-    __inkPost: (source: string) => messages.push(JSON.parse(source)),
+    // The fixtures post JSON text of their own, and Ink's SDK posts objects.
+    __inkPost: (message: unknown) => messages.push(JSON.parse(typeof message === "string" ? message : JSON.stringify(message))),
   });
   return {
     batches, messages,
     evaluate: (source: string) => runInContext(source, context),
-    send: (command: string, extra = {}) => runInContext(`__inkReceive(${JSON.stringify(JSON.stringify({ type: "contract", command, ...extra }))})`, context),
+    send: (command: string, extra = {}) => runInContext(`__inkReceive(${JSON.stringify({ type: "contract", command, ...extra })})`, context),
     settle: async () => { await new Promise(resolve => setTimeout(resolve, 0)); },
   };
 }
@@ -125,7 +126,7 @@ export default function App() {
     const button = creates.find(op => op.props?.text === "Increase")!.id;
     app.batches.length = 0;
     for (let count = 1; count <= 2; count++) {
-      app.evaluate(`__inkReceive(${JSON.stringify(JSON.stringify({ type: "event", id: button, name: "onPress", args: [] }))})`);
+      app.evaluate(`__inkReceive(${JSON.stringify({ type: "event", id: button, name: "onPress", args: [] })})`);
       await app.settle();
       expect(app.batches.splice(0).flat()).toEqual([{ op: "text", changes: [first, `First ${count}`, second, `Second ${count}`, mixedNumber, String(count)] }]);
     }
@@ -164,7 +165,7 @@ export default function App() {
     const creates = app.batches.flat().filter(op => op.op === "create");
     const screen = creates.find(op => op.type === "Screen")!.id;
     const button = creates.find(op => op.props?.text === "Increase")!.id;
-    app.evaluate(`__inkReceive(${JSON.stringify(JSON.stringify({ type: "event", id: button, name: "onPress", args: [] }))})`);
+    app.evaluate(`__inkReceive(${JSON.stringify({ type: "event", id: button, name: "onPress", args: [] })})`);
     await app.settle();
     expect(app.batches.flat().some(op => op.changes?.includes("Initial 1"))).toBe(true);
     app.batches.length = 0;
@@ -284,7 +285,7 @@ export function useLibraryEffects(name, value) {
     await app.settle();
     expect(labels()).toEqual(["child layout 0", "parent layout 0", "child passive 0", "subscribe", "parent passive 0"]);
     const button = app.batches.flat().find(op => op.props?.text === "Count 0")!.id;
-    app.evaluate(`__inkReceive(${JSON.stringify(JSON.stringify({type:"event",id:button,name:"onPress",args:[]}))})`);
+    app.evaluate(`__inkReceive(${JSON.stringify({type:"event",id:button,name:"onPress",args:[]})})`);
     await app.settle();
     expect(app.messages.filter(message => message.type === "callback")).toEqual([{type:"callback",count:1},{type:"callback",count:1}]);
     expect(labels()).toEqual([]);
@@ -463,7 +464,7 @@ export default function App() {
     await app.settle();
     const screen = app.batches.flat().find(op => op.type === "PlayingScreen")!;
     for (const name of ["onPreviousPress", "onNextPress"]) {
-      app.evaluate(`__inkReceive(${JSON.stringify(JSON.stringify({ type: "event", id: screen.id, name, args: [] }))})`);
+      app.evaluate(`__inkReceive(${JSON.stringify({ type: "event", id: screen.id, name, args: [] })})`);
       await app.settle();
     }
     expect(app.messages).toEqual([{ args: [{ restart: true }], position: 120000 }, { next: [] }]);
@@ -490,10 +491,10 @@ export default function App() {
     await app.settle();
     const activate = app.messages.find(message => message.operation === "activate")!;
     app.evaluate(`__inkResolveNativeResult(${activate.id}, "")`);
-    app.evaluate(`__inkReceive(${JSON.stringify(JSON.stringify({ type: "controller", id: activate.controller, value: {
+    app.evaluate(`__inkReceive(${JSON.stringify({ type: "controller", id: activate.controller, value: {
       ready: true, status: "paused", src: "", index: -1, queue: [], queueRevision: 1,
       positionMs: 0, durationMs: 0, speed: 1, shuffle: false, repeat: "off", silenceSavedMs: 0,
-    } }))})`);
+    } })})`);
     await app.settle();
     for (const args of [[], [{ restart: true }], [{ restart: false }], [{ restart: "true" }]]) {
       app.send("previous", { args });
@@ -527,7 +528,7 @@ export default function App() {
       previousDisabled: false, nextDisabled: false,
     });
     for (const name of ["onPreviousPress", "onNextPress"]) {
-      app.evaluate(`__inkReceive(${JSON.stringify(JSON.stringify({ type: "event", id: screen.id, name, args: [] }))})`);
+      app.evaluate(`__inkReceive(${JSON.stringify({ type: "event", id: screen.id, name, args: [] })})`);
       await app.settle();
     }
     expect(app.messages.filter(message => "offset" in message)).toEqual([{ offset: -15000 }, { offset: 15000 }]);
@@ -656,7 +657,7 @@ export default function App() { return <FileNavigator tree={tree} initialDestina
     const first = app.messages.find(message => message.operation === "activate")!;
     app.evaluate(`__inkResolveNativeResult(${first.id}, "")`);
     await app.settle();
-    app.evaluate(`__inkReceive(${JSON.stringify(JSON.stringify({ type: "navigate", path: "/inbox" }))})`);
+    app.evaluate(`__inkReceive(${JSON.stringify({ type: "navigate", path: "/inbox" })})`);
     await app.settle();
     const lifecycle = app.messages.filter(message => message.operation === "activate" || message.operation === "deactivate");
     expect(lifecycle.map(message => message.operation)).toEqual(["activate", "deactivate", "activate"]);
@@ -701,7 +702,7 @@ export default function App() {
     const waiting = app.messages.findLast(message => message.operation === "observe")!;
     const button = app.batches.flat().find(op => op.type === "Button")!.id;
     const press = async () => {
-      app.evaluate(`__inkReceive(${JSON.stringify(JSON.stringify({ type: "event", id: button, name: "onPress", args: [] }))})`);
+      app.evaluate(`__inkReceive(${JSON.stringify({ type: "event", id: button, name: "onPress", args: [] })})`);
       await app.settle();
     };
     await press();

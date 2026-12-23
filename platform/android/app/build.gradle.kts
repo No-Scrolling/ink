@@ -460,6 +460,11 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         )) {
             if (enabled.get()) addAll(listOf("--features", feature))
         }
+        // Only native modules and the app's own Kotlin can pass the program a fraction.
+        val integersOnly = setOf("external", "image", "ui-canvas", "ui-lists", "ui-messages", "ui-playing")
+        if (rootProject.findProject(":app-native") != null || inkCapabilities.get().any { it !in integersOnly }) {
+            addAll(listOf("--features", "json-numbers"))
+        }
     })
     if (variant == "release") {
         // The pinned toolchain is stable, and rebuilding std needs its unstable flags.

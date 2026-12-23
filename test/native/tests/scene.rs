@@ -53,7 +53,7 @@ fn compiled_list_scrolls_thousands_of_rows_with_bounded_scene_and_no_js_window_e
 fn changed_captured_state_updates_native_rows_and_their_event_closures() {
     let mut app = list();
     app.runtime
-        .send(json!({"type":"test", "command":"prefix", "value":"B"}).to_string())
+        .send(ink_test::parsed(json!({"type":"test", "command":"prefix", "value":"B"})))
         .unwrap();
     app.pump_until(|app| app.labels().iter().any(|label| label == "B: Item 0"));
     let (_, x, y) = app.visible_label("B: Item 0");
@@ -69,7 +69,7 @@ fn replacing_an_item_in_place_updates_its_row_and_press_without_touching_neighbo
     let mut app = list();
     let revision = app.engine.scene().revision;
     app.runtime
-        .send(json!({"type":"test", "command":"rename", "key":"1", "value":"Renamed"}).to_string())
+        .send(ink_test::parsed(json!({"type":"test", "command":"rename", "key":"1", "value":"Renamed"})))
         .unwrap();
     app.pump_until(|app| app.engine.scene().revision > revision);
     let labels = app.labels();
@@ -117,7 +117,7 @@ fn prepending_and_deleting_above_the_viewport_preserve_the_visible_anchor() {
     );
     let revision = app.engine.scene().revision;
     app.runtime
-        .send(json!({"type":"test", "command":"remove", "key":"new"}).to_string())
+        .send(ink_test::parsed(json!({"type":"test", "command":"remove", "key":"new"})))
         .unwrap();
     app.pump_until(|app| app.engine.scene().revision > revision);
     let patch = app.native_list_update.as_ref().unwrap();
@@ -146,7 +146,7 @@ fn shifting_rows_between_list_edges_preserves_the_visible_anchor_in_one_commit()
     };
     let updates: Vec<_> = commit.0.iter()
         .filter_map(|op| match op {
-            Operation::Update { props, .. } if props.contains_key("keyField") => Some(props),
+            Operation::Update { props, .. } if props.contains_key("keyField") => Some(ink_test::object(props)),
             _ => None,
         })
         .collect();
@@ -182,7 +182,7 @@ fn shifting_rows_toward_the_list_head_removes_before_inserting() {
     };
     let splices: Vec<_> = commit.0.iter()
         .filter_map(|op| match op {
-            Operation::Update { props, .. } => props.get("itemSplice").cloned(),
+            Operation::Update { props, .. } => ink_test::object(props).get("itemSplice").cloned(),
             _ => None,
         })
         .collect();
@@ -248,7 +248,7 @@ fn moving_the_visible_anchor_in_one_splice_batch_matches_full_reconciliation() {
         };
         let updates: Vec<_> = commit.0.iter()
             .filter_map(|op| match op {
-                Operation::Update { props, .. } if props.contains_key("keyField") => Some(props),
+                Operation::Update { props, .. } if props.contains_key("keyField") => Some(ink_test::object(props)),
                 _ => None,
             })
             .collect();
@@ -371,7 +371,7 @@ fn updating_a_held_rows_closure_preserves_its_press_identity() {
     let (_, x, y) = app.visible_label("A: Item 0");
     app.engine.pointer_down(1, x, y);
     app.runtime
-        .send(json!({"type":"test", "command":"prefix", "value":"B"}).to_string())
+        .send(ink_test::parsed(json!({"type":"test", "command":"prefix", "value":"B"})))
         .unwrap();
     app.pump_until(|app| app.labels().contains(&"B: Item 0".into()));
     assert!(app.engine.pointer_up(1, x, y).activated);
@@ -379,7 +379,7 @@ fn updating_a_held_rows_closure_preserves_its_press_identity() {
     app.runtime
         .send(
             app.tree
-                .route_native_message(request.payload().to_owned())
+                .route_native_message(request.event().expect("an event").clone())
                 .unwrap(),
         )
         .unwrap();
@@ -395,7 +395,7 @@ fn removing_a_held_row_does_not_activate_its_replacement() {
     let (_, x, y) = app.visible_label("A: Item 0");
     app.engine.pointer_down(1, x, y);
     app.runtime
-        .send(json!({"type":"test", "command":"remove", "key":"0"}).to_string())
+        .send(ink_test::parsed(json!({"type":"test", "command":"remove", "key":"0"})))
         .unwrap();
     app.pump_until(|app| !app.labels().contains(&"A: Item 0".into()));
     assert!(!app.engine.pointer_up(1, x, y).activated);
@@ -423,8 +423,8 @@ fn delayed_react_input_commits_cannot_overwrite_newer_native_keystrokes() {
     assert!(edit(&mut app, "first", 5));
     let first = app.tree.input_events(&app.engine);
     assert_eq!(first.len(), 1);
-    assert_eq!(first[0]["args"], json!(["first", 1]));
-    app.runtime.send(first[0].to_string()).unwrap();
+    assert_eq!(ink_test::json_value(&first[0])["args"], json!(["first", 1]));
+    app.runtime.send(first[0].clone()).unwrap();
     let deadline = std::time::Instant::now() + ink_test::WAIT;
     let delayed_commit = loop {
         match ink_test::next_event(&app.events, deadline) {
@@ -435,21 +435,21 @@ fn delayed_react_input_commits_cannot_overwrite_newer_native_keystrokes() {
     };
     assert!(edit(&mut app, "first🙂", 7));
     let second = app.tree.input_events(&app.engine);
-    assert_eq!(second[0]["args"], json!(["first🙂", 2]));
+    assert_eq!(ink_test::json_value(&second[0])["args"], json!(["first🙂", 2]));
     app.tree.apply(delayed_commit, &mut app.engine).unwrap();
     let context: serde_json::Value =
         serde_json::from_str(&app.engine.text_input_context()).unwrap();
     assert_eq!(context["text"], "first🙂");
     assert_eq!(context["cursor"], 7);
-    app.runtime.send(second[0].to_string()).unwrap();
+    app.runtime.send(second[0].clone()).unwrap();
     app.pump_until(|app| {
         app.labels()
             .iter()
             .any(|label| label.contains("Echo: first🙂"))
     });
     let submitted = app.tree.submit_event(&app.engine).unwrap();
-    assert_eq!(submitted["args"], json!(["first🙂"]));
-    app.runtime.send(submitted.to_string()).unwrap();
+    assert_eq!(ink_test::json_value(&submitted)["args"], json!(["first🙂"]));
+    app.runtime.send(submitted).unwrap();
     assert_eq!(
         ink_test::message(&app.events, |value| value["type"] == "submitted")["value"],
         "first🙂"
@@ -480,7 +480,7 @@ fn gestures() -> SceneApp {
 
 fn deliver(app: &mut SceneApp, expected: &str) {
     let request = app.engine.take_native_request().expect("gesture did not dispatch an event");
-    let routed = app.tree.route_native_message(request.payload().to_owned()).unwrap();
+    let routed = app.tree.route_native_message(request.event().expect("an event").clone()).unwrap();
     app.runtime.send(routed).unwrap();
     let label = format!("Log: {expected}");
     app.pump_until(|app| app.labels().contains(&label));

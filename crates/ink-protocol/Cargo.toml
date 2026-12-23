@@ -5,7 +5,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Reads and writes numbers that are not integers in JSON text, which only native calls need.
+json-numbers = []
+
 [dependencies]
-smol_str = { version = "0.3.6", features = ["serde"] }
-serde = { workspace = true, features = ["rc"] }
-serde_json.workspace = true
+smol_str = "0.3.6"

@@ -317,11 +317,11 @@ impl App {
         value["type"] = json!("benchmark");
         let payload = value.to_string();
         assert!(payload.len() < MESSAGE_LIMIT);
-        self.runtime().send(payload).unwrap();
+        self.runtime().send(ink_test::parsed(payload)).unwrap();
     }
     fn refresh(&mut self) {
         for event in self.tree.viewport_events(&mut self.engine).unwrap() {
-            self.runtime().send(event.to_string()).unwrap();
+            self.runtime().send(event).unwrap();
         }
     }
     fn receive(&mut self, event: Event) {
@@ -350,7 +350,7 @@ impl App {
                     }
                 }
             }
-            Event::Message(message) => self.messages.push(serde_json::from_str(&message).unwrap()),
+            Event::Message(message) => self.messages.push(ink_test::posted(&message)),
             Event::Ready => {}
             Event::Error(error) => panic!("journey runtime failed: {error}"),
             Event::Stopped => panic!("runtime stopped before the journey completed"),
@@ -361,7 +361,7 @@ impl App {
             if let Operation::Create { props, .. } | Operation::Update { props, .. } = operation {
                 if let Some(sequence) = props
                     .get("text")
-                    .and_then(Value::as_str)
+                    .and_then(ink_protocol::Value::as_str)
                     .and_then(|text| text.strip_prefix("Requested "))
                     .and_then(|number| number.parse::<usize>().ok())
                 {
@@ -385,16 +385,16 @@ impl App {
                     props,
                 } => {
                     let mut publication = Publication::default();
-                    publication.update(props, self.serial);
+                    publication.update(&ink_test::object(props), self.serial);
                     self.preparing_commits += usize::from(!publication.complete);
                     self.lists.insert(*id, publication);
                 }
                 Operation::Update { id, props } => {
                     if let Some(list) = self.lists.get_mut(id) {
-                        list.update(props, self.serial);
+                        list.update(&ink_test::object(props), self.serial);
                         self.preparing_commits += usize::from(!list.complete);
                     }
-                    if let Some(value) = props.get("value").and_then(Value::as_str) {
+                    if let Some(value) = props.get("value").and_then(ink_protocol::Value::as_str) {
                         self.input_ack = Some(value.to_owned());
                     }
                 }
@@ -565,7 +565,7 @@ impl App {
         assert_eq!(request.module(), "ink");
         let message = self
             .tree
-            .route_native_message(request.payload().to_owned())
+            .route_native_message(request.event().expect("an event").clone())
             .unwrap();
         self.runtime().send(message).unwrap();
     }
@@ -586,7 +586,7 @@ impl App {
         );
         let events = self.tree.input_events(&self.engine);
         assert_eq!(events.len(), 1);
-        self.runtime().send(events[0].to_string()).unwrap();
+        self.runtime().send(events[0].clone()).unwrap();
     }
     fn report(&mut self) -> Value {
         self.messages

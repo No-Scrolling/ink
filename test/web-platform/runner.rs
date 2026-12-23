@@ -15,7 +15,8 @@ fn main() -> anyhow::Result<()> {
     let (_runtime, events) = AppRuntime::spawn_script(script, || {}, None::<fn() -> anyhow::Result<Script>>, None)?;
     loop {
         match events.recv()? {
-            Event::Message(text) => {
+            Event::Message(message) => {
+                let text = ink_test::text(&message);
                 println!("{text}");
                 if text.starts_with("{\"done\":") {
                     return Ok(());

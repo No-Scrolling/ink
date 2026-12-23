@@ -1,17 +1,11 @@
-//! Commits from compiled apps: the operations React builds, as a JSON array. Limits, accounting
-//! and errors match the object walk QuickJS uses.
-use std::{borrow::Cow, sync::Arc};
-
-use ink_protocol::{Operation, ReactCommit, SmolStr};
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::value::RawValue;
+//! Commits from compiled apps: the operations React builds, as an array in the binary form.
+//! Limits, accounting and errors match the object walk QuickJS uses.
+use ink_protocol::{Decoder, Map, Operation, Points, ReactCommit};
 
 use crate::{MAX_MESSAGE_BYTES, bridge::Thrown};
 
 /// A delta can include explicit defaults that the old full props omitted.
 pub(crate) const RESET_ALLOWANCE: usize = br##"{"stroke":"#ffffff","strokeWidth":1}"##.len();
-
-pub(crate) type Points = Arc<[[f32; 2]]>;
 
 pub(crate) fn check_size(bytes: usize) -> Result<(), Thrown> {
     if bytes > MAX_MESSAGE_BYTES {
@@ -37,127 +31,65 @@ pub(crate) fn points(coordinates: &[f32]) -> Result<Points, Thrown> {
     Ok(pairs.into())
 }
 
-#[derive(Deserialize)]
-struct Fields<'a> {
-    #[serde(borrow)]
-    op: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    r#type: Option<&'a RawValue>,
-    #[serde(borrow)]
-    id: Option<&'a RawValue>,
-    #[serde(borrow)]
-    parent: Option<&'a RawValue>,
-    #[serde(borrow)]
-    before: Option<&'a RawValue>,
-    #[serde(borrow)]
-    props: Option<&'a RawValue>,
-    #[serde(borrow)]
-    value: Option<&'a RawValue>,
-    #[serde(borrow)]
-    changes: Option<Vec<&'a RawValue>>,
-    create: Option<bool>,
-    points: Option<bool>,
-}
-
-/// `paths` holds the coordinates of the operations marked `"points":true`, in order. Returns the
+/// `paths` holds the coordinates of the operations whose `points` is true, in order. Returns the
 /// commit and the bytes it occupies in the event queue.
-pub(crate) fn decode(source: &str, paths: Vec<Points>) -> Result<(ReactCommit, usize), Thrown> {
-    let batch: Vec<Fields> = parse(source)?;
+pub(crate) fn decode(source: &[u8], paths: Vec<Points>) -> Result<(ReactCommit, usize), Thrown> {
+    let mut source = Decoder::new(source);
     let mut paths = paths.into_iter();
-    let mut bytes = batch.len().saturating_mul(32);
-    let mut extra_queue_bytes = 0;
-    check_size(bytes)?;
-    let mut operations = Vec::with_capacity(batch.len());
-    for item in batch {
-        operations.push(match item.op.as_deref() {
-            Some("create") => {
-                let kind = field(item.r#type)?;
-                Operation::Create {
-                    id: id(item.id)?,
-                    r#type: kind,
-                    props: props(item.props, &mut bytes)?,
-                }
-            }
-            Some("update") => Operation::Update {
-                id: id(item.id)?,
-                props: props(item.props, &mut bytes)?,
-            },
-            Some("canvaspath") => {
-                let id = id(item.id)?;
-                let create = item.create.unwrap_or(false);
-                let mut style_bytes = 0;
-                let props = props(item.props, &mut style_bytes)?;
-                bytes = bytes.saturating_add(style_bytes.saturating_sub(RESET_ALLOWANCE));
-                check_size(bytes)?;
-                let points = if item.points == Some(true) { paths.next() } else { None };
-                if let Some(points) = &points {
-                    let message_bytes = path_message_bytes(points.len());
-                    bytes = bytes.saturating_add(message_bytes);
-                    check_size(bytes)?;
-                    extra_queue_bytes += size_of_val(&**points) - message_bytes;
-                }
-                if (create || item.points == Some(true)) && points.is_none() {
-                    return Err(Thrown::Type("CanvasPath requires points".into()));
-                }
-                Operation::CanvasPath { id, create, points, props }
-            }
-            Some("insert") => Operation::Insert {
-                id: id(item.id)?,
-                parent: id(item.parent)?,
-                before: item.before.map(|before| id(Some(before))).transpose()?,
-            },
-            Some("remove") => Operation::Remove {
-                id: id(item.id)?,
-                parent: id(item.parent)?,
-            },
-            Some("hidden") => Operation::Hidden {
-                id: id(item.id)?,
-                value: field(item.value)?,
-            },
-            Some("text") => {
-                let changes = item.changes.unwrap_or_default();
-                let (changes, rest) = changes.as_chunks::<2>();
-                if !rest.is_empty() {
-                    return Err(Thrown::Type("invalid text batch length".into()));
-                }
-                bytes = bytes.saturating_add(changes.len().saturating_mul(16));
-                check_size(bytes)?;
-                let mut ids = Vec::with_capacity(changes.len());
-                let mut values = Vec::with_capacity(changes.len());
-                for &[target, text] in changes {
-                    ids.push(id(Some(target))?);
-                    let text: SmolStr = parse(text.get())?;
-                    bytes = bytes.saturating_add(text.len());
-                    check_size(bytes)?;
-                    values.push(text);
-                }
-                Operation::Text { ids, values }
-            }
-            _ => return Err(Thrown::Type("unknown React operation".into())),
-        });
+    let mut operations = Vec::new();
+    let (mut bytes, mut extra_queue_bytes) = (0_usize, 0);
+    if !source.array().map_err(refused)? {
+        return Err(Thrown::Type("Expected an array of React operations".into()));
     }
+    while source.item().map_err(refused)? {
+        let (fields, props_bytes) = operation(&mut source)?;
+        let points = match fields.get("points").and_then(|points| points.as_bool()) {
+            Some(true) => Some(paths.next().ok_or_else(|| Thrown::Type("CanvasPath requires points".into()))?),
+            _ => None,
+        };
+        let operation = Operation::from_fields(fields, points).map_err(|error| Thrown::Type(error.into()))?;
+        bytes = bytes.saturating_add(32).saturating_add(match &operation {
+            Operation::Create { .. } | Operation::Update { .. } => props_bytes,
+            Operation::CanvasPath { points, .. } => {
+                let coordinates = points.as_ref().map_or(0, |points| {
+                    let message_bytes = path_message_bytes(points.len());
+                    extra_queue_bytes += size_of_val(&**points) - message_bytes;
+                    message_bytes
+                });
+                props_bytes.saturating_sub(RESET_ALLOWANCE) + coordinates
+            }
+            Operation::Text { ids, values } => values.iter().map(|text| text.len()).sum::<usize>() + ids.len() * 16,
+            _ => 0,
+        });
+        check_size(bytes)?;
+        operations.push(operation);
+    }
+    source.finish().map_err(refused)?;
     Ok((ReactCommit(operations), bytes + extra_queue_bytes))
 }
 
-fn parse<'a, T: Deserialize<'a>>(source: &'a str) -> Result<T, Thrown> {
-    serde_json::from_str(source).map_err(|error| Thrown::Type(error.to_string().into()))
+/// An operation's fields and the length of its properties.
+fn operation(source: &mut Decoder) -> Result<(Map, usize), Thrown> {
+    if !source.object().map_err(refused)? {
+        return Err(Thrown::Type("unknown React operation".into()));
+    }
+    let mut fields = Map::new();
+    let mut props_bytes = 0;
+    while let Some(key) = source.key().map_err(refused)? {
+        let start = source.position();
+        let value = source.value().map_err(refused)?;
+        if key == "props" {
+            props_bytes = source.position() - start;
+            check_size(props_bytes)?;
+        }
+        fields.insert(key, value);
+    }
+    Ok((fields, props_bytes))
 }
 
-fn field<T: DeserializeOwned>(value: Option<&RawValue>) -> Result<T, Thrown> {
-    parse(value.map_or("null", RawValue::get))
-}
-
-fn props<T: DeserializeOwned>(value: Option<&RawValue>, bytes: &mut usize) -> Result<T, Thrown> {
-    let value = value.ok_or_else(|| Thrown::Type("invalid React JSON value".into()))?.get();
-    *bytes = bytes.saturating_add(value.len());
-    check_size(*bytes)?;
-    parse(value)
-}
-
-fn id(value: Option<&RawValue>) -> Result<usize, Thrown> {
-    value
-        .and_then(|value| value.get().parse::<f64>().ok())
-        .filter(|number| number.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(number))
-        .and_then(|number| usize::try_from(number as u64).ok())
-        .ok_or_else(|| Thrown::Type("invalid React identifier".into()))
+pub(crate) fn refused(error: ink_protocol::DecodeError) -> Thrown {
+    match error {
+        ink_protocol::DecodeError::Malformed => Thrown::Type(error.to_string().into()),
+        ink_protocol::DecodeError::TooDeep => Thrown::Range(error.to_string().into()),
+    }
 }

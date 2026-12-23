@@ -19,6 +19,8 @@ export function compileNativeLists(ts, path, contents) {
   let prefix = "__inkList";
   while (contents.includes(prefix)) prefix += "_";
   const edits = [];
+  // Rows of one shape share a template, so a List keeps its rows when it changes between them.
+  const templates = new Map();
   const text = node => node.getText(source);
   const unwrap = node => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;
   function pure(node, action = false) {
@@ -207,7 +209,9 @@ export function compileNativeLists(ts, path, contents) {
         }
         projection = `{${statements.join("")}return [${values.join(",")}];}`;
       }
-      return `${prefix}Row(${text(callback)}, (${params}) => ${projection}, ${JSON.stringify(JSON.stringify(template))}, {identity:${JSON.stringify(identity)},values:() => [${[...captures].join(",")}],usesIndex:${usesIndex}})`;
+      const shape = JSON.stringify(template);
+      if (!templates.has(shape)) templates.set(shape, `${prefix}Template${templates.size}`);
+      return `${prefix}Row(${text(callback)}, (${params}) => ${projection}, ${templates.get(shape)}, {identity:${JSON.stringify(identity)},values:() => [${[...captures].join(",")}],usesIndex:${usesIndex}})`;
     } catch { return; }
   }
   function visit(node) {
@@ -238,5 +242,6 @@ export function compileNativeLists(ts, path, contents) {
   visit(source);
   if (!edits.length) return contents;
   for (const [start, end, replacement] of edits.sort((a,b) => b[0]-a[0])) contents = contents.slice(0,start)+replacement+contents.slice(end);
-  return `import { nativeListRow as ${prefix}Row, nativeListKey as ${prefix}Key, listText as ${prefix}Text, listRowFields as ${prefix}Fields } from "ink/internal/list";\n` + contents;
+  return `import { nativeListRow as ${prefix}Row, nativeListKey as ${prefix}Key, listText as ${prefix}Text, listRowFields as ${prefix}Fields } from "ink/internal/list";\n`
+    + [...templates].map(([shape, name]) => `const ${name} = ${shape};\n`).join("") + contents;
 }

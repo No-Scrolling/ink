@@ -42,5 +42,5 @@ export const performance = { now: __inkNow, timeOrigin: Date.now() };
 
 export const console = Object.fromEntries(["log", "info", "warn", "error", "debug"].map(level => [
   level,
-  (...values) => __inkPost(JSON.stringify({ type: "log", level, message: values.map(String).join(" ") })),
+  (...values) => __inkPost({ type: "log", level, message: values.map(String).join(" ") }),
 ]));

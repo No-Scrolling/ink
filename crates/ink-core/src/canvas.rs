@@ -29,8 +29,7 @@ pub(super) enum Drawing {
     Text { bounds: Rect, text: String, size: f32, colour: Colour, align: TextAlign, tabular_numbers: bool },
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct RangeSpec {
     pub total: f64,
     pub span: f64,
@@ -40,21 +39,47 @@ pub(super) struct RangeSpec {
     pub snap_distance: f32,
     pub tap_snap_distance: f32,
     pub hit_slop: f32,
-    #[serde(default)]
     pub min_drag_width: f32,
     pub inset: f32,
-    #[serde(default)]
     pub drag_only: bool,
-    #[serde(default)]
     pub snap_on_tap: bool,
-    #[serde(default)]
     pub progress: f64,
-    #[serde(default)]
     pub progress_duration_ms: f64,
-    #[serde(default)]
     pub progress_playing: bool,
-    #[serde(default)]
     pub progress_loop: bool,
+}
+
+impl RangeSpec {
+    pub(super) fn read(value: &ink_protocol::Value) -> anyhow::Result<Self> {
+        use anyhow::Context;
+        use ink_protocol::Value;
+        let number = |key| value.get(key).and_then(Value::as_f64).with_context(|| format!("invalid CanvasRange {key}"));
+        let size = |key| number(key).map(|value| value as f32);
+        // Absent properties keep their defaults.
+        let flag = |key| value.get(key).map(|flag| flag.as_bool().with_context(|| format!("invalid CanvasRange {key}"))).transpose()
+            .map(Option::unwrap_or_default);
+        let amount = |key| if value.get(key).is_some() { number(key) } else { Ok(0.0) };
+        Ok(Self {
+            total: number("total")?,
+            span: number("span")?,
+            initial_start: number("initialStart")?,
+            step: number("step")?,
+            snap_points: value.get("snapPoints").and_then(Value::as_array)
+                .and_then(|points| points.iter().map(Value::as_f64).collect())
+                .context("invalid CanvasRange snapPoints")?,
+            snap_distance: size("snapDistance")?,
+            tap_snap_distance: size("tapSnapDistance")?,
+            hit_slop: size("hitSlop")?,
+            min_drag_width: amount("minDragWidth")? as f32,
+            inset: size("inset")?,
+            drag_only: flag("dragOnly")?,
+            snap_on_tap: flag("snapOnTap")?,
+            progress: amount("progress")?,
+            progress_duration_ms: amount("progressDurationMs")?,
+            progress_playing: flag("progressPlaying")?,
+            progress_loop: flag("progressLoop")?,
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -345,7 +370,7 @@ impl Engine {
         if !enabled { return false; }
         let start = range.start;
         if event != "onRangeStart" { range.reported = start; }
-        self.apply(super::react::event(id.0, event, vec![serde_json::json!(start)]))
+        self.apply(super::react::event(id.0, event, vec![start.into()]))
     }
 
     pub(super) fn begin_canvas_range(&mut self, id: i32, range: NodeIdentity, x: f32, y: f32) -> PointerOutcome {
@@ -413,7 +438,7 @@ impl Engine {
                 let seek = state.seek_event && position >= state.start && position <= state.start + state.spec.span;
                 let relative = (position - state.start).round().clamp(0.0, state.spec.span);
                 self.pointers.remove(&id);
-                outcome.activated = seek && self.apply(super::react::event(pointer.range.0, "onRangeSeek", vec![serde_json::json!(relative)]));
+                outcome.activated = seek && self.apply(super::react::event(pointer.range.0, "onRangeSeek", vec![relative.into()]));
                 return outcome;
             }
             // A tap chooses its nearest line afresh; drag hysteresis and grab

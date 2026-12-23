@@ -1,5 +1,5 @@
 declare const process: { env: { NODE_ENV: string } };
-declare const __inkPost: (message: string) => void;
+declare const __inkPost: (message: object) => void;
 import type { ReactNode } from "react";
 import { createRoot, updateRoot, type Fiber } from "./fiber/core";
 import { HostNode, dispatchEvent } from "./host";
@@ -23,7 +23,7 @@ export function render(element: ReactNode) {
       updateRoot(root, element);
     } catch (error) {
       const message = error instanceof Error ? `${error.name}: ${error.message}\n${error.stack ?? ""}` : String(error);
-      __inkPost(JSON.stringify({ type: "error", message }));
+      __inkPost({ type: "error", message });
     }
   };
   // Fast refresh replaces mounted component types at the end of the bundle.

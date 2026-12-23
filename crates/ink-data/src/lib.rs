@@ -5,7 +5,7 @@ use std::{io::Read, path::PathBuf, sync::Arc};
 
 use ink_runtime::{NativeCall, NativeHost, NativeSession, Responder};
 #[cfg(all(feature = "store", not(target_os = "android")))]
-use serde_json::Value;
+use ink_runtime::Value;
 
 #[cfg(feature = "store")]
 mod backend;

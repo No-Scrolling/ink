@@ -21,7 +21,7 @@ fn memory_reaches_a_plateau() {
     let mut longest = Vec::new();
     for _ in 0..rounds {
         let started = Instant::now();
-        runtime.send(r#"{"type":"round"}"#.to_owned()).unwrap();
+        runtime.send(ink_test::parsed(r#"{"type":"round"}"#)).unwrap();
         let round = message(&events, |value| value["type"] == "round");
         times.push(started.elapsed().as_secs_f64() * 1000.0);
         longest.push(round["longest"].as_f64().unwrap());

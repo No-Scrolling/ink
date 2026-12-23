@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ink_protocol::ReactCommit;
+use ink_protocol::{ReactCommit, Value};
 
 use crate::{Event, EventSink, MAX_MESSAGE_BYTES, TimerQueue, binary, host};
 
@@ -41,8 +41,9 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn post(&self, message: String) -> Result<(), Thrown> {
-        if message.len() > MAX_MESSAGE_BYTES {
+    /// `length` is the bytes the message arrived as.
+    pub(crate) fn post(&self, message: Value, length: usize) -> Result<(), Thrown> {
+        if length > MAX_MESSAGE_BYTES {
             return Err(Thrown::Range("native message is too large".into()));
         }
         if let Some(requests) = &self.requests
@@ -50,7 +51,7 @@ impl Bridge {
         {
             return Ok(());
         }
-        self.events.try_send(Event::Message(message)).map_err(|error| {
+        self.events.try_send_sized(Event::Message(message), length).map_err(|error| {
             Thrown::Error(match error {
                 TrySendError::Full(_) => "busy: native event queue is full".into(),
                 TrySendError::Disconnected(_) => "unavailable: native event queue is closed".into(),
@@ -59,8 +60,8 @@ impl Bridge {
     }
 
     /// `bytes` is None when the buffer is detached.
-    pub(crate) fn post_bytes(&self, message: String, bytes: Option<&[u8]>) -> Result<(), Thrown> {
-        self.binary.post(message, bytes, &self.events)
+    pub(crate) fn post_bytes(&self, message: Value, length: usize, bytes: Option<&[u8]>) -> Result<(), Thrown> {
+        self.binary.post(message, length, bytes, &self.events)
     }
 
     /// Checked before a commit is read, so nothing follows a lost one.

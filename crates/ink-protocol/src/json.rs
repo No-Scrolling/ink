@@ -1,0 +1,306 @@
+//! JSON text, for what Kotlin and browsers exchange. Releases without native calls never meet
+//! a number that is not an integer, so they leave Rust's conversions for those out.
+use crate::{DecodeError, MAX_DEPTH, Map, Value};
+
+pub fn parse(text: &str) -> Result<Value, DecodeError> {
+    let mut parser = Parser { text, at: 0 };
+    let value = parser.value(0)?;
+    parser.space();
+    if parser.at == text.len() { Ok(value) } else { Err(DecodeError::Malformed) }
+}
+
+struct Parser<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.text.as_bytes().get(self.at).copied()
+    }
+
+    fn space(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+            self.at += 1;
+        }
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        self.space();
+        let found = self.peek() == Some(byte);
+        self.at += usize::from(found);
+        found
+    }
+
+    fn expect(&mut self, byte: u8) -> Result<(), DecodeError> {
+        if self.eat(byte) { Ok(()) } else { Err(DecodeError::Malformed) }
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Value, DecodeError> {
+        self.space();
+        match self.peek() {
+            Some(b'[' | b'{') if depth >= MAX_DEPTH => Err(DecodeError::TooDeep),
+            Some(b'[') => {
+                self.at += 1;
+                let mut values = Vec::new();
+                if !self.eat(b']') {
+                    loop {
+                        values.push(self.value(depth + 1)?);
+                        if self.eat(b']') {
+                            break;
+                        }
+                        self.expect(b',')?;
+                    }
+                }
+                Ok(Value::Array(values))
+            }
+            Some(b'{') => {
+                self.at += 1;
+                let mut map = Map::new();
+                if !self.eat(b'}') {
+                    loop {
+                        self.space();
+                        let key = self.string()?;
+                        self.expect(b':')?;
+                        map.insert(key, self.value(depth + 1)?);
+                        if self.eat(b'}') {
+                            break;
+                        }
+                        self.expect(b',')?;
+                    }
+                }
+                Ok(Value::Object(map))
+            }
+            Some(b'"') => Ok(Value::String(self.string()?.into())),
+            Some(b'-' | b'0'..=b'9') => self.number(),
+            _ => {
+                for (word, value) in [("null", Value::Null), ("true", Value::Bool(true)), ("false", Value::Bool(false))] {
+                    if self.text[self.at..].starts_with(word) {
+                        self.at += word.len();
+                        return Ok(value);
+                    }
+                }
+                Err(DecodeError::Malformed)
+            }
+        }
+    }
+
+    fn digits(&mut self) -> Result<usize, DecodeError> {
+        let start = self.at;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.at += 1;
+        }
+        if self.at == start { Err(DecodeError::Malformed) } else { Ok(self.at - start) }
+    }
+
+    fn number(&mut self) -> Result<Value, DecodeError> {
+        let start = self.at;
+        let negative = self.peek() == Some(b'-');
+        self.at += usize::from(negative);
+        let leading_zero = self.peek() == Some(b'0');
+        let length = self.digits()?;
+        if leading_zero && length > 1 {
+            return Err(DecodeError::Malformed);
+        }
+        let mut integer = true;
+        if self.peek() == Some(b'.') {
+            integer = false;
+            self.at += 1;
+            self.digits()?;
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            integer = false;
+            self.at += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.at += 1;
+            }
+            self.digits()?;
+        }
+        let text = &self.text[start..self.at];
+        // Eighteen digits fit an i64, and converting one rounds as parsing its text would.
+        if integer && length <= 18 {
+            let value = text.bytes().skip(usize::from(negative)).fold(0_i64, |value, digit| value * 10 + i64::from(digit - b'0'));
+            return Ok(Value::Number(if negative { -(value as f64) } else { value as f64 }));
+        }
+        #[cfg(feature = "json-numbers")]
+        {
+            text.parse().map(Value::Number).map_err(|_| DecodeError::Malformed)
+        }
+        #[cfg(not(feature = "json-numbers"))]
+        Err(DecodeError::Malformed)
+    }
+
+    fn string(&mut self) -> Result<String, DecodeError> {
+        if self.peek() != Some(b'"') {
+            return Err(DecodeError::Malformed);
+        }
+        self.at += 1;
+        let mut value = String::new();
+        loop {
+            let rest = &self.text[self.at..];
+            let plain = rest.bytes().position(|byte| byte == b'"' || byte == b'\\' || byte < 0x20).ok_or(DecodeError::Malformed)?;
+            value.push_str(&rest[..plain]);
+            self.at += plain + 1;
+            match rest.as_bytes()[plain] {
+                b'"' => return Ok(value),
+                b'\\' => value.push(self.escape()?),
+                _ => return Err(DecodeError::Malformed),
+            }
+        }
+    }
+
+    fn escape(&mut self) -> Result<char, DecodeError> {
+        let byte = self.peek().ok_or(DecodeError::Malformed)?;
+        self.at += 1;
+        Ok(match byte {
+            b'"' | b'\\' | b'/' => byte as char,
+            b'b' => '\u{8}',
+            b'f' => '\u{c}',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            b'u' => {
+                let first = self.unit()?;
+                if (0xd800..0xdc00).contains(&first) && self.text[self.at..].starts_with("\\u") {
+                    let rewind = self.at;
+                    self.at += 2;
+                    let second = self.unit()?;
+                    if (0xdc00..0xe000).contains(&second) {
+                        let scalar = 0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00);
+                        return char::from_u32(scalar).ok_or(DecodeError::Malformed);
+                    }
+                    self.at = rewind;
+                }
+                // Text here is UTF-8, which has no lone surrogates.
+                char::from_u32(first).unwrap_or(char::REPLACEMENT_CHARACTER)
+            }
+            _ => return Err(DecodeError::Malformed),
+        })
+    }
+
+    fn unit(&mut self) -> Result<u32, DecodeError> {
+        let mut unit = 0;
+        for _ in 0..4 {
+            let digit = self.peek().and_then(|byte| (byte as char).to_digit(16)).ok_or(DecodeError::Malformed)?;
+            unit = unit * 16 + digit;
+            self.at += 1;
+        }
+        Ok(unit)
+    }
+}
+
+pub fn write(value: &Value) -> String {
+    let mut out = String::new();
+    push(value, &mut out);
+    out
+}
+
+fn push(value: &Value, out: &mut String) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+        &Value::Number(value) => number(value, out),
+        Value::String(value) => string(value, out),
+        Value::Array(values) => {
+            out.push('[');
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                push(value, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            out.push('{');
+            for (index, (key, value)) in map.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                string(key, out);
+                out.push(':');
+                push(value, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// As JavaScript writes it.
+fn number(value: f64, out: &mut String) {
+    use std::fmt::Write;
+    if value.fract() == 0.0 && value.abs() < 1e18 {
+        let _ = write!(out, "{}", value as i64);
+        return;
+    }
+    #[cfg(feature = "json-numbers")]
+    if value.is_finite() {
+        if value.abs() >= 1e21 || value.abs() < 1e-6 {
+            let text = format!("{value:e}");
+            match text.split_once('e') {
+                Some((digits, exponent)) if !exponent.starts_with('-') => {
+                    let _ = write!(out, "{digits}e+{exponent}");
+                }
+                _ => out.push_str(&text),
+            }
+        } else {
+            let _ = write!(out, "{value}");
+        }
+        return;
+    }
+    out.push_str("null");
+}
+
+fn string(value: &str, out: &mut String) {
+    out.push('"');
+    let mut plain = 0;
+    for (at, byte) in value.bytes().enumerate() {
+        let escape = match byte {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            0x8 => "\\b",
+            0x9 => "\\t",
+            0xa => "\\n",
+            0xc => "\\f",
+            0xd => "\\r",
+            0..0x20 => "",
+            _ => continue,
+        };
+        out.push_str(&value[plain..at]);
+        plain = at + 1;
+        if escape.is_empty() {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            out.push_str("\\u00");
+            out.push(HEX[usize::from(byte >> 4)] as char);
+            out.push(HEX[usize::from(byte & 15)] as char);
+        } else {
+            out.push_str(escape);
+        }
+    }
+    out.push_str(&value[plain..]);
+    out.push('"');
+}
+
+#[cfg(all(test, feature = "json-numbers"))]
+mod tests {
+    use super::*;
+
+    /// Text as Node writes it, so these are not this module's own opinion.
+    const CANONICAL: &str = r#"{"a":[null,true,false,0,-1,1.5,1e+21,1e-7,0.000001,123456789012345680000],"é\u0001\b\t\n\f\r\"\\/":"🙂","":{}}"#;
+
+    #[test]
+    fn text_from_javascript_reads_and_writes_back() {
+        assert_eq!(write(&parse(CANONICAL).unwrap()), CANONICAL);
+        assert_eq!(parse(r#" [ "\ud83d\ude00\/\u0041" , -0.5e+1 ] "#), Ok(vec!["😀/A".into(), (-5).into()].into()));
+        assert_eq!(parse(r#""a\ud800b\udc00\ud800\u0041""#), Ok("a\u{fffd}b\u{fffd}\u{fffd}A".into()));
+    }
+
+    #[test]
+    fn malformed_text_is_refused() {
+        for text in ["", "[", "[1,]", "{\"a\"}", "{\"a\":1,}", "{a:1}", "01", "1.", "-", "+1", "NaN", "tru",
+            "\"", "\"\\", "\"\\x\"", "\"\\u12\"", "\"\u{1}\"", "1 2", "'a'"] {
+            assert_eq!(parse(text), Err(DecodeError::Malformed), "{text:?}");
+        }
+        assert_eq!(parse(&"[".repeat(1 << 20)), Err(DecodeError::TooDeep));
+    }
+}

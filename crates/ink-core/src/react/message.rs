@@ -1,15 +1,9 @@
 use super::*;
 
-#[derive(Deserialize)]
 struct Picture { src: String, width: f32, height: f32 }
-#[derive(Deserialize)]
 struct Quote { author: String, text: String }
-#[derive(Deserialize)]
 struct Preview { domain: String, title: Option<String>, image: Option<Picture>, icon: Option<String>, thumbnail: Option<String> }
-#[derive(Deserialize)]
 struct Part { text: String, url: Option<String> }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Message {
     outgoing: bool,
     label: String,
@@ -22,8 +16,54 @@ struct Message {
     parts: Vec<Part>,
 }
 
+fn text(props: &Map, key: &str) -> Result<String> {
+    required(props, key, |value| value.as_str().map(str::to_owned))
+}
+
+fn optional_text(props: &Map, key: &str) -> Result<Option<String>> {
+    optional(props, key, |value| value.as_str().map(str::to_owned))
+}
+
+fn part<T>(props: &Map, key: &str, read: fn(&Map) -> Result<T>) -> Result<Option<T>> {
+    optional(props, key, Json::as_object)?;
+    props.get(key).and_then(Json::as_object).map(read).transpose()
+}
+
+impl Picture {
+    fn read(props: &Map) -> Result<Self> {
+        let side = |key| required(props, key, |value| value.as_f64().map(|value| value as f32));
+        Ok(Self { src: text(props, "src")?, width: side("width")?, height: side("height")? })
+    }
+}
+
+impl Message {
+    fn read(props: &Map) -> Result<Self> {
+        let parts = required(props, "parts", Json::as_array)?.iter().map(|value| {
+            let value = value.as_object().context("invalid message part")?;
+            Ok(Part { text: text(value, "text")?, url: optional_text(value, "url")? })
+        });
+        Ok(Self {
+            outgoing: required(props, "outgoing", Json::as_bool)?,
+            label: text(props, "label")?,
+            reactions: optional_text(props, "reactions")?,
+            status_icon: optional_text(props, "statusIcon")?,
+            status_muted: required(props, "statusMuted", Json::as_bool)?,
+            reply: part(props, "reply", |quote| Ok(Quote { author: text(quote, "author")?, text: text(quote, "text")? }))?,
+            image: part(props, "image", Picture::read)?,
+            preview: part(props, "preview", |preview| Ok(Preview {
+                domain: text(preview, "domain")?,
+                title: optional_text(preview, "title")?,
+                image: part(preview, "image", Picture::read)?,
+                icon: optional_text(preview, "icon")?,
+                thumbnail: optional_text(preview, "thumbnail")?,
+            }))?,
+            parts: parts.collect::<Result<_>>()?,
+        })
+    }
+}
+
 impl ReactTree {
-    pub(super) fn prepare_message(&mut self, id: usize, props: &Map<String, Json>) -> Result<()> {
+    pub(super) fn prepare_message(&mut self, id: usize, props: &Map) -> Result<()> {
         let count = 5 + props.get("parts").and_then(Json::as_array).map_or(0, Vec::len);
         ensure!(count <= 4096, "too many message parts");
         let mut ids = self.message_ids.remove(&id).unwrap_or_default();
@@ -35,7 +75,7 @@ impl ReactTree {
     pub(super) fn render_message(&self, id: usize, host: &HostNode) -> Result<Option<Node>> {
         let props = &host.props;
         let HostProps::Other(data) = props else { bail!("invalid message properties"); };
-        let message: Message = serde_json::from_value(Json::Object(data.clone()))?;
+        let message = Message::read(data)?;
         let ids = self.message_ids.get(&id).context("message is not mounted")?;
         let target = |part: usize, name: &'static str, args: Vec<Json>| {
             let mut operation = event_operation(id, name, args);
@@ -81,7 +121,7 @@ impl ReactTree {
             for (index, part) in message.parts.into_iter().enumerate() {
                 let start = body.len();
                 body.push_str(&part.text);
-                if let Some(url) = part.url { links.push((start..body.len(), target(5 + index, "onLinkPress", vec![json!(url)]))); }
+                if let Some(url) = part.url { links.push((start..body.len(), target(5 + index, "onLinkPress", vec![url.into()]))); }
             }
             let mut body = text(body, 20.0, None);
             if let NodeKind::Text { links: targets, .. } = &mut body.kind { *targets = links; }

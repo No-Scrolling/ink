@@ -115,14 +115,15 @@ impl Engine for QuickJs {
         Ok(pending)
     }
 
-    fn receive(&mut self, message: String, bytes: Option<Vec<u8>>) -> Result<()> {
+    fn receive(&mut self, message: Vec<u8>, bytes: Option<Vec<u8>>) -> Result<()> {
+        let message = ink_protocol::json::write(&ink_protocol::decode(&message)?);
         self.call(|ctx| {
             let receive: Function = ctx.globals().get("__inkReceive")?;
             let bytes = match bytes {
                 Some(bytes) => TypedArray::new(ctx.clone(), bytes)?.into_value(),
                 None => Value::new_undefined(ctx.clone()),
             };
-            receive.call::<_, ()>((message, bytes))
+            receive.call::<_, ()>((ctx.json_parse(message)?, bytes))
         })
     }
 
@@ -134,7 +135,7 @@ impl Engine for QuickJs {
             } else {
                 // Embedders can supply __inkReceive without loading the Ink SDK.
                 let receive: Function = ctx.globals().get("__inkReceive")?;
-                receive.call((serde_json::to_string(&result).expect("native results serialise"),))
+                receive.call((ctx.json_parse(ink_protocol::json::write(&result.value()))?,))
             }
         })
     }
@@ -173,6 +174,16 @@ impl Engine for QuickJs {
     }
 }
 
+/// What `JSON.stringify` makes of a value, and the length of its text.
+fn read(value: Value<'_>) -> rquickjs::Result<(ink_protocol::Value, usize)> {
+    let ctx = &value.ctx().clone();
+    let text = ctx.json_stringify(value)?
+        .ok_or_else(|| Exception::throw_type(ctx, "the value has no JSON form"))?
+        .to_cstring()?;
+    let value = ink_protocol::json::parse(&text).map_err(|error| throw(ctx, crate::commit::refused(error)))?;
+    Ok((value, text.len()))
+}
+
 fn throw(ctx: &Ctx<'_>, error: Thrown) -> rquickjs::Error {
     match error {
         Thrown::Error(message) => Exception::throw_message(ctx, &message),
@@ -198,10 +209,11 @@ fn install(ctx: &Ctx<'_>, bridge: Rc<Bridge>) -> rquickjs::Result<()> {
     let state = bridge.clone();
     global.set(
         "__inkPostBytes",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, message: String, bytes: TypedArray<'_, u8>| {
+        Function::new(ctx.clone(), move |ctx: Ctx<'_>, message: Value<'_>, bytes: TypedArray<'_, u8>| {
+            let (message, length) = read(message)?;
             // No JavaScript executes while borrowing the typed array; the queue owns its copy.
             let bytes = unsafe { bytes.as_bytes() };
-            state.post_bytes(message, bytes).map_err(|error| throw(&ctx, error))
+            state.post_bytes(message, length, bytes).map_err(|error| throw(&ctx, error))
         })?,
     )?;
     bytecode::evaluate_bytecode::<()>(ctx, include_bytes!(concat!(env!("OUT_DIR"), "/encoding.jsbc")))?;
@@ -219,8 +231,9 @@ fn install(ctx: &Ctx<'_>, bridge: Rc<Bridge>) -> rquickjs::Result<()> {
     let state = bridge.clone();
     global.set(
         "__inkPost",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, message: String| {
-            state.post(message).map_err(|error| throw(&ctx, error))
+        Function::new(ctx.clone(), move |ctx: Ctx<'_>, message: Value<'_>| {
+            let (message, length) = read(message)?;
+            state.post(message, length).map_err(|error| throw(&ctx, error))
         })?,
     )?;
     let state = bridge.clone();

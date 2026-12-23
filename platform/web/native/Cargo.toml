@@ -25,6 +25,7 @@ video = ["ink-core/video"]
 anyhow.workspace = true
 ink-audio = { path = "../../../crates/ink-audio" }
 ink-core = { path = "../../../crates/ink-core", default-features = false, features = ["image"] }
+ink-protocol = { path = "../../../crates/ink-protocol", features = ["json-numbers"] }
 ink-renderer-vulkan = { path = "../../../crates/ink-renderer-vulkan" }
 serde.workspace = true
 serde_json.workspace = true

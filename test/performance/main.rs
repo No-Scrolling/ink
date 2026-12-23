@@ -69,7 +69,7 @@ impl App {
                     app.tree.apply(commit, &mut app.engine).unwrap();
                 }
                 Event::Message(message) => {
-                    ready |= serde_json::from_str::<Value>(&message).unwrap()["type"] == "ready";
+                    ready |= ink_test::posted(&message)["type"] == "ready";
                 }
                 Event::Ready => {}
                 event => panic!("unexpected startup event: {}", event_name(&event)),
@@ -86,7 +86,7 @@ impl App {
 
     fn update(&mut self, payload: &str, inspect: bool) -> (Value, Value) {
         let start = Instant::now();
-        self.runtime.send(payload.to_owned()).unwrap();
+        self.runtime.send(ink_test::parsed(payload)).unwrap();
         let commit = loop {
             match self.next() {
                 Event::Commit(commit) => break commit,
@@ -200,7 +200,7 @@ fn event_name(event: &Event) -> String {
         Event::Error(error) => error.clone(),
         Event::Stopped => "stopped".into(),
         Event::Ready => "ready".into(),
-        Event::Message(message) => message.clone(),
+        Event::Message(message) => ink_test::text(message),
         Event::Commit(_) => "commit".into(),
     }
 }
@@ -217,7 +217,7 @@ fn commit_work(commit: &ReactCommit) -> Value {
             Operation::Update { props, .. } => {
                 changed_rows += props
                     .get("itemChanges")
-                    .and_then(Value::as_array)
+                    .and_then(ink_protocol::Value::as_array)
                     .map_or(0, Vec::len);
                 full_datasets +=
                     usize::from(props.contains_key("items") || props.contains_key("itemKeys"));
@@ -226,8 +226,7 @@ fn commit_work(commit: &ReactCommit) -> Value {
         }
     }
     json!({ "operations": commit.0.len(), "creates": creates, "removes": removes,
-        "changed_rows": changed_rows, "full_datasets": full_datasets,
-        "serialised_commit_bytes": serde_json::to_vec(commit).unwrap().len() })
+        "changed_rows": changed_rows, "full_datasets": full_datasets })
 }
 
 fn cells(command: &str, samples: usize, warmup: usize) -> Value {

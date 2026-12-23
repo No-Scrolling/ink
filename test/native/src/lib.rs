@@ -1,4 +1,5 @@
 use ink_core::{Engine, ReactTree};
+use ink_protocol::json;
 use ink_runtime::{AppRuntime, Entry, Event, EventReceiver, Program, Script};
 use serde_json::{Value, json};
 use std::{
@@ -170,12 +171,36 @@ pub fn next_event(events: &EventReceiver, deadline: Instant) -> Event {
         .expect("runtime did not produce the expected event before the deadline")
 }
 
+/// What an app receives for this JSON.
+pub fn parsed(source: impl std::fmt::Display) -> ink_runtime::Value {
+    json::parse(&source.to_string()).expect("JSON")
+}
+
+/// What the app posted as text, or else its JSON.
+pub fn text(value: &ink_runtime::Value) -> String {
+    value.as_str().map_or_else(|| json::write(value), str::to_owned)
+}
+
+pub fn json_value(value: &ink_runtime::Value) -> Value {
+    serde_json::from_str(&json::write(value)).expect("JSON")
+}
+
+/// Commit properties, for assertions written against JSON.
+pub fn object(map: &ink_protocol::Map) -> serde_json::Map<String, Value> {
+    map.iter().map(|(key, value)| (key.to_string(), json_value(value))).collect()
+}
+
+/// A message the app posted. Fixtures post objects, or JSON text of their own.
+pub fn posted(value: &ink_runtime::Value) -> Value {
+    serde_json::from_str(&text(value)).expect("JSON message")
+}
+
 pub fn message(events: &EventReceiver, predicate: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + WAIT;
     loop {
         match next_event(events, deadline) {
             Event::Message(source) => {
-                let value: Value = serde_json::from_str(&source).unwrap();
+                let value = posted(&source);
                 if predicate(&value) {
                     return value;
                 }
@@ -189,7 +214,7 @@ pub fn message(events: &EventReceiver, predicate: impl Fn(&Value) -> bool) -> Va
 
 pub fn command(runtime: &AppRuntime, command: &str) {
     runtime
-        .send(json!({"type":"test", "command":command}).to_string())
+        .send(parsed(json!({"type":"test", "command":command})))
         .unwrap();
 }
 
@@ -245,7 +270,7 @@ impl SceneApp {
                                 self.native_list_id = Some(*id);
                             }
                             ink_protocol::Operation::Update { id, props } if Some(*id) == self.native_list_id => {
-                                self.native_list_update = Some(props.clone());
+                                self.native_list_update = Some(object(props));
                             }
                             _ => {}
                         }
@@ -261,7 +286,7 @@ impl SceneApp {
 
     pub fn refresh(&mut self) {
         for event in self.tree.viewport_events(&mut self.engine).unwrap() {
-            self.runtime.send(event.to_string()).unwrap();
+            self.runtime.send(event).unwrap();
         }
     }
 
@@ -314,7 +339,7 @@ impl SceneApp {
         assert_eq!(request.module(), "ink");
         let routed = self
             .tree
-            .route_native_message(request.payload().to_owned())
+            .route_native_message(request.event().expect("an event").clone())
             .unwrap();
         self.runtime.send(routed).unwrap();
         message(&self.events, |value| value["type"] == "selected")

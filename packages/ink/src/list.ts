@@ -1,4 +1,4 @@
-import { createElement, Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "./react";
+import { createElement, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "./react";
 
 import { useAction } from "./action";
 import { Button, Stack, Text } from "./index";
@@ -64,11 +64,16 @@ function useListPagination({ onLoadMore, hasMore = false, onLoadOlder, hasOlder 
   };
 }
 
+// Names the edge of the data a list reached, to request each only once.
+const edgeRequest = (count: number, key?: string | null) => `${count}:${key ?? ""}`;
+
 export function useListPaginationEvents(pagination: ListPagination, paused: boolean, count: number, first?: string, last?: string) {
   const [startRequest, setStartRequest] = useState<string>();
   const [endRequest, setEndRequest] = useState<string>();
-  const start = JSON.stringify([count, first ?? null]);
-  const end = JSON.stringify([count, last ?? null]);
+  const start = edgeRequest(count, first);
+  const end = edgeRequest(count, last);
+  const onStartReached = useCallback((count: number, key: string | null) => setStartRequest(edgeRequest(count, key)), []);
+  const onEndReached = useCallback((count: number, key: string | null) => setEndRequest(edgeRequest(count, key)), []);
   useEffect(() => {
     if (!paused && startRequest === start) pagination.older.request(startRequest);
     if (!paused && endRequest === end) pagination.more.request(endRequest);
@@ -78,8 +83,8 @@ export function useListPaginationEvents(pagination: ListPagination, paused: bool
     hasOlder: !paused && pagination.older.available && !pagination.older.pending,
     moreAvailable: pagination.more.available && pagination.more.enabled,
     // Retain notifications even when the current commit cannot start loading yet.
-    onEndReached: setEndRequest,
-    onStartReached: setStartRequest,
+    onEndReached,
+    onStartReached,
   };
 }
 
@@ -94,7 +99,7 @@ export function List<T>(props: ListProps<T>) {
   }, [props.initialPosition, props.items.length, requestEnd]);
   const plan = nativeListPlan(props.renderItem);
   return pagination.wrap(plan
-    ? createElement(CompiledList<T>, { ...props, pagination, plan, key: plan.template })
+    ? createElement(CompiledList<T>, { ...props, pagination, plan, key: plan.key })
     : createElement(ReactList<T>, { ...props, pagination }));
 }
 
@@ -130,7 +135,8 @@ export function ReactList<T>({ items, keyExtractor, renderItem, gap = 47, follow
       return [key, { item: items[index], version: oldRecord && old?.measurementKey === measurementKey && Object.is(oldRecord.item, items[index]) ? oldRecord.version : revision }];
     }));
     const contentVersions = Array.from(records.values(), record => record.version);
-    if (new TextEncoder().encode(JSON.stringify({ keys, contentVersions })).length > 128 * 1024) {
+    // What the keys and versions come to as JSON, without quoting them.
+    if (new TextEncoder().encode(keys.join(",")).length + keys.length * 2 + contentVersions.join(",").length + 32 > 128 * 1024) {
       throw new Error("List metadata exceeds 128 KiB; use shorter keys or a bounded data window");
     }
     if (initialWindow.current && items.length) {

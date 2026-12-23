@@ -15,7 +15,7 @@ fn dispatch_request(app: &mut SceneApp) {
     assert_eq!(request.module(), "ink");
     let event = app
         .tree
-        .route_native_message(request.payload().to_owned())
+        .route_native_message(request.event().expect("an event").clone())
         .unwrap();
     app.runtime.send(event).unwrap();
 }
@@ -115,7 +115,7 @@ fn native_notification_navigation_selects_static_routes_and_replaces_old_history
     let mut app = navigation();
     press(&mut app, "Open encoded detail", "Detail id a/b");
     app.runtime
-        .send(json!({"type":"navigate", "path":"/detail/new"}).to_string())
+        .send(ink_test::parsed(json!({"type":"navigate", "path":"/detail/new"})))
         .unwrap();
     app.pump_until(|app| app.labels().contains(&"Static new detail".into()));
     assert!(
@@ -132,7 +132,7 @@ fn obsolete_notification_route_shows_recovery_page_and_preserves_root_state() {
     let mut app = navigation();
     press(&mut app, "Increase home", "Home count 1");
     app.runtime
-        .send(json!({"type":"navigate", "path":"/deleted-page"}).to_string())
+        .send(ink_test::parsed(json!({"type":"navigate", "path":"/deleted-page"})))
         .unwrap();
     app.pump_until(|app| app.labels().contains(&"Go back".into()));
     assert!(

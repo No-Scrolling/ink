@@ -5,10 +5,7 @@ use ink_core::StateValue;
 use ink_core::{Engine, InvalidCanvasPathStyle, ReactCommit, ReactTree, TextEdit};
 use ink_runtime::{AppRuntime, Event, Script};
 use crate::java::{Env, JByteArray, JClass, JObject, JObjectArray, JString, jboolean, jlong};
-use serde::Deserialize;
-use serde_json::value::RawValue;
-#[cfg(any(feature = "audio", feature = "memory-diagnostics"))]
-use serde_json::Value;
+use ink_protocol::{Value, json};
 
 use super::{ANDROID_LOG_ERROR, ANDROID_LOG_INFO, android_log, engine};
 
@@ -21,17 +18,6 @@ pub(super) struct ScriptRuntime {
     first_commit_applied: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct JavaScriptMessage<'a> {
-    r#type: String,
-    colour_scheme: Option<String>,
-    level: Option<String>,
-    message: Option<String>,
-    #[serde(borrow)]
-    payload: Option<&'a RawValue>,
-}
-
 /// A call for the platform: its envelope without the payload, and the payload as adapters read it,
 /// which is text itself or the JSON of anything else.
 struct PlatformCall {
@@ -40,19 +26,25 @@ struct PlatformCall {
 }
 
 impl PlatformCall {
-    // The payload is cut out of the message text, so the platform reads it once.
-    fn new(message: &str, payload: Option<&RawValue>) -> Self {
-        let Some(payload) = payload else {
-            return Self { envelope: message.to_owned(), payload: "null".to_owned() };
+    fn new(mut message: Value) -> Self {
+        let payload = match &mut message {
+            Value::Object(fields) => fields.get_mut("payload").map(std::mem::take),
+            _ => None,
         };
-        let text = payload.get();
-        let start = text.as_ptr() as usize - message.as_ptr() as usize;
-        let end = start + text.len();
-        Self {
-            envelope: format!("{}null{}", &message[..start], &message[end..]),
-            payload: serde_json::from_str(text).unwrap_or_else(|_| text.to_owned()),
-        }
+        let payload = match payload {
+            Some(Value::String(text)) => text.to_string(),
+            Some(value) => json::write(&value),
+            None => "null".to_owned(),
+        };
+        Self { envelope: json::write(&message), payload }
     }
+}
+
+/// A message from Kotlin, which writes JSON.
+pub(super) fn parse(message: &str) -> Option<Value> {
+    json::parse(message)
+        .map_err(|error| android_log(ANDROID_LOG_ERROR, &format!("could not read a native message: {error}")))
+        .ok()
 }
 
 impl ScriptRuntime {
@@ -61,28 +53,25 @@ impl ScriptRuntime {
         let mut value = self.tree.memory_diagnostics();
         let (bytes, high_water) = self.runtime.queue_metrics();
         if let Some(fields) = value.as_object_mut() {
-            fields.insert("queuePayloadBytes".into(), Value::from(bytes));
-            fields.insert("queuePayloadHighWaterBytes".into(), Value::from(high_water));
+            fields.insert("queuePayloadBytes", Value::from(bytes));
+            fields.insert("queuePayloadHighWaterBytes", Value::from(high_water));
         }
         value
     }
 
     #[cfg(feature = "audio")]
     pub(super) fn notify_controller(&self, id: u64, value: Value) -> Result<()> {
-        self.send(
-            serde_json::json!({ "type": "controller", "id": id, "value": value })
-                .to_string(),
-        )
+        self.send(Value::object([("type", "controller".into()), ("id", id.into()), ("value", value)]))
     }
 
-    pub(super) fn send(&self, message: String) -> Result<()> {
+    pub(super) fn send(&self, message: Value) -> Result<()> {
         self.runtime.send(self.tree.route_native_message(message)?)
     }
 
     pub(super) fn notify_inputs(&mut self, engine: &mut Engine) -> Result<()> {
         if cfg!(feature = "text-input") {
             for event in self.tree.input_events(engine) {
-                self.send(event.to_string())?;
+                self.send(event)?;
             }
         }
         self.notify_viewports(engine)
@@ -96,9 +85,9 @@ impl ScriptRuntime {
         for event in self.tree.viewport_events(engine)? {
             if event["name"] == "onWindow" {
                 let id = event["id"].as_u64().expect("viewport event has a list ID");
-                self.runtime.send_latest(id, event.to_string())?;
+                self.runtime.send_latest(id, event)?;
             } else {
-                self.runtime.send(event.to_string())?;
+                self.runtime.send(event)?;
             }
         }
         Ok(())
@@ -117,7 +106,7 @@ impl ScriptRuntime {
         };
         self.notify_inputs(engine)?;
         if let Some(event) = submit {
-            self.send(event.to_string())?;
+            self.send(event)?;
         }
         Ok(changed)
     }
@@ -174,32 +163,23 @@ impl ScriptRuntime {
                         Err(error) => return Err(error),
                     }
                 }
-                Event::Message(message) => {
-                    let decoded: JavaScriptMessage = serde_json::from_str(&message)?;
-                    match decoded.r#type.as_str() {
-                        "call" | "cancel" => self.calls.push(PlatformCall::new(&message, decoded.payload)),
-                        "appearance" => {
-                            let light = match decoded.colour_scheme.as_deref() {
-                                Some("light") => true,
-                                Some("dark") => false,
-                                _ => bail!("invalid colour scheme"),
-                            };
-                            changed |= engine.set_colour_scheme(light);
-                        }
-                        "log" => android_log(
-                            if decoded.level.as_deref() == Some("error") {
-                                ANDROID_LOG_ERROR
-                            } else {
-                                ANDROID_LOG_INFO
-                            },
-                            decoded.message.as_deref().unwrap_or(""),
-                        ),
-                        "error" => {
-                            bail!("{}", decoded.message.as_deref().unwrap_or("React failed"))
-                        }
-                        _ => bail!("unknown JavaScript message"),
+                Event::Message(message) => match message["type"].as_str() {
+                    Some("call" | "cancel") => self.calls.push(PlatformCall::new(message)),
+                    Some("appearance") => {
+                        let light = match message["colourScheme"].as_str() {
+                            Some("light") => true,
+                            Some("dark") => false,
+                            _ => bail!("invalid colour scheme"),
+                        };
+                        changed |= engine.set_colour_scheme(light);
                     }
-                }
+                    Some("log") => android_log(
+                        if message["level"].as_str() == Some("error") { ANDROID_LOG_ERROR } else { ANDROID_LOG_INFO },
+                        message["message"].as_str().unwrap_or(""),
+                    ),
+                    Some("error") => bail!("{}", message["message"].as_str().unwrap_or("React failed")),
+                    _ => bail!("unknown JavaScript message"),
+                },
             }
             if index == 63 || started.elapsed() >= Duration::from_millis(4) {
                 self.runtime.request_drain();
@@ -217,13 +197,10 @@ pub(super) fn state_json(value: StateValue) -> Value {
         StateValue::Null => Value::Null,
         StateValue::Number(value) => Value::from(value),
         StateValue::Bool(value) => Value::Bool(value),
-        StateValue::String(value) => Value::String(value),
+        StateValue::String(value) => value.into(),
         StateValue::List(values) => Value::Array(values.into_iter().map(state_json).collect()),
         StateValue::Object(values) => Value::Object(
-            values
-                .into_iter()
-                .map(|(key, value)| (key, state_json(value)))
-                .collect(),
+            values.into_iter().map(|(key, value)| (key, state_json(value))).collect(),
         ),
     }
 }
@@ -417,7 +394,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceive(
     handle: jlong,
     message: JString<'_>,
 ) {
-    let message = env.string(message);
+    let Some(message) = parse(&env.string(message)) else { return };
     if let Some(engine) = engine(handle)
         && let engine = engine.lock_arc()
         && let Some(script) = &engine.script
@@ -476,7 +453,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptBytes<'
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceiveBytes(
     env: Env<'_>, _class: JClass<'_>, handle: jlong, message: JString<'_>, bytes: JByteArray<'_>,
 ) -> jboolean {
-    let (message, bytes) = (env.string(message), env.bytes(bytes));
+    let (Some(message), bytes) = (parse(&env.string(message)), env.bytes(bytes)) else { return false as jboolean };
     (engine(handle).map(|engine| engine.lock_arc()).is_some_and(|engine| engine.script.as_ref().is_some_and(|script| script.runtime.send_bytes(message, bytes).is_ok()))) as jboolean
 }
 
@@ -489,7 +466,9 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCaptureState(
     let value = env.string(value);
     engine(handle).map(|engine| engine.lock_arc()).is_some_and(|mut engine| {
         if value.is_empty() { engine.engine.remove_capture_state(controller as u64); return false; }
-        serde_json::from_str(&value).ok().is_some_and(|value| engine.engine.update_capture_state(controller as u64, &value))
+        // Only native modules and the app's own Kotlin publish state, and their builds read fractions.
+        cfg!(feature = "json-numbers")
+            && parse(&value).is_some_and(|value| engine.engine.update_capture_state(controller as u64, &value))
     }) as jboolean
 }
 

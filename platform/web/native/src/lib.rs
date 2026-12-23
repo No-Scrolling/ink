@@ -14,6 +14,7 @@ use ink_core::{
     Engine, ImageFit, InvalidCanvasPathStyle, NativeRequestKind, PointerOutcome, ReactCommit,
     ReactTree, ResourceError, ResourceErrorKind, TextEdit, TextInputAction,
 };
+use ink_protocol::{Value, json};
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
 use serde::Serialize;
 
@@ -44,6 +45,10 @@ fn push(kind: char, record: &str) {
         outbox.push_str(record);
         outbox.push('\n');
     });
+}
+
+fn push_event(event: &Value) {
+    push('J', &json::write(event));
 }
 
 fn push_error(error: &anyhow::Error) {
@@ -82,7 +87,7 @@ impl Host {
     /// Queue input and list viewport events, then native requests the scene started.
     fn settle(&mut self) -> Result<()> {
         for event in self.tree.input_events(&self.engine) {
-            push('J', &event.to_string());
+            push_event(&event);
         }
         if ink_core::fallback_fonts_needed() {
             if !self.requested_fallback_fonts {
@@ -93,12 +98,12 @@ impl Host {
             return Ok(());
         }
         for event in self.tree.viewport_events(&mut self.engine)? {
-            push('J', &event.to_string());
+            push_event(&event);
         }
         while let Some(request) = self.engine.take_native_request() {
             if request.module() == "ink" && request.operation() == "event" {
-                let message = self.tree.route_native_message(request.payload().to_owned())?;
-                push('J', &message);
+                let event = request.event().context("event request has no event")?;
+                push_event(&self.tree.route_native_message(event.clone())?);
                 self.engine.complete_native_action(request.id());
                 continue;
             }
@@ -248,7 +253,8 @@ pub extern "C" fn ink_outbox_clear() {
 #[unsafe(no_mangle)]
 pub extern "C" fn ink_commit(batch: *const u8, length: usize) -> bool {
     with_host(|host| {
-        let commit: ReactCommit = serde_json::from_slice(bytes(batch, length)).context("invalid React commit")?;
+        let operations = json::parse(text(batch, length)?).context("invalid React commit")?;
+        let commit = ReactCommit::from_value(operations).map_err(anyhow::Error::msg)?;
         host.tree.apply(commit, &mut host.engine)?;
         Ok(true)
     })
@@ -435,7 +441,7 @@ pub extern "C" fn ink_capture_state(controller: f64, state: *const u8, length: u
             host.engine.remove_capture_state(controller as u64);
             return Ok(false);
         }
-        Ok(host.engine.update_capture_state(controller as u64, &serde_json::from_str(state)?))
+        Ok(host.engine.update_capture_state(controller as u64, &json::parse(state)?))
     })
 }
 
@@ -552,10 +558,10 @@ pub extern "C" fn ink_text_edit(action: i32, value: *const u8, length: usize) ->
         let submit = if edit == TextEdit::Submit { host.tree.submit_event(&host.engine) } else { None };
         let changed = submit.is_none() && host.engine.edit_text(edit);
         for event in host.tree.input_events(&host.engine) {
-            push('J', &event.to_string());
+            push_event(&event);
         }
         if let Some(event) = submit {
-            push('J', &event.to_string());
+            push_event(&event);
         }
         Ok(changed)
     })

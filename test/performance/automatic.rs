@@ -48,14 +48,14 @@ impl App {
 
     fn send(&self, mut message: Value) {
         message["type"] = json!("benchmark");
-        self.runtime.send(message.to_string()).unwrap();
+        self.runtime.send(ink_test::parsed(message)).unwrap();
     }
 
     fn refresh(&mut self) -> usize {
         let events = self.tree.viewport_events(&mut self.engine).unwrap();
         let count = events.len();
         for event in events {
-            self.runtime.send(event.to_string()).unwrap();
+            self.runtime.send(event).unwrap();
         }
         count
     }
@@ -68,7 +68,7 @@ impl App {
                 value
             }
             Event::Message(message) => {
-                let message: Value = serde_json::from_str(&message).unwrap();
+                let message: Value = ink_test::posted(&message);
                 match message["type"].as_str() {
                     Some("ready") => self.started = true,
                     Some("observed") => self.report = Some(message),
@@ -180,7 +180,7 @@ impl App {
         ));
         let events = self.tree.input_events(&self.engine);
         assert_eq!(events.len(), 1);
-        self.runtime.send(events[0].to_string()).unwrap();
+        self.runtime.send(events[0].clone()).unwrap();
     }
 
     fn press(&mut self, key: usize, index: usize, generation: usize) {
@@ -202,7 +202,7 @@ impl App {
         let request = self.engine.take_native_request().expect("native row press");
         let event = self
             .tree
-            .route_native_message(request.payload().to_owned())
+            .route_native_message(request.event().expect("an event").clone())
             .unwrap();
         self.runtime.send(event).unwrap();
         self.wait(|app| app.label(&format!("Lists {key}:{index}:Generation {generation}")));
@@ -213,7 +213,7 @@ fn input_value(commit: &ReactCommit) -> Option<String> {
     commit.0.iter().find_map(|op| match op {
         Operation::Update { props, .. } => props
             .get("value")
-            .and_then(Value::as_str)
+            .and_then(ink_protocol::Value::as_str)
             .map(str::to_owned),
         _ => None,
     })
@@ -238,7 +238,7 @@ fn workload(count: usize, command: &str, samples: usize, warmup: usize) -> Value
         );
     }
     json!({"name":format!("ordinary-{command}-{count}"),"count":count,"samples":times,
-        "memory":app.tree.memory_diagnostics(),"queue_high_water_bytes":app.runtime.queue_metrics().1})
+        "memory":ink_test::json_value(&app.tree.memory_diagnostics()),"queue_high_water_bytes":app.runtime.queue_metrics().1})
 }
 
 fn typing(count: usize, samples: usize, warmup: usize) -> Value {

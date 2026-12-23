@@ -1,12 +1,17 @@
 use ink_core::{Engine, ReactTree, Scene};
 use serde_json::json;
 
+fn commit(operations: serde_json::Value) -> ink_protocol::ReactCommit {
+    let value = ink_protocol::json::parse(&operations.to_string()).unwrap();
+    ink_protocol::ReactCommit::from_value(value).unwrap()
+}
+
 fn text_scene(strikethrough: bool) -> (Engine, ReactTree) {
     let mut engine = Engine::new();
     engine.set_viewport(1080, 1240);
     engine.set_viewport_scale(1.0);
     let mut tree = ReactTree::default();
-    tree.apply(serde_json::from_value(json!([
+    tree.apply(commit(json!([
         {"op":"create","id":1,"type":"Screen","props":{}},
         {"op":"insert","id":1,"parent":0},
         {"op":"create","id":5,"type":"Stack","props":{"align":"start"}},
@@ -17,7 +22,7 @@ fn text_scene(strikethrough: bool) -> (Engine, ReactTree) {
         {"op":"insert","id":3,"parent":5},
         {"op":"create","id":4,"type":"Text","props":{"text":"xxxx xxxx xxxx","width":100,"align":"end","maxLines":1,"size":24,"strikethrough":strikethrough}},
         {"op":"insert","id":4,"parent":5}
-    ])).unwrap(), &mut engine).unwrap();
+    ])), &mut engine).unwrap();
     (engine, tree)
 }
 
@@ -67,10 +72,9 @@ fn strikethrough_follows_wrapped_and_truncated_lines_without_changing_layout() {
 fn strikethrough_updates_with_fixed_width_text_and_can_be_removed() {
     let (mut engine, mut tree) = text_scene(true);
     tree.apply(
-        serde_json::from_value(json!([
-            {"op":"text","ids":[4],"values":["xx"]}
-        ]))
-        .unwrap(),
+        commit(json!([
+            {"op":"text","changes":[4, "xx"]}
+        ])),
         &mut engine,
     )
     .unwrap();
@@ -79,9 +83,9 @@ fn strikethrough_updates_with_fixed_width_text_and_can_be_removed() {
     assert!((line.rect.width - 26.904).abs() < 0.001);
     assert_eq!(line.rect.y, 231.0);
     let count = engine.scene().quads.len();
-    tree.apply(serde_json::from_value(json!([
+    tree.apply(commit(json!([
         {"op":"update","id":4,"props":{"text":"xx","width":100,"align":"end","maxLines":1,"size":24,"strikethrough":false}}
-    ])).unwrap(), &mut engine).unwrap();
+    ])), &mut engine).unwrap();
     assert_eq!(engine.scene().quads.len(), count - 1);
 }
 
@@ -104,7 +108,7 @@ fn wrapped_text_scene(mut props: serde_json::Value, children: &[serde_json::Valu
         operations.push(json!({"op":"insert","id":id,"parent":2}));
     }
     ReactTree::default()
-        .apply(serde_json::from_value(json!(operations)).unwrap(), &mut engine)
+        .apply(commit(json!(operations)), &mut engine)
         .unwrap();
     engine
 }
@@ -180,7 +184,7 @@ fn wrapped_inline_link_stays_together_and_tappable() {
     let request = engine.take_native_request().unwrap();
     assert_eq!(request.operation(), "event");
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(request.payload()).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&ink_protocol::json::write(request.event().unwrap())).unwrap(),
         json!({"type":"event", "id":3, "name":"onPress", "args":[]})
     );
 
@@ -194,14 +198,14 @@ fn weighted_lines(props: serde_json::Value) -> Vec<(String, ink_core::FontWeight
     let mut engine = Engine::new();
     engine.set_viewport(1080, 1240);
     engine.set_viewport_scale(1.0);
-    ReactTree::default().apply(serde_json::from_value(json!([
+    ReactTree::default().apply(commit(json!([
         {"op":"create","id":1,"type":"Screen","props":{}},
         {"op":"insert","id":1,"parent":0},
         {"op":"create","id":3,"type":"Stack","props":{"align":"start"}},
         {"op":"insert","id":3,"parent":1},
         {"op":"create","id":2,"type":"Text","props":props},
         {"op":"insert","id":2,"parent":3}
-    ])).unwrap(), &mut engine).unwrap();
+    ])), &mut engine).unwrap();
     engine.scene().text.iter().map(|run| (run.text.to_string(), run.style.weight)).collect()
 }
 
@@ -228,10 +232,10 @@ fn light_text_is_measured_and_drawn_with_the_light_face() {
 #[test]
 fn unknown_text_weights_are_rejected() {
     let mut engine = Engine::new();
-    let result = ReactTree::default().apply(serde_json::from_value(json!([
+    let result = ReactTree::default().apply(commit(json!([
         {"op":"create","id":1,"type":"Text","props":{"text":"x", "weight":"bold"}},
         {"op":"insert","id":1,"parent":0}
-    ])).unwrap(), &mut engine);
+    ])), &mut engine);
     assert!(result.unwrap_err().to_string().contains("unsupported text weight bold"));
 }
 
@@ -264,7 +268,7 @@ fn stacked_engine(texts: serde_json::Value) -> Engine {
         operations.push(json!({"op":"create","id":id,"type":"Text","props":props}));
         operations.push(json!({"op":"insert","id":id,"parent":2}));
     }
-    ReactTree::default().apply(serde_json::from_value(json!(operations)).unwrap(), &mut engine).unwrap();
+    ReactTree::default().apply(commit(json!(operations)), &mut engine).unwrap();
     engine
 }
 
@@ -325,7 +329,7 @@ fn scrolling_text_keeps_moving_after_an_unrelated_update() {
     engine.set_viewport(1080, 1240);
     engine.set_viewport_scale(1.0);
     let mut tree = ReactTree::default();
-    tree.apply(serde_json::from_value(json!([
+    tree.apply(commit(json!([
         {"op":"create","id":1,"type":"Screen","props":{}},
         {"op":"insert","id":1,"parent":0},
         {"op":"create","id":2,"type":"Stack","props":{"align":"start"}},
@@ -334,11 +338,11 @@ fn scrolling_text_keeps_moving_after_an_unrelated_update() {
         {"op":"insert","id":3,"parent":2},
         {"op":"create","id":4,"type":"Text","props":{"text":"one"}},
         {"op":"insert","id":4,"parent":1}
-    ])).unwrap(), &mut engine).unwrap();
+    ])), &mut engine).unwrap();
     assert!(engine.has_scene_animations());
-    tree.apply(serde_json::from_value(json!([
+    tree.apply(commit(json!([
         {"op":"update","id":4,"props":{"text":"two", "size":24}}
-    ])).unwrap(), &mut engine).unwrap();
+    ])), &mut engine).unwrap();
     assert!(engine.scene().text.iter().any(|run| run.text == "two"));
     assert!(engine.has_scene_animations(), "relayout must not drop a visible marquee");
 }
@@ -362,7 +366,7 @@ fn scrolling_text_below_the_screen_animates_only_once_scrolled_into_view() {
     operations.push(json!({"op":"insert","id":3,"parent":1}));
     operations.push(json!({"op":"create","id":2,"type":"Text","props":{"text":"a long now-playing title that overflows", "width":70, "scroll":true}}));
     operations.push(json!({"op":"insert","id":2,"parent":3}));
-    ReactTree::default().apply(serde_json::from_value(json!(operations)).unwrap(), &mut engine).unwrap();
+    ReactTree::default().apply(commit(json!(operations)), &mut engine).unwrap();
     let label = engine.scene().text.iter().position(|run| run.text.starts_with("a long")).expect("the label is laid out in the overscan");
     assert!(engine.scene().text[label].rect.y > 1240.0);
     assert_eq!(engine.scene().text[label + 1].text, engine.scene().text[label].text, "the label overflows into a marquee");

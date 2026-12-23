@@ -1,7 +1,7 @@
 use super::*;
 
 impl ReactTree {
-    pub(super) fn prepare_playing(&mut self, id: usize, props: &Map<String, Json>) -> Result<()> {
+    pub(super) fn prepare_playing(&mut self, id: usize, props: &Map) -> Result<()> {
         let count = 9 + props.get("artists").and_then(Json::as_array).map_or(0, Vec::len)
             + props.get("actions").and_then(Json::as_array).map_or(0, Vec::len);
         ensure!(count <= 4096, "too many player controls");
@@ -56,7 +56,7 @@ impl ReactTree {
             let part = 9 + index;
             labels.push(pressable(part, Node { identity: NodeIdentity(ids[part]), kind: NodeKind::PlayingLabel {
                 text: artist.get("name").and_then(Json::as_str).context("artist requires a name")?.to_owned(), size: 14.0,
-            } }, (artist.get("interactive") == Some(&Json::Bool(true))).then(|| action(part, "onArtistPress", vec![json!(index)])), None, false));
+            } }, (artist.get("interactive") == Some(&Json::Bool(true))).then(|| action(part, "onArtistPress", vec![index.into()])), None, false));
         }
         content.push(vertical(labels, 0.0, Alignment::Centre));
         let position = playback_seconds(props, "position", 1000.0)?;
@@ -98,7 +98,7 @@ impl ReactTree {
                 let child = if let Some(label) = item.get("label").and_then(Json::as_str) {
                     Node::text(label.into(), Some(22.0), TextAlign::Start, None, TextStyle::tabular(true))
                 } else { icon(item.get("icon").and_then(Json::as_str).context("action requires a label or icon")?, 44.0, false)? };
-                actions.push(pressable(part, child, (item.get("disabled") != Some(&Json::Bool(true))).then(|| action(part, "onActionPress", vec![json!(index)])), None,
+                actions.push(pressable(part, child, (item.get("disabled") != Some(&Json::Bool(true))).then(|| action(part, "onActionPress", vec![index.into()])), None,
                     item.get("selected") == Some(&Json::Bool(true))));
             }
         }

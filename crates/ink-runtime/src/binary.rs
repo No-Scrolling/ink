@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use ink_protocol::Value;
 use super::{Event, EventSink, MAX_MESSAGE_BYTES, bridge::Thrown};
 
 pub(super) const MAX_BYTES: usize = 512 * 1024;
@@ -26,12 +27,11 @@ impl Buffers {
 }
 
 impl Buffers {
-    pub(crate) fn post(&self, message: String, bytes: Option<&[u8]>, events: &EventSink) -> Result<(), Thrown> {
-        if message.len() > MAX_MESSAGE_BYTES { return Err(Thrown::Range("native message is too large".into())); }
-        let request: serde_json::Value = serde_json::from_str(&message).map_err(|_| Thrown::Type("invalid binary request".into()))?;
-        let id = request.get("id").and_then(serde_json::Value::as_u64).filter(|id| *id > 0)
+    pub(crate) fn post(&self, request: Value, length: usize, bytes: Option<&[u8]>, events: &EventSink) -> Result<(), Thrown> {
+        if length > MAX_MESSAGE_BYTES { return Err(Thrown::Range("native message is too large".into())); }
+        let id = request.get("id").and_then(Value::as_u64).filter(|id| *id > 0)
             .ok_or_else(|| Thrown::Type("invalid binary request ID".into()))?;
-        if request.get("type").and_then(serde_json::Value::as_str) != Some("call") || request.get("binary") != Some(&serde_json::Value::Bool(true)) {
+        if request["type"] != *"call" || request["binary"] != Value::Bool(true) {
             return Err(Thrown::Type("binary payload requires a native call".into()));
         }
         let bytes = bytes.ok_or_else(|| Thrown::Type("detached binary buffer".into()))?;
@@ -43,7 +43,7 @@ impl Buffers {
         if queued.buffers.contains_key(&id) { return Err(Thrown::Type("duplicate binary request ID".into())); }
         queued.buffers.insert(id, bytes.to_vec());
         queued.bytes += bytes.len();
-        if events.try_send(Event::Message(message)).is_err() {
+        if events.try_send_sized(Event::Message(request), length).is_err() {
             queued.remove(id);
             return Err(Thrown::Error("busy: native event queue is unavailable".into()));
         }

@@ -6,9 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define INK_PROGRAM_ABI 4
+#define INK_PROGRAM_ABI 5
 
-// Borrowed for one call. Text is UTF-8 without a terminator.
+// Borrowed for one call. Text is UTF-8 without a terminator, and messages are values in the binary
+// form `README.md` describes.
 typedef struct InkBytes {
   const uint8_t *data;
   size_t length;
@@ -30,7 +31,7 @@ typedef struct InkHost {
   void (*fail)(void *context, InkBytes message);
   // Queues the coordinates of the next canvas path in the following commit.
   int32_t (*path)(void *context, const float *points, size_t count);
-  // A React commit as a JSON array of operations.
+  // A React commit as an array of operations.
   int32_t (*commit)(void *context, InkBytes operations);
   int32_t (*post)(void *context, InkBytes message);
   int32_t (*post_bytes)(void *context, InkBytes message, InkBytes bytes);

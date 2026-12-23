@@ -18,7 +18,7 @@ fn main() -> anyhow::Result<()> {
     let (_runtime, events) = AppRuntime::spawn_script(script, || {}, None::<fn() -> anyhow::Result<Script>>, None)?;
     loop {
         let (kind, text) = match events.recv()? {
-            Event::Message(text) => ("message", text),
+            Event::Message(text) => ("message", ink_test::text(&text)),
             Event::Error(text) => ("error", text),
             Event::Stopped => ("error", "the runtime stopped".into()),
             _ => continue,
