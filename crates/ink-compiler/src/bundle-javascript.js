@@ -5,6 +5,7 @@ import { parseEnv } from "node:util";
 import { compileDataViews } from "./data-views.js";
 import { compileNativeLists } from "./native-lists.js";
 import { webEntry } from "./web-usage.js";
+import { allFormats, codeFormats } from "./code-formats.js";
 import elementGroups from "./elements.json";
 const [root, entry, output, profile = "release", routing, target] = Bun.argv.slice(2);
 const development = profile === "development";
@@ -35,6 +36,7 @@ for (const name of [".env", ".env.local"]) {
 Object.assign(environment, process.env);
 const publicEnvironment = Object.fromEntries(Object.entries(environment).filter(([key]) => key.startsWith("INK_PUBLIC_")));
 const capabilities = new Set();
+const moduleFormats = new Map();
 const moduleCapabilities = new Map();
 // What the elements of the host need, by their type.
 const elementCapabilities = {
@@ -272,6 +274,7 @@ function htmlDecoder(...args) {
           ts.forEachChild(node, visit);
         }
         visit(source);
+        moduleFormats.set(path, codeFormats(ts, source, packageName));
         moduleCapabilities.set(path, [...requirements]);
         if (development) for (const name of requirements) capabilities.add(name);
       }
@@ -535,14 +538,24 @@ if (!development && networkEntry && result.success) {
   for (const name of moduleCapabilities.get(networkEntry) ?? []) capabilities.add(name);
 }
 if (!result.success) { for (const log of result.logs) console.error(log); process.exit(1); }
+const formats = new Set();
+let openFormats = development, asksBarcode = false, asksScanner = false;
 if (!development) {
   for (const bundle of Object.values(result.metafile.outputs)) {
     for (const [path, contribution] of Object.entries(bundle.inputs)) {
       if (contribution.bytesInOutput === 0) continue;
       for (const name of moduleCapabilities.get(resolve(bundleDirectory, path)) ?? []) capabilities.add(name);
+      const asked = moduleFormats.get(resolve(bundleDirectory, path));
+      if (!asked) continue;
+      for (const name of asked.written) formats.add(name);
+      openFormats ||= asked.open;
+      asksBarcode ||= asked.barcode;
+      asksScanner ||= asked.scanner;
     }
   }
 }
+// Codes which something other than a call in sight asks for can have any format.
+openFormats ||= capabilities.has("barcode-generate") && !asksBarcode || capabilities.has("code-scanner") && !asksScanner;
 let devRuntimeHash;
 if (development) {
   const bootstrapEntry = resolve(dirname(output), "framework-entry.js");
@@ -613,4 +626,4 @@ function collect(node) {
   ts.forEachChild(node, collect);
 }
 collect(ts.createSourceFile(output, bundledCode, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
-await Bun.write(`${output}.metadata.json`, JSON.stringify({ devRuntimeHash, refreshCompatibilityHash: development ? new Bun.CryptoHasher("sha256").update(JSON.stringify([...persistentModules].sort())).digest("hex") : undefined, inputs: [...inputs].sort(), capabilities: [...capabilities].sort(), elements: [...elements].sort(), assets: [...assets].map(([name,path])=>({name,path})), icons: [...icons.values()] }));
+await Bun.write(`${output}.metadata.json`, JSON.stringify({ devRuntimeHash, refreshCompatibilityHash: development ? new Bun.CryptoHasher("sha256").update(JSON.stringify([...persistentModules].sort())).digest("hex") : undefined, inputs: [...inputs].sort(), capabilities: [...capabilities].sort(), formats: openFormats ? allFormats : [...formats].sort(), elements: [...elements].sort(), assets: [...assets].map(([name,path])=>({name,path})), icons: [...icons.values()] }));

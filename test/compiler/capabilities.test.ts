@@ -15,6 +15,9 @@ async function withProject(run: (root: string) => Promise<void>) {
     for (const [name, path] of [
       ["ink", resolve(repository, "packages/ink")],
       ["@ink/network", resolve(repository, "packages/network")],
+      ["@ink/barcode", resolve(repository, "packages/barcode")],
+      ["@ink/camera", resolve(repository, "packages/camera")],
+      ["@ink/files", resolve(repository, "packages/files")],
       ["@ink/overlays", resolve(repository, "packages/overlays")],
       ["react", dirname(Bun.resolveSync("react/package.json", resolve(repository, "packages/ink")))],
     ] as const) await symlink(path, resolve(root, "node_modules", name));
@@ -41,7 +44,7 @@ async function compile(root: string, splitWeb = true, command: "compile" | "nati
 }
 
 async function manifest(root: string) {
-  return JSON.parse(await readFile(resolve(root, ".ink/android/assets/ink-capabilities-v1.json"), "utf8")) as { version: number; capabilities: string[]; without: string[] };
+  return JSON.parse(await readFile(resolve(root, ".ink/android/assets/ink-capabilities-v1.json"), "utf8")) as { version: number; capabilities: string[]; without: string[]; formats: string[] | null };
 }
 
 test("explicit recording and detached-playback capabilities include their transitive requirements once", async () => {
@@ -409,3 +412,33 @@ test("a release leaves out an element or property only when its program cannot n
     expect((await manifest(root)).without).toEqual(["barcode", "capture", "media-picker", "pitch"]);
   });
 }, 90_000);
+
+// Android leaves out the readers and writers of the formats which are not listed, so a missed one cannot be used.
+test("an app keeps only the barcode formats it and its packages name, or all when a format comes from data", async () => {
+  await withProject(async root => {
+    const every = ["aztec", "codabar", "code-128", "code-39", "code-93", "data-matrix", "ean-13", "ean-8", "itf", "pdf417", "qr", "upc-a", "upc-e"];
+    const formats = async (page: string) => {
+      await writeFile(resolve(root, "app/index.tsx"), page);
+      expect(await compile(root)).toMatchObject({ exitCode: 0 });
+      return (await manifest(root)).formats?.sort();
+    };
+    const page = (imports: string, body: string, element: string) => `${imports}
+import { Screen } from "ink";
+export default function Page() { ${body} return <Screen>${element}</Screen>; }
+`;
+    const barcode = 'import { Barcode } from "@ink/barcode";';
+    expect(await formats(page(barcode, "", '<Barcode format="qr" value="a" size={200} />'))).toEqual(["qr"]);
+    expect(await formats(page(barcode, 'const pass = JSON.parse(String(Date.now())) as { format: "qr" };', '<Barcode format={pass.format} value="a" size={200} />'))).toEqual(every);
+    expect(await formats(page(barcode, 'const props = { value: "a", size: 200, format: "qr" as const };', "<Barcode {...props} />"))).toEqual(every);
+    const scan = 'import { CameraPreview, useCodeScanner } from "@ink/barcode/scan";';
+    const preview = "<CameraPreview controller={scanner} />";
+    expect(await formats(page(scan, 'const scanner = useCodeScanner({ formats: ["ean-13", "upc-a"] });', preview))).toEqual(["ean-13", "upc-a"]);
+    expect(await formats(page(scan, "const scanner = useCodeScanner();", preview))).toEqual(every);
+
+    const dependency = resolve(root, "node_modules/contract-pass");
+    await mkdir(dependency);
+    await writeFile(resolve(dependency, "package.json"), '{"name":"contract-pass","exports":"./index.tsx"}\n');
+    await writeFile(resolve(dependency, "index.tsx"), 'import { Barcode } from "@ink/barcode";\nexport function Pass() { return <Barcode format="code-128" value="a" size={200} />; }\n');
+    expect(await formats(page('import { Pass } from "contract-pass";', "", "<Pass />"))).toEqual(["code-128"]);
+  });
+}, 240_000);

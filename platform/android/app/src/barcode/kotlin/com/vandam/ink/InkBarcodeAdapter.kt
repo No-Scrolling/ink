@@ -9,7 +9,20 @@ import android.graphics.Typeface
 import android.graphics.Color
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
-import com.google.zxing.MultiFormatWriter
+import com.google.zxing.Writer
+import com.google.zxing.aztec.AztecWriter
+import com.google.zxing.datamatrix.DataMatrixWriter
+import com.google.zxing.oned.CodaBarWriter
+import com.google.zxing.oned.Code128Writer
+import com.google.zxing.oned.Code39Writer
+import com.google.zxing.oned.Code93Writer
+import com.google.zxing.oned.EAN13Writer
+import com.google.zxing.oned.EAN8Writer
+import com.google.zxing.oned.ITFWriter
+import com.google.zxing.oned.UPCAWriter
+import com.google.zxing.oned.UPCEWriter
+import com.google.zxing.pdf417.PDF417Writer
+import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -35,7 +48,8 @@ private class InkBarcodeAdapter(private val activity: Activity) : BarcodeAdapter
                 require(size > 0 && size <= 1080) { "Invalid barcode size" }
                 val pixels = request.getInt("pixelSize")
                 require(pixels in 1..4096) { "Barcode image is too large" }
-                val format = when (source.getString("format")) {
+                val name = source.getString("format")
+                val format = when (name) {
                     "qr" -> BarcodeFormat.QR_CODE
                     "aztec" -> BarcodeFormat.AZTEC
                     "data-matrix" -> BarcodeFormat.DATA_MATRIX
@@ -55,7 +69,7 @@ private class InkBarcodeAdapter(private val activity: Activity) : BarcodeAdapter
                 if (format == BarcodeFormat.QR_CODE || format == BarcodeFormat.PDF_417) {
                     hints[EncodeHintType.MARGIN] = 2
                 }
-                val matrix = MultiFormatWriter().encode(value, format, 0, 0, hints)
+                val matrix = writer(format, name).encode(value, format, 0, 0, hints)
                 val linear = matrix.height == 1
                 val horizontalBorder = if (format == BarcodeFormat.AZTEC || format == BarcodeFormat.DATA_MATRIX) 2 else 0
                 val verticalBorder = if (linear) 2 else horizontalBorder
@@ -115,6 +129,25 @@ private class InkBarcodeAdapter(private val activity: Activity) : BarcodeAdapter
         }
         requests[requestId] = task
         executor.execute(task)
+    }
+
+    // Each format's own writer, as ZXing's `MultiFormatWriter` would keep them all. A build leaves out the
+    // writers of the formats its app never names.
+    private fun writer(format: BarcodeFormat, name: String): Writer = when {
+        BuildConfig.INK_CODE_QR && format == BarcodeFormat.QR_CODE -> QRCodeWriter()
+        BuildConfig.INK_CODE_AZTEC && format == BarcodeFormat.AZTEC -> AztecWriter()
+        BuildConfig.INK_CODE_DATA_MATRIX && format == BarcodeFormat.DATA_MATRIX -> DataMatrixWriter()
+        BuildConfig.INK_CODE_PDF417 && format == BarcodeFormat.PDF_417 -> PDF417Writer()
+        BuildConfig.INK_CODE_EAN_13 && format == BarcodeFormat.EAN_13 -> EAN13Writer()
+        BuildConfig.INK_CODE_EAN_8 && format == BarcodeFormat.EAN_8 -> EAN8Writer()
+        BuildConfig.INK_CODE_UPC_A && format == BarcodeFormat.UPC_A -> UPCAWriter()
+        BuildConfig.INK_CODE_UPC_E && format == BarcodeFormat.UPC_E -> UPCEWriter()
+        BuildConfig.INK_CODE_CODE_39 && format == BarcodeFormat.CODE_39 -> Code39Writer()
+        BuildConfig.INK_CODE_CODE_93 && format == BarcodeFormat.CODE_93 -> Code93Writer()
+        BuildConfig.INK_CODE_CODE_128 && format == BarcodeFormat.CODE_128 -> Code128Writer()
+        BuildConfig.INK_CODE_ITF && format == BarcodeFormat.ITF -> ITFWriter()
+        BuildConfig.INK_CODE_CODABAR && format == BarcodeFormat.CODABAR -> CodaBarWriter()
+        else -> error("The $name format was left out of this app")
     }
 
     override fun cancel(requestId: Long) { requests.remove(requestId)?.cancel(true) }
