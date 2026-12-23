@@ -1,12 +1,22 @@
 //! The Unicode properties Ink reads for each character, from one table in place of the tables of
 //! four crates, and the rules two of them apply. `scripts/update_unicode_table.py` writes the
-//! table from those crates' data, so the results are theirs.
+//! table from those crates' data, so the results are theirs. Android's ICU has the line break and
+//! bidirectional classes, so its table leaves them out. ICU's Unicode is older than the crates' for
+//! grapheme clusters and emoji, which therefore stay in the table.
 use std::sync::OnceLock;
 
 #[cfg(not(target_os = "android"))]
 use unicode_bidi::{BidiClass, BidiDataSource};
 
+#[cfg(not(target_os = "android"))]
 const DATA: &[u8] = include_bytes!("unicode.bin");
+#[cfg(target_os = "android")]
+const DATA: &[u8] = include_bytes!("unicode-android.bin");
+/// The bytes of the line break classes of Latin-1 that Android's table holds after the pairs.
+const LATIN_1: usize = if cfg!(target_os = "android") { 256 } else { 0 };
+/// How many properties a code point has in the table: the grapheme class and emoji flags, then
+/// the line break and bidirectional classes.
+const WIDTH: usize = if cfg!(target_os = "android") { 2 } else { 4 };
 /// The states and classes of the line breaker's table of pairs.
 const STATES: usize = 53;
 const BREAK_CLASSES: usize = 44;
@@ -14,25 +24,21 @@ const PAIRS: usize = STATES * BREAK_CLASSES;
 const BLOCK: usize = 128;
 const BLOCKS: usize = 0x11_0000 / BLOCK;
 
-/// The line break class, bidirectional class, grapheme class and emoji flags of a code point.
-type Properties = [u8; 4];
-
-struct Table {
+struct Table<const N: usize> {
     index: Box<[u16; BLOCKS]>,
     blocks: Vec<u8>,
-    classes: &'static [Properties],
+    classes: &'static [[u8; N]],
 }
 
-fn table() -> &'static Table {
-    static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE.get_or_init(Table::expand)
+fn table() -> &'static Table<WIDTH> {
+    static TABLE: OnceLock<Table<WIDTH>> = OnceLock::new();
+    TABLE.get_or_init(|| Table::expand(&DATA[PAIRS + LATIN_1..]))
 }
 
-impl Table {
+impl<const N: usize> Table<N> {
     /// Spreads the runs over blocks, sharing one block between all those a single class fills.
-    fn expand() -> Self {
-        let data = &DATA[PAIRS..];
-        let (classes, data) = data[1..].split_at((data[0] as usize + 1) * 4);
+    fn expand(data: &'static [u8]) -> Self {
+        let (classes, data) = data[1..].split_at((data[0] as usize + 1) * N);
         let classes = classes.as_chunks().0;
         let count = u16::from_le_bytes([data[0], data[1]]) as usize;
         let mut lengths = &data[2..];
@@ -76,15 +82,50 @@ impl Table {
         Self { index, blocks, classes }
     }
 
-    fn properties(&self, character: char) -> Properties {
+    fn properties(&self, character: char) -> [u8; N] {
         let code = character as usize;
         let block = usize::from(self.index[code / BLOCK]);
         self.classes[usize::from(self.blocks[block * BLOCK + code % BLOCK])]
     }
 }
 
-fn properties(character: char) -> Properties {
+fn properties(character: char) -> [u8; WIDTH] {
     table().properties(character)
+}
+
+/// Android's ICU, in libicu.so since API 31; apps need API 34.
+#[cfg(target_os = "android")]
+mod icu {
+    #[link(name = "icu")]
+    unsafe extern "C" {
+        pub safe fn u_getIntPropertyValue(code: i32, property: i32) -> i32;
+        pub safe fn u_charDirection(code: i32) -> i32;
+    }
+
+    /// `UCHAR_LINE_BREAK`.
+    pub const LINE_BREAK: i32 = 0x1008;
+    /// The table of pairs' class for each of ICU's `ULineBreak`. The classes of Unicode 15.1 for
+    /// Brahmic scripts take the ones their characters had before it.
+    pub const BREAK_CLASSES: [u8; 48] = [
+        42, 28, 29, 11, 12, 13, 0, 15, 16, 3, 1, 18, 8, 14, 36, 19, 23, 2, 20, 24, 21, 25, 26, 22,
+        41, 5, 9, 27, 7, 4, 6, 33, 34, 37, 39, 38, 17, 30, 35, 40, 31, 32, 10, 29, 29, 29, 3, 3,
+    ];
+}
+
+/// The line break class, numbered as `unicode-linebreak` does.
+fn line_break(character: char) -> u8 {
+    #[cfg(not(target_os = "android"))]
+    {
+        properties(character)[2]
+    }
+    #[cfg(target_os = "android")]
+    {
+        let code = character as usize;
+        if code < LATIN_1 { return DATA[PAIRS + code]; }
+        let class = icu::u_getIntPropertyValue(code as i32, icu::LINE_BREAK);
+        // A class from a later Unicode is taken for a letter.
+        icu::BREAK_CLASSES.get(class as usize).copied().unwrap_or(29)
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -94,13 +135,20 @@ const BIDI_CLASSES: [BidiClass; 23] = {
 };
 
 /// Whether the bidirectional class is R or AL, the second and third of `BIDI_CLASSES`.
+#[cfg(not(target_os = "android"))]
 pub(crate) fn is_rtl(character: char) -> bool {
-    matches!(properties(character)[1], 1 | 2)
+    matches!(properties(character)[3], 1 | 2)
+}
+
+/// Whether the bidirectional class is R or AL, ICU's 1 and 13. No script before Hebrew has them.
+#[cfg(target_os = "android")]
+pub(crate) fn is_rtl(character: char) -> bool {
+    character >= '\u{590}' && matches!(icu::u_charDirection(character as i32), 1 | 13)
 }
 
 #[cfg(not(target_os = "android"))]
 pub(crate) fn bidi_class(character: char) -> BidiClass {
-    BIDI_CLASSES[usize::from(properties(character)[1])]
+    BIDI_CLASSES[usize::from(properties(character)[3])]
 }
 
 /// The data `unicode-bidi` runs its algorithm on.
@@ -116,7 +164,7 @@ impl BidiDataSource for Bidi {
 
 /// Whether the character has the `Emoji` property, and `Emoji_Presentation`.
 pub(crate) fn emoji(character: char) -> (bool, bool) {
-    let flags = properties(character)[3];
+    let flags = properties(character)[1];
     (flags & 1 != 0, flags & 2 != 0)
 }
 
@@ -128,9 +176,8 @@ pub(crate) fn line_breaks(text: &str) -> impl Iterator<Item = usize> + '_ {
     const END: u8 = 43;
     let mut state = 44;
     let mut joined = false;
-    let table = table();
     text.char_indices()
-        .map(|(index, character)| (index, table.properties(character)[0]))
+        .map(|(index, character)| (index, line_break(character)))
         .chain([(text.len(), END)])
         .filter_map(move |(index, class)| {
             let pair = DATA[usize::from(state) * BREAK_CLASSES + usize::from(class)];
@@ -212,7 +259,7 @@ impl Cluster {
 fn grapheme(character: char) -> u8 {
     match character {
         ' '..='~' => ANY,
-        _ => properties(character)[2],
+        _ => properties(character)[0],
     }
 }
 

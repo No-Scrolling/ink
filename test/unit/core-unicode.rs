@@ -1,9 +1,12 @@
 //! The crates whose tables `unicode.bin` replaced are the expected results.
+#[cfg(not(target_os = "android"))]
 use unicode_bidi::BidiInfo;
 use unicode_properties::emoji::{EmojiStatus, UnicodeEmoji};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Bidi, bidi_class, emoji, grapheme_length, line_breaks, properties};
+use super::{emoji, grapheme_length, line_break, line_breaks};
+#[cfg(not(target_os = "android"))]
+use super::{Bidi, LATIN_1, PAIRS, Table, bidi_class, properties};
 
 fn clusters(mut text: &str) -> Vec<&str> {
     let mut clusters = Vec::new();
@@ -22,9 +25,20 @@ fn expected_clusters(text: &str) -> Vec<&str> {
 #[test]
 fn every_code_point_has_the_classes_of_the_crates() {
     for character in '\0'..=char::MAX {
+        #[cfg(not(target_os = "android"))]
         assert_eq!(bidi_class(character), unicode_bidi::bidi_class(character), "{character:?}");
-        let line_break = unicode_linebreak::break_property(character.into()) as u8;
-        assert_eq!(properties(character)[0], line_break, "{character:?}");
+        let expected = unicode_linebreak::break_property(character.into()) as u8;
+        assert_eq!(line_break(character), expected, "{character:?}");
+        // ICU gives some unassigned code points of right-to-left blocks their block's direction.
+        #[cfg(target_os = "android")]
+        if unassigned(character) {
+            continue;
+        }
+        #[cfg(target_os = "android")]
+        {
+            use unicode_bidi::BidiClass::{AL, R};
+            assert_eq!(super::is_rtl(character), matches!(unicode_bidi::bidi_class(character), R | AL), "{character:?}");
+        }
         let presentation = matches!(
             character.emoji_status(),
             EmojiStatus::EmojiPresentation
@@ -33,6 +47,30 @@ fn every_code_point_has_the_classes_of_the_crates() {
                 | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
         );
         assert_eq!(emoji(character), (character.is_emoji_char(), presentation), "{character:?}");
+    }
+}
+
+#[cfg(target_os = "android")]
+fn unassigned(character: char) -> bool {
+    #[link(name = "icu")]
+    unsafe extern "C" {
+        safe fn u_charType(code: i32) -> i8;
+    }
+    u_charType(character as i32) == 0
+}
+
+#[cfg(not(target_os = "android"))]
+#[test]
+fn androids_table_agrees_with_the_whole_one() {
+    let data: &[u8] = include_bytes!("../../crates/ink-core/src/unicode-android.bin");
+    let android = Table::<2>::expand(&data[PAIRS + 256..]);
+    assert_eq!(LATIN_1, 0);
+    assert_eq!(&data[..PAIRS], &super::DATA[..PAIRS]);
+    for character in '\0'..=char::MAX {
+        assert_eq!(android.properties(character)[..], properties(character)[..2], "{character:?}");
+    }
+    for code in 0..=255u8 {
+        assert_eq!(data[PAIRS + usize::from(code)], line_break(code.into()), "{code}");
     }
 }
 
@@ -112,16 +150,19 @@ fn mixed_texts_break_cluster_and_reorder_as_before() {
         let breaks: Vec<usize> = unicode_linebreak::linebreaks(&text).map(|(index, _)| index).collect();
         assert_eq!(line_breaks(&text).collect::<Vec<_>>(), breaks, "{text:?}");
 
-        let ours = BidiInfo::new_with_data_source(&Bidi, &text, None);
-        let theirs = BidiInfo::new(&text, None);
-        assert_eq!(ours.levels, theirs.levels, "{text:?}");
-        assert_eq!(ours.paragraphs.len(), theirs.paragraphs.len(), "{text:?}");
-        for (paragraph, other) in ours.paragraphs.iter().zip(&theirs.paragraphs) {
-            assert_eq!(
-                ours.reorder_line(paragraph, paragraph.range.clone()),
-                theirs.reorder_line(other, other.range.clone()),
-                "{text:?}"
-            );
+        #[cfg(not(target_os = "android"))]
+        {
+            let ours = BidiInfo::new_with_data_source(&Bidi, &text, None);
+            let theirs = BidiInfo::new(&text, None);
+            assert_eq!(ours.levels, theirs.levels, "{text:?}");
+            assert_eq!(ours.paragraphs.len(), theirs.paragraphs.len(), "{text:?}");
+            for (paragraph, other) in ours.paragraphs.iter().zip(&theirs.paragraphs) {
+                assert_eq!(
+                    ours.reorder_line(paragraph, paragraph.range.clone()),
+                    theirs.reorder_line(other, other.range.clone()),
+                    "{text:?}"
+                );
+            }
         }
     }
 }
