@@ -28,7 +28,7 @@ internal object InkNative {
     }
 
     @JvmStatic
-    external fun nativeCreate(cacheDirectory: String, mediaPreviews: Boolean): Long
+    external fun nativeCreate(cacheDirectory: String): Long
 
     inline fun nativeSetViewportScale(handle: Long, scale: Float) {
         nativeCall(handle, 15, scale.toRawBits().toLong())

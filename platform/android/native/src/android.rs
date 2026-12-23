@@ -585,10 +585,9 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCreate(
     env: Env<'_>,
     _class: JClass<'_>,
     cache_directory: JString<'_>,
-    media_previews: jboolean,
 ) -> jlong {
     let cache = env.string(cache_directory);
-    if cfg!(feature = "image") && media_previews && !cache.is_empty() {
+    if cfg!(feature = "media-library") && !cache.is_empty() {
         ink_core::media_previews::open(&std::path::Path::new(&cache).join("ink-media-previews"));
     }
     let cache = pipeline_cache_path(&cache);
@@ -1157,7 +1156,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteEncoded(
     complete_encoded_image(handle, request_id, image::Source::Bytes(bytes))
 }
 
-#[cfg(feature = "image")]
+#[cfg(feature = "media-library")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMediaPreviewNeeded(
     env: Env<'_>,
@@ -1171,7 +1170,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMediaPreviewNeeded(
     !previews.contains(key) as jboolean
 }
 
-#[cfg(feature = "image")]
+#[cfg(feature = "media-library")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMediaPreviewStore(
     env: Env<'_>,

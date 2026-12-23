@@ -6009,6 +6009,7 @@ impl Engine {
 
     /// Shows a decoded grid thumbnail while a full-resolution library photo loads.
     fn layout_media_placeholder(&mut self, support: ImageSupport, source: &ImageSource, fit: ImageFit, rotates: bool, rect: Rect) {
+        if !cfg!(feature = "media-library") { return; }
         let ImageSource::Native(module, url) = source else { return; };
         let Some(thumbnail) = url.strip_suffix("&full=1") else { return; };
         let full = remote_image_key(support, module, url, rect, fit, false, rotates);

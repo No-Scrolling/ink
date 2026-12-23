@@ -46,7 +46,7 @@ internal class InkUiRuntime(
     presentOnFirstDraw: Boolean = false,
     private val onFailure: (String) -> Unit,
 ) : InkJavaScriptHost, AudioProcessing, PlaybackClock, AutoCloseable {
-    var handle = InkNative.nativeCreate(context.codeCacheDir.absolutePath, BuildConfig.INK_MEDIA_LIBRARY_ENABLED)
+    var handle = InkNative.nativeCreate(context.codeCacheDir.absolutePath)
         private set
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var closed = false
