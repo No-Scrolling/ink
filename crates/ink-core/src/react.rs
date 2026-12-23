@@ -431,7 +431,7 @@ impl ReactTree {
         self.icons.get(name).and_then(|variants| {
             if filled { variants.filled.as_ref() } else { variants.outlined.as_ref() }
         }).cloned()
-            .with_context(|| format!("icon {name:?} was not bundled; import its reference from ink/icons"))
+            .with_context(|| format!("icon \"{name}\" was not bundled; import its reference from ink/icons"))
     }
 
     pub fn apply(&mut self, ReactCommit(operations): ReactCommit, engine: &mut Engine) -> Result<()> {

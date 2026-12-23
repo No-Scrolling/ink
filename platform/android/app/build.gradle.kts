@@ -484,6 +484,11 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
                 "-Cforce-unwind-tables=no",
                 // A panic traps where it happens, without its message.
                 "-Zunstable-options -Cpanic=immediate-abort",
+                // Nor does anything print where a panic was, or a value as `{:?}` shows it.
+                "-Zlocation-detail=none -Zfmt-debug=none",
+                // The Light Phone's fast cores reorder instructions themselves. Left as they are chosen, the
+                // same steps come out as the same bytes, which compress better.
+                "-Cllvm-args=-enable-post-misched=false",
             ).joinToString(" "),
         )
     }

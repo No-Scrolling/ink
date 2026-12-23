@@ -1,5 +1,5 @@
 // Release builds link the app's program, compiled to C, into the native library.
-use std::{env, path::PathBuf};
+use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     // `scripts/app-size.ts` reads this to say where the library's bytes come from.
@@ -16,12 +16,18 @@ fn main() {
     println!("cargo:rustc-link-arg=-Wl,--build-id=fast");
     // Lets strings share their tails.
     println!("cargo:rustc-link-arg=-Wl,-O2");
+    // Rust's linker puts functions which are alike next to each other, where they compress better,
+    // and keeps one of those which are the same. The NDK's is too old to.
+    if let Some(linker) = rust_linker() {
+        println!("cargo:rustc-link-arg=--ld-path={}", linker.display());
+        println!("cargo:rustc-link-arg=-Wl,--bp-compression-sort=both,--icf=all");
+    }
     let program = PathBuf::from("../../program/app.c");
     println!("cargo:rerun-if-changed={}", program.display());
     let mut build = cc::Build::new();
     // A program keeps its instance and heap in these, so no C of the library may use them.
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
-        build.flags(["-ffixed-x27", "-ffixed-x28"]);
+        build.flags(["-ffixed-x27", "-ffixed-x28", "-mtune=cortex-a78"]);
     }
     build
         .file(program)
@@ -31,6 +37,11 @@ fn main() {
             "-fvisibility=hidden",
             "-fno-unwind-tables",
             "-fno-asynchronous-unwind-tables",
+            "-fomit-frame-pointer",
+            // The Light Phone's fast cores reorder instructions themselves. Left as they are
+            // chosen, the same steps come out as the same bytes.
+            "-mllvm",
+            "-enable-post-misched=0",
             "-ffp-contract=off",
             // Casts of numbers that no integer can hold are otherwise undefined.
             "-fno-strict-float-cast-overflow",
@@ -44,4 +55,12 @@ fn main() {
         ])
         .compile("ink_program");
     println!("cargo:rustc-link-lib=icu");
+}
+
+/// The linker which comes with `rustc`, unless whoever packaged it left that out.
+fn rust_linker() -> Option<PathBuf> {
+    let output = Command::new(env::var_os("RUSTC")?).args(["--print", "sysroot"]).output().ok()?;
+    let sysroot = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+    let linker = sysroot.join("lib/rustlib").join(env::var_os("HOST")?).join("bin/gcc-ld/ld.lld");
+    linker.is_file().then_some(linker)
 }
