@@ -178,7 +178,7 @@ internal object InkConnections {
         if (restored && foregroundOnly) return@post
         val saved = JSONObject(this.context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString("started", "{}") ?: "{}")
         if (!foregroundOnly) restored = true
-        if (!hasWorker()) {
+        if (!InkWorker.isInstalled(context)) {
             Log.w(TAG, "Not restoring connections: the app has no background entry")
             return@post
         }
