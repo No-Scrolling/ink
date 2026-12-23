@@ -20,6 +20,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 | [`lower.ts`](lower.ts) | Finds the types of variables, parameters and results, and writes the C of each function |
 | [`library.ts`](library.ts) | Links the parts of the runtime that the program uses |
 | [`regexp.ts`](regexp.ts) | Compiles each regular expression literal to a program which the app holds as constant data |
+| [`emoji.ts`](emoji.ts) | Lists the strings of properties such as `\p{RGI_Emoji}`, from the previous compiler's data |
 | [`modules/`](modules) | The globals that Ink writes in JavaScript, such as `AbortController` |
 | [`runtime/`](runtime) | Values, memory, objects and built-in functions, in C |
 
