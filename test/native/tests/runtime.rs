@@ -859,6 +859,14 @@ fn a_function_declared_after_a_var_of_its_name_is_kept() {
 }
 
 #[test]
+fn sets_and_maps_keep_a_negative_zero_key_as_zero() {
+    let (_runtime, events) = spawn(source_script(
+        "const sign = (value) => Object.is(value, -0) ? '-' : '+';\n__inkPost([...new Set([-0]), ...new Map([[-0, 1]]).keys()].map(sign).join());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), "+,+");
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();

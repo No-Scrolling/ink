@@ -168,6 +168,9 @@ export const __Porffor_hashtableAppend = (container: any, key: any, hash: i32): 
 
 // called directly by weakmaps so the gc never sees them as maps
 export const __Porffor_hashtableSet = (container: any, key: any, value: any): void => {
+  // -0 is stored as +0
+  if (key === 0) key = 0;
+
   const vals: i32 = Porffor.IR.loadI32(container, 4);
   const valsArr: any[] = vals;
   const hash: i32 = __Porffor_hashSvz(key);

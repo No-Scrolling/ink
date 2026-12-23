@@ -99,6 +99,7 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   source position, or its index without one, so two functions could share a cache and one
   was read as the other. mobx's decorators failed with `Target is a non-object` when the
   layout of the program changed.
+- `Set` and `Map` store a `-0` key as `+0`. Before, it could be read back as `-0`.
 
 ### Smaller programs
 
