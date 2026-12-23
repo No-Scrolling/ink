@@ -1,6 +1,5 @@
 //! Additional renderer coverage. Fixture generation and pixel checks stay outside timed intervals.
 use super::*;
-use ab_glyph::Font;
 use std::collections::BTreeSet;
 
 const LANGUAGE_LINES: [(&str, &str); 10] = [

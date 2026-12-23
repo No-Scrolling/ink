@@ -1,6 +1,6 @@
 use std::{path::Path, sync::{OnceLock, RwLock}};
 
-use ab_glyph::{Font, FontArc, FontRef, GlyphId};
+use ink_font::{Font, GlyphId};
 use ink_protocol::hash_map::FxHashMap;
 
 use super::{FontWeight, PRIMARY_FACES, xml::{self, Element}};
@@ -36,7 +36,7 @@ const FALLBACK: &str = "/system/fonts/RobotoStatic-Regular.ttf";
 /// Android's default sans-serif family: the first family in the font configuration, or a
 /// single fallback face when Ink cannot draw that.
 ///
-/// Ink draws static faces only. ab_glyph renders a variable font at its default instance, so
+/// Ink draws static faces only. a variable font renders at its default instance, so
 /// it cannot honour the weights that `<axis>` settings select; such families are left out.
 pub(super) struct SystemFamily {
     /// Distinct faces chosen for Ink's weights. The regular face comes first.
@@ -102,7 +102,7 @@ impl SystemFamily {
 
     /// The face for `weight` and its font index. Maps it on first use. A face that fails to
     /// open uses the regular face, which keeps the family's metrics.
-    pub(super) fn face(&'static self, weight: FontWeight) -> (usize, &'static FontArc) {
+    pub(super) fn face(&'static self, weight: FontWeight) -> (usize, &'static Font<'static>) {
         let slot = self.slots[weight.slot()];
         if let Some(font) = self.fonts[slot].get() { return (slot, font); }
         let regular = self.slots[FontWeight::Regular.slot()];
@@ -126,11 +126,11 @@ struct SystemFont {
     path: std::path::PathBuf,
     index: u32,
     data: OnceLock<Option<memmap2::Mmap>>,
-    font: OnceLock<Option<FontArc>>,
+    font: OnceLock<Option<Font<'static>>>,
 }
 
 impl SystemFont {
-    fn get(&'static self) -> Option<&'static FontArc> {
+    fn get(&'static self) -> Option<&'static Font<'static>> {
         self.font.get_or_init(|| {
             let data = self.data.get_or_init(|| {
                 let file = std::fs::File::open(&self.path).ok()?;
@@ -138,7 +138,7 @@ impl SystemFont {
                 // for the font's lifetime; the OS pages in only what is used.
                 unsafe { memmap2::Mmap::map(&file).ok() }
             }).as_ref()?;
-            FontRef::try_from_slice_and_index(data, self.index).ok().map(FontArc::new)
+            Font::parse(data, self.index)
         }).as_ref()
     }
 }
@@ -198,7 +198,7 @@ impl SystemFonts {
         Some(Self { fonts, characters: RwLock::new(FxHashMap::default()) })
     }
 
-    pub(super) fn resolve(&'static self, character: char) -> Option<(usize, &'static FontArc, GlyphId)> {
+    pub(super) fn resolve(&'static self, character: char) -> Option<(usize, &'static Font<'static>, GlyphId)> {
         let cached = self.characters.read().unwrap().get(&character).copied();
         let resolved = cached.unwrap_or_else(|| {
             // Cache misses too: unsupported characters must not scan the chain each frame.
@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(glyph, GlyphId(1));
         assert_eq!(font.glyph_id('ฅ'), glyph);
         assert_eq!(font.glyph_id('A'), GlyphId(0), "TTC face zero is the Latin font");
-        let outline = font.outline_glyph(glyph.with_scale(40.0)).unwrap();
+        let outline = font.raster(glyph, 40.0).unwrap();
         let mut covered = 0;
         outline.draw(|_, _, coverage| { if coverage > 0.5 { covered += 1; } });
         assert!(covered > 200, "the synthetic triangle must produce visible pixels");
@@ -288,7 +288,7 @@ mod tests {
         SystemFamily::from_xml(xml, &directory).map(|family| &*Box::leak(Box::new(family)))
     }
 
-    fn advance(font: &FontArc, character: char) -> f32 {
+    fn advance(font: &Font, character: char) -> f32 {
         font.h_advance_unscaled(font.glyph_id(character))
     }
 

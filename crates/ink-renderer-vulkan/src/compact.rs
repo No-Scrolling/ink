@@ -9,7 +9,6 @@ use std::{
     ops::Range,
 };
 
-use ab_glyph::{Font, PxScale, ScaleFont};
 use ink_protocol::hash_map::{FxHashMap, FxHashSet};
 #[cfg(any(feature = "image", not(target_os = "android")))]
 use ink_error::{Context, error};
@@ -1420,7 +1419,6 @@ impl Renderer {
         let clip = intersect(run.rect, run.clip);
         if clip.width > 0.0 && clip.height > 0.0 {
             let size = run.font_size.round().clamp(1.0, u16::MAX as f32) as u16;
-            let scaled = font.as_scaled(PxScale::from(size as f32));
             let justified_space = if run.align == TextAlign::Justify {
                 let spaces = ink_core::text_graphemes(&visual_text)
                     .filter(|grapheme| grapheme.chars().all(char::is_whitespace))
@@ -1447,7 +1445,7 @@ impl Renderer {
                     run.rect.x + (run.rect.width - width).max(0.0)
                 }
             };
-            let baseline = run.rect.y + (run.rect.height - scaled.height()) / 2.0 + scaled.ascent();
+            let baseline = run.rect.y + (run.rect.height - size as f32) / 2.0 + font.ascent(size as f32);
             // Letter spacing surrounds each grapheme, so the first starts half a space in.
             let spacing = run.style.letter_spacing_pixels(size as f32);
             pen_x += spacing / 2.0;
@@ -1476,7 +1474,6 @@ impl Renderer {
                 for character in grapheme.chars() {
                     let cached = self.glyph_atlas.character(&self.queue, character, run.style.weight, size)?;
                     let font_index = cached.font_index;
-                    let scaled = cached.font.as_scaled(PxScale::from(size as f32));
                     let id = cached.id;
                     let tabular = run.style.tabular_numbers && character.is_ascii_digit();
                     let glyph_advance = cached.advance;
@@ -1490,7 +1487,7 @@ impl Renderer {
                     }
                     if let Some((previous_index, previous_glyph)) = previous {
                         if previous_index == font_index {
-                            pen_x += scaled.kern(previous_glyph, id);
+                            pen_x += cached.font.kern(previous_glyph, id, size as f32);
                         }
                     }
                     if let Some(glyph) = cached.bitmap

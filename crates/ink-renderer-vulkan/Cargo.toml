@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-ab_glyph.workspace = true
 ink-error = { path = "../ink-error" }
 bytemuck.workspace = true
 ink-core = { path = "../ink-core", default-features = false }

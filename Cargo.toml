@@ -7,6 +7,7 @@ members = [
   "crates/ink-core",
   "crates/ink-data",
   "crates/ink-error",
+  "crates/ink-font",
   "crates/ink-renderer-vulkan",
   "crates/ink-runtime",
   "crates/ink-protocol",
@@ -35,8 +36,6 @@ serde_json = { version = "1.0.145", features = ["raw_value"] }
 toml = "0.9.8"
 
 [patch.crates-io]
-ab_glyph = { path = "vendor/ab_glyph" }
-ttf-parser = { path = "vendor/ttf-parser" }
 # QuickJS-ng 0.17.0; remove when a published rquickjs-sys includes it.
 rquickjs-sys = { git = "https://github.com/DelSkayn/rquickjs.git", rev = "7a23f6f02f5396b41283b25a0d72f34d8982778e" }
 
@@ -57,10 +56,9 @@ strip = "none"
 debug = "line-tables-only"
 
 [profile.ink-release.package]
-ab_glyph.opt-level = 3
 ab_glyph_rasterizer.opt-level = 3
+ink-font.opt-level = 3
 ink-renderer-vulkan.opt-level = 3
-ttf-parser.opt-level = 3
 
 [profile.ink-dev]
 inherits = "dev"
