@@ -29,8 +29,8 @@ async function withProject(run: (root: string) => Promise<void>) {
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
-async function compile(root: string, splitWeb = true) {
-  const child = Bun.spawn(["cargo", "run", "--profile", "ink-dev", "-p", "ink-compiler", "--", "compile", resolve(root, "ink.toml")], {
+async function compile(root: string, splitWeb = true, command: "compile" | "native" = "compile") {
+  const child = Bun.spawn(["cargo", "run", "--profile", "ink-dev", "-p", "ink-compiler", "--", command, resolve(root, "ink.toml")], {
     cwd: repository, stdout: "pipe", stderr: "pipe",
     env: { ...process.env, INK_SPLIT_WEB: splitWeb ? "1" : "0" },
   });
@@ -80,6 +80,26 @@ export default function Page() { return <Screen><Message text="Photo" timestamp=
 `);
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
     expect((await manifest(root)).capabilities).toContain("image");
+  });
+}, 60_000);
+
+test("rows ask for image support only when one can have an image", async () => {
+  await withProject(async root => {
+    for (const [row, needed] of [
+      ['<Row title="Settings" onPress={() => {}} />', false],
+      ['<Row title="Artist" image="https://example.com/artist.jpg" />', true],
+      ['<Entry title="Settings" />', false],
+      ['<Entry title="Artist" cover="https://example.com/artist.jpg" />', true],
+      ['cloneElement(<Row title="Artist" />, { image: "https://example.com/artist.jpg" })', true],
+    ] as const) {
+      await writeFile(resolve(root, "app/index.tsx"), `import { cloneElement } from "react";
+import { Row, Screen } from "ink";
+export function Entry({ title, cover }: { title: string; cover?: string }) { return <Row title={title} image={cover} />; }
+export default function Page() { return <Screen>{${row}}</Screen>; }
+`);
+      expect(await compile(root, true, "native")).toMatchObject({ exitCode: 0 });
+      expect({ row, needed: (await manifest(root)).capabilities.includes("image") }).toEqual({ row, needed });
+    }
   });
 }, 60_000);
 

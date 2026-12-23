@@ -19,7 +19,7 @@ async function project(run: (root: string, build: (source: string, development?:
     const build = async (source: string, development = false) => {
       await writeFile(resolve(root, "app.tsx"), source);
       const output = resolve(root, ".ink/app.js");
-      const child = Bun.spawn([process.execPath, resolve(repository, "crates/ink-compiler/src/bundle-javascript.js"), root, resolve(root, ".ink/entry.tsx"), output, development ? "development" : "release"], { stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn([process.execPath, resolve(repository, "crates/ink-compiler/src/bundle-javascript.js"), root, resolve(root, ".ink/entry.tsx"), output, development ? "development" : "native"], { stdout: "pipe", stderr: "pipe" });
       const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
       if (code) throw new Error(stderr);
       return Bun.file(output).text();
@@ -131,6 +131,42 @@ export default function App() {
       expect(app.batches.splice(0).flat()).toEqual([{ op: "text", changes: [first, `First ${count}`, second, `Second ${count}`, mixedNumber, String(count)] }]);
     }
     expect(app.messages).toEqual([]);
+  });
+});
+
+// A release works out which properties a component is ever given and leaves the rest out.
+test("components get every property that their elements end up with", async () => {
+  await project(async (_root, build) => {
+    for (const development of [false, true]) {
+      const app = runtime();
+      app.evaluate(await build(`
+import { Children, cloneElement } from "react";
+import { Screen, Text } from "ink";
+function Label({ text, ...rest }) { return <Text size={20} {...rest}>{text}</Text>; }
+function Sized({ text, size }) { return <Text size={size}>{text}</Text>; }
+function Caption(props) { return <Sized size={20} {...props} />; }
+function Choice({ label, selected, suffix = "." }) { return <Text>{selected ? label + suffix : label}</Text>; }
+function Choices({ children }) { return Children.map(children, (child, index) => cloneElement(child, { selected: index === 1 })); }
+function Section(_props) { return null; }
+function Sections({ children }) { return Children.toArray(children).map(child => <Text key={child.props.title}>{child.props.title}</Text>); }
+export default function App() {
+  return <Screen>
+    <Label text="default" />
+    <Label text="larger" size={40} />
+    <Label text="unset" size={undefined} />
+    <Caption text="small" />
+    <Caption text="unset" size={undefined} />
+    <Choices><Choice label="one" /><Choice label="two" /></Choices>
+    <Sections><Section title="first" /><Section title="second" /></Sections>
+  </Screen>;
+}`, development));
+      await app.settle();
+      const texts = app.batches.flat().filter(op => op.op === "create" && op.type === "Text").map(op => op.props);
+      expect(texts).toEqual([
+        { size: 20, text: "default" }, { size: 40, text: "larger" }, { text: "unset" }, { size: 20, text: "small" }, { text: "unset" },
+        { text: "one" }, { text: "two." }, { text: "first" }, { text: "second" },
+      ]);
+    }
   });
 });
 

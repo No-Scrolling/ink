@@ -36,6 +36,17 @@ export class Choices {
   }
 }
 
+/** Smaller lists of choices to try: without a run of them, or with one or a run of them lowered. */
+export function* smaller(choices: number[]): Iterable<number[]> {
+  for (let size = choices.length >> 1; size >= 1; size >>= 1) {
+    for (let start = 0; start < choices.length; start += size) {
+      yield [...choices.slice(0, start), ...choices.slice(start + size)];
+      if (choices.slice(start, start + size).some(Boolean)) yield choices.map((choice, index) => index >= start && index < start + size ? 0 : choice);
+    }
+  }
+  for (const [index, choice] of choices.entries()) if (choice > 1) for (const lower of new Set([1, choice >> 1, choice - 1])) yield choices.with(index, lower);
+}
+
 type Type =
   | { kind: "number" | "string" | "boolean" | "bigint" | "date" | "any" | "hidden" }
   | { kind: "array" | "set" | "optional" | "record"; of: Type }
