@@ -124,7 +124,7 @@ impl Parser<'_> {
         }
         #[cfg(feature = "json-numbers")]
         {
-            text.parse().map(Value::Number).map_err(|_| DecodeError::Malformed)
+            float(text).map(Value::Number).ok_or(DecodeError::Malformed)
         }
         #[cfg(not(feature = "json-numbers"))]
         Err(DecodeError::Malformed)
@@ -187,6 +187,23 @@ impl Parser<'_> {
         }
         Ok(unit)
     }
+}
+
+/// The double nearest to a number's text.
+#[cfg(all(feature = "json-numbers", not(target_os = "android")))]
+fn float(text: &str) -> Option<f64> {
+    text.parse().ok()
+}
+
+/// Android's C library rounds as Rust does, and spares releases Rust's 10 KB table of powers.
+#[cfg(all(feature = "json-numbers", target_os = "android"))]
+fn float(text: &str) -> Option<f64> {
+    unsafe extern "C" {
+        fn strtod(text: *const std::ffi::c_char, end: *mut *mut std::ffi::c_char) -> f64;
+    }
+    let terminated = std::ffi::CString::new(text).ok()?;
+    // SAFETY: the text ends in a NUL, and no end is asked for.
+    Some(unsafe { strtod(terminated.as_ptr(), std::ptr::null_mut()) })
 }
 
 pub fn write(value: &Value) -> String {
