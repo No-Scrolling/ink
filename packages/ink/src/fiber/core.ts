@@ -320,7 +320,7 @@ function workHost(fiber: Fiber) {
   if (children != null || fiber.children !== null && fiber.children.length) reconcile(fiber, children);
   fiber.props = next;
   if (fiber.flags & SYNC) sync(fiber);
-  const ref = next.ref;
+  const ref = next.ref ?? null;
   if (ref !== fiber.ref || forceRender && ref && !fiber.ref) request(fiber, REF);
 }
 
