@@ -176,7 +176,7 @@ At engine creation, a Vulkan worker prepares the instance, device, pipelines and
 
 When the Android surface disappears, Ink releases its window and swapchain but keeps the Vulkan device, pipelines, glyph atlas and image textures while the activity remains alive. Returning to the app recreates the surface resources. Destroying the activity releases the renderer and cancels delivery of pending preparation. Pipeline cache data is saved in Android’s code cache for later launches.
 
-Ink draws into the activity window's own surface unless the app uses the camera, videos or maps or has native code. Android draws no views in that window. A focused text field is still an Android `EditText` in the window, with the keyboard, selection and clipboard that Android gives it. Whenever it changes, Ink draws it into a bitmap of its own size and shows that in the same frame as the page.
+Ink draws into the activity window's own surface, so Android draws no views in that window. A focused text field is still an Android `EditText` in the window, with the keyboard, selection and clipboard that Android gives it. Whenever it changes, Ink draws it into a bitmap of its own size and shows that in the same frame as the page. The camera, videos and maps are Android views in a second window, which exists only while one of them is visible.
 
 Hooks release native resources when their effects end. For handles opened directly, call `close()` or unsubscribe when finished. Garbage collection does not close cameras, sockets or players. Reopen saved files by ID; old connection handles cannot be reused.
 
