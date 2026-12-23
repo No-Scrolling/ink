@@ -52,7 +52,7 @@ internal class InkHost(
     // Polls renderer preparation without waiting behind the window's traversal barrier.
     private val preparationHandler = Handler.createAsync(Looper.getMainLooper())
     private var presentedFrames = 0L
-    private val systemGlyphRasterizer by lazy(LazyThreadSafetyMode.NONE) { SystemGlyphRasterizer() }
+    private var glyphRasterizer: SystemGlyphRasterizer? = null
     val view = InkView(context).apply {
         setOnApplyWindowInsetsListener { _, insets ->
             val cutouts = insets.displayCutout?.boundingRects
@@ -225,7 +225,7 @@ internal class InkHost(
             if (!InkNative.nativeInstallSystemGlyph(
                 handle,
                 requestId,
-                systemGlyphRasterizer.rasterise(grapheme, size) ?: IntArray(0),
+                (glyphRasterizer ?: SystemGlyphRasterizer().also { glyphRasterizer = it }).rasterise(grapheme, size) ?: IntArray(0),
             )) return
             glyphs++
         }

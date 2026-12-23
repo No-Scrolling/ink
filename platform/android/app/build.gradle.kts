@@ -277,6 +277,8 @@ android {
         for (name in listOf("auth", "clipboard", "connectivity", "image", "secure-store")) {
             buildConfigField("boolean", "INK_${name.uppercase().replace('-', '_')}_ENABLED", inkUses(name).get().toString())
         }
+        // @ink/auth signs in through the external window.
+        buildConfigField("boolean", "INK_EXTERNAL_ENABLED", (inkUsesExternal.get() || inkUses("auth").get()).toString())
         buildConfigField("boolean", "INK_CAMERA_ENABLED", inkUsesCameraPermission.get().toString())
         buildConfigField("boolean", "INK_VIDEO_ENABLED", inkUses("video").get().toString())
         buildConfigField("boolean", "INK_MAPS_ENABLED", inkUsesMaps.get().toString())

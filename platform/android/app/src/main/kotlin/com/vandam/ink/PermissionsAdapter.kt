@@ -117,7 +117,7 @@ internal class PermissionsAdapter(
         }
         lightSdk.execute(request.id, "permission-status", request.steps.first()) { result -> activity.runOnUiThread {
             if (pending !== request) return@runOnUiThread
-            if (result == NativeResult.Success("granted")) {
+            if ((result as? NativeResult.Success)?.value == "granted") {
                 requestLight(request, next)
             } else {
                 status(request.id, request.permission) { status -> activity.runOnUiThread {
@@ -137,7 +137,7 @@ internal class PermissionsAdapter(
         lightSdk.execute(request.id, "request-permission", steps.first()) { result -> activity.runOnUiThread {
             if (pending !== request) return@runOnUiThread
             if (result is NativeResult.Failure) finish(result)
-            else if (result == NativeResult.Success("granted")) requestLight(request, steps.drop(1))
+            else if ((result as? NativeResult.Success)?.value == "granted") requestLight(request, steps.drop(1))
         } }
     }
 

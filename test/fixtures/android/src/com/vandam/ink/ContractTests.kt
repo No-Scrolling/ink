@@ -376,3 +376,6 @@ internal class ContractTests(private val context: Context) {
         failure(streamCall(streams, "stream-read-bytes", JSONObject().put("stream", key)))
     }
 }
+
+/** Whether an adapter succeeded with exactly this value. */
+internal fun NativeResult?.answered(value: String) = this is NativeResult.Success && this.value == value

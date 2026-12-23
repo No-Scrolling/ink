@@ -57,7 +57,7 @@ internal class VibrationContracts(private val instrumentation: Instrumentation) 
         fun call(operation: String, payload: String = "{}") {
             val results = LinkedBlockingQueue<NativeResult>()
             instrumentation.runOnMainSync { adapter.execute(1, operation, payload) { results.add(it) } }
-            check(results.poll(5, TimeUnit.SECONDS) == NativeResult.Success(""))
+            check(results.poll(5, TimeUnit.SECONDS).answered(""))
         }
         fun records(): List<String> {
             val descriptor = instrumentation.uiAutomation.executeShellCommand("dumpsys vibrator_manager")

@@ -11,6 +11,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import java.nio.charset.StandardCharsets
 import org.json.JSONObject
 
 internal class InkActivityBindings(
@@ -137,7 +138,7 @@ internal class InkActivityBindings(
         "files" -> filesAdapter ?: disabledFiles()
         "secure-store" -> if (BuildConfig.INK_SECURE_STORE_ENABLED) secureStoreAdapter else null
         "auth" -> if (BuildConfig.INK_AUTH_ENABLED) authAdapter else null
-        "external" -> externalAdapter
+        "external" -> if (BuildConfig.INK_EXTERNAL_ENABLED) externalAdapter else null
         "overlays" -> overlaysAdapter ?: disabledOverlays()
         "downloads" -> downloadsAdapter ?: disabledDownloads()
         "video" -> videoAdapter ?: disabledVideo()
@@ -181,7 +182,7 @@ internal class InkActivityBindings(
 
     override fun appearanceChanged(light: Boolean) {
         textInputAdapter?.setLightAppearance(light)
-        externalAdapter.setLightAppearance(light)
+        if (BuildConfig.INK_EXTERNAL_ENABLED) externalAdapter.setLightAppearance(light)
         val barColour = if (light) Color.WHITE else Color.BLACK
         if (activity.window.statusBarColor != barColour) activity.window.statusBarColor = barColour
         if (activity.window.navigationBarColor != barColour) activity.window.navigationBarColor = barColour
@@ -195,7 +196,7 @@ internal class InkActivityBindings(
 
     fun resume() {
         overlaysAdapter?.resume()
-        externalAdapter.onResume()
+        if (BuildConfig.INK_EXTERNAL_ENABLED) externalAdapter.onResume()
         if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter.start()
         filesAdapter?.resume()
         mapsAdapter?.resume()
@@ -222,7 +223,7 @@ internal class InkActivityBindings(
     fun pause() {
         runtime.send("{\"type\":\"pause\"}")
         textInputAdapter?.pause()
-        externalAdapter.onPause()
+        if (BuildConfig.INK_EXTERNAL_ENABLED) externalAdapter.onPause()
         if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter.stop()
         mapsAdapter?.pause()
         videoAdapter?.pause()
@@ -356,153 +357,37 @@ internal class InkActivityBindings(
         if (controller < 0) Long.MIN_VALUE - controller else -(controller + 1L)
 
     override fun cancelScene(requestId: Long) {
-        lightSdkAdapter?.cancel(requestId)
         barcode?.cancel(requestId)
         networkAdapter?.cancel(requestId)
-        audioAdapter?.cancel(requestId)
-        locationAdapter?.cancel(requestId)
-        nfcAdapter?.cancel(requestId)
-        backgroundAdapter?.cancel(requestId)
-        notificationsAdapter?.cancel(requestId)
         cameraAdapter?.cancel(requestId)
-        toolManagerAdapter?.cancel(requestId)
         filesAdapter?.cancel(requestId)
     }
 
     override fun scene(request: InkSceneRequest, complete: NativeResultHandler) {
-        val requestId = request.id
-        val module = request.module
-        val operation = request.operation
-        val payload = request.payload
-        val controller = request.controller
-        val lightAudioPermission = module == AUDIO_MODULE &&
-            controller < 0L &&
-            (operation == PERMISSION_STATUS_OPERATION ||
-                operation == REQUEST_PERMISSION_OPERATION)
-        val lightCameraPermission = module == CAMERA_MODULE &&
-            controller < 0L &&
-            (operation == PERMISSION_STATUS_OPERATION ||
-                operation == REQUEST_PERMISSION_OPERATION)
-        val adapter = when (module) {
-            "tool-manager", "files", LIGHT_SDK_MODULE, NETWORK_MODULE, LOCATION_MODULE, NFC_MODULE,
-            BACKGROUND_MODULE, NOTIFICATIONS_MODULE, CAMERA_MODULE -> adapter(module)
+        // The modules of the engine's image sources.
+        val adapter = when (val module = request.module) {
             "assets" -> assetsAdapter
             "barcode" -> barcodeAdapter ?: disabledBarcode()
-            AUDIO_MODULE -> if (lightAudioPermission) lightSdkAdapter ?: disabledLightSdk() else adapter(module)
+            "files", NETWORK_MODULE, CAMERA_MODULE -> adapter(module)
             else -> null
         }
         if (adapter == null) {
-            complete(NativeResult.Failure(NativeErrorKind.PROTOCOL, "Unknown native module: $module", false))
+            complete(NativeResult.Failure(NativeErrorKind.PROTOCOL, "Unknown native module: ${request.module}", false))
             return
         }
-        val lightSdk = lightSdkAdapter
-        val audio = audioAdapter
-        val camera = cameraAdapter
-        val location = locationAdapter
-        val notifications = notificationsAdapter
-        if (lightCameraPermission && lightSdk != null) {
-            lightSdk.execute(requestId, operation, CAMERA_PERMISSION) { result ->
-                if (result is NativeResult.Failure &&
-                    result.kind == NativeErrorKind.UNAVAILABLE
-                ) {
-                    activity.runOnUiThread {
-                        (camera ?: disabledCamera()).execute(requestId, operation, payload, complete)
-                    }
-                } else {
-                    complete(result)
-                }
-            }
-        } else if (lightAudioPermission && lightSdk != null) {
-            lightSdk.execute(requestId, operation, MICROPHONE_PERMISSION) { result ->
-                if (result is NativeResult.Failure &&
-                    result.kind == NativeErrorKind.UNAVAILABLE
-                ) {
-                    activity.runOnUiThread {
-                        (audio ?: disabledAudio()).execute(requestId, operation, payload, complete)
-                    }
-                } else {
-                    complete(result)
-                }
-            }
-        } else if (controller >= 0L && audio != null && adapter === audio) {
-            audio.executeController(controller, operation, payload, complete)
-        } else if (controller >= 0L && lightSdk != null && adapter === lightSdk) {
-            lightSdk.executeController(
-                requestId,
-                controller,
-                operation,
-                payload,
-                complete,
-            )
-        } else if (controller >= 0L && notifications != null && adapter === notifications) {
-            notifications.executeController(controller, operation, payload, complete)
-        } else if (controller >= 0L && camera != null && adapter === camera) {
-            if (operation != OPEN_OPERATION) {
-                camera.executeController(
-                    requestId,
-                    controller,
-                    operation,
-                    payload,
-                    complete,
-                )
-            } else {
-                openCameraController(
-                    requestId,
-                    controller,
-                    payload,
-                    complete,
-                )
-            }
-        } else if (location != null && adapter === location) {
-            location.execute(requestId, operation, payload) { result ->
-                val permission = if (
-                    result is NativeResult.Failure &&
-                    result.kind == NativeErrorKind.PERMISSION_DENIED
-                ) {
-                    location.requiredPermission(payload)
-                } else {
-                    null
-                }
-                if (permission == null) {
-                    complete(result)
-                } else {
-                    (lightSdk ?: disabledLightSdk()).execute(
-                        requestId,
-                        PERMISSION_STATUS_OPERATION,
-                        permission,
-                    ) { permissionResult ->
-                        complete(
-                            if (
-                                permissionResult is NativeResult.Success &&
-                                permissionResult.value == BLOCKED_PERMISSION
-                            ) {
-                                NativeResult.Failure(
-                                    NativeErrorKind.PERMISSION_BLOCKED,
-                                    "Location permission is blocked by LightOS",
-                                    false,
-                                )
-                            } else {
-                                result
-                            },
-                        )
-                    }
-                }
-            }
-        } else {
-            adapter.execute(requestId, operation, payload, complete)
-        }
+        adapter.execute(request.id, request.operation, request.payload, complete)
     }
 
     fun intent(intent: Intent?) {
-        if (intent != null) externalAdapter.handleIntent(intent)
+        if (BuildConfig.INK_EXTERNAL_ENABLED && intent != null) externalAdapter.handleIntent(intent)
         intent?.let { notificationsAdapter?.handleIntent(it) }
         notificationsAdapter?.refreshEvents()
         val href = intent?.getStringExtra(EXTRA_NOTIFICATION_HREF).orEmpty()
         if (href.isNotEmpty() && engineHandle != 0L) {
             val message = JSONObject().put("type", "navigate").put("path", href)
             intent?.getStringExtra(EXTRA_NOTIFICATION_PARAMS)?.let { params ->
-                if (params.toByteArray().size <= 8192) {
-                    runCatching { JSONObject(params) }.getOrNull()?.let { message.put("params", it) }
+                if (params.toByteArray(StandardCharsets.UTF_8).size <= 8192) {
+                    try { message.put("params", JSONObject(params)) } catch (_: org.json.JSONException) {}
                 }
             }
             runtime.send(message.toString())
@@ -529,7 +414,7 @@ internal class InkActivityBindings(
         videoAdapter?.stop()
         toolManagerAdapter?.stop()
         filesAdapter?.stop()
-        externalAdapter.close()
+        if (BuildConfig.INK_EXTERNAL_ENABLED) externalAdapter.close()
         if (BuildConfig.INK_AUTH_ENABLED) authAdapter.close()
         if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter.close()
         downloadsAdapter?.stop()
@@ -548,12 +433,9 @@ internal class InkActivityBindings(
         private const val NOTIFICATIONS_MODULE = "notifications"
         private const val CAMERA_MODULE = "camera"
         private const val PERMISSION_STATUS_OPERATION = "permission-status"
-        private const val REQUEST_PERMISSION_OPERATION = "request-permission"
-        private const val MICROPHONE_PERMISSION = "microphone"
         private const val CAMERA_PERMISSION = "camera"
         private const val GRANTED_PERMISSION = "granted"
         private const val BLOCKED_PERMISSION = "blocked"
         private const val OPEN_OPERATION = "open"
-
     }
 }
