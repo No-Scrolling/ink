@@ -26,22 +26,28 @@ INLINE double js_mod(double a, double b) {
 }
 
 // The shortest digits of a number, with Grisu3 (Loitsch, "Printing floating-point numbers quickly and
-// accurately with integers"). A number is `f * 2^e`, and these are 10^-348, 10^-340 and so on.
-static const u64 powers_of_ten[] = {
-  0xfa8fd5a0081c0288, 0xbaaee17fa23ebf76, 0x8b16fb203055ac76, 0xcf42894a5dce35ea, 0x9a6bb0aa55653b2d, 0xe61acf033d1a45df, 0xab70fe17c79ac6ca, 0xff77b1fcbebcdc4f,
-  0xbe5691ef416bd60c, 0x8dd01fad907ffc3c, 0xd3515c2831559a83, 0x9d71ac8fada6c9b5, 0xea9c227723ee8bcb, 0xaecc49914078536d, 0x823c12795db6ce57, 0xc21094364dfb5637,
-  0x9096ea6f3848984f, 0xd77485cb25823ac7, 0xa086cfcd97bf97f4, 0xef340a98172aace5, 0xb23867fb2a35b28e, 0x84c8d4dfd2c63f3b, 0xc5dd44271ad3cdba, 0x936b9fcebb25c996,
-  0xdbac6c247d62a584, 0xa3ab66580d5fdaf6, 0xf3e2f893dec3f126, 0xb5b5ada8aaff80b8, 0x87625f056c7c4a8b, 0xc9bcff6034c13053, 0x964e858c91ba2655, 0xdff9772470297ebd,
-  0xa6dfbd9fb8e5b88f, 0xf8a95fcf88747d94, 0xb94470938fa89bcf, 0x8a08f0f8bf0f156b, 0xcdb02555653131b6, 0x993fe2c6d07b7fac, 0xe45c10c42a2b3b06, 0xaa242499697392d3,
-  0xfd87b5f28300ca0e, 0xbce5086492111aeb, 0x8cbccc096f5088cc, 0xd1b71758e219652c, 0x9c40000000000000, 0xe8d4a51000000000, 0xad78ebc5ac620000, 0x813f3978f8940984,
-  0xc097ce7bc90715b3, 0x8f7e32ce7bea5c70, 0xd5d238a4abe98068, 0x9f4f2726179a2245, 0xed63a231d4c4fb27, 0xb0de65388cc8ada8, 0x83c7088e1aab65db, 0xc45d1df942711d9a,
-  0x924d692ca61be758, 0xda01ee641a708dea, 0xa26da3999aef774a, 0xf209787bb47d6b85, 0xb454e4a179dd1877, 0x865b86925b9bc5c2, 0xc83553c5c8965d3d, 0x952ab45cfa97a0b3,
-  0xde469fbd99a05fe3, 0xa59bc234db398c25, 0xf6c69a72a3989f5c, 0xb7dcbf5354e9bece, 0x88fcf317f22241e2, 0xcc20ce9bd35c78a5, 0x98165af37b2153df, 0xe2a0b5dc971f303a,
-  0xa8d9d1535ce3b396, 0xfb9b7cd9a4a7443c, 0xbb764c4ca7a44410, 0x8bab8eefb6409c1a, 0xd01fef10a657842c, 0x9b10a4e5e9913129, 0xe7109bfba19c0c9d, 0xac2820d9623bf429,
-  0x80444b5e7aa7cf85, 0xbf21e44003acdd2d, 0x8e679c2f5e44ff8f, 0xd433179d9c8cb841, 0x9e19db92b4e31ba9, 0xeb96bf6ebadf77d9, 0xaf87023b9bf0ee6b,
-};
+// accurately with integers").
+typedef unsigned __int128 u128;
 
-static u64 times_high(u64 a, u64 b) { return (u64)(((unsigned __int128)a * b + (1ull << 63)) >> 64); }
+// The top 128 bits of a product.
+static u128 times_wide(u128 a, u128 b) {
+  const u64 a1 = a >> 64, a0 = a, b1 = b >> 64, b0 = b;
+  const u128 middle = (u128)a1 * b0 + ((u128)a0 * b0 >> 64), other = (u128)a0 * b1 + (u64)middle;
+  return (u128)a1 * b1 + (middle >> 64) + (other >> 64);
+}
+
+// The top 64 bits of `10^(8 * steps + 4)`, which take one multiplication for each step. Few numbers need many.
+static u64 power_of_ten(int steps) {
+  u128 power = (u128)0x9c40 << 112;
+  const u128 step = steps < 0 ? (u128)0xabcc77118461cefc << 64 | 0xfdc20d2b36ba7c3d : (u128)0xbebc200000000000 << 64;
+  for (int left = abs(steps); left; left--) {
+    power = times_wide(power, step);
+    if (!(power >> 127)) power <<= 1;
+  }
+  return (power >> 64) + ((u64)power >> 63);
+}
+
+static u64 times_high(u64 a, u64 b) { return (u64)(((u128)a * b + (1ull << 63)) >> 64); }
 
 // Moves the last digit towards the number, and says whether the result is certain to be shortest and closest.
 static bool round_weed(char* last, u64 distance, u64 unsafe, u64 rest, u64 step, u64 unit) {
@@ -63,10 +69,10 @@ static int grisu(double d, char* digits, int* exponent) {
   const u64 value = f << shift, above = (2 * f + 1) << top;
   const u64 below = (fraction == 0 && biased > 1 ? 4 * f - 1 : 2 * f - 1) << (top - (fraction == 0 && biased > 1 ? 1 : 0));
   const int binary = e - shift;
-  const u32 index = (347 + (int)ceil((-61 - binary) * 0.30102999566398114)) / 8 + 1;
-  const int power = -348 + 8 * (int)index;
+  const int steps = (347 + (int)ceil((-61 - binary) * 0.30102999566398114)) / 8 - 43;
+  const int power = 8 * steps + 4;
   const int scale = -(binary + (int)floor(power * 3.321928094887362) - 63 + 64);
-  const u64 c = powers_of_ten[index];
+  const u64 c = power_of_ten(steps);
   const u64 high = times_high(above, c) + 1, one = 1ull << scale;
   u64 unit = 1, unsafe = high - (times_high(below, c) - 1), distance = high - times_high(value, c);
   u32 whole = high >> scale;
@@ -216,21 +222,16 @@ static double read_radix(const Str* s, u32* at, u32 radix) {
   if (value < 9007199254740992.0) return value;
   if (radix == 10) { u32 first = 0; return read_decimal(str_slice((Str*)s, start, *at), &first); }
   if (radix & (radix - 1)) return value;
-  char text[1100];
-  u32 bits = 0;
-  const u32 width = __builtin_ctz(radix);
-  text[0] = '0'; text[1] = 'x'; bits = 2;
-  // Collects the digits as binary, then as hexadecimal for strtod, which rounds to even.
-  u32 nibble = 0, held = ((*at - start) * width) % 4 ? 4 - ((*at - start) * width) % 4 : 0;
-  for (u32 i = start; i < *at && bits < sizeof text - 2; i++) {
+  // Keeps more bits than a number has, with the lowest set if any of the rest were, so that it rounds once.
+  u64 bits = 0;
+  int more = 0;
+  const int width = __builtin_ctz(radix);
+  for (u32 i = start; i < *at; i++) {
     const u32 digit = digit_of(str_at(s, i));
-    for (u32 bit = width; bit--;) {
-      nibble = nibble << 1 | (digit >> bit & 1);
-      if (++held == 4) { text[bits++] = "0123456789abcdef"[nibble]; nibble = held = 0; }
-    }
+    if (bits >> 58) { bits |= digit != 0; more += width; }
+    else bits = bits << width | digit;
   }
-  text[bits] = 0;
-  return strtod(text, NULL);
+  return ldexp(bits, more);
 }
 
 static double string_number(const Str* s) {
