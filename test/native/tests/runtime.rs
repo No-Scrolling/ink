@@ -440,6 +440,33 @@ fn entries_of_a_linked_program_evaluate_modules_in_their_own_order() {
 }
 
 #[test]
+fn an_entry_of_a_linked_program_evaluates_what_its_modules_extend() {
+    if !compiled_engine() {
+        return;
+    }
+    // Alone, the worker would leave out both classes. The app keeps them, one in a module the worker also has.
+    let program = link_bundles(
+        &[
+            ("rows.ts", "export class Rows { count = 2; }"),
+            (
+                "data.ts",
+                "import { Rows } from './rows'; export class Data extends Rows {} export const label = 'data';",
+            ),
+            (
+                "app.ts",
+                "import { Data } from './data'; __inkPost(String(new Data().count));",
+            ),
+            ("worker.ts", "import { label } from './data'; __inkPost(label);"),
+        ],
+        &[(Entry::App, "app.ts"), (Entry::Worker, "worker.ts")],
+    );
+    for (entry, expected) in [(Entry::App, "2"), (Entry::Worker, "data")] {
+        let (_runtime, events) = spawn(Script::Compiled(program, entry));
+        assert_eq!(first_message_or_error(&events).unwrap(), Value::from(expected));
+    }
+}
+
+#[test]
 fn a_program_built_as_releases_are_keeps_its_instance_between_calls() {
     if !compiled_engine() {
         return;
