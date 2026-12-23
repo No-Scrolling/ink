@@ -101,7 +101,16 @@ try {
   const apks = (await readdir(dist)).filter(name => name.endsWith(".apk") && !name.endsWith("-debug.apk"));
   const newest = apks.map(name => ({ name, modified: Bun.file(join(dist, name)).lastModified })).sort((a, b) => b.modified - a.modified)[0]!;
   const apk = join(dist, newest.name), contents = join(temporary, "apk");
-  if (Bun.spawnSync(["unzip", "-q", apk, "-d", contents]).exitCode) throw new Error(`Could not read ${apk}`);
+  const listing = Bun.spawnSync(["unzip", "-Z1", apk]);
+  if (listing.exitCode) throw new Error(`Could not read ${apk}`);
+  // Shortened resource names can differ only in case, which the macOS file system cannot hold.
+  const taken = new Set<string>();
+  for (const name of listing.stdout.toString().split("\n").filter(name => name && !name.endsWith("/"))) {
+    let file = name;
+    while (taken.has(file.toLowerCase())) file += "~";
+    taken.add(file.toLowerCase());
+    await Bun.write(join(contents, file), Bun.spawnSync(["unzip", "-p", apk, name]).stdout);
+  }
   // The download: every file compressed as far as zip can.
   const archive = join(temporary, "download.zip");
   if (Bun.spawnSync(["zip", "-9", "-q", "-r", archive, "."], { cwd: contents }).exitCode) throw new Error("Could not compress the APK");
