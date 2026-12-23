@@ -56,7 +56,7 @@ export default function Code() {
 
 Supported formats: `qr`, `aztec`, `data-matrix`, `pdf417`, `ean-13`, `ean-8`, `upc-a`, `upc-e`, `code-39`, `code-93`, `code-128`, `itf` and `codabar`.
 
-An Android release includes only the formats which your app and its packages name in code. If a `format` or `formats` value comes from anywhere else, such as stored data, the release includes every format. The same applies to a scanner without `formats`.
+An Android release includes only the formats which your app and its packages name in code. Drawing and scanning count separately. If the `format` of a `Barcode` comes from anywhere else, such as stored data, the release can draw every format. If the `formats` of a scanner come from anywhere else, or are missing, the release can scan every format.
 
 Preserve the payload exactly, including leading zeros and letter case. Ink generates the code natively and includes its white border. See [Barcodes and passes](/barcode) for scanning.
 

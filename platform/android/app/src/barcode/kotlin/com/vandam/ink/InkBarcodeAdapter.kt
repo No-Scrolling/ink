@@ -134,19 +134,19 @@ private class InkBarcodeAdapter(private val activity: Activity) : BarcodeAdapter
     // Each format's own writer, as ZXing's `MultiFormatWriter` would keep them all. A build leaves out the
     // writers of the formats its app never names.
     private fun writer(format: BarcodeFormat, name: String): Writer = when {
-        BuildConfig.INK_CODE_QR && format == BarcodeFormat.QR_CODE -> QRCodeWriter()
-        BuildConfig.INK_CODE_AZTEC && format == BarcodeFormat.AZTEC -> AztecWriter()
-        BuildConfig.INK_CODE_DATA_MATRIX && format == BarcodeFormat.DATA_MATRIX -> DataMatrixWriter()
-        BuildConfig.INK_CODE_PDF417 && format == BarcodeFormat.PDF_417 -> PDF417Writer()
-        BuildConfig.INK_CODE_EAN_13 && format == BarcodeFormat.EAN_13 -> EAN13Writer()
-        BuildConfig.INK_CODE_EAN_8 && format == BarcodeFormat.EAN_8 -> EAN8Writer()
-        BuildConfig.INK_CODE_UPC_A && format == BarcodeFormat.UPC_A -> UPCAWriter()
-        BuildConfig.INK_CODE_UPC_E && format == BarcodeFormat.UPC_E -> UPCEWriter()
-        BuildConfig.INK_CODE_CODE_39 && format == BarcodeFormat.CODE_39 -> Code39Writer()
-        BuildConfig.INK_CODE_CODE_93 && format == BarcodeFormat.CODE_93 -> Code93Writer()
-        BuildConfig.INK_CODE_CODE_128 && format == BarcodeFormat.CODE_128 -> Code128Writer()
-        BuildConfig.INK_CODE_ITF && format == BarcodeFormat.ITF -> ITFWriter()
-        BuildConfig.INK_CODE_CODABAR && format == BarcodeFormat.CODABAR -> CodaBarWriter()
+        BuildConfig.INK_DRAW_QR && format == BarcodeFormat.QR_CODE -> QRCodeWriter()
+        BuildConfig.INK_DRAW_AZTEC && format == BarcodeFormat.AZTEC -> AztecWriter()
+        BuildConfig.INK_DRAW_DATA_MATRIX && format == BarcodeFormat.DATA_MATRIX -> DataMatrixWriter()
+        BuildConfig.INK_DRAW_PDF417 && format == BarcodeFormat.PDF_417 -> PDF417Writer()
+        BuildConfig.INK_DRAW_EAN_13 && format == BarcodeFormat.EAN_13 -> EAN13Writer()
+        BuildConfig.INK_DRAW_EAN_8 && format == BarcodeFormat.EAN_8 -> EAN8Writer()
+        BuildConfig.INK_DRAW_UPC_A && format == BarcodeFormat.UPC_A -> UPCAWriter()
+        BuildConfig.INK_DRAW_UPC_E && format == BarcodeFormat.UPC_E -> UPCEWriter()
+        BuildConfig.INK_DRAW_CODE_39 && format == BarcodeFormat.CODE_39 -> Code39Writer()
+        BuildConfig.INK_DRAW_CODE_93 && format == BarcodeFormat.CODE_93 -> Code93Writer()
+        BuildConfig.INK_DRAW_CODE_128 && format == BarcodeFormat.CODE_128 -> Code128Writer()
+        BuildConfig.INK_DRAW_ITF && format == BarcodeFormat.ITF -> ITFWriter()
+        BuildConfig.INK_DRAW_CODABAR && format == BarcodeFormat.CODABAR -> CodaBarWriter()
         else -> error("The $name format was left out of this app")
     }
 
