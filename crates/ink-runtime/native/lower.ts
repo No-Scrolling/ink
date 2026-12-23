@@ -283,6 +283,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
         return value(`js_yield${node.delegate ? "_all" : ""}${func.async ? "_async" : ""}(${val(o)})`);
       }
       case "AwaitExpression": return value(`js_await(${val(expression(node.argument))})`);
+      case "ImportExpression": return value(`js_import(${val(expression(node.source))})`, T.object);
       case "MetaProperty":
         if (node.meta.name !== "new") throw new Unsupported("import.meta", node);
         return read(names.bindingOf.get(node)!);
