@@ -32,13 +32,13 @@ class MainActivity : Activity() {
 
         runtime = InkUiRuntime(this, InkBundle(this, "app"), { runtime ->
             InkActivityBindings(this, runtime) { createAppNativeAdapters(this) }.also { bindings = it }
-        }, windowSurface = BuildConfig.INK_WINDOW_SURFACE, onFailure = ::runtimeFailed)
+        }, windowSurface = BuildConfig.INK_WINDOW_SURFACE, onFailure = { runtimeFailed(it) })
         if (BuildConfig.INK_WINDOW_SURFACE) window.takeSurface(runtime.surfaceCallback)
         setContentView(bindings.root)
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
         enterFullscreen()
         startBundle(null)
-        if (BuildConfig.DEBUG) intent.getStringExtra("ink.dev.generation")?.let(::activateBundle)
+        if (BuildConfig.DEBUG) intent.getStringExtra("ink.dev.generation")?.let { activateBundle(it) }
         bindings.intent(intent)
     }
 
@@ -101,7 +101,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (BuildConfig.DEBUG) intent.getStringExtra("ink.dev.generation")?.let(::activateBundle)
+        if (BuildConfig.DEBUG) intent.getStringExtra("ink.dev.generation")?.let { activateBundle(it) }
         bindings.intent(intent)
     }
 

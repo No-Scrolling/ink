@@ -13,7 +13,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
-internal data class InkSceneRequest(
+internal class InkSceneRequest(
     val id: Long,
     val kind: Int,
     val module: String,

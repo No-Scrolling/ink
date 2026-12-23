@@ -49,14 +49,14 @@ internal class InkActivityBindings(
     private var videoPortal: VideoPortal? = null
     private var mapPortal: MapPortal? = null
     private val toolManagerAdapter by lazy { createToolManagerAdapter(activity) }
-    private val filesAdapter by lazy { createFilesAdapter(activity, runtime::send) }
+    private val filesAdapter by lazy { createFilesAdapter(activity, { runtime.send(it) }) }
     private val appNativeAdapters by lazy(createAppAdapters)
     private val secureStoreAdapter by lazy { SecureStoreAdapter(activity) }
-    private val authAdapter by lazy { AuthAdapter(activity, runtime::send) }
+    private val authAdapter by lazy { AuthAdapter(activity, { runtime.send(it) }) }
     private val externalAdapter by lazy { ExternalAdapter(activity) }
-    private val overlaysAdapter by lazy { createOverlaysAdapter(activity, runtime::send) }
-    private val downloadsAdapter by lazy { createDownloadsAdapter(activity, runtime::updateController) }
-    private val connectivityAdapter by lazy { ConnectivityAdapter(activity, runtime::send) }
+    private val overlaysAdapter by lazy { createOverlaysAdapter(activity, { runtime.send(it) }) }
+    private val downloadsAdapter by lazy { createDownloadsAdapter(activity, { controller, value -> runtime.updateController(controller, value) }) }
+    private val connectivityAdapter by lazy { ConnectivityAdapter(activity, { runtime.send(it) }) }
     private val textInputAdapter: TextInputAdapter
     private val notificationsAdapter: NotificationsAdapter
     private var adaptersWarmed = false
@@ -75,18 +75,18 @@ internal class InkActivityBindings(
     }
 
     init {
-        textInputAdapter = createTextInputAdapter(activity, root, ::handleTextEdit, { primaryTypeface }, ::setKeyboardInset)
-        lightSdkAdapter = createLightSdkAdapter(activity, runtime::updateController)
+        textInputAdapter = createTextInputAdapter(activity, root, { handleTextEdit(it) }, { primaryTypeface }, { setKeyboardInset(it) })
+        lightSdkAdapter = createLightSdkAdapter(activity, { controller, value -> runtime.updateController(controller, value) })
         networkAdapter = createNetworkAdapter(activity)
-        mapsAdapter = createMapsAdapter(activity, root, runtime::updateController)
-        videoAdapter = createVideoAdapter(activity, root, runtime::updateController, runtime.bundle, runtime)
+        mapsAdapter = createMapsAdapter(activity, root, { controller, value -> runtime.updateController(controller, value) })
+        videoAdapter = createVideoAdapter(activity, root, { controller, value -> runtime.updateController(controller, value) }, runtime.bundle, runtime)
         locationAdapter = createLocationAdapter(activity)
         nfcAdapter = createNfcAdapter(activity)
         backgroundAdapter = createBackgroundAdapter(activity)
         cameraAdapter = createCameraAdapter(
             activity,
             root,
-            runtime::updateController,
+            { controller, value -> runtime.updateController(controller, value) },
             { controller, source ->
                 runtime.updateController(controller, JSONObject()
                     .put("status", if (source == null) "active" else "review")
@@ -100,8 +100,8 @@ internal class InkActivityBindings(
                 ) {}
             },
         )
-        audioAdapter = createAudioAdapter(activity, runtime.bundle, runtime, runtime, runtime::updateController)
-        notificationsAdapter = createNotificationsAdapter(activity, { lightSdkAdapter.performHaptic(inkView) }, runtime::updateController)
+        audioAdapter = createAudioAdapter(activity, runtime.bundle, runtime, runtime, { controller, value -> runtime.updateController(controller, value) })
+        notificationsAdapter = createNotificationsAdapter(activity, { lightSdkAdapter.performHaptic(inkView) }, { controller, value -> runtime.updateController(controller, value) })
         lightSdkAdapter.start()
         notificationsAdapter.start()
     }
@@ -340,7 +340,11 @@ internal class InkActivityBindings(
     }
 
     override fun scene(request: InkSceneRequest, complete: NativeResultHandler) {
-        val (requestId, _, module, operation, payload, controller) = request
+        val requestId = request.id
+        val module = request.module
+        val operation = request.operation
+        val payload = request.payload
+        val controller = request.controller
         val lightAudioPermission = module == AUDIO_MODULE &&
             controller < 0L &&
             (operation == PERMISSION_STATUS_OPERATION ||
@@ -463,7 +467,7 @@ internal class InkActivityBindings(
 
     fun intent(intent: Intent?) {
         if (intent != null) externalAdapter.handleIntent(intent)
-        intent?.let(notificationsAdapter::handleIntent)
+        intent?.let { notificationsAdapter.handleIntent(it) }
         notificationsAdapter.refreshEvents()
         val href = intent?.getStringExtra(EXTRA_NOTIFICATION_HREF).orEmpty()
         if (href.isNotEmpty() && engineHandle != 0L) {
