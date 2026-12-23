@@ -43,8 +43,6 @@ internal interface CameraSessionHost {
     val facing: String
     val flashColour: Int
 
-    fun releaseCamera()
-
     fun rebindCamera()
 
     fun review(source: String, saving: Boolean = false)
@@ -483,7 +481,7 @@ private class InkCameraAdapter(
 
         fun execute(operation: String): Boolean = feature?.execute(operation) == true
 
-        override fun releaseCamera() {
+        private fun releaseCamera() {
             feature?.camera?.release()
         }
 
