@@ -1059,13 +1059,12 @@ impl Device {
         unsafe {
             let d = &self.0.device;
             // Every instance attribute is a vec4.
-            let (vname, fname, attributes) = match kind {
-                PipelineKind::Quad => (c"quad_vertex", c"quad_fragment", 2),
-                PipelineKind::Text => (c"text_vertex", c"text_fragment", 4),
-                PipelineKind::Line => (c"line_vertex", c"line_fragment", 4),
+            let (shader, vname, fname, attributes): (&[u32], _, _, _) = match kind {
+                PipelineKind::Quad => (include!(concat!(env!("OUT_DIR"), "/quad.rs")), c"quad_vertex", c"quad_fragment", 2),
+                PipelineKind::Text => (include!(concat!(env!("OUT_DIR"), "/text.rs")), c"text_vertex", c"text_fragment", 4),
+                PipelineKind::Line => (include!(concat!(env!("OUT_DIR"), "/line.rs")), c"line_vertex", c"line_fragment", 4),
             };
-            const SHADER: &[u32] = include!(concat!(env!("OUT_DIR"), "/shader.rs"));
-            let module = d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(SHADER), None).vk()?;
+            let module = d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(shader), None).vk()?;
             let _module = Cleanup(Some(|| d.destroy_shader_module(module, None)));
             let pass = render_pass(d, format)?;
             let _pass = Cleanup(Some(|| d.destroy_render_pass(pass, None)));
