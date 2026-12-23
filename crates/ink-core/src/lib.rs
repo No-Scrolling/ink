@@ -2693,7 +2693,7 @@ impl Engine {
     }
 
     pub fn image_pinch_update(&mut self, scale_factor: f32, x: f32, y: f32) -> bool {
-        if !cfg!(feature = "image") { return false; }
+        if !cfg!(feature = "image") || !uses!("image-zoom") { return false; }
         if !scale_factor.is_finite() || scale_factor <= 0.0 {
             return false;
         }
@@ -2728,7 +2728,7 @@ impl Engine {
     }
 
     pub fn image_pinch_end(&mut self) {
-        if !cfg!(feature = "image") { return; }
+        if !cfg!(feature = "image") || !uses!("image-zoom") { return; }
         if let Some(pinch) = self.image_pinch { self.emit_image_crop(pinch.image); }
         self.image_pinch = None;
     }
@@ -2774,7 +2774,7 @@ impl Engine {
     }
 
     fn zoomable_image_at(&self, x: f32, y: f32) -> Option<NodeIdentity> {
-        if !cfg!(feature = "image") { return None; }
+        if !cfg!(feature = "image") || !uses!("image-zoom") { return None; }
         self.scene.images.iter().rev().find_map(|run| {
             let identity = NodeIdentity(run.zoom_id?);
             if !run.clip.contains(x, y)
@@ -2826,7 +2826,7 @@ impl Engine {
     }
 
     fn emit_image_crop(&mut self, image: NodeIdentity) {
-        if !cfg!(feature = "image") { return; }
+        if !cfg!(feature = "image") || !uses!("image-zoom") { return; }
         let Some(zoom) = self.image_zooms.get(&image).copied().filter(|zoom| zoom.crop_events) else { return; };
         let transform = zoom.transform;
         let x = (((zoom.viewport.x + zoom.viewport.width / 2.0 - transform.translation_x) / transform.scale - zoom.content.x) / zoom.content.width).clamp(0.0, 1.0);
@@ -4615,7 +4615,7 @@ impl Engine {
                 }
                 if rotation.unwrap_or(0) == 0 { self.layout_media_placeholder(*support, source, *fit, rotation.is_some(), rect); }
                 self.layout_image(*support, node.identity, source, fallback.as_ref(), *fit, *zoomable, *retain_while_loading, *looping, *avatar, *rotation, *crop, *crop_events, rect);
-                self.layout_image_guides(horizontal_guides, rect);
+                if uses!("image-guides") { self.layout_image_guides(horizontal_guides, rect); }
                 if *play_icon { self.layout_play_icon(rect); }
                 if let Some((source, bounds)) = overlay {
                     let overlay_rect = Rect { x: rect.x + bounds.x * rect.width, y: rect.y + bounds.y * rect.height,
@@ -4735,6 +4735,7 @@ impl Engine {
         let overlay_bars = overlay_bars && uses!("overlay-bars");
         let media_picker = media_picker && uses!("media-picker");
         let auto_scroll_bar = auto_scroll_bar && uses!("auto-scroll-bar");
+        let action_bar = if uses!("action-bar") { action_bar } else { &[] };
         // Immersive screens keep the header's space, so hiding it never moves the content.
         let has_header = title.is_some() || self.back_icon.is_some() || left_action.is_some() || right_action.is_some();
         let back_icon = if immersive { None } else { self.back_icon.clone() };
@@ -6054,6 +6055,9 @@ impl Engine {
         crop_events: bool,
         rect: Rect,
     ) {
+        let zoomable = zoomable && uses!("image-zoom");
+        let crop = crop.filter(|_| uses!("image-zoom"));
+        let crop_events = crop_events && uses!("image-zoom");
         let visible = rect.intersection(self.clip);
         if visible.width <= 0.0 || visible.height <= 0.0 {
             let nearby = rect.intersection(Rect {
