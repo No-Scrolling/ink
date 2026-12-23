@@ -246,6 +246,15 @@ function htmlDecoder(...args) {
         inspectedNativeModules.add(path);
         const source = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true);
         const requirements = new Set(moduleCapabilities.get(path) ?? []);
+        // Local names bound to defineConnection, including aliased imports. Imports are hoisted,
+        // so collect them before visiting calls.
+        const connectionFactories = new Set(["defineConnection"]);
+        for (const statement of source.statements) {
+          const bindings = ts.isImportDeclaration(statement) ? statement.importClause?.namedBindings : undefined;
+          if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) {
+            if ((element.propertyName ?? element.name).text === "defineConnection") connectionFactories.add(element.name.text);
+          }
+        }
         function visit(node) {
           // The web shim installs all globals lazily. Only consumers need the
           // optional socket transport; inspecting the shim itself would retain it.
@@ -262,6 +271,20 @@ function htmlDecoder(...args) {
           if (ts.isCallExpression(node)) {
             const callee = node.expression;
             const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "";
+            // A connection with a `foreground` notification needs the foreground service and its
+            // permissions. Definitions that are not plain object literals keep the service available.
+            if (connectionFactories.has(name) && packageName !== "@ink/network") {
+              const definition = node.arguments[0];
+              const literal = definition && ts.isObjectLiteralExpression(definition)
+                && definition.properties.every(property => !ts.isSpreadAssignment(property));
+              const key = name => ts.isComputedPropertyName(name)
+                ? (ts.isStringLiteralLike(name.expression) ? name.expression.text : null)
+                : ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : undefined;
+              // An unresolved computed key could be `foreground`, so it keeps the service.
+              if (!literal || definition.properties.some(property => property.name && [null, "foreground"].includes(key(property.name)))) {
+                requirements.add("connections-foreground");
+              }
+            }
             if (["node", "createElement", "jsx", "jsxs"].includes(name) && node.arguments[0]) {
               const kind = node.arguments[0];
               if (ts.isStringLiteral(kind)) {

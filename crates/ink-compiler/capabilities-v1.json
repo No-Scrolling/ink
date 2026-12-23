@@ -116,6 +116,31 @@
         "android.permission.ACCESS_NETWORK_STATE"
       ]
     },
+    "connections": {
+      "cost": "persistent WebSocket connection manager",
+      "dependencies": [
+        "background",
+        "network",
+        "web-sockets"
+      ],
+      "permissions": [],
+      "androidSourceGroup": {
+        "enabled": "connections",
+        "disabled": "noConnections"
+      }
+    },
+    "connections-foreground": {
+      "cost": "foreground service for persistent connections",
+      "dependencies": [
+        "connections",
+        "notification-permission"
+      ],
+      "permissions": [
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+        "android.permission.RECEIVE_BOOT_COMPLETED"
+      ]
+    },
     "contacts": {
       "cost": "contacts provider queries and permission",
       "dependencies": [],

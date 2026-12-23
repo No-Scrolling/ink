@@ -74,6 +74,7 @@ internal class InkActivityBindings(
     private val downloadsAdapter get() = downloads ?: createDownloadsAdapter(activity, { controller, value -> runtime.updateController(controller, value) }).also { downloads = it }
     private var connectivityInstance: ConnectivityAdapter? = null
     private val connectivityAdapter get() = connectivityInstance ?: ConnectivityAdapter(activity, { runtime.send(it) }).also { connectivityInstance = it }
+    private var connections: NativeAdapter? = null
     private val textInputAdapter: TextInputAdapter?
     private val notificationsAdapter: NotificationsAdapter?
     private var adaptersWarmed = false
@@ -121,6 +122,7 @@ internal class InkActivityBindings(
         notificationsAdapter = createNotificationsAdapter(activity, { performHaptic(inkView) }, { controller, value -> runtime.updateController(controller, value) })
         lightSdkAdapter?.start()
         notificationsAdapter?.start()
+        restoreConnections(activity)
     }
 
     private fun performHaptic(view: View) {
@@ -134,6 +136,7 @@ internal class InkActivityBindings(
         "vibration" -> vibrationAdapter ?: disabledVibration()
         "contacts" -> contactsAdapter ?: disabledContacts()
         "connectivity" -> if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter else null
+        "connections" -> connections ?: createConnectionsAdapter(activity, { runtime.send(it) }).also { connections = it } ?: disabledConnections()
         "tool-manager" -> toolManagerAdapter ?: disabledToolManager()
         "files" -> filesAdapter ?: disabledFiles()
         "secure-store" -> if (BuildConfig.INK_SECURE_STORE_ENABLED) secureStoreAdapter else null
@@ -175,6 +178,8 @@ internal class InkActivityBindings(
     }
 
     override fun resetSession() {
+        (connections as? AutoCloseable)?.close()
+        connections = null
         networkAdapter?.reset()
         if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter.reset()
         overlaysAdapter?.stop()
@@ -397,6 +402,8 @@ internal class InkActivityBindings(
     }
 
     override fun close() {
+        (connections as? AutoCloseable)?.close()
+        connections = null
         textInputAdapter?.close()
         if (BuildConfig.INK_LIGHT_SDK_ENABLED && usesPermissions) permissionsAdapter.stop()
         lightSdkAdapter?.stop()
