@@ -1,6 +1,7 @@
 //! `ash` looks up every function Vulkan has by name, which costs more code than the rest of the
 //! renderer's set-up. Android's loader exports them, so link the ones the renderer calls instead.
-//! A function missing from these lists aborts in `unlinked` when it is first called.
+//! A function missing from these lists aborts in `unlinked` when it is first called, so
+//! `tests/linked.rs` compares them with the calls.
 // Each linked pointer takes the type of the field it goes into.
 #![allow(clippy::missing_transmute_annotations)]
 
