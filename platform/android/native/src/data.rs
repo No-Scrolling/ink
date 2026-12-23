@@ -2,49 +2,36 @@
 use super::assets::BundleAssets;
 use ink_data::DataHost;
 use ink_runtime::NativeHost;
-use jni::Env;
+use crate::java::Env;
 use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "store")]
 mod system {
     use ink_data::{Cancellation, DatabaseBackend, DatabaseConnection, Failure};
     use ink_runtime::NativeCall;
-    use jni::{
-        Env, JavaVM, jni_sig, jni_str,
-        objects::{JObject, JObjectArray, JString, JValue},
-        refs::Global,
-    };
+    use crate::java::{Env, Global, JObject, Vm, jvalue};
     use std::time::Instant;
 
     pub(super) struct Backend {
-        vm: JavaVM,
-        factory: Global<JObject<'static>>,
+        vm: Vm,
+        factory: Global,
+    }
+
+    fn object(value: JObject<'_>) -> jvalue {
+        jvalue { l: value.as_raw() }
     }
 
     impl Backend {
-        pub(super) fn new(
-            env: &mut Env<'_>,
-            assets: &JObject<'_>,
-            store_path: &str,
-            files_path: &str,
-        ) -> jni::errors::Result<Self> {
-            let store = JString::from_str(env, store_path)?;
-            let files = JString::from_str(env, files_path)?;
+        pub(super) fn new(env: Env<'_>, assets: JObject<'_>, store_path: &str, files_path: &str) -> Option<Self> {
+            let store = env.new_string(store_path);
+            let files = env.new_string(files_path);
             let factory = env.new_object(
-                jni_str!("com/vandam/ink/InkDatabases"),
-                jni_sig!(
-                    "(Landroid/content/res/AssetManager;Ljava/lang/String;Ljava/lang/String;)V"
-                ),
-                &[
-                    JValue::Object(assets),
-                    JValue::Object(&store),
-                    JValue::Object(&files),
-                ],
+                c"com/vandam/ink/InkDatabases",
+                c"(Landroid/content/res/AssetManager;Ljava/lang/String;Ljava/lang/String;)V",
+                &[object(assets), object(store), object(files)],
             )?;
-            Ok(Self {
-                vm: env.get_java_vm()?,
-                factory: env.new_global_ref(factory)?,
-            })
+            let factory = env.global(factory)?;
+            Some(Self { vm: factory.vm(), factory })
         }
     }
 
@@ -52,16 +39,14 @@ mod system {
         fn connect(&self, store: bool) -> Result<Box<dyn DatabaseConnection>, Failure> {
             let object = self
                 .vm
-                .attach_current_thread(|env| -> jni::errors::Result<_> {
-                    let connection = env
-                        .call_method(
-                            &self.factory,
-                            jni_str!("connect"),
-                            jni_sig!("(Z)Lcom/vandam/ink/InkDatabaseConnection;"),
-                            &[JValue::Bool(store)],
-                        )?
-                        .l()?;
-                    env.new_global_ref(connection)
+                .attach(|env| {
+                    let connection = env.call_object(
+                        self.factory.object(),
+                        c"connect",
+                        c"(Z)Lcom/vandam/ink/InkDatabaseConnection;",
+                        &[jvalue { z: u8::from(store) }],
+                    )?;
+                    env.global(connection)
                 })
                 .map_err(Failure::unexpected)?;
             Ok(Box::new(Connection {
@@ -73,28 +58,17 @@ mod system {
         fn cancellation(&self) -> Result<Cancellation, Failure> {
             let signal = self
                 .vm
-                .attach_current_thread(|env| -> jni::errors::Result<_> {
-                    let signal = env.new_object(
-                        jni_str!("android/os/CancellationSignal"),
-                        jni_sig!("()V"),
-                        &[],
-                    )?;
-                    env.new_global_ref(signal)
-                })
+                .attach(|env| env.global(env.new_object(c"android/os/CancellationSignal", c"()V", &[])?))
                 .map_err(Failure::unexpected)?;
-            let vm = self.vm.clone();
-            Ok(Cancellation::with_interrupt(signal, move |signal| {
-                let _ = vm.attach_current_thread(|env| {
-                    env.call_method(signal, jni_str!("cancel"), jni_sig!("()V"), &[])
-                        .map(|_| ())
-                });
+            Ok(Cancellation::with_interrupt(signal, |signal| {
+                let _ = signal.vm().attach(|env| env.call_void(signal.object(), c"cancel", c"()V", &[]));
             }))
         }
     }
 
     struct Connection {
-        vm: JavaVM,
-        object: Global<JObject<'static>>,
+        vm: Vm,
+        object: Global,
     }
 
     impl DatabaseConnection for Connection {
@@ -104,21 +78,19 @@ mod system {
             cancellation: &Cancellation,
             _: Instant,
         ) -> Result<String, Failure> {
-            let [value, kind, message] = self.vm.attach_current_thread(|env| -> jni::errors::Result<_> {
-                let operation = JString::from_str(env, &call.operation)?;
-                let payload = JString::from_str(env, &call.payload.to_string())?;
-                let null = JObject::null();
-                let signal = cancellation.context::<Global<JObject<'static>>>().map(|signal| signal.as_ref()).unwrap_or(&null);
-                let result = env.call_method(&self.object, jni_str!("execute"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Landroid/os/CancellationSignal;)[Ljava/lang/String;"),
-                    &[JValue::Object(&operation), JValue::Object(&payload), JValue::Object(signal)])?.l()?;
-                let result = env.cast_local::<JObjectArray<JString>>(result)?;
+            let [value, kind, message] = self.vm.attach(|env| {
+                let operation = env.new_string(&call.operation);
+                let payload = env.new_string(call.payload.to_string());
+                let signal = cancellation.context::<Global>().map_or_else(JObject::default, Global::object);
+                let result = env.call_object(self.object.object(), c"execute",
+                    c"(Ljava/lang/String;Ljava/lang/String;Landroid/os/CancellationSignal;)[Ljava/lang/String;",
+                    &[object(operation), object(payload), object(signal)])?;
                 let mut values = [None, None, None];
                 for (index, slot) in values.iter_mut().enumerate() {
-                    let value = result.get_element(env, index)?;
-                    *slot = if value.is_null() { None } else { Some(value.try_to_string(env)?) };
+                    let value = env.element(result, index)?;
+                    *slot = if value.is_null() { None } else { Some(env.read_string(value)?) };
                 }
-                Ok(values)
+                Some(values)
             }).map_err(Failure::unexpected)?;
             if let Some(value) = value {
                 return Ok(value);
@@ -135,41 +107,30 @@ mod system {
         }
 
         fn discard(&mut self, id: &str) {
-            let _ = self
-                .vm
-                .attach_current_thread(|env| -> jni::errors::Result<_> {
-                    let id = JString::from_str(env, id)?;
-                    env.call_method(
-                        &self.object,
-                        jni_str!("discard"),
-                        jni_sig!("(Ljava/lang/String;)V"),
-                        &[JValue::Object(&id)],
-                    )?;
-                    Ok(())
-                });
+            let _ = self.vm.attach(|env| {
+                let id = env.new_string(id);
+                env.call_void(self.object.object(), c"discard", c"(Ljava/lang/String;)V", &[object(id)])
+            });
         }
     }
 
     impl Drop for Connection {
         fn drop(&mut self) {
-            let _ = self.vm.attach_current_thread(|env| {
-                env.call_method(&self.object, jni_str!("close"), jni_sig!("()V"), &[])
-                    .map(|_| ())
-            });
+            let _ = self.vm.attach(|env| env.call_void(self.object.object(), c"close", c"()V", &[]));
         }
     }
 }
 
 /// Foreground and background runtimes share one store worker and its change notifications.
 pub(super) fn host(
-    env: &mut Env<'_>,
+    env: Env<'_>,
     assets: &BundleAssets,
     store_path: String,
     files_path: String,
-) -> jni::errors::Result<Arc<dyn NativeHost>> {
+) -> Option<Arc<dyn NativeHost>> {
     static HOST: OnceLock<Arc<DataHost>> = OnceLock::new();
     if let Some(host) = HOST.get() {
-        return Ok(host.clone());
+        return Some(host.clone());
     }
     #[cfg(feature = "store")]
     let host = DataHost::with_backend(Arc::new(system::Backend::new(
@@ -183,5 +144,5 @@ pub(super) fn host(
         let _ = (env, assets, store_path, files_path);
         DataHost::crypto_only()
     };
-    Ok(HOST.get_or_init(|| host).clone())
+    Some(HOST.get_or_init(|| host).clone())
 }
