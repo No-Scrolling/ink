@@ -765,7 +765,7 @@ impl ReactTree {
                 revision: list.revision,
                 gap: list.gap,
                 follow_end: list.follow_end,
-            },
+            }.into(),
         }))
     }
 

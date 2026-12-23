@@ -7,11 +7,11 @@ impl ReactTree {
             value.as_u64().and_then(|value| u32::try_from(value).ok()).context("invalid titleMaxLines")
         }).transpose()?;
         let icon = |name: &str, size| -> Result<Node> {
-            Ok(Node { identity: NodeIdentity(0), kind: NodeKind::Icon { mask: self.icon(name)?, size, tone: Tone::Primary, bounds: None } })
+            Ok(Node { identity: NodeIdentity(0), kind: NodeKind::Icon { mask: self.icon(name)?, size, tone: Tone::Primary, bounds: None }.into() })
         };
         let mut content = vec![if let Some(name) = string(props, "titleIcon") {
             Node { identity: NodeIdentity(0), kind: NodeKind::RowTitle { text: title.into(), size: 26.0, max_lines,
-                children: vec![icon(name, 26.0)?] } }
+                children: vec![icon(name, 26.0)?] }.into() }
         } else { Node::text(title.into(), Some(26.0), TextAlign::Start, max_lines, TextStyle::default()) }];
         let mut subtitle = Vec::new();
         if let Some(name) = string(props, "subtitleIcon") { subtitle.push(icon(name, 16.0)?); }
@@ -25,7 +25,7 @@ impl ReactTree {
             selected: props.get("selected") == Some(&Json::Bool(true)),
             action: (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![])),
             long_action: (props.get("onLongPress") == Some(&Json::Bool(true))).then(|| event(id, "onLongPress", vec![])),
-        } })
+        }.into() })
     }
 
     pub(super) fn render_avatar(&self, id: usize, props: &HostProps) -> Result<Node> {
@@ -35,10 +35,10 @@ impl ReactTree {
         let mut image = Node::image(super::super::image_support()?, source, Some(fallback), false, false, 72.0, 72.0, ImageFit::Cover);
         // Image retention and zoom state use the containing host's stable identity.
         image.identity = NodeIdentity(id);
-        if let NodeKind::Image { avatar, .. } = &mut image.kind { *avatar = Some(props.get("unread") == Some(&Json::Bool(true))); }
+        if let NodeKind::Image { avatar, .. } = image.kind_mut() { *avatar = Some(props.get("unread") == Some(&Json::Bool(true))); }
         Ok(Node { identity: NodeIdentity(id), kind: NodeKind::Pressable { children: vec![image], selected: false, haptic: true, gestures: Default::default(),
             action: (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![])),
             long_action: (props.get("onLongPress") == Some(&Json::Bool(true))).then(|| event(id, "onLongPress", vec![])),
-        } })
+        }.into() })
     }
 }

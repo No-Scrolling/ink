@@ -16,7 +16,7 @@ pub(super) struct Reuse {
     hits: usize,
 }
 
-struct Entry {
+pub(super) struct Entry {
     node: Node,
     measurements: Vec<(Rect, MeasuredSize)>,
     paint: Option<Paint>,
@@ -94,7 +94,7 @@ impl Ranges {
 }
 
 fn children(node: &Node) -> &[Node] {
-    match &node.kind {
+    match &*node.kind {
         NodeKind::Stack { children, .. }
         | NodeKind::Row { children, .. }
         | NodeKind::Pressable { children, .. }
@@ -110,7 +110,7 @@ fn children(node: &Node) -> &[Node] {
 // Linked text inherits its enclosing hit region's long-press action. Stateful
 // nodes register live resources, so they and their ancestors use normal layout.
 fn reusable(node: &Node) -> bool {
-    match &node.kind {
+    match &*node.kind {
         // Scrolling text registers a live marquee.
         NodeKind::Text { links, scroll, .. } => links.is_empty() && !scroll,
         NodeKind::Button { .. }
@@ -144,10 +144,25 @@ impl Reuse {
         }
     }
 
+    /// Takes out the entry that shares this node's content, so the content can change.
+    pub(super) fn unshare(&mut self, node: &Node) -> Option<Entry> {
+        if std::sync::Arc::strong_count(&node.kind) == 1 { return None; }
+        let mut entry = self.entries.remove(&node.identity)?;
+        // The entry must not go on sharing what is about to change.
+        entry.node.kind = NodeKind::LinkPreview { children: Vec::new() }.into();
+        Some(entry)
+    }
+
+    /// Puts an unshared entry back for a node whose content stayed the same.
+    pub(super) fn share(&mut self, node: &Node, mut entry: Entry) {
+        entry.node = node.clone();
+        self.entries.insert(node.identity, entry);
+    }
+
     fn prepare(&mut self, node: &Node) -> bool {
         // Empty stacks still count toward their parent's gaps. Measuring and
         // laying them out is cheaper than creating and pruning cache entries.
-        if matches!(&node.kind, NodeKind::Stack { children, .. } if children.is_empty()) {
+        if matches!(&*node.kind, NodeKind::Stack { children, .. } if children.is_empty()) {
             return false;
         }
         // Content includes descendants and actions, after React operations and
