@@ -1506,7 +1506,7 @@ impl ReactTree {
                 let src = string(props, prop!("src")).context("Image requires a source")?;
                 let avatar = props.flag(prop!("avatar"), false)
                     .then(|| props.flag(prop!("unread"), false));
-                let fallback = match avatar { Some(_) => Some(super::ImageAsset::new(super::image_support()?, u64::MAX - 1, 256, 256, include_bytes!("avatar.rgba.zlib"))), None => None };
+                let fallback = match avatar { Some(_) => Some(super::ImageAsset::new(super::included(supported!("avatar"))?, u64::MAX - 1, 256, 256, include_bytes!("avatar.rgba.zlib"))), None => None };
                 let source = if src.is_empty() && avatar.is_some() {
                     ImageSource::Asset(fallback.clone().unwrap())
                 } else { image_source(src)? };
@@ -1926,7 +1926,8 @@ fn host_enabled(kind: HostKind) -> bool {
         HostKind::Confirmation => uses!("footer"),
         HostKind::CanvasPath => cfg!(feature = "ui-canvas") && uses!("canvas-path"),
         HostKind::Canvas | HostKind::CanvasIcon | HostKind::CanvasRectangle | HostKind::CanvasText => cfg!(feature = "ui-canvas"),
-        HostKind::Image | HostKind::Avatar => cfg!(feature = "image"),
+        HostKind::Image => cfg!(feature = "image"),
+        HostKind::Avatar => cfg!(feature = "image") && uses!("avatar"),
         HostKind::TextInput => cfg!(feature = "text-input"),
         HostKind::CameraPreview => cfg!(feature = "camera"),
         HostKind::MapView => cfg!(feature = "maps"),

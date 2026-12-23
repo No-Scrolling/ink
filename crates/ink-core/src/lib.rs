@@ -48,7 +48,7 @@ macro_rules! supported {
     };
 }
 
-trait Support<const USED: bool> {
+pub trait Support<const USED: bool> {
     type Value;
     const VALUE: Option<Self::Value>;
 }
@@ -553,13 +553,16 @@ pub type ImageSupport = ();
 #[cfg(not(feature = "image"))]
 pub type ImageSupport = std::convert::Infallible;
 
+/// The only picture that Ink itself has is the one for an avatar without a photo.
+pub type AvatarSupport = support!("avatar");
+
 fn image_support() -> ink_error::Result<ImageSupport> {
     included(<() as Support<{ cfg!(feature = "image") }>>::VALUE)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageAsset {
-    pub support: ImageSupport,
+    pub support: AvatarSupport,
     pub id: u64,
     pub width: u32,
     pub height: u32,
@@ -570,6 +573,7 @@ pub struct ImageAsset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageAssetEncoding {
     RgbaZlib,
+    #[cfg(not(target_os = "android"))]
     Jpeg,
 }
 
@@ -713,7 +717,7 @@ pub enum ImageSource {
 }
 
 impl ImageAsset {
-    pub const fn new(support: ImageSupport, id: u64, width: u32, height: u32, compressed_pixels: &'static [u8]) -> Self {
+    pub const fn new(support: AvatarSupport, id: u64, width: u32, height: u32, compressed_pixels: &'static [u8]) -> Self {
         Self {
             support,
             id,

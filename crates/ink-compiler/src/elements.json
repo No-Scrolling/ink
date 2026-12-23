@@ -8,6 +8,7 @@
   "capture": ["CaptureReadout"],
   "pitch": ["PitchIndicator"],
   "barcode": ["Barcode"],
+  "avatar": ["Avatar", ".avatar"],
   "media-picker": ["MediaPickerScreen"],
   "screen-overlay": ["ScreenOverlay"],
   "footer": ["Confirmation", ".retryLabel"],
