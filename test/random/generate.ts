@@ -834,7 +834,7 @@ function remember(store: Store, size: number): any[] {
 }
 let fuel = 0;
 function tick(): void { if (--fuel < 0) throw new Error("fuel"); }
-function fits(size: number): void { if (size > 500) throw new Error("size"); }
+function fits(size: number): void { if (size > 500) { fuel = 0; throw new Error("size"); } }
 function show(value: any, depth: number): string {
   if (value === null) return "null";
   switch (typeof value) {
