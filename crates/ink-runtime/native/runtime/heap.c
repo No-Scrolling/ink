@@ -225,7 +225,7 @@ static void mark_children(Cell* cell) {
 static void mark_kind(Obj* o) {
   switch (o->cell.kind) {
     case K_BOXED: mark(((Boxed*)o)->value); return;
-    case K_GENERATOR: mark_generator(o); return;  //? GENERATOR
+    case K_GENERATOR: mark_generator(o); return;  //? GENERATOR ASYNC_GENERATOR
     case K_PROMISE: mark_promise(o); return;  //? PROMISE
     default: return;
   }

@@ -257,7 +257,7 @@ export function resolve(ast: Node): Resolution {
     const inner = makeScope(scope.func, scope, node.start);
     scopeOf.set(node, inner);
     inner.privates = new Map();
-    for (const { key } of node.body.body) if (key?.type === "PrivateIdentifier" && !inner.privates.has(key.name)) inner.privates.set(key.name, `P_${privates++}_${key.name}`);
+    for (const { key } of node.body.body) if (key?.type === "PrivateIdentifier" && !inner.privates.has(key.name)) inner.privates.set(key.name, `P_${privates++}_${key.name.replace(/\W/g, "_")}`);
     for (const { key } of node.body.body) if (key?.type === "PrivateIdentifier") visit(key, inner);
     // The class is made before anything that can use these.
     if (node.id) declare(inner, node.id.name, "class", -1);

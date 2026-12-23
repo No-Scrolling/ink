@@ -1,6 +1,9 @@
 // Sites of the runtime's own literals come before the program's.
 enum { SITE_RESULT, RUNTIME_SITES };
 
+// The `index` of an iterator whose results are promises.
+#define ITERATES_ASYNC 0xffffffffu
+
 // The iteration protocol, with a short way through arrays that have the usual iterator.
 
 static bool plain_iterable(Value v) {
@@ -57,7 +60,9 @@ static void js_close(Iterator* it) {
   end_iterator(it);
   const Value method = js_get(it->source, A_return);
   if (is_nullish(method)) return;
-  if (!is_object(js_call0(method, it->source))) js_type_error("Iterator result is not an object");
+  Value result = js_call0(method, it->source);
+  if (it->index == ITERATES_ASYNC) result = js_await(result);  //? ASYNC_ITERATOR
+  if (!is_object(result)) js_type_error("Iterator result is not an object");
 }
 
 // Closes an iterator because of an exception, which wins over one from closing.
@@ -68,7 +73,10 @@ static void js_close_quietly(Iterator* it) {
   Try frame;
   if (js_try(&frame) == 0) {
     const Value method = js_get(it->source, A_return);
-    if (!is_nullish(method)) js_call0(method, it->source);
+    if (!is_nullish(method)) {
+      const Value result = js_call0(method, it->source);
+      if (it->index == ITERATES_ASYNC) js_await(result);  //? ASYNC_ITERATOR
+    }
     js_leave(&frame);
   }
   S->exception = exception;
