@@ -3,6 +3,8 @@
 
 #define HEAP_BYTES (512ull << 20)
 #define HEAP_LIMIT (128u << 20)
+// Idle time is worth using once this much has been allocated.
+#define IDLE_LIMIT (4u << 20)
 #define BLOCK_BYTES 65536u
 #define BLOCKS (HEAP_BYTES / BLOCK_BYTES)
 #define SMALL_CLASSES 32
@@ -23,6 +25,9 @@ typedef struct Heap {
   u32 used;               // Blocks handed out so far. Block 0 stays empty, so 0 means none.
   u32 free_list;          // Blocks without cells, linked through `free_next`.
   size_t allocated, limit, live;
+  // What `allocated` was when the host was last idle, and when it became that.
+  size_t seen;
+  double quiet_since;
   // For each block: 0 free, 1 small cells, 2 the start of a large cell, 3 the rest of one.
   u8 state[BLOCKS];
   u32 span[BLOCKS];       // Blocks of a large cell, or how far back it starts.
@@ -297,6 +302,15 @@ __attribute__((noinline)) static void gc_collect(void) {
   // Puts every register that a caller may be using on the stack.
   __builtin_unwind_init();
   collect_from((uintptr_t)__builtin_frame_address(0));
+}
+
+static void release_free_blocks(void) {
+  for (u32 i = 1; i < H->used; i++) {
+    if (H->state[i]) continue;
+    const u32 start = i;
+    while (i < H->used && !H->state[i]) i++;
+    madvise(block_at(start), (size_t)(i - start) * BLOCK_BYTES, MADV_DONTNEED);
+  }
 }
 
 static Heap* heap_create(void) {

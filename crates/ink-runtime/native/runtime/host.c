@@ -17,7 +17,52 @@ static Str* host_string(Value v) {
 
 //: __inkPost(1) U
 static Value host_post(Function* f, Value self, u32 argc, const Value* argv) {
-  host_check(S->host->post(S->host->context, host_text(host_string(argv[0]))));
+  host_check(S->host->post(S->host->context, take_message(write_message(argv[0]))));
+  return UNDEFINED;
+}
+//: __inkPostBytes(2) U
+static Value host_post_bytes(Function* f, Value self, u32 argc, const Value* argv) {
+  const size_t from = write_message(argv[0]);
+  InkBytes bytes;
+  if (!typed_bytes(argv[1], PROTO_UINT8, &bytes)) { S->out.length = from; js_type_error("Expected Uint8Array"); }
+  host_check(S->host->post_bytes(S->host->context, take_message(from), bytes));
+  return UNDEFINED;
+}
+
+// The points of a canvas path go to the host by themselves, and `true` in their place.
+static Value take_points(Value operation, InkBytes* points) {
+  if (!is_object(operation) || js_get(operation, A_op) != TEXT(canvaspath)) return operation;
+  const Value list = js_get(operation, A_points);
+  if (is_nullish(list)) return operation;
+  if (!typed_bytes(list, PROTO_FLOAT32, points)) js_type_error("CanvasPath points must be a Float32Array");
+  if (points->length % 8) js_type_error("CanvasPath points must be x, y pairs");
+  const Value copy = js_plain();
+  js_spread(copy, operation);
+  js_define(copy, A_points, JS_TRUE, P_PLAIN);
+  return copy;
+}
+//: __inkCommit(1) U
+static Value host_commit(Function* f, Value self, u32 argc, const Value* argv) {
+  if (!is_array(argv[0])) js_type_error("Expected an array of React operations");
+  const Value batch = argv[0];
+  const u32 count = ARR(batch)->obj.cell.length;
+  const Value sent = object(array_new(count));
+  Bytes* paths = NULL;
+  u32 found = 0;
+  for (u32 i = 0; i < count; i++) {
+    InkBytes points = { NULL, 0 };
+    array_push(ARR(sent), take_points(js_elem(batch, number(i)), &points));
+    if (!points.data) continue;
+    if (!paths) paths = gc_alloc(sizeof(Bytes) + count * sizeof(InkBytes), K_BYTES);
+    ((InkBytes*)paths->bytes)[found++] = points;
+  }
+  const size_t from = write_message(sent);
+  const InkBytes message = take_message(from);
+  for (u32 i = 0; i < found; i++) {
+    const InkBytes points = ((InkBytes*)paths->bytes)[i];
+    host_check(S->host->path(S->host->context, (const float*)points.data, points.length / 4));
+  }
+  host_check(S->host->commit(S->host->context, message));
   return UNDEFINED;
 }
 //: __inkNow(0) D

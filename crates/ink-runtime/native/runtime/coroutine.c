@@ -75,6 +75,11 @@ static void give_stack(Coroutine* co) {
   co->stack = NULL;
 }
 
+static void release_free_stacks(void) {
+  // The page that holds the link stays.
+  for (void** link = S->free_stacks; link; link = *link) madvise((u8*)link + 16 - STACK_BYTES, STACK_BYTES - 16384, MADV_DONTNEED);
+}
+
 static void set_limit(uintptr_t limit) {
   __atomic_store_n(&S->stack_limit, limit, __ATOMIC_SEQ_CST);
   // Whoever stops the program sets a flag and then raises the limit, which this may have undone.
