@@ -85,7 +85,9 @@ fn playing_props(props: Json) -> Map<String, Json> {
 }
 
 fn mount_playing_screen(props: Json) -> (ReactTree, Engine) {
-    let icon = |name: &str| crate::ReactIcon { name: name.into(), filled: true, id: 0, width: 4, height: 4, pixels: vec![255; 16] };
+    let square = [[0, 0], [1, 0], [1, 1], [0, 1]].map(crate::IconSegment::Line);
+    let shape = crate::IconShape::new(1, &[crate::IconStep::Path { even_odd: false, value: 255, alpha: 255, segments: square.into() }]).unwrap();
+    let icon = |name: &str| crate::ReactIcon { name: name.into(), filled: true, shape: shape.clone() };
     let icons = crate::ReactIcon::encode(&["pause", "play_arrow", "skip_previous", "skip_next"].map(icon)).unwrap();
     let mut tree = ReactTree::with_icons(&icons).unwrap();
     let mut engine = Engine::new();

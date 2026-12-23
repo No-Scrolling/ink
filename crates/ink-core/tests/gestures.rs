@@ -1,4 +1,4 @@
-use ink_core::{Engine, ReactIcon, ReactTree};
+use ink_core::{Engine, IconShape, ReactIcon, ReactTree};
 use serde_json::{Value, json};
 
 /// Lays out `tree` (nested [type, props, children] triples under a root) and returns the text
@@ -57,7 +57,7 @@ fn a_long_press_in_the_back_swipe_edge_reaches_the_stack() {
     engine.set_viewport(1080, 1240);
     engine.set_viewport_scale(1.0);
     // A navigator that can go back claims the left edge for its back swipe.
-    let back = ReactIcon { name: "arrow_back_ios".into(), filled: false, id: 1, width: 1, height: 1, pixels: vec![255] };
+    let back = ReactIcon { name: "arrow_back_ios".into(), filled: false, shape: IconShape::new(1, &[]).unwrap() };
     let mut tree = ReactTree::with_icons(&ReactIcon::encode(&[back]).unwrap()).unwrap();
     tree.apply(serde_json::from_value(json!([
         {"op":"create","id":1,"type":"Navigator","props":{"onBack":true}},

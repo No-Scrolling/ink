@@ -1,4 +1,4 @@
-use ink_core::{Engine, ReactIcon, ReactTree};
+use ink_core::{Engine, IconShape, ReactIcon, ReactTree};
 use serde_json::{Value, json};
 
 fn engine() -> Engine {
@@ -253,10 +253,7 @@ fn moving_tabs_preserves_the_active_slot_and_dispatches_to_the_new_tab_order() {
     let icons = ReactIcon::encode(&[ReactIcon {
         name: "tab".into(),
         filled: false,
-        id: 1,
-        width: 1,
-        height: 1,
-        pixels: vec![255],
+        shape: IconShape::new(1, &[]).unwrap(),
     }])
     .unwrap();
     let mut tree = ReactTree::with_icons(&icons).unwrap();

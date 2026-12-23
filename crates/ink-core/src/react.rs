@@ -418,7 +418,7 @@ impl ReactTree {
                 &mut variants.outlined
             };
             ensure!(slot.is_none(), "duplicate icon asset");
-            *slot = Some(Mask::cropped(icon.id, icon.width, icon.height, icon.pixels));
+            *slot = Some(Mask::icon(icon.shape));
         }
         Ok(tree)
     }

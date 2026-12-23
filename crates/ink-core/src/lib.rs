@@ -33,6 +33,7 @@ pub use fonts::install_fallback_fonts;
 pub use fonts::{FontWeight, TextStyle, font_for_character, primary_font, primary_font_data, primary_raster_scale, tabular_digit_width, text_graphemes, text_width, styled_text_width, visual_text, visual_styled_text_width};
 
 mod icon_assets;
+mod icon_shape;
 #[cfg(feature = "ui-lists")]
 mod list;
 mod masks;
@@ -43,6 +44,7 @@ mod react;
 mod reuse;
 
 pub use icon_assets::ReactIcon;
+pub use icon_shape::{IconSegment, IconShape, IconStep};
 pub use react::{InvalidCanvasPathStyle, ReactCommit, ReactTree};
 
 #[cfg(all(feature = "perf", target_os = "android"))]
@@ -442,40 +444,23 @@ pub enum Tone {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mask {
     pub id: u64,
-    pub width: u16,
-    pub height: u16,
-    pub pixels: AssetBytes,
-    /// The stored alpha rectangle, relative to the full raster dimensions above.
-    pub crop: Option<MaskCrop>,
+    pub art: MaskArt,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MaskCrop {
-    pub left: u16,
-    pub top: u16,
-    pub width: u16,
-    pub height: u16,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MaskArt {
+    Pixels { width: u16, height: u16, pixels: AssetBytes },
+    /// Drawn at the size it has on screen.
+    Icon(IconShape),
 }
 
 impl Mask {
     pub const fn new(id: u64, width: u16, height: u16, pixels: &'static [u8]) -> Self {
-        Self {
-            id,
-            width,
-            height,
-            pixels: AssetBytes::Static(pixels),
-            crop: None,
-        }
+        Self { id, art: MaskArt::Pixels { width, height, pixels: AssetBytes::Static(pixels) } }
     }
 
     fn owned(id: u64, width: u16, height: u16, pixels: Vec<u8>) -> Self {
-        Self {
-            id,
-            width,
-            height,
-            pixels: AssetBytes::Owned(pixels.into()),
-            crop: None,
-        }
+        Self { id, art: MaskArt::Pixels { width, height, pixels: AssetBytes::Owned(pixels.into()) } }
     }
 }
 
@@ -5143,9 +5128,10 @@ impl Engine {
         let mask = self.play_masks.entry(size).or_insert_with(|| play_triangle(size)).clone();
         let (centre_x, centre_y) = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
         let size = f32::from(size);
+        let (width, height) = mask.size(size);
         self.scene.masks.push(MaskRun {
             rect: Rect { x: (centre_x - size * 0.35).round() - 1.0, y: (centre_y - size / 2.0).round() - 1.0,
-                width: f32::from(mask.width), height: f32::from(mask.height) },
+                width: f32::from(width), height: f32::from(height) },
             mask, clip: self.clip, colour: Colour::WHITE, scrolling: self.scrolling,
         });
     }

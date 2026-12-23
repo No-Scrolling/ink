@@ -96,7 +96,7 @@ async function start() {
   let memory;
   const [module, icons, shader, appModules, primaryFonts] = await Promise.all([
     WebAssembly.compileStreaming(fetch("ink.wasm")),
-    loadIcons(app.development),
+    loadIcons(),
     fetch("shader.wgsl").then(response => response.text()),
     app.native ? import("./app-native.js").then(module => module.default) : null,
     // Public Sans weights by CSS weight. Development engines embed them.
@@ -651,24 +651,10 @@ async function loadFont(name) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-async function loadIcons(development) {
-  const path = development ? "app/ink-icons-v1.bin" : "app/ink-icons-v1.rle.deflate";
-  const response = await fetch(path);
+async function loadIcons() {
+  const response = await fetch("app/ink-icons-v1.bin");
   if (!response.ok) throw new Error(`Could not load the icon pack (HTTP ${response.status})`);
-  if (development) return response.arrayBuffer();
-  const buffer = await new Response(response.body.pipeThrough(new DecompressionStream("deflate"))).arrayBuffer();
-  const packed = new Uint8Array(buffer);
-  const length = new DataView(buffer).getUint32(0, true);
-  if (length > 16 * 1024 * 1024) throw new Error("Icon pack is too large");
-  const icons = new Uint8Array(length);
-  let written = 0;
-  for (let i = 4; i < packed.length; i++) {
-    const byte = packed[i];
-    if (byte === 0) written += packed[++i] + 1;
-    else icons[written++] = byte;
-  }
-  if (written !== length) throw new Error("Invalid icon pack length");
-  return icons.buffer;
+  return response.arrayBuffer();
 }
 
 start().catch(fail);
