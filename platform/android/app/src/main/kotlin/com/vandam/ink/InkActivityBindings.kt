@@ -80,7 +80,10 @@ internal class InkActivityBindings(
     private var adaptersWarmed = false
     override val presentation = object : InkHost.Callbacks {
         override fun changed() { syncNativePortals(); syncTextInput() }
-        override fun beforeRender() { if (textInputAdapter?.hasEditor == true) syncTextInput() }
+        override fun beforeRender() {
+            if (textInputAdapter?.hasEditor == true) syncTextInput()
+            textInputAdapter?.beforeFrame()
+        }
         override fun presented() {
             textInputAdapter?.framePresented()
             if (!adaptersWarmed) {
@@ -93,7 +96,10 @@ internal class InkActivityBindings(
     }
 
     init {
-        textInputAdapter = createTextInputAdapter(activity, root, { handleTextEdit(it) }, { primaryTypeface }, { setKeyboardInset(it) })
+        textInputAdapter = createTextInputAdapter(activity, root, { handleTextEdit(it) }, { primaryTypeface }, { setKeyboardInset(it) },
+            { inkView.requestFrame() }) { x, y, width, height, pixels ->
+            if (engineHandle != 0L) InkNative.nativeTextEditor(engineHandle, x, y, width, height, pixels)
+        }
         lightSdkAdapter = createLightSdkAdapter(activity, { controller, value -> runtime.updateController(controller, value) })
         networkAdapter = createNetworkAdapter(activity)
         mapsAdapter = createMapsAdapter(activity, root, { controller, value -> runtime.updateController(controller, value) })

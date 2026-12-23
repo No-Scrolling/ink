@@ -120,9 +120,7 @@ val inkUsesTextureView = inkCapabilities.map { capabilities ->
     (cameraSession + "maps" + "video").any(capabilities::contains)
 }
 // Apps that place Android views over Ink keep a SurfaceView; others render into the window's own surface.
-val inkUsesWindowSurface = inkCapabilities.map { capabilities ->
-    !inkUsesTextureView.get() && "text-input" !in capabilities && rootProject.findProject(":app-native") == null
-}
+val inkUsesWindowSurface = !inkUsesTextureView.get() && rootProject.findProject(":app-native") == null
 val inkAuthRedirectUri = providers.gradleProperty("inkAuthRedirectUri").orElse("")
 val inkLightSdkVersion = "0.2.7"
 val inkCapabilityFingerprint = inkCapabilities.map { it.sorted().joinToString(",") }
@@ -322,7 +320,7 @@ android {
         buildConfigField("boolean", "INK_VIDEO_ENABLED", inkUses("video").get().toString())
         buildConfigField("boolean", "INK_MAPS_ENABLED", inkUsesMaps.get().toString())
         buildConfigField("boolean", "INK_MEDIA_LIBRARY_ENABLED", inkUses("media-library").get().toString())
-        buildConfigField("boolean", "INK_WINDOW_SURFACE", inkUsesWindowSurface.get().toString())
+        buildConfigField("boolean", "INK_WINDOW_SURFACE", inkUsesWindowSurface.toString())
         buildConfigField("boolean", "INK_PRESENTATION_TIMING", (inkBridgeTiming.get() || inkPresentationTiming.get()).toString())
         buildConfigField("boolean", "INK_CLEARTEXT_NETWORK_ENABLED", inkUsesCleartextNetwork.get().toString())
         buildConfigField("boolean", "INK_CONNECTIONS_FOREGROUND", inkUsesConnectionsForeground.get().toString())

@@ -173,6 +173,10 @@ internal object InkNative {
     @JvmStatic
     external fun nativeTextInput(handle: Long, action: Int, value: String?): Boolean
 
+    /** Draw these premultiplied pixels over the scene, or nothing for a null buffer. */
+    @JvmStatic
+    external fun nativeTextEditor(handle: Long, x: Int, y: Int, width: Int, height: Int, pixels: ByteBuffer?)
+
     @JvmStatic
     external fun nativeNextRequest(handle: Long): String?
 

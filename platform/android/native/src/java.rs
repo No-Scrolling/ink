@@ -190,7 +190,7 @@ impl<'local> Env<'local> {
     }
 
     /// Where a direct buffer's bytes are and how many it holds.
-    #[cfg(feature = "camera-photo")]
+    #[cfg(any(feature = "camera-photo", feature = "text-input"))]
     pub fn buffer(self, buffer: JByteBuffer<'_>) -> Option<(*const u8, usize)> {
         if buffer.is_null() {
             return None;
