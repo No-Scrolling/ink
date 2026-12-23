@@ -12,3 +12,5 @@ The crate modules load the tests with `#[cfg(test)]` and `#[path]`, preserving p
 Binary checks now assert exact request envelopes and use an absolute wait deadline. Sparse list checks now verify rendered replacement text and every untouched row version; follow-end checks assert the event name. Expected byte sequences, labels, durations and event envelopes are literal examples, not copies of implementation algorithms.
 
 Key-storage identity and bounded ownership checks intentionally protect allocation/windowing behaviour. The playing-clock case advances its retained start timestamp; it exercises the real engine but is not a playback-device or pixel test.
+
+`core-unicode.rs` (3 cases) holds the one Unicode table and the grapheme and line break rules to `unicode-segmentation`, `unicode-linebreak`, `unicode-bidi` and `unicode-properties`: every code point, and 60,000 random texts. Catches a stale table after a crate update and a rule that splits, wraps or reorders text differently.
