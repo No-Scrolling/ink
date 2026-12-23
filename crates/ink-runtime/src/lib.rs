@@ -10,6 +10,7 @@ mod idna;
 #[cfg(feature = "network")]
 mod url;
 mod program;
+mod jobs;
 mod queue;
 #[cfg(feature = "quickjs")]
 mod quickjs;
@@ -47,6 +48,7 @@ impl EventReceiver {
 pub use host::{NativeCall, NativeHost, NativeSession, Responder};
 #[cfg(all(target_os = "android", feature = "network"))]
 pub use idna::set_idna;
+pub use jobs::Jobs;
 pub use program::{Entry, Program};
 #[cfg(feature = "quickjs")]
 pub use quickjs::bytecode::compile;

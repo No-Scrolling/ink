@@ -1,9 +1,10 @@
 use ink_core::{ImageAnimation, ImageFit};
+use ink_runtime::Jobs;
 use std::{
     ffi::{CString, c_char, c_int, c_void},
     os::fd::AsRawFd,
     ptr::NonNull,
-    sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}, mpsc::{SyncSender, sync_channel}},
+    sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}, },
     time::{Duration, Instant},
 };
 
@@ -351,28 +352,17 @@ impl Animation {
         }))
     }
 }
-fn animation_jobs() -> &'static SyncSender<Arc<AnimationState>> {
-    static JOBS: OnceLock<SyncSender<Arc<AnimationState>>> = OnceLock::new();
-    JOBS.get_or_init(|| {
-        let (send, receive) = sync_channel::<Arc<AnimationState>>(32);
-        let receive = Arc::new(Mutex::new(receive));
-        for index in 0..2 {
-            let receive = receive.clone();
-            std::thread::Builder::new().name(format!("ink-animation-{index}")).spawn(move || {
-                loop {
-                    let job = receive.lock().unwrap().recv();
-                    let Ok(state) = job else { break; };
-                    if !state.stopped.load(Ordering::Acquire) {
-                        let mut decoder = state.decoder.lock().unwrap();
-                        if let Some(pixels) = decoder.advance() { *state.pixels.lock().unwrap() = Some(pixels); }
-                        state.finished.store(decoder.finished(), Ordering::Release);
-                    }
-                    state.queued.store(false, Ordering::Release);
-                }
-            }).expect("could not start image animation worker");
-        }
-        send
-    })
+fn animation_jobs() -> &'static Jobs<()> {
+    static JOBS: OnceLock<Jobs<()>> = OnceLock::new();
+    JOBS.get_or_init(|| Jobs::new("ink-animation", 2, 32))
+}
+fn advance(state: &AnimationState) {
+    if !state.stopped.load(Ordering::Acquire) {
+        let mut decoder = state.decoder.lock().unwrap();
+        if let Some(pixels) = decoder.advance() { *state.pixels.lock().unwrap() = Some(pixels); }
+        state.finished.store(decoder.finished(), Ordering::Release);
+    }
+    state.queued.store(false, Ordering::Release);
 }
 impl ImageAnimation for Animation {
     fn finished(&self) -> bool {
@@ -381,9 +371,11 @@ impl ImageAnimation for Animation {
     fn advance(&mut self) -> Option<Arc<[u8]>> {
         let pixels = self.0.pixels.lock().unwrap().take();
         if !self.0.finished.load(Ordering::Acquire)
-            && !self.0.queued.swap(true, Ordering::AcqRel)
-            && animation_jobs().try_send(self.0.clone()).is_err() {
-            self.0.queued.store(false, Ordering::Release);
+            && !self.0.queued.swap(true, Ordering::AcqRel) {
+            let state = self.0.clone();
+            if !animation_jobs().send(move |()| advance(&state)) {
+                self.0.queued.store(false, Ordering::Release);
+            }
         }
         pixels
     }

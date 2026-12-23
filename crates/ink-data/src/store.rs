@@ -1,23 +1,16 @@
 //! Versioned key-value entries in `ink-store.db`, served by one connection on one thread per process.
 use std::{
-    sync::{Arc, Mutex, mpsc},
-    thread,
+    sync::{Arc, Mutex, OnceLock},
     time::Instant,
 };
 
-use ink_runtime::{NativeCall, Responder};
+use ink_runtime::{Jobs, NativeCall, Responder};
 
-use crate::{Cancellation, DatabaseBackend};
-
-struct Job {
-    session: u64,
-    call: NativeCall,
-    responder: Responder,
-}
+use crate::{Cancellation, Connection, DatabaseBackend};
 
 pub(crate) struct Store {
     backend: Arc<dyn DatabaseBackend>,
-    jobs: Mutex<Option<mpsc::Sender<Job>>>,
+    jobs: OnceLock<Jobs<Connection>>,
     sessions: Mutex<Vec<(u64, Responder)>>,
 }
 
@@ -25,7 +18,7 @@ impl Store {
     pub(crate) fn new(backend: Arc<dyn DatabaseBackend>) -> Arc<Self> {
         Arc::new(Self {
             backend,
-            jobs: Mutex::new(None),
+            jobs: OnceLock::new(),
             sessions: Mutex::new(Vec::new()),
         })
     }
@@ -37,68 +30,40 @@ impl Store {
     }
 
     pub(crate) fn call(self: &Arc<Self>, session: u64, call: NativeCall, responder: Responder) {
-        let id = call.id;
-        let job = Job {
-            session,
-            call,
-            responder: responder.clone(),
-        };
-        let mut jobs = self.jobs.lock().unwrap();
-        let sender = jobs.get_or_insert_with(|| {
-            let (sender, receiver) = mpsc::channel();
-            let store = self.clone();
-            thread::Builder::new()
-                .name("ink-store".into())
-                .spawn(move || store.run(receiver))
-                .expect("start store thread");
-            sender
-        });
-        if sender.send(job).is_err() {
-            responder.reject(id, "unavailable", "Store is unavailable", true);
-        }
+        let store = self.clone();
+        // A runtime has at most 256 calls pending, so the queue needs no limit of its own.
+        self.jobs
+            .get_or_init(|| Jobs::new("ink-store", 1, usize::MAX))
+            .send(move |connection| store.serve(connection, session, call, responder));
     }
 
-    fn run(&self, jobs: mpsc::Receiver<Job>) {
-        let mut connection: Option<Box<dyn crate::DatabaseConnection>> = None;
+    fn serve(&self, connection: &mut Connection, session: u64, call: NativeCall, responder: Responder) {
+        if !responder.is_open() {
+            return;
+        }
+        let id = call.id;
         let cancellation = Cancellation::default();
-        for job in jobs {
-            if !job.responder.is_open() {
-                continue;
+        let deadline = Instant::now() + call.timeout;
+        let result = match connection {
+            Some(connection) => connection.execute(&call, &cancellation, deadline),
+            None => match self.backend.connect(true) {
+                Ok(opened) => connection.insert(opened).execute(&call, &cancellation, deadline),
+                Err(error) => Err(error),
+            },
+        };
+        match result {
+            Ok(value) => {
+                responder.resolve(id, &value);
+                if matches!(call.operation.as_str(), "write" | "replace")
+                    && ink_protocol::json::parse(&value)
+                        .is_ok_and(|result| result["committed"] == ink_runtime::Value::Bool(true))
+                    && let Some(key) = call.payload.get("key").and_then(ink_runtime::Value::as_str)
+                {
+                    self.notify(session, key);
+                }
             }
-            let id = job.call.id;
-            let result = match &mut connection {
-                Some(connection) => connection.execute(
-                    &job.call,
-                    &cancellation,
-                    Instant::now() + job.call.timeout,
-                ),
-                None => match self.backend.connect(true) {
-                    Ok(opened) => connection.insert(opened).execute(
-                        &job.call,
-                        &cancellation,
-                        Instant::now() + job.call.timeout,
-                    ),
-                    Err(error) => Err(error),
-                },
-            };
-            match result {
-                Ok(value) => {
-                    job.responder.resolve(id, &value);
-                    if matches!(job.call.operation.as_str(), "write" | "replace")
-                        && ink_protocol::json::parse(&value)
-                            .is_ok_and(|result| result["committed"] == ink_runtime::Value::Bool(true))
-                        && let Some(key) = job
-                            .call
-                            .payload
-                            .get("key")
-                            .and_then(ink_runtime::Value::as_str)
-                    {
-                        self.notify(job.session, key);
-                    }
-                }
-                Err(failure) => {
-                    failure.send(&job.responder, id);
-                }
+            Err(failure) => {
+                failure.send(&responder, id);
             }
         }
     }
