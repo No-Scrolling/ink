@@ -14,6 +14,8 @@
   },
   "sideEffects": [
     "./src/index.ts",
+    "./src/blob-stream.ts",
+    "./src/body-stream.ts",
     "./src/form.ts",
     "./src/streams/bytes.ts",
     "./src/streams/from.ts",

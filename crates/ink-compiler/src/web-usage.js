@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 // A compiled program carries only the web APIs its bundle can reach. The lazy globals of
 // `@ink/network` make a name reachable wherever it is written, so every identifier, property name
 // and string counts. A library which only asks `typeof URL` gets a function which does nothing.
-export function webEntry(ts, bundle, webGlobals, directory) {
+export function webEntry(ts, bundle, read, webGlobals, directory) {
   const modules = new Map();
   for (const [, names, module] of webGlobals.matchAll(/^export \{ (.+) \} from "(.+)";$/gm)) {
     for (const name of names.split(", ")) modules.set(name, module);
@@ -34,6 +34,10 @@ export function webEntry(ts, bundle, webGlobals, directory) {
   install("./streams/writable", ["WritableStream", "TransformStream", "pipeTo", "pipeThrough"]);
   install("./streams/tee", ["tee", "clone"]);
   install("./form", ["formData"]);
+  // Streams of bodies and blobs are made only for those who ask. `body` is also a key of what `fetch` is
+  // given, so only reading it counts, or a `Request`, which can be given in that place.
+  if (read.has("body") || used.has("Request")) lines.push(`import ${from("./body-stream")};`);
+  if (read.has("stream")) lines.push(`import ${from("./blob-stream")};`);
   // A byte stream cannot be asked for, and `from` cannot be called, without naming the class.
   if (used.has("ReadableStream")) {
     install("./streams/bytes", ["bytes", "byob"]);

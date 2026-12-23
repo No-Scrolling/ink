@@ -354,14 +354,17 @@ const nativeTools = async file => {
   return import(resolve(sdk, "crates/ink-runtime/native", file));
 };
 
-// The web APIs as a script, for the bundle which `networkEntry` is in. With `whole`, all that `bundle`
+// The web APIs as a script, for the bundles which use `networkEntry`. With `whole`, all that `bundle`
 // can name is left in and still a module, to find which names the web runtime reads.
-async function webFactory(bundle, whole) {
+async function webFactory(bundles, whole) {
   const webDirectory = dirname(networkEntry);
   const webGlobals = resolve(webDirectory, "web-globals.ts");
   // A shared web runtime serves two bundles, so only a compiled program leaves parts of it out.
+  const { namesRead, runtimeNames } = native ? await nativeTools("members.ts") : {};
+  // Chunks of a release declare the same names, so each is read on its own.
+  const read = native ? new Set(bundles.flatMap(bundle => [...namesRead(bundle)])) : undefined;
   const reached = native
-    ? webEntry(ts, bundle, await Bun.file(webGlobals).text(), webDirectory)
+    ? webEntry(ts, bundles.join("\n"), read, await Bun.file(webGlobals).text(), webDirectory)
     : undefined;
   const build = async (source, format, minify) => {
     const web = await Bun.build({
@@ -390,9 +393,8 @@ async function webFactory(bundle, whole) {
     const source = await build(reached, "esm", readable);
     if (whole) return source;
     // A compiled program leaves out the members that neither the app nor the runtime reads.
-    const { namesRead, runtimeNames } = await nativeTools("members.ts");
     const { specialise } = await nativeTools("specialise.ts");
-    const outside = new Set([...namesRead(bundle), ...runtimeNames()]);
+    const outside = new Set([...read, ...runtimeNames()]);
     const { text } = specialise(source, { modules: new Set(), own: () => true, outside });
     code = await build(text, "cjs", true);
   }
@@ -428,7 +430,7 @@ async function link() {
   }
   // Chunks are ES modules, whatever the app's package says of its own files.
   await Bun.write(resolve(output, "package.json"), '{"type":"module"}\n');
-  const web = networkEntry ? await webFactory(modules.join("\n")) : undefined;
+  const web = networkEntry ? await webFactory(modules) : undefined;
   if (web) await Bun.write(resolve(output, "web.js"), web);
   const manifest = { web: web ? "web.js" : undefined, entries: {} };
   for (const [name, path] of entries) {
@@ -452,7 +454,7 @@ async function specialised() {
   const own = module => /^(?:ink|@ink\/.*|ink-framework(?:-.*)?)$/.test(packages.get(module) ?? "");
   const source = await built.outputs[0].text();
   const outside = runtimeNames();
-  if (networkEntry) for (const name of namesRead(await webFactory(source, true), true)) outside.add(name);
+  if (networkEntry) for (const name of namesRead(await webFactory([source], true), true)) outside.add(name);
   const { text, elements, modules } = specialise(source, {
     outside,
     modules: new Set(packages.keys()),
@@ -522,7 +524,7 @@ if (development && result.success) {
 }
 let inlineWeb = "";
 if (!development && networkEntry && result.success) {
-  const factory = await webFactory(await result.outputs.find(item => item.kind !== "sourcemap").text());
+  const factory = await webFactory([await result.outputs.find(item => item.kind !== "sourcemap").text()]);
   if (splitWeb) {
     const path = resolve(dirname(output), "ink-web.js");
     await Bun.write(path, factory);

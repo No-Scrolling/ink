@@ -1,5 +1,5 @@
 import { callNativeBytes } from "ink/native";
-import { Source, streamOf } from "./source";
+import { Source } from "./source";
 
 export type BlobPart = string | ArrayBuffer | ArrayBufferView | Blob;
 type NativePart = { src: string; offset: number; size: number };
@@ -86,7 +86,6 @@ export class Blob {
   }
   async arrayBuffer() { return (await this.bytes()).buffer; }
   async text() { return new TextDecoder().decode(await this.bytes()); }
-  stream() { return streamOf(blobSource(this)); }
   get [Symbol.toStringTag]() { return "Blob"; }
 }
 export class File extends Blob {

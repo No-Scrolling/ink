@@ -11,6 +11,7 @@ import { Headers, Request, Response } from "../../packages/network/src/fetch";
 import { Blob, File, nativeBlob, nativeBlobParts } from "../../packages/network/src/blob";
 import { FormData, multipart, parseFormData } from "../../packages/network/src/form";
 import "../../packages/network/src/streams/tee";
+import "../../packages/network/src/body-stream";
 
 
 test("Headers normalises names and whitespace, combines ordinary fields and preserves separate cookies", () => {
