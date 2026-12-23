@@ -469,9 +469,9 @@ static void js_set(Value target, Key key, Value value) {
   if (!js_try_set(target, key, value, target)) read_only(key);
 }
 
-// `super.key = value` in a method of `home`.
-static void js_set_super(Value home, Key key, Value value, Value self) {
-  if (!js_try_set(js_get_prototype(home), key, value, self)) read_only(key);
+// `super.key = value`, where `super` is `base`.
+static void js_set_super(Value base, Key key, Value value, Value self) {
+  if (!js_try_set(base, key, value, self)) read_only(key);
 }
 
 // Creates or replaces an own property without calling setters.
@@ -495,14 +495,20 @@ static void js_define(Value target, Key key, Value value, u32 flags) {
   touch(o);
 }
 
+static Vector* accessor_pair(Value getter, Value setter) {
+  Vector* pair = vector_new(2);
+  pair->items[0] = getter == HOLE ? UNDEFINED : getter;
+  pair->items[1] = setter == HOLE ? UNDEFINED : setter;
+  return pair;
+}
 static void js_define_accessor(Value target, Key key, Value getter, Value setter, u32 flags) {
   Obj* o = OBJ(target);
   const i32 at = shape_find(o->shape, key);
-  Vector* pair = vector_new(2);
-  pair->items[0] = pair->items[1] = UNDEFINED;
-  if (at >= 0 && o->shape->props->items[at].flags & P_ACCESSOR) memcpy(pair->items, ((Vector*)pointer(*slot(o, at)))->items, 16);
-  if (getter != HOLE) pair->items[0] = getter;
-  if (setter != HOLE) pair->items[1] = setter;
+  Vector* pair = accessor_pair(getter, setter);
+  if (at >= 0 && o->shape->props->items[at].flags & P_ACCESSOR) {
+    if (getter == HOLE) pair->items[0] = GETTER(*slot(o, at));
+    if (setter == HOLE) pair->items[1] = SETTER(*slot(o, at));
+  }
   js_define(target, key, object(pair), (flags & ~P_WRITABLE) | P_ACCESSOR);
 }
 
@@ -652,8 +658,14 @@ static bool is_steady(Value v) {
 
 typedef void (*Visit)(Value context, Key key, Value value);
 
+typedef struct Without { u32 count; const Key* keys; } Without;
+static bool leaves_out(const Without* without, Key key) {
+  if (without) for (u32 i = 0; i < without->count; i++) if (without->keys[i] == key) return true;
+  return false;
+}
+
 // Visits the own enumerable properties of a value, reading each just before its turn.
-static void each_own(Value source, u32 which, Value context, Visit visit) {
+static void each_own(Value source, u32 which, const Without* without, Value context, Visit visit) {
   which |= KEYS_ENUMERABLE;
   if (is_steady(source)) {
     Obj* o = OBJ(source);
@@ -663,7 +675,7 @@ static void each_own(Value source, u32 which, Value context, Visit visit) {
       if (!(which & pass)) continue;
       for (u32 i = 0; i < count; i++) {
         const Prop p = s->props->items[i];
-        if (is_private(p.key) || is_symbol_key(p.key) != (pass == KEYS_SYMBOLS)) continue;
+        if (is_private(p.key) || is_symbol_key(p.key) != (pass == KEYS_SYMBOLS) || leaves_out(without, p.key)) continue;
         if (likely(o->shape == s && !(p.flags & P_ACCESSOR))) { if (p.flags & P_ENUMERABLE) visit(context, p.key, *slot(o, i)); continue; }
         Descriptor d;
         if (get_own_property(source, p.key, &d) && d.flags & P_ENUMERABLE) visit(context, p.key, js_get(source, p.key));
@@ -675,6 +687,7 @@ static void each_own(Value source, u32 which, Value context, Visit visit) {
   const Value keys = js_own_keys(source, which & ~KEYS_ENUMERABLE);
   for (u32 i = 0; i < ARR(keys)->obj.cell.length; i++) {
     const Key key = js_atom(ARR(keys)->items->items[i]);
+    if (leaves_out(without, key)) continue;
     Descriptor d;
     if (get_own_property(source, key, &d) && d.flags & P_ENUMERABLE) visit(context, key, js_get(source, key));
   }

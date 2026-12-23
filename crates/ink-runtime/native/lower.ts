@@ -181,9 +181,8 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   }
 
   function assign(binding: Binding, o: Op) {
-    if (binding.kind === "const") { emit(`js_constant(${atoms.add(binding.name)});`); return; }
-    if (binding.kind === "name") return;
     if (binding.checked) read(binding);
+    if (binding.kind === "const" || binding.kind === "name") { emit(`js_constant(${atoms.add(binding.name)});`); return; }
     write(binding, o);
   }
 
@@ -288,6 +287,10 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   /** The built-in an undeclared name stands for, if nothing in the program replaces it. */
   const globalNamed = (node: Node): string | undefined =>
     node.type === "Identifier" && !names.bindingOf.has(node) && !library.replaced.has(node.name) ? node.name : undefined;
+
+  /** A name of the global object that only running the program can look for. */
+  const mayBeMissing = (node: Node): boolean => node.type === "Identifier" && !names.bindingOf.has(node)
+    && !["undefined", "NaN", "Infinity", "globalThis"].includes(node.name) && !(globalNamed(node) && library.global(node.name));
 
   function identifier(node: Node): Op {
     const binding = names.bindingOf.get(node);
@@ -438,6 +441,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       if (needsClosure(fields)) { fieldsMade = allocate(fields); write(fields.binding!, fieldsMade); }
     }
     fill(constructor, made);
+    for (const field of node.fields ?? []) if (field.type === "MethodDefinition") write(bindings(field.methodName), closure(names.funcOf.get(field.value)!));
     const statics: Node[] = [];
     for (const element of node.body.body) {
       if (element.kind === "constructor") continue;
@@ -445,13 +449,14 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       const key = element.computed ? temp(`js_key(${val(expression(element.key))})`, 0, "val").c : keyName(element.key);
       if (element.type === "PropertyDefinition") {
         if (element.computed) {
-          if (element.static) element.keyC = key;
+          if (element.static) { emit(`js_check_static(${key});`); element.keyC = key; }
           else write(bindings(element.keyName), op(`KEY_VALUE(${key})`, T.object));
         }
         if (element.static) statics.push(element);
       } else if (!node.fields?.includes(element)) {
         const method = closure(names.funcOf.get(element.value)!);
-        defineMember(element.static ? made.c : home.c, key, element.kind, method, "P_WRITABLE | P_CONFIGURABLE", element.computed);
+        if (element.static && element.computed) emit(`js_check_static(${key});`);
+        defineMember(element.static ? made.c : home.c, key, element.kind, method, element.key.type === "PrivateIdentifier" ? "0" : "P_WRITABLE | P_CONFIGURABLE", element.computed);
       }
     }
     if (fields && fieldsMade) fill(fields, fieldsMade);
@@ -469,7 +474,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     switch (node.operator) {
       case "typeof": {
         const { argument } = node;
-        if (argument.type === "Identifier" && !names.bindingOf.has(argument) && argument.name !== "undefined" && !(globalNamed(argument) && library.global(argument.name))) {
+        if (mayBeMissing(argument)) {
           return value(`js_typeof(js_global_or_undefined(${atoms.add(argument.name)}))`, T.string);
         }
         return value(`js_typeof(${val(expression(argument))})`, T.string);
@@ -479,6 +484,12 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       case "delete": {
         const target = node.argument.type === "ChainExpression" ? node.argument.expression : node.argument;
         if (target.type !== "MemberExpression") { expression(target); return truth(true); }
+        if (target.object.type === "Super") {
+          special(names.bindingOf.get(target.thisUse)!);
+          if (target.computed) expression(target.property);
+          emit(`js_error(PROTO_REFERENCE_ERROR, "Unsupported reference to 'super'");`);
+          return truth(true);
+        }
         const remove = (object: Op) => {
           if (!target.computed) return temp(`js_remove(${val(object)}, ${keyName(target.property)})`, T.bool, "bool");
           return temp(`js_remove(${val(object)}, js_key(${val(expression(target.property))}))`, T.bool, "bool");
@@ -509,8 +520,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     const give = (c: string) => temp(negated ? `!${c}` : c, T.bool, "bool");
     for (const [side, other] of [[node.left, node.right], [node.right, node.left]]) {
       if (side.type === "UnaryExpression" && side.operator === "typeof" && other.type === "Literal" && Object.hasOwn(kinds, other.value)) {
-        const undeclared = side.argument.type === "Identifier" && !names.bindingOf.has(side.argument) && side.argument.name !== "undefined" && !(globalNamed(side.argument) && library.global(side.argument.name));
-        const o = undeclared ? value(`js_global_or_undefined(${atoms.add(side.argument.name)})`) : expression(side.argument);
+        const o = mayBeMissing(side.argument) ? value(`js_global_or_undefined(${atoms.add(side.argument.name)})`) : expression(side.argument);
         return give(kinds[other.value](val(o)));
       }
     }
@@ -563,7 +573,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   function binary(node: Node): Op {
     const { operator } = node;
     if (["===", "!==", "==", "!="].includes(operator)) return equality(node);
-    if (operator === "in" && node.left.type === "PrivateIdentifier") return temp(`js_has_own(${val(expression(node.right))}, ${node.left.key})`, T.bool, "bool");
+    if (operator === "in" && node.left.type === "PrivateIdentifier") return temp(`js_has_private(${val(expression(node.right))}, ${node.left.key})`, T.bool, "bool");
     if (operator === "instanceof") {
       const name = globalNamed(node.right), proto = name && library.prototypeOf(name);
       if (proto) return temp(`js_inherits(${val(expression(node.left))}, PROTO_${proto})`, T.bool, "bool");
@@ -617,7 +627,9 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
 
   interface Target { read(): Op; write(o: Op): void }
 
-  function target(node: Node, ...later: Node[]): Target {
+  /** Where an assignment goes. `later` runs between here and the write. `twice` is for what is read first. */
+  function target(node: Node, later?: Node, twice = false): Target {
+    const keptFor = (o: Op) => later ? keep(o, later) : o;
     if (node.type === "Identifier") {
       const binding = names.bindingOf.get(node);
       if (binding) return { read: () => read(binding), write: o => assign(binding, o) };
@@ -627,22 +639,23 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     if (node.type !== "MemberExpression") throw new Unsupported(node.type, node);
     if (node.object.type === "Super") {
       const self = special(names.bindingOf.get(node.thisUse)!), home = read(names.bindingOf.get(node.homeUse)!);
-      const key = node.computed ? temp(`js_key(${val(expression(node.property))})`, 0, "val").c : keyName(node.property);
-      return {
-        read: () => value(`js_get_with(js_get_prototype(${val(home)}), ${key}, ${val(self)})`),
-        write: o => emit(`js_set_super(${val(home)}, ${key}, ${val(o)}, ${val(self)});`),
-      };
+      const name = node.computed ? val(keptFor(expression(node.property))) : "";
+      // The key turns into a name only after this, which can change what `super` is.
+      const base = value(`js_get_prototype(${val(home)})`).c;
+      const key = !node.computed ? keyName(node.property) : twice ? temp(`js_key(${name})`, 0, "val").c : `js_key(${name})`;
+      return { read: () => value(`js_get_with(${base}, ${key}, ${val(self)})`), write: o => emit(`js_set_super(${base}, ${key}, ${val(o)}, ${val(self)});`) };
     }
     if (node.property.type === "PrivateIdentifier") {
-      const object = keep(expression(node.object), ...later), key = node.property.key;
+      const object = keptFor(expression(node.object)), key = node.property.key;
       return { read: () => value(`js_get_private(${val(object)}, ${key})`), write: o => emit(`js_set_private(${val(object)}, ${key}, ${val(o)});`) };
     }
     if (!node.computed || typeof node.property.value === "string") {
-      const object = keep(expression(node.object), ...later);
+      const object = keptFor(expression(node.object));
       const key = node.computed ? atoms.add(node.property.value) : keyName(node.property);
       return { read: () => property(object, key), write: o => emit(`js_set(${val(object)}, ${key}, ${val(o)});`) };
     }
-    const [object, key] = each([node.object, node.property]).map(o => keep(o, ...later));
+    let [object, key] = each([node.object, node.property]).map(keptFor);
+    if (twice && !(key.t && within(key.t, ANY & ~OBJECT))) key = value(`js_name_once(${val(object)}, ${val(key)})`, key.t);
     return { read: () => element(object, key), write: o => emit(`js_set_elem(${val(object)}, ${val(key)}, ${val(o)});`) };
   }
 
@@ -656,7 +669,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       // The variable may be read again before this result is used.
       return o;
     }
-    const to = target(left, right);
+    const to = target(left, right, true);
     if (operator === "??=" || operator === "||=" || operator === "&&=") {
       return choose(give => {
         const old = keep(to.read(), right);
@@ -671,7 +684,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   }
 
   function update(node: Node): Op {
-    const to = target(node.argument);
+    const to = target(node.argument, undefined, true);
     let old = to.read();
     if (old.mutable) old = temp(old.c, old.t, old.rep);
     const by = node.operator === "++" ? 1 : -1;
@@ -805,8 +818,14 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       const name = globalNamed(fn.object), known = name && library.member(name, fn.property.name);
       if (known) return builtinCall(known, args);
       if (fn.object.type !== "Super" && fn.property.type !== "PrivateIdentifier" && !spreads(args)) {
-        const [object, ...ops] = each([fn.object, ...args]);
         const key = keyName(fn.property);
+        if (args.some(acts)) {
+          const object = keep(expression(fn.object), ...args);
+          const method = value(`js_method(${val(object)}, ${key})`), ops = each(args);
+          if (ops.length <= 3) return value(`js_apply${ops.length}(${[method, object, ...ops].map(val).join(", ")})`);
+          return value(`js_call(${val(method)}, ${val(object)}, ${ops.length}, ${list(ops)})`);
+        }
+        const [object, ...ops] = each([fn.object, ...args]);
         if (ops.length <= 3) return value(`js_invoke${ops.length}(${[val(object), key, ...ops.map(val)].join(", ")})`);
         return value(`js_invoke(${val(object)}, ${key}, ${ops.length}, ${list(ops)})`);
       }
@@ -853,7 +872,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   }
 
   function superCall(node: Node): Op {
-    const args = spreadOrList(node.arguments);
+    const args = node.forwards ? "argc, argv" : spreadOrList(node.arguments);
     const made = value(`js_super(${val(read(names.bindingOf.get(node.classUse)!))}, ${val(special(names.bindingOf.get(node.callee)!))}, ${args})`, T.object | T.array | T.function);
     const binding = names.bindingOf.get(node)!;
     join(types, binding, T.object | T.array | T.function);
@@ -1112,6 +1131,8 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       if (node.init) node.init.type === "VariableDeclaration" ? declaration(node.init) : expression(node.init);
       const cells = [...scope.names.values()].filter(binding => binding.storage === "cell" && binding.kind === "let");
       markBounded(node);
+      // The first turn has its own variables too, apart from those that closures made above keep.
+      if (cells.length && node.init.end) for (const binding of cells) if (binding.uses.some(use => use.func !== func && use.node.start < node.init.end)) emit(`${localName(binding)} = js_cell(CELL(${localName(binding)}));`);
       loop(labels, () => { if (node.test) { const condition = test(node.test); if (condition !== "true") emit(`if (!(${condition})) break;`); } }, () => statement(node.body), () => {
         // Closures made in this turn keep its variables.
         for (const binding of cells) emit(`${localName(binding)} = js_cell(CELL(${localName(binding)}));`);
@@ -1133,8 +1154,12 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       || limit.type === "Identifier" && names.bindingOf.has(limit) && within(typeOf(names.bindingOf.get(limit)!), T.int);
   }
 
+  function loopedOver(node: Node): Op {
+    for (const binding of node.head.names.values()) if (binding.uses.length) declareLocal(binding);
+    return expression(node.right);
+  }
   function loopOf(node: Node, labels: string[]) {
-    const iterable = expression(node.right);
+    const iterable = loopedOver(node);
     const context: Context = { kind: "iterator", labels: [], id: ++counter };
     const it = `it${context.id}`, item = fresh();
     emit("{");
@@ -1158,7 +1183,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   }
 
   function loopIn(node: Node, labels: string[]) {
-    const object = expression(node.right);
+    const object = loopedOver(node);
     const keys = fresh("keys"), at = fresh("at"), item = fresh();
     emit("{");
     emit(`Value ${keys} = js_enumerate(${val(object)}); u32 ${at} = 0;`);
@@ -1383,12 +1408,17 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   function lowerFields(target: Func) {
     const self = special(target.special.get("this")!);
     const fields: Node[] = target.node.fields ?? [];
-    for (const field of fields) if (field.type === "MethodDefinition") defineMember(val(self), keyName(field.key), field.kind, closure(names.funcOf.get(field.value)!), "P_CONFIGURABLE");
+    const method = (field?: Node) => field ? val(read(names.bindingOf.get(field.methodUse)!)) : "HOLE";
+    for (const field of fields) if (field.type === "MethodDefinition") {
+      const { kind, key } = field, pair = fields.find(other => other !== field && other.type === "MethodDefinition" && other.key.name === key.name);
+      if (kind === "method") emit(`js_add_method(${val(self)}, ${keyName(key)}, ${method(field)});`);
+      else if (!pair || field.start < pair.start) emit(`js_add_accessor(${val(self)}, ${keyName(key)}, ${(kind === "get" ? [field, pair] : [pair, field]).map(method).join(", ")});`);
+    }
     for (const field of fields) {
       if (field.type === "MethodDefinition") continue;
       const key = field.computed ? `KEY_OF(${val(read(names.bindingOf.get(field.keyUse)!))})` : keyName(field.key);
       const o = field.value ? expression(field.value) : undefinedOp;
-      emit(`js_define(${val(self)}, ${key}, ${val(o)}, P_PLAIN);`);
+      emit(`js_add_field(${val(self)}, ${key}, ${val(o)});`);
     }
   }
 
@@ -1444,6 +1474,17 @@ function hasBigInt(node: Node): boolean {
   if (Array.isArray(node)) return node.some(hasBigInt);
   if (node.type === "Literal") return node.bigint !== undefined;
   for (const key in node) if (key !== "type" && typeof node[key] === "object" && hasBigInt(node[key])) return true;
+  return false;
+}
+
+/** Whether evaluating an expression can run code of the program that changes something. */
+function acts(node: Node): boolean {
+  if (!node || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some(acts);
+  if (node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") return false;
+  if (node.type === "UnaryExpression" && node.operator === "delete") return true;
+  if (["CallExpression", "NewExpression", "AssignmentExpression", "UpdateExpression", "TaggedTemplateExpression", "YieldExpression", "AwaitExpression", "ClassExpression"].includes(node.type)) return true;
+  for (const key in node) if (key !== "type" && typeof node[key] === "object" && acts(node[key])) return true;
   return false;
 }
 

@@ -16,6 +16,7 @@ static Value js_closure(const FunctionInfo* info, u32 captured) {
 
 COLD __attribute__((noreturn)) static void not_callable(Value v, Key key) {
   Builder b = { 0 };
+  if (is_symbol(v)) key = (Key)v;
   if (key) build_str(&b, is_symbol_key(key) ? str_latin("Symbol()", 8) : STR(S->atoms[key].value));
   else build_str(&b, STR(js_typeof(v)));
   build_text(&b, " is not a function");
@@ -97,6 +98,7 @@ static Value js_class(Value constructor, Value parent) {
   if (parent != HOLE) {
     if (parent != JS_NULL && !is_constructor(parent)) js_type_error("Class extends value is not a constructor or null");
     proto = parent == JS_NULL ? JS_NULL : js_get(parent, A_prototype);
+    if (!is_object(proto) && proto != JS_NULL) js_type_error("Class extends value does not have a valid prototype property");
     if (parent != JS_NULL) js_set_prototype(constructor, parent);
   }
   const Value made = object(object_new(shape_of_proto(proto), 4));
@@ -130,6 +132,12 @@ static bool ordinary_instance(Value v, Value constructor) {
 }
 
 // Function.prototype
+
+//: get Function.prototype.caller(0) U
+//: set Function.prototype.caller(1) U
+//: get Function.prototype.arguments(0) U
+//: set Function.prototype.arguments(1) U
+static Value function_restricted(Function* f, Value self, u32 argc, const Value* argv) { js_type_error("'caller' and 'arguments' may not be accessed on functions"); }
 
 //: Function.prototype.call(1) *
 static Value function_call(Function* f, Value self, u32 argc, const Value* argv) {

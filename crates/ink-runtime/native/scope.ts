@@ -101,7 +101,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
   function makeFunc(node: Node, parent: Func | undefined, kind: Func["kind"], name: string): Func {
     const func: Func = {
       id: funcs.length, node, name, parent, scope: undefined!, arrow: kind === "arrow", async: !!node.async, generator: !!node.generator, kind,
-      once: kind === "program", made: node.start ?? 0, reach: node.start ?? 0, static: false, loops: 0, special: new Map(), captures: [], escapes: false, children: [],
+      once: kind === "program", made: node.start ?? 0, reach: node.start ?? 0, static: !!node.static, loops: 0, special: new Map(), captures: [], escapes: false, children: [],
     };
     funcs.push(func);
     parent?.children.push(func);
@@ -268,6 +268,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
     }
   }
 
+  const accessorName = ({ kind }: Node) => kind === "get" || kind === "set" ? `${kind} ` : "";
   const anonymous = (node: Node) => (functionTypes.has(node?.type) || node?.type === "ClassExpression") && !node.id;
   /** An anonymous function takes the name of what it is assigned to. */
   function visitNamed(node: Node, scope: Scope, target: Node) {
@@ -282,8 +283,8 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
     inner.privates = new Map();
     for (const { key } of node.body.body) if (key?.type === "PrivateIdentifier" && !inner.privates.has(key.name)) inner.privates.set(key.name, `P_${privates++}_${key.name.replace(/\W/g, "_")}`);
     for (const { key } of node.body.body) if (key?.type === "PrivateIdentifier") visit(key, inner);
-    // The class is made before anything that can use these.
-    if (node.id) declare(inner, node.id.name, "class", -1);
+    // The class is made before anything that can use these, except for what it extends.
+    if (node.id) declare(inner, node.id.name, "const", node.superClass?.end ?? -1);
     declare(inner, "#home", "const", -1);
     declare(inner, "#static", "const", -1);
     if (node.superClass) visit(node.superClass, inner);
@@ -303,7 +304,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
     };
     if (fields.length) {
       // The initialisers of fields are one method, which the constructor calls.
-      const method = { type: "FunctionExpression", start: node.start, end: node.end, params: [], body: { type: "BlockStatement", start: node.start, end: node.end, body: [] } };
+      const method = { type: "FunctionExpression", start: node.body.start, end: node.end, params: [], body: { type: "BlockStatement", start: node.body.start, end: node.end, body: [] } };
       note(node, "fieldsNode", method);
       note(node, "fields", fields);
       note(method, "fields", fields);
@@ -314,8 +315,13 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
       useSpecial(method, "this", func.scope);
       for (const field of fields) {
         if (field.keyName) reference(note(field, "keyUse", {}), field.keyName, func.scope);
-        if (field.type === "MethodDefinition") method_(field, func.scope);
-        else if (field.value) { named(field.value, field); visit(field.value, func.scope); }
+        if (field.type === "MethodDefinition") {
+          // Every object of the class shares its private methods.
+          field.methodName = `#method${field.start}`;
+          declare(inner, field.methodName, "const", -1);
+          reference(note(field, "methodUse", {}), field.methodName, func.scope);
+          method_(field, inner);
+        } else if (field.value) { named(field.value, field); visit(field.value, func.scope); }
       }
     }
     const made = visitFunction(note(node, "constructorNode", constructorOf(node, elements)), inner, node.superClass ? "derived" : "constructor", node.id?.name ?? node.inferred ?? "");
@@ -330,30 +336,27 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
         if (element.kind !== "constructor" && !fields.includes(element)) method_(element, inner);
       } else if (element.type === "PropertyDefinition" && element.static && element.value) {
         named(element.value, element);
-        note(element, "thunk", { type: "FunctionExpression", start: element.value.start, end: element.end, params: [], body: element.value });
-        visitFunction(element.thunk, inner, "method").static = true;
+        note(element, "thunk", { type: "FunctionExpression", static: true, start: element.value.start, end: element.end, params: [], body: element.value });
+        visitFunction(element.thunk, inner, "method");
       } else if (element.type === "StaticBlock") {
-        note(element, "thunk", { type: "FunctionExpression", start: node.end, end: node.end, params: [], body: { type: "BlockStatement", body: element.body, start: node.end, end: node.end } });
-        visitFunction(element.thunk, inner, "method").static = true;
+        note(element, "thunk", { type: "FunctionExpression", static: true, start: node.end, end: node.end, params: [], body: { type: "BlockStatement", body: element.body, start: node.end, end: node.end } });
+        visitFunction(element.thunk, inner, "method");
       }
     }
   }
   function method_(element: Node, scope: Scope) {
-    const name = element.computed ? "" : (element.key.type === "PrivateIdentifier" ? "#" : "") + keyText(element.key);
+    const name = element.computed ? "" : accessorName(element) + (element.key.type === "PrivateIdentifier" ? "#" : "") + keyText(element.key);
+    note(element.value, "static", element.static);
     const func = visitFunction(element.value, scope, element.kind === "get" ? "getter" : element.kind === "set" ? "setter" : "method", name);
     func.escapes = true;
-    func.static = !!element.static;
   }
   function constructorOf(node: Node, elements: Node[]): Node {
     const own = elements.find(element => element.type === "MethodDefinition" && element.kind === "constructor");
     if (own) return own.value;
-    const at = { start: node.start, end: node.start }, args = () => ({ type: "Identifier", name: "args", ...at });
-    const body = node.superClass
-      ? [{ type: "ExpressionStatement", ...at, expression: { type: "CallExpression", ...at, callee: { type: "Super" }, arguments: [{ type: "SpreadElement", argument: args() }] } }] : [];
-    return {
-      type: "FunctionExpression", start: node.start, end: node.end, params: node.superClass ? [{ type: "RestElement", argument: args() }] : [],
-      body: { type: "BlockStatement", start: node.start, end: node.end, body },
-    };
+    const at = { start: node.body.start, end: node.end };
+    // `super` gets every argument, without an array of them.
+    const body = node.superClass ? [{ type: "ExpressionStatement", ...at, expression: { type: "CallExpression", ...at, callee: { type: "Super" }, arguments: [], forwards: true } }] : [];
+    return { type: "FunctionExpression", ...at, params: [], body: { type: "BlockStatement", ...at, body } };
   }
 
   function block(body: Node[], owner: Node, scope: Scope): Scope {
@@ -408,7 +411,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
           visitTarget(node.left, scope);
           if (node.operator !== "=" && node.left.type === "Identifier") reference(node.left, node.left.name, scope);
         } else visit(node.left, scope);
-        visitNamed(node.right, scope, node.left);
+        if (node.start === node.left.start) visitNamed(node.right, scope, node.left); else visit(node.right, scope);
         return;
       case "UpdateExpression":
         if (node.argument.type === "Identifier") { reference(node.argument, node.argument.name, scope, { write: true }); reference(node.argument, node.argument.name, scope); }
@@ -449,10 +452,10 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
           if (property.computed) visit(property.key, scope);
           const name = property.computed ? "" : keyText(property.key);
           if (property.method || property.kind !== "init") {
-            const func = visitFunction(property.value, scope, property.kind === "get" ? "getter" : property.kind === "set" ? "setter" : "method", name);
+            const func = visitFunction(property.value, scope, property.kind === "get" ? "getter" : property.kind === "set" ? "setter" : "method", name && accessorName(property) + name);
             func.escapes = true;
           } else {
-            if (anonymous(property.value)) property.value.inferred = name;
+            if (anonymous(property.value) && name !== "__proto__") property.value.inferred = name;
             visit(property.value, scope);
           }
         }
@@ -472,7 +475,11 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
         return;
       }
       case "ForInStatement": case "ForOfStatement": {
-        visit(node.right, scope);
+        // What is looped over sees the loop's names, which have no values yet.
+        const head = makeScope(scope.func, scope, node.start);
+        if (node.left.type === "VariableDeclaration" && node.left.kind !== "var") patternNames(node.left.declarations[0].id, name => declare(head, name.name, node.left.kind, Infinity));
+        note(node, "head", head);
+        visit(node.right, head);
         loopBody(scope, () => {
           const inner = makeScope(scope.func, scope, node.start);
           scopeOf.set(node, inner);
@@ -543,7 +550,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
     bindingOf.set(use.node, binding);
     binding.uses.push(use);
     // The first value of a declaration is not a later write.
-    if (use.write && !use.declares) binding.writes++;
+    if (use.write && !use.declares && binding.kind !== "name") binding.writes++;
   }
   function outerFunction(func: Func): boolean { return func.arrow ? !!func.parent && outerFunction(func.parent) : func.kind !== "program"; }
 
@@ -589,7 +596,7 @@ function settle(funcs: Func[], bindings: Binding[], parts: Part[]): number {
   const lexical = (binding: Binding) => binding.kind === "let" || binding.kind === "const" || binding.kind === "class" || binding.kind === "param";
   for (const binding of bindings) {
     const outside = binding.uses.filter(use => use.func !== binding.func);
-    const early = binding.uses.some(use => !use.write && (binding.skippable
+    const early = binding.uses.some(use => !use.declares && (binding.skippable
       || (use.func === binding.func ? (use.node.start ?? Infinity) < binding.ready : childOf(binding.func, use.func).reach < binding.ready)));
     if (lexical(binding) && binding.ready >= 0) binding.checked = early;
     if (early) binding.certain = false;
