@@ -3,7 +3,7 @@
 //! WebGPU orders queue writes before later submissions, so uploads go straight to the queue
 //! and frames never wait for one another.
 use crate::glyph_atlas::MaskUpload;
-use anyhow::{Result, anyhow};
+use ink_error::{Result, error};
 use std::{ops::Range, rc::Rc, sync::Arc};
 
 #[link(wasm_import_module = "ink_gpu")]
@@ -36,7 +36,7 @@ unsafe extern "C" {
 pub type TextureFormat = u32;
 pub type Queue = Device;
 
-pub fn surface_lost(_error: &anyhow::Error) -> bool {
+pub fn surface_lost(_error: &ink_error::Error) -> bool {
     false
 }
 
@@ -194,11 +194,11 @@ impl Surface {
         _height: u32,
         _cache: &[u8],
     ) -> Result<Self> {
-        Err(anyhow!("native windows are unavailable in browsers"))
+        Err(error!("native windows are unavailable in browsers"))
     }
 
     pub fn prepare(_cache: &[u8]) -> Result<Self> {
-        Err(anyhow!("native windows are unavailable in browsers"))
+        Err(error!("native windows are unavailable in browsers"))
     }
 
     /// # Safety
@@ -209,7 +209,7 @@ impl Surface {
         _width: u32,
         _height: u32,
     ) -> Result<()> {
-        Err(anyhow!("native windows are unavailable in browsers"))
+        Err(error!("native windows are unavailable in browsers"))
     }
 
     pub fn attached(&self) -> bool {

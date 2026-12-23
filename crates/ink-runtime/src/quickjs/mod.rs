@@ -15,7 +15,7 @@ use std::{
     },
 };
 
-use anyhow::{Result, anyhow};
+use ink_error::{Error, Result, error};
 #[cfg(debug_assertions)]
 use rquickjs::CatchResultExt;
 #[cfg(feature = "network")]
@@ -40,11 +40,11 @@ impl QuickJs {
         stopped: Arc<AtomicBool>,
         load_web: Option<WebLoader>,
     ) -> Result<Self> {
-        let runtime = Runtime::new()?;
+        let runtime = Runtime::new().map_err(Error::caused_by)?;
         runtime.set_memory_limit(64 * 1024 * 1024);
         runtime.set_max_stack_size(if cfg!(target_os = "android") { 512 * 1024 } else { 1024 * 1024 });
         runtime.set_interrupt_handler(Some(Box::new(move || stopped.load(Ordering::Acquire))));
-        let context = Context::full(&runtime)?;
+        let context = Context::full(&runtime).map_err(Error::caused_by)?;
         let rejections = Rc::new(RefCell::new(
             HashMap::<Persistent<Value<'static>>, String>::new(),
         ));
@@ -77,7 +77,7 @@ impl QuickJs {
                             .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
                     })?,
                 )
-            })?;
+            }).map_err(Error::caused_by)?;
         }
         engine.context.with(|ctx| bytecode::evaluate(&ctx, script, "app.js"))?;
         Ok(engine)
@@ -85,7 +85,7 @@ impl QuickJs {
 
     fn call(&self, run: impl FnOnce(&Ctx<'_>) -> rquickjs::Result<()>) -> Result<()> {
         self.context.with(|ctx| {
-            run(&ctx).map_err(|error| anyhow!("{}", rquickjs::CaughtError::from_error(&ctx, error)))
+            run(&ctx).map_err(|error| error!("{}", rquickjs::CaughtError::from_error(&ctx, error)))
         })
     }
 }
@@ -104,13 +104,13 @@ impl Engine for QuickJs {
                         rquickjs::CaughtError::from_error(&ctx, rquickjs::Error::Exception)
                             .to_string()
                     });
-                    return Err(anyhow!(message));
+                    return Err(Error::new(message));
                 }
             }
         }
         let pending = self.runtime.is_job_pending();
         if !pending && let Some(error) = self.rejections.borrow().values().next() {
-            return Err(anyhow!(error.clone()));
+            return Err(Error::new(error.clone()));
         }
         Ok(pending)
     }
@@ -169,7 +169,7 @@ impl Engine for QuickJs {
                 options
             })
             .catch(&ctx)
-            .map_err(|error| anyhow!("{error}"))
+            .map_err(|error| error!("{error}"))
         })
     }
 }

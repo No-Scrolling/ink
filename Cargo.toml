@@ -6,6 +6,7 @@ members = [
   "crates/ink-compiler",
   "crates/ink-core",
   "crates/ink-data",
+  "crates/ink-error",
   "crates/ink-renderer-vulkan",
   "crates/ink-runtime",
   "crates/ink-protocol",

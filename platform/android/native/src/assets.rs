@@ -2,7 +2,7 @@
 use std::ffi::CString;
 use std::{ffi::CStr, io::Read, ptr::NonNull, sync::Arc};
 
-use anyhow::{Context, Result};
+use ink_error::{Result, error};
 #[cfg(feature = "quickjs")]
 use ink_runtime::Script;
 use crate::java::{Env, Global, JObject};
@@ -40,14 +40,15 @@ impl BundleAssets {
     }
 
     pub(super) fn read(&self, name: &CStr) -> Result<Vec<u8>> {
-        contents(self.open(name).with_context(|| format!("missing asset {}", name.to_string_lossy()))?)
+        contents(self.open(name).ok_or_else(|| error!("missing asset {}", name.to_string_lossy()))?)
     }
 
     /// Load the `<stem>.js` source.
     #[cfg(feature = "quickjs")]
     pub(super) fn script(&self, stem: &str) -> Result<Script> {
         let source = self.read(&CString::new(format!("{stem}.js"))?)?;
-        Ok(Script::Source(String::from_utf8(source).context("JavaScript asset is not UTF-8")?))
+        let source = String::from_utf8(source).map_err(|_| error!("JavaScript asset is not UTF-8"))?;
+        Ok(Script::Source(source))
     }
 }
 

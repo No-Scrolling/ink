@@ -67,7 +67,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, anyhow};
+use ink_error::{Context as _, Error, Result, error};
 
 use bridge::Bridge;
 
@@ -210,7 +210,7 @@ impl AppRuntime {
     }
 
     pub fn send_bytes(&self, message: impl Into<Value>, bytes: Vec<u8>) -> Result<()> {
-        anyhow::ensure!(bytes.len() <= binary::MAX_BYTES, "native binary result is too large");
+        ink_error::ensure!(bytes.len() <= binary::MAX_BYTES, "native binary result is too large");
         let message = self.encode(message.into())?;
         self.enqueue(Command::Message(message, Some(bytes)))
     }
@@ -220,13 +220,13 @@ impl AppRuntime {
     /// Replace an undelivered message for this key, keeping a single queue entry.
     pub fn send_latest(&self, key: u64, message: impl Into<Value>) -> Result<()> {
         let message = self.encode(message.into())?;
-        let mut pending = self.latest_messages.lock().map_err(|_| anyhow!("JavaScript message queue is unavailable"))?;
+        let mut pending = self.latest_messages.lock().map_err(|_| error!("JavaScript message queue is unavailable"))?;
         if let Some(previous) = pending.get_mut(&key) {
             let bytes = message.len();
-            return previous.replace(message, bytes).map_err(|_| anyhow!("JavaScript message byte budget is full"));
+            return previous.replace(message, bytes).map_err(|_| error!("JavaScript message byte budget is full"));
         }
         let bytes = message.len();
-        let message = self.budget.retain(message, bytes).map_err(|_| anyhow!("JavaScript message byte budget is full"))?;
+        let message = self.budget.retain(message, bytes).map_err(|_| error!("JavaScript message byte budget is full"))?;
         self.enqueue(Command::LatestMessage(key))?;
         pending.insert(key, message);
         Ok(())
@@ -234,8 +234,8 @@ impl AppRuntime {
 
     fn encode(&self, message: Value) -> Result<Vec<u8>> {
         let message = ink_protocol::encode(&message);
-        anyhow::ensure!(message.len() <= MAX_MESSAGE_BYTES, "native message exceeds {MAX_MESSAGE_BYTES} bytes");
-        anyhow::ensure!(!self.stopped.load(Ordering::Acquire), "JavaScript runtime is closed");
+        ink_error::ensure!(message.len() <= MAX_MESSAGE_BYTES, "native message exceeds {MAX_MESSAGE_BYTES} bytes");
+        ink_error::ensure!(!self.stopped.load(Ordering::Acquire), "JavaScript runtime is closed");
         Ok(message)
     }
 
@@ -254,10 +254,10 @@ impl AppRuntime {
                     if let Ok(mut failure) = self.delivery_failed.lock() {
                         *failure = Some(message.into());
                     }
-                    anyhow!(message)
+                    Error::new(message)
                 }
 
-                TrySendError::Disconnected(_) => anyhow!("JavaScript runtime is closed"),
+                TrySendError::Disconnected(_) => error!("JavaScript runtime is closed"),
             })
     }
 
@@ -267,17 +267,17 @@ impl AppRuntime {
         #[cfg(not(feature = "quickjs"))]
         {
             let _ = source;
-            Err(anyhow!("development evaluation is unavailable without QuickJS"))
+            Err(error!("development evaluation is unavailable without QuickJS"))
         }
         #[cfg(all(feature = "quickjs", not(debug_assertions)))]
         {
             let _ = source;
-            Err(anyhow!("development evaluation is unavailable in release runtimes; rebuild the app with precompiled Ink bytecode"))
+            Err(error!("development evaluation is unavailable in release runtimes; rebuild the app with precompiled Ink bytecode"))
         }
         #[cfg(all(feature = "quickjs", debug_assertions))]
         {
             if source.len() > 16 * 1024 * 1024 {
-                return Err(anyhow!("development update exceeds 16 MiB"));
+                return Err(error!("development update exceeds 16 MiB"));
             }
             self.enqueue(Command::EvaluateDevelopment(source))
         }
@@ -413,7 +413,7 @@ fn start(
     #[cfg(not(feature = "quickjs"))]
     {
         let _ = load_web;
-        Err(anyhow!("this runtime was built without QuickJS and only runs compiled apps"))
+        Err(error!("this runtime was built without QuickJS and only runs compiled apps"))
     }
 }
 
@@ -436,7 +436,7 @@ fn run(
     let mut engine = start(source, bridge.clone(), &stopped, load_web, interrupt)?;
     events
         .try_send(Event::Ready)
-        .map_err(|_| anyhow!("native event queue is unavailable"))?;
+        .map_err(|_| error!("native event queue is unavailable"))?;
 
     // Reclaim temporary startup allocations once the initial render has settled.
     let mut startup_collection = Some(Instant::now() + Duration::from_secs(1));
@@ -445,10 +445,10 @@ fn run(
         if let Ok(mut failure) = delivery_failed.lock()
             && let Some(message) = failure.take()
         {
-            return Err(anyhow!(message));
+            return Err(Error::new(message));
         }
         if bridge.commit_failed() {
-            return Err(anyhow!("Native commit queue is full; reload the runtime"));
+            return Err(error!("Native commit queue is full; reload the runtime"));
         }
         // Bound each drain so messages and shutdown cannot be starved by promise chains.
         let mut pending = engine.run_jobs(256, &stopped)?;
@@ -460,7 +460,7 @@ fn run(
             work_affinity = None;
         }
         if bridge.commit_failed() {
-            return Err(anyhow!("Native commit queue is full; reload the runtime"));
+            return Err(error!("Native commit queue is full; reload the runtime"));
         }
         if !pending && startup_collection.is_some_and(|deadline| Instant::now() >= deadline) {
             pending = engine.collect();
@@ -495,7 +495,7 @@ fn run(
             }
             Ok(command @ (Command::Message(..) | Command::NativeResult(..))) => Some(command),
             Ok(Command::LatestMessage(key)) => Some(latest_messages.lock()
-                .map_err(|_| anyhow!("JavaScript message queue is unavailable"))?
+                .map_err(|_| error!("JavaScript message queue is unavailable"))?
                 .remove(&key).context("missing latest JavaScript message")?.take()).map(|message| Command::Message(message, None)),
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => None,

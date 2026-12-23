@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use ink_error::{Result, error};
 
 include!("magic.rs");
 
@@ -23,7 +23,7 @@ impl Script {
             return Ok(Self::Bytecode(bytes));
         }
         Ok(Self::Source(
-            String::from_utf8(bytes).map_err(|_| anyhow!("JavaScript bundle is not UTF-8"))?,
+            String::from_utf8(bytes).map_err(|_| error!("JavaScript bundle is not UTF-8"))?,
         ))
     }
 }

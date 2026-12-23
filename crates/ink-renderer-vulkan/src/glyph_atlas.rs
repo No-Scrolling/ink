@@ -3,8 +3,8 @@ use std::sync::Arc;
 use ink_protocol::hash_map::FxHashMap;
 
 use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
-use anyhow::{Result, anyhow};
 use ink_core::{FontWeight, Mask, font_for_character};
+use ink_error::{Result, error};
 
 use crate::gpu;
 
@@ -82,6 +82,7 @@ impl std::fmt::Display for AtlasSpace {
 }
 
 impl std::error::Error for AtlasSpace {}
+ink_error::causes!(AtlasSpace);
 
 pub(crate) struct MaskUpload {
     pub origin: [u32; 2],
@@ -212,7 +213,7 @@ impl GlyphAtlas {
     fn check_size(&self, width: u32, height: u32) -> Result<()> {
         let side = width.max(height) + 2 * PADDING;
         if side > MAX_SIZE {
-            return Err(anyhow!(
+            return Err(error!(
                 "an Ink glyph or mask exceeds the 4096 px atlas dimension"
             ));
         }
@@ -486,7 +487,7 @@ impl GlyphAtlas {
         let (width, height) = (u32::from(size.0), u32::from(size.1));
         self.check_size(width, height)?;
         if pixels.len() != (width * height) as usize {
-            return Err(anyhow!("an Ink mask has invalid dimensions"));
+            return Err(error!("an Ink mask has invalid dimensions"));
         }
         let (location, [x, y]) = self.upload(queue, [width, height], &pixels)?;
         let cached = CachedMask {

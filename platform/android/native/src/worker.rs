@@ -3,8 +3,8 @@ use std::{
     time::Duration,
 };
 
+use ink_error::Context as _;
 use ink_runtime::{AppRuntime, Event, Script};
-use anyhow::Context as _;
 use crate::java::{Env, JByteArray, JClass, JObject, JString, jboolean, jlong};
 use ink_protocol::{Value, json};
 
@@ -66,7 +66,7 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
         // The app may declare background work but have no worker entry.
         let program = unsafe { &ink_program_app };
         let script = program.has(ink_runtime::Entry::Worker).then_some(Script::Compiled(program, ink_runtime::Entry::Worker));
-        (script.context("this app has no background worker"), None::<fn() -> anyhow::Result<Script>>)
+        (script.context("this app has no background worker"), None::<fn() -> ink_error::Result<Script>>)
     };
     #[cfg(not(feature = "compiled"))]
     let (script, load_web) = (

@@ -10,7 +10,7 @@ ink-runtime = { path = "../../crates/ink-runtime" }
 ink-core = { path = "../../crates/ink-core", features = ["perf"] }
 ink-protocol = { path = "../../crates/ink-protocol" }
 serde_json.workspace = true
-anyhow.workspace = true
+ink-error = { path = "../../crates/ink-error" }
 ink-data = { path = "../../crates/ink-data", features = ["store", "crypto"] }
 rusqlite = { version = "0.37.0", features = ["bundled"] }
 ink-audio = { path = "../../crates/ink-audio" }

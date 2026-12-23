@@ -1004,7 +1004,7 @@ fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();
     assert!(!String::from_utf8_lossy(&bytecode).contains("sum + value"), "function source text must be stripped");
     let (_runtime, events) = AppRuntime::spawn_script(
-        ink_runtime::Script::Bytecode(bytecode), || {}, None::<fn() -> anyhow::Result<ink_runtime::Script>>, None,
+        ink_runtime::Script::Bytecode(bytecode), || {}, None::<fn() -> ink_error::Result<ink_runtime::Script>>, None,
     ).unwrap();
     let posted = ink_test::posted(&first_message_or_error(&events).unwrap());
     assert_eq!(posted, json!({"total": 6, "strict": true}));
@@ -1019,7 +1019,7 @@ fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
 #[test]
 fn bytecode_from_another_format_is_rejected_before_evaluation() {
     let (_runtime, events) = AppRuntime::spawn_script(
-        ink_runtime::Script::Bytecode(b"__inkPost('ran')".to_vec()), || {}, None::<fn() -> anyhow::Result<ink_runtime::Script>>, None,
+        ink_runtime::Script::Bytecode(b"__inkPost('ran')".to_vec()), || {}, None::<fn() -> ink_error::Result<ink_runtime::Script>>, None,
     ).unwrap();
     let error = first_message_or_error(&events).unwrap_err();
     assert!(error.contains("not Ink bytecode"), "{error}");

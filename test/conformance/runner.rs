@@ -2,20 +2,20 @@
 //! Each test has a process of its own, so a crash or hang fails only that test.
 use ink_runtime::{AppRuntime, Entry, Event, Program, Script};
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ink_error::Result<()> {
     let mut arguments = std::env::args().skip(1);
     let (Some(engine), Some(path)) = (arguments.next(), arguments.next()) else {
-        anyhow::bail!("usage: ink-conformance quickjs <script.js> | compiled <library> <program name>");
+        ink_error::bail!("usage: ink-conformance quickjs <script.js> | compiled <library> <program name>");
     };
     let script = match engine.as_str() {
         "quickjs" => Script::Source(std::fs::read_to_string(path)?),
         "compiled" => {
-            let name = arguments.next().ok_or_else(|| anyhow::anyhow!("missing program name"))?;
+            let name = arguments.next().ok_or_else(|| ink_error::error!("missing program name"))?;
             Script::Compiled(Program::open_named(path, &name)?, Entry::App)
         }
-        _ => anyhow::bail!("unknown engine {engine}"),
+        _ => ink_error::bail!("unknown engine {engine}"),
     };
-    let (_runtime, events) = AppRuntime::spawn_script(script, || {}, None::<fn() -> anyhow::Result<Script>>, None)?;
+    let (_runtime, events) = AppRuntime::spawn_script(script, || {}, None::<fn() -> ink_error::Result<Script>>, None)?;
     loop {
         let (kind, text) = match events.recv()? {
             Event::Message(text) => ("message", ink_test::text(&text)),

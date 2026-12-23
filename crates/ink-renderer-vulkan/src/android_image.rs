@@ -1,6 +1,6 @@
 use std::{ffi::c_int, ptr::NonNull};
 
-use anyhow::{Result, anyhow};
+use ink_error::{Result, error};
 
 const IMAGE_DECODER_SUCCESS: c_int = 0;
 const BITMAP_FORMAT_RGBA_8888: c_int = 1;
@@ -35,26 +35,26 @@ pub fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     let mut raw = std::ptr::null_mut();
     let result = unsafe { AImageDecoder_createFromBuffer(bytes.as_ptr(), bytes.len(), &mut raw) };
     if result != IMAGE_DECODER_SUCCESS {
-        return Err(anyhow!(
+        return Err(error!(
             "Android could not decode a bundled image ({result})"
         ));
     }
     let decoder =
-        Decoder(NonNull::new(raw).ok_or_else(|| anyhow!("Android returned no image decoder"))?);
+        Decoder(NonNull::new(raw).ok_or_else(|| error!("Android returned no image decoder"))?);
     let header = unsafe { AImageDecoder_getHeaderInfo(decoder.0.as_ptr()) };
     if header.is_null() {
-        return Err(anyhow!("Android returned no image header"));
+        return Err(error!("Android returned no image header"));
     }
     let width = unsafe { AImageDecoderHeaderInfo_getWidth(header) };
     let height = unsafe { AImageDecoderHeaderInfo_getHeight(header) };
     if width <= 0 || height <= 0 {
-        return Err(anyhow!("bundled image has invalid dimensions"));
+        return Err(error!("bundled image has invalid dimensions"));
     }
     let result = unsafe {
         AImageDecoder_setAndroidBitmapFormat(decoder.0.as_ptr(), BITMAP_FORMAT_RGBA_8888)
     };
     if result != IMAGE_DECODER_SUCCESS {
-        return Err(anyhow!(
+        return Err(error!(
             "Android could not convert a bundled image ({result})"
         ));
     }
@@ -64,9 +64,9 @@ pub fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     let row_bytes = width as usize * 4;
     let size = stride
         .checked_mul(height as usize)
-        .ok_or_else(|| anyhow!("bundled image is too large"))?;
+        .ok_or_else(|| error!("bundled image is too large"))?;
     if size > MAX_DECODED_IMAGE_BYTES || stride < row_bytes {
-        return Err(anyhow!("bundled image is too large"));
+        return Err(error!("bundled image is too large"));
     }
     let mut decoded = vec![0; size];
     let result = unsafe {
@@ -78,7 +78,7 @@ pub fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
         )
     };
     if result != IMAGE_DECODER_SUCCESS {
-        return Err(anyhow!(
+        return Err(error!(
             "Android could not decode a bundled image ({result})"
         ));
     }

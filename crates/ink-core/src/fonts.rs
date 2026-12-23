@@ -116,7 +116,7 @@ fn bundled_font_bytes(weight: FontWeight) -> Option<&'static [u8]> {
 /// Install a Public Sans weight before starting the engine. The regular weight is required;
 /// text in a missing weight uses the regular face.
 #[cfg(all(target_arch = "wasm32", feature = "external-primary-font"))]
-pub fn install_primary_font(weight: FontWeight, bytes: Vec<u8>) -> anyhow::Result<()> {
+pub fn install_primary_font(weight: FontWeight, bytes: Vec<u8>) -> ink_error::Result<()> {
     ab_glyph::FontRef::try_from_slice(&bytes)?;
     let _ = BUNDLED_FONTS[weight.slot()].set(bytes);
     Ok(())
@@ -280,8 +280,8 @@ pub fn fallback_fonts_needed() -> bool {
 /// Supply fallback fonts at runtime, for hosts that download them separately from the engine
 /// (browsers). Invalidate text layout when installing them after the engine starts.
 #[cfg(all(not(target_os = "android"), not(feature = "design-fonts")))]
-pub fn install_fallback_fonts(fonts: Vec<Vec<u8>>) -> anyhow::Result<()> {
-    let fonts = fonts.into_iter().map(FontArc::try_from_vec).collect::<Result<_, _>>()?;
+pub fn install_fallback_fonts(fonts: Vec<Vec<u8>>) -> ink_error::Result<()> {
+    let fonts = fonts.into_iter().map(FontArc::try_from_vec).collect::<Result<_, _>>().map_err(ink_error::Error::caused_by)?;
     let _ = FALLBACK_FONTS.set(fonts);
     #[cfg(target_arch = "wasm32")]
     FALLBACK_NEEDED.store(false, Ordering::Relaxed);

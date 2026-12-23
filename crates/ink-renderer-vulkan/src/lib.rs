@@ -2,10 +2,10 @@
 mod android_image;
 #[cfg(all(target_os = "android", not(feature = "image")))]
 mod android_image {
-    use anyhow::{Result, anyhow};
+    use ink_error::{Result, error};
 
     pub fn decode(_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-        Err(anyhow!("image decoding is not included in this app"))
+        Err(error!("image decoding is not included in this app"))
     }
 }
 mod compact;

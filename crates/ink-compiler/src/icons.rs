@@ -52,7 +52,7 @@ pub fn material(name: &str, filled: bool) -> Result<IconShape> {
         }
     }
     let path = path.finish().with_context(|| format!("Material Symbol {name:?} has no outline"))?;
-    IconShape::new(units as u16, &[plain(segments(&path, units))])
+    Ok(IconShape::new(units as u16, &[plain(segments(&path, units))])?)
 }
 
 pub fn svg(path: &std::path::Path) -> Result<IconShape> {
@@ -67,7 +67,7 @@ pub fn svg(path: &std::path::Path) -> Result<IconShape> {
     let mut steps = Vec::new();
     group(tree.root(), transform, Use::Paint, &mut steps)
         .with_context(|| format!("unsupported SVG icon {}", path.display()))?;
-    IconShape::new(SVG_UNITS, &steps)
+    Ok(IconShape::new(SVG_UNITS, &steps)?)
 }
 
 /// What the colours of a group mean.

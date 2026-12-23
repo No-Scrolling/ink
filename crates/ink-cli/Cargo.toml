@@ -19,6 +19,7 @@ image.workspace = true
 indicatif.workspace = true
 ink-compiler = { path = "../ink-compiler" }
 ink-core = { path = "../ink-core", features = ["design-fonts"] }
+ink-error = { path = "../ink-error" }
 ink-protocol = { path = "../ink-protocol", features = ["json-numbers"] }
 ink-renderer-vulkan = { path = "../ink-renderer-vulkan", features = ["offscreen"] }
 ink-runtime = { path = "../ink-runtime" }

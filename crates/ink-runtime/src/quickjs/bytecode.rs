@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use ink_error::{Result, error};
 use rquickjs::{Ctx, Exception, FromJs, Value, qjs};
 
 mod compiler;
@@ -10,7 +10,7 @@ use crate::Script;
 pub(crate) fn evaluate(ctx: &Ctx<'_>, script: Script, filename: &str) -> Result<()> {
     match script {
         Script::Source(source) => {
-            anyhow::ensure!(
+            ink_error::ensure!(
                 !cfg!(all(target_os = "android", not(debug_assertions))),
                 "{filename}: Android release runtimes require precompiled Ink bytecode; JavaScript source evaluation is unavailable"
             );
@@ -19,15 +19,15 @@ pub(crate) fn evaluate(ctx: &Ctx<'_>, script: Script, filename: &str) -> Result<
                 options.filename = Some(filename.into());
                 options
             })
-            .map_err(|error| anyhow!("{}", rquickjs::CaughtError::from_error(ctx, error)))
+            .map_err(|error| error!("{}", rquickjs::CaughtError::from_error(ctx, error)))
         }
         Script::Bytecode(bytes) => evaluate_bytecode::<()>(ctx, &bytes).map_err(|error| {
-            anyhow!(
+            error!(
                 "{filename}: {}",
                 rquickjs::CaughtError::from_error(ctx, error)
             )
         }),
-        Script::Compiled(..) => Err(anyhow!("{filename}: QuickJS cannot load a compiled program")),
+        Script::Compiled(..) => Err(error!("{filename}: QuickJS cannot load a compiled program")),
         Script::Load(load) => evaluate(ctx, load()?, filename),
     }
 }

@@ -5,8 +5,8 @@ use std::{
 
 use ink_protocol::hash_map::{FxHashMap, FxHashSet};
 
-use anyhow::{Context, Result, bail, ensure};
 use crate::ReactIcon;
+use ink_error::{Context, Result, bail, ensure, error};
 
 use super::{
     Action, Alignment, Axis, CaptureKind, ControllerId, Engine, ImageFit, ImageSource,
@@ -110,6 +110,7 @@ impl std::fmt::Display for InvalidCanvasPathStyle {
 }
 
 impl std::error::Error for InvalidCanvasPathStyle {}
+ink_error::causes!(InvalidCanvasPathStyle);
 
 impl PartialEq for CanvasPathProps {
     fn eq(&self, other: &Self) -> bool {
@@ -183,7 +184,7 @@ impl HostProps {
             };
             let weight = match string(&props, "weight") {
                 None => FontWeight::Regular,
-                Some(value) => FontWeight::from_name(value).with_context(|| format!("unsupported text weight {value}"))?,
+                Some(value) => FontWeight::from_name(value).ok_or_else(|| error!("unsupported text weight {value}"))?,
             };
             let max_lines = props
                 .get("maxLines")
@@ -431,7 +432,7 @@ impl ReactTree {
         self.icons.get(name).and_then(|variants| {
             if filled { variants.filled.as_ref() } else { variants.outlined.as_ref() }
         }).cloned()
-            .with_context(|| format!("icon \"{name}\" was not bundled; import its reference from ink/icons"))
+            .ok_or_else(|| error!("icon \"{name}\" was not bundled; import its reference from ink/icons"))
     }
 
     pub fn apply(&mut self, ReactCommit(operations): ReactCommit, engine: &mut Engine) -> Result<()> {
@@ -816,13 +817,13 @@ impl ReactTree {
     fn node(&self, id: usize) -> Result<&HostNode> {
         self.nodes
             .get(&id)
-            .with_context(|| format!("unknown React node {id}"))
+            .ok_or_else(|| error!("unknown React node {id}"))
     }
 
     fn node_mut(&mut self, id: usize) -> Result<&mut HostNode> {
         self.nodes
             .get_mut(&id)
-            .with_context(|| format!("unknown React node {id}"))
+            .ok_or_else(|| error!("unknown React node {id}"))
     }
 
     fn insert(&mut self, id: usize, parent: usize, before: Option<usize>) -> Result<()> {
@@ -1011,8 +1012,8 @@ impl ReactTree {
                     if let HostProps::CanvasPath(path) = props {
                         drawings.push(super::canvas::Drawing::Path {
                             points: path.points.clone(),
-                            width: path.width.context(InvalidCanvasPathStyle::Width)?,
-                            colour: path.colour.context(InvalidCanvasPathStyle::Stroke)?,
+                            width: path.width.ok_or(InvalidCanvasPathStyle::Width)?,
+                            colour: path.colour.ok_or(InvalidCanvasPathStyle::Stroke)?,
                         });
                         continue;
                     }
@@ -1729,13 +1730,13 @@ impl ScreenProps {
 fn optional<'a, T>(props: &'a Map, key: &str, read: impl FnOnce(&'a Json) -> Option<T>) -> Result<Option<T>> {
     match props.get(key) {
         None | Some(Json::Null) => Ok(None),
-        Some(value) => read(value).map(Some).with_context(|| format!("invalid {key}")),
+        Some(value) => read(value).map(Some).ok_or_else(|| error!("invalid {key}")),
     }
 }
 
 #[cfg(any(feature = "ui-lists", feature = "ui-messages"))]
 fn required<'a, T>(props: &'a Map, key: &str, read: impl FnOnce(&'a Json) -> Option<T>) -> Result<T> {
-    props.get(key).and_then(read).with_context(|| format!("invalid {key}"))
+    props.get(key).and_then(read).ok_or_else(|| error!("invalid {key}"))
 }
 
 /// An array whose every item `read` accepts.
@@ -1754,7 +1755,7 @@ fn string<'a>(props: &'a HostProps, key: &str) -> Option<&'a str> {
 #[cfg(any(feature = "ui-playing", feature = "video"))]
 fn playback_seconds(props: &HostProps, key: &str, units_per_second: f64) -> Result<f32> {
     let Some(value) = props.get(key) else { return Ok(0.0); };
-    let value = value.as_f64().with_context(|| format!("invalid playback {key}"))? / units_per_second;
+    let value = value.as_f64().ok_or_else(|| error!("invalid playback {key}"))? / units_per_second;
     ensure!(value.is_finite() && value >= 0.0 && value <= f32::MAX as f64, "invalid playback {key}");
     Ok(value as f32)
 }
@@ -1763,7 +1764,7 @@ fn number(props: &HostProps, key: &str) -> Result<Option<f32>> {
     props
         .get(key)
         .map(|value| {
-            let value = value.as_f64().with_context(|| format!("invalid {key}"))?;
+            let value = value.as_f64().ok_or_else(|| error!("invalid {key}"))?;
             ensure!(
                 value.is_finite() && (0.0..=100_000.0).contains(&value),
                 "invalid {key}"
@@ -1781,7 +1782,7 @@ fn canvas_colour(props: &HostProps, key: &str) -> Result<Option<super::Colour>> 
     let Some(value) = props.get(key) else { return Ok(None); };
     let hex = value.as_str().and_then(|value| value.strip_prefix('#'))
         .filter(|value| value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .with_context(|| format!("{key} must be a #RRGGBB colour"))?;
+        .ok_or_else(|| error!("{key} must be a #RRGGBB colour"))?;
     let rgb = u32::from_str_radix(hex, 16)?;
     Ok(Some(super::Colour::rgb(
         ((rgb >> 16) & 255) as f32 / 255.0,

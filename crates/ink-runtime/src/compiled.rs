@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, anyhow, ensure};
+use ink_error::{Error, Result, ensure};
 use ink_protocol::{Points, Value};
 
 use crate::{
@@ -113,7 +113,7 @@ impl Compiled {
             return Ok(status);
         }
         let reason = self.state.failure.borrow_mut().take();
-        Err(anyhow!(reason.unwrap_or_else(|| "compiled app failed without a reason".into())))
+        Err(Error::new(reason.unwrap_or_else(|| "compiled app failed without a reason".into())))
     }
 }
 
@@ -170,7 +170,7 @@ impl Engine for Compiled {
 
     #[cfg(all(debug_assertions, feature = "quickjs"))]
     fn evaluate_development(&mut self, _source: String) -> Result<()> {
-        Err(anyhow!("development evaluation is unavailable for compiled apps"))
+        Err(Error::new("development evaluation is unavailable for compiled apps"))
     }
 }
 

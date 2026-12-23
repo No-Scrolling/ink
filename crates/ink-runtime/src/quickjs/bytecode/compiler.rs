@@ -1,6 +1,6 @@
 use std::ffi::CString;
 
-use anyhow::{Result, bail};
+use ink_error::{Error, Result, bail};
 use rquickjs::{Context, Runtime, qjs};
 
 include!("../../magic.rs");
@@ -9,8 +9,8 @@ include!("../../magic.rs");
 ///
 /// Function source text is omitted. Line information remains so stack traces keep their positions.
 pub fn compile(source: &str, filename: &str) -> Result<Vec<u8>> {
-    let runtime = Runtime::new()?;
-    let context = Context::full(&runtime)?;
+    let runtime = Runtime::new().map_err(Error::caused_by)?;
+    let context = Context::full(&runtime).map_err(Error::caused_by)?;
     context.with(|ctx| {
         let source = CString::new(source)?;
         let filename = CString::new(filename)?;

@@ -252,9 +252,9 @@ unsafe fn load_library(path: &std::ffi::OsStr) -> Result<VulkanEntry> {
     if let Ok(entry) = unsafe { Entry::load_from(path) } {
         return Ok(entry.into());
     }
-    let library = unsafe { libloading::Library::new(path) }?;
+    let library = unsafe { libloading::Library::new(path) }.map_err(Error::caused_by)?;
     let get_instance_proc_addr =
-        *unsafe { library.get::<vk::PFN_vkGetInstanceProcAddr>(b"vk_icdGetInstanceProcAddr\0") }?;
+        *unsafe { library.get::<vk::PFN_vkGetInstanceProcAddr>(b"vk_icdGetInstanceProcAddr\0") }.map_err(Error::caused_by)?;
     let entry = unsafe {
         Entry::from_static_fn(ash::StaticFn {
             get_instance_proc_addr,

@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use ink_error::{Error, Result, bail};
 use std::time::{Duration, Instant};
 #[cfg(feature = "audio")]
 use ink_core::StateValue;
@@ -145,7 +145,7 @@ impl ScriptRuntime {
             match event {
                 Event::Ready => android_log(ANDROID_LOG_INFO, "JavaScript app ready"),
                 Event::Stopped => {}
-                Event::Error(message) => bail!(message),
+                Event::Error(message) => return Err(Error::new(message)),
                 Event::Commit(commit) => {
                     #[cfg(feature = "bridge-timing")]
                     {
