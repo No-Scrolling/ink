@@ -496,6 +496,7 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
             "store" to inkUses("store"),
             "crypto" to inkUses("crypto"),
             "image" to inkUsesImage,
+            "media-library" to inkUses("media-library"),
             "audio" to inkUses("audio-microphone"),
             "audio-capture" to inkUses("audio-capture"),
             "background" to inkUsesBackground,

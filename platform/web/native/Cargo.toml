@@ -24,7 +24,7 @@ video = ["ink-core/video"]
 [dependencies]
 ink-error = { path = "../../../crates/ink-error" }
 ink-audio = { path = "../../../crates/ink-audio" }
-ink-core = { path = "../../../crates/ink-core", default-features = false, features = ["image"] }
+ink-core = { path = "../../../crates/ink-core", default-features = false, features = ["media-library"] }
 ink-protocol = { path = "../../../crates/ink-protocol", features = ["json-numbers"] }
 ink-renderer-vulkan = { path = "../../../crates/ink-renderer-vulkan" }
 serde.workspace = true

@@ -81,6 +81,7 @@ pub fn in_memory() -> &'static MediaPreviews {
 }
 
 pub fn previews() -> Option<&'static MediaPreviews> {
+    if !cfg!(feature = "media-library") { return None; }
     PREVIEWS.get()
 }
 
