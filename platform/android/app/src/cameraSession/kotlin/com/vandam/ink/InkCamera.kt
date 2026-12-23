@@ -69,7 +69,10 @@ internal abstract class InkCamera(
 
     init {
         preview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) = connect()
+            // The surface appears as the screen draws, which opening the camera would hold up.
+            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+                main.post { if (preview.isAvailable) connect() }
+            }
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
                 connection?.transform()
             }
