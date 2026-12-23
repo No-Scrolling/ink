@@ -64,34 +64,40 @@ struct TransformUniform {
     translation: [f32; 4],
 }
 
-struct InstanceBuffer<T> {
+/// Instances of one type and their GPU buffer, which only changed instances are written to.
+/// Every instance attribute is a vec4, so one copy of the code serves all types.
+struct InstanceBuffer {
     buffer: Option<gpu::Buffer>,
     capacity: usize,
-    instances: Vec<T>,
-    label: &'static str,
+    stride: usize,
+    snapshot: Vec<[u32; 4]>,
 }
 
-impl<T: Pod + PartialEq> InstanceBuffer<T> {
+impl InstanceBuffer {
     #[cfg(feature = "perf")]
     fn capacity_bytes(&self) -> usize {
-        self.capacity * size_of::<T>()
+        self.capacity * self.stride * 16
     }
 
-    fn new(device: &gpu::Device, label: &'static str, capacity: usize) -> Self {
+    #[cfg(feature = "perf")]
+    fn snapshot_capacity_bytes(&self) -> usize {
+        self.snapshot.capacity() * 16
+    }
+
+    fn new<T: Pod>(device: &gpu::Device, capacity: usize) -> Self {
         Self {
-            buffer: Some(raw_instance_buffer::<T>(device, label, capacity)),
+            buffer: Some(device.buffer(capacity * size_of::<T>(), false)),
             capacity,
-            instances: Vec::new(),
-            label,
+            ..Self::lazy::<T>()
         }
     }
 
-    fn lazy(label: &'static str) -> Self {
+    fn lazy<T: Pod>() -> Self {
         Self {
             buffer: None,
             capacity: 0,
-            instances: Vec::new(),
-            label,
+            stride: size_of::<T>() / 16,
+            snapshot: Vec::new(),
         }
     }
 
@@ -101,42 +107,49 @@ impl<T: Pod + PartialEq> InstanceBuffer<T> {
             .expect("instances uploaded before drawing")
     }
 
-    fn write(&mut self, device: &gpu::Device, queue: &gpu::Queue, instances: &[T]) -> usize {
-        let resized = instances.len() > self.capacity;
+    fn write<T: Pod>(&mut self, device: &gpu::Device, queue: &gpu::Queue, instances: &[T]) -> usize {
+        debug_assert_eq!(size_of::<T>(), self.stride * 16);
+        self.write_vectors(device, queue, bytemuck::cast_slice(instances))
+    }
+
+    fn write_vectors(&mut self, device: &gpu::Device, queue: &gpu::Queue, vectors: &[[u32; 4]]) -> usize {
+        let count = vectors.len() / self.stride;
+        let resized = count > self.capacity;
         if resized {
-            self.capacity = instances.len().next_power_of_two();
-            self.buffer = Some(raw_instance_buffer::<T>(device, self.label, self.capacity));
+            self.capacity = count.next_power_of_two();
+            self.buffer = Some(device.buffer(self.capacity * self.stride * 16, false));
         }
         let start = if resized {
             0
         } else {
-            self.instances
+            let first = self.snapshot
                 .iter()
-                .zip(instances)
+                .zip(vectors)
                 .position(|(current, next)| current != next)
-                .unwrap_or(self.instances.len().min(instances.len()))
+                .unwrap_or(self.snapshot.len().min(vectors.len()));
+            first - first % self.stride
         };
-        let end = if resized || self.instances.len() != instances.len() {
-            instances.len()
+        let end = if resized || self.snapshot.len() != vectors.len() {
+            vectors.len()
         } else {
-            self.instances
+            self.snapshot
                 .iter()
-                .zip(instances)
+                .zip(vectors)
                 .rposition(|(current, next)| current != next)
-                .map_or(start, |index| index + 1)
+                .map_or(start, |index| (index + 1).next_multiple_of(self.stride))
         };
         let uploaded_bytes = if start < end {
             queue.write_buffer(
                 self.buffer(),
-                (start * size_of::<T>()) as u64,
-                bytemuck::cast_slice(&instances[start..end]),
+                (start * 16) as u64,
+                bytemuck::cast_slice(&vectors[start..end]),
             );
-            (end - start) * size_of::<T>()
+            (end - start) * 16
         } else {
             0
         };
-        self.instances.clear();
-        self.instances.extend_from_slice(instances);
+        self.snapshot.clear();
+        self.snapshot.extend_from_slice(vectors);
         uploaded_bytes
     }
 }
@@ -547,19 +560,19 @@ pub struct Renderer {
     scroll_transform: gpu::BindGroup,
     scroll_transform_buffer: gpu::Buffer,
     quad_pipeline: gpu::RenderPipeline,
-    quad_buffer: InstanceBuffer<QuadInstance>,
-    overlay_buffer: InstanceBuffer<QuadInstance>,
+    quad_buffer: InstanceBuffer,
+    overlay_buffer: InstanceBuffer,
     overlay_instances: Vec<QuadInstance>,
     /// Created when a scene first draws a path.
     line_pipeline: Option<gpu::RenderPipeline>,
-    line_buffer: InstanceBuffer<LineInstance>,
+    line_buffer: InstanceBuffer,
     text_pipeline: gpu::RenderPipeline,
-    text_buffer: InstanceBuffer<TextInstance>,
+    text_buffer: InstanceBuffer,
     #[cfg(any(feature = "image", not(target_os = "android")))]
-    image_buffer: InstanceBuffer<TextInstance>,
+    image_buffer: InstanceBuffer,
     #[cfg(any(feature = "image", not(target_os = "android")))]
     image_cache: ImageCache,
-    system_glyph_buffer: InstanceBuffer<TextInstance>,
+    system_glyph_buffer: InstanceBuffer,
     system_glyph_atlas: SystemGlyphAtlas,
     glyph_atlas: GlyphAtlas,
     prepared: PreparedScene,
@@ -657,15 +670,15 @@ impl Renderer {
                 translation: [0.0; 4],
             }),
         );
-        let quad_buffer = InstanceBuffer::new(&device, "Ink quad instances", MAX_QUADS);
-        let overlay_buffer = InstanceBuffer::new(&device, "Ink overlay instances", 3);
-        let text_buffer = InstanceBuffer::new(&device, "Ink text instances", MAX_GLYPHS);
+        let quad_buffer = InstanceBuffer::new::<QuadInstance>(&device, MAX_QUADS);
+        let overlay_buffer = InstanceBuffer::new::<QuadInstance>(&device, 3);
+        let text_buffer = InstanceBuffer::new::<TextInstance>(&device, MAX_GLYPHS);
         #[cfg(any(feature = "image", not(target_os = "android")))]
-        let image_buffer = InstanceBuffer::lazy("Ink image instances");
+        let image_buffer = InstanceBuffer::lazy::<TextInstance>();
         let system_glyph_atlas = SystemGlyphAtlas::new();
         #[cfg(any(feature = "image", not(target_os = "android")))]
         let image_cache = ImageCache::new();
-        let system_glyph_buffer = InstanceBuffer::lazy("Ink system glyph instances");
+        let system_glyph_buffer = InstanceBuffer::lazy::<TextInstance>();
         let atlas_span = crate::StartupSpan::new("atlas");
         let glyph_atlas = GlyphAtlas::new()?;
         drop(atlas_span);
@@ -683,7 +696,7 @@ impl Renderer {
             overlay_buffer,
             overlay_instances: Vec::with_capacity(2),
             line_pipeline: None,
-            line_buffer: InstanceBuffer::lazy("Ink line instances"),
+            line_buffer: InstanceBuffer::lazy::<LineInstance>(),
             text_pipeline,
             text_buffer,
         #[cfg(any(feature = "image", not(target_os = "android")))]
@@ -1053,12 +1066,12 @@ impl Renderer {
                 (fallback + usize::from(character.font_index > 0), missing + usize::from(character.id.0 == 0))
             });
         #[cfg(any(feature = "image", not(target_os = "android")))]
-        let (image_buffer_bytes, image_instances, image_texture_bytes) = (
-            self.image_buffer.capacity_bytes(), self.image_buffer.instances.capacity(),
+        let (image_buffer_bytes, image_snapshot_bytes, image_texture_bytes) = (
+            self.image_buffer.capacity_bytes(), self.image_buffer.snapshot_capacity_bytes(),
             self.image_cache.images.values().map(|image| image.bytes).sum(),
         );
         #[cfg(not(any(feature = "image", not(target_os = "android"))))]
-        let (image_buffer_bytes, image_instances, image_texture_bytes) = (0, 0, 0);
+        let (image_buffer_bytes, image_snapshot_bytes, image_texture_bytes) = (0, 0, 0);
         RenderMemoryMetrics {
             retained_staging_buffer_capacity_bytes,
             retained_staging_memory_bytes,
@@ -1072,13 +1085,12 @@ impl Renderer {
                 + self.text_buffer.capacity_bytes()
                 + image_buffer_bytes
                 + self.system_glyph_buffer.capacity_bytes(),
-            instance_snapshot_capacity_bytes: (self.quad_buffer.instances.capacity()
-                + self.overlay_buffer.instances.capacity())
-                * size_of::<QuadInstance>()
-                + (self.text_buffer.instances.capacity()
-                    + image_instances
-                    + self.system_glyph_buffer.instances.capacity()
-                    + self.prepared.text.instances.capacity()
+            instance_snapshot_capacity_bytes: self.quad_buffer.snapshot_capacity_bytes()
+                + self.overlay_buffer.snapshot_capacity_bytes()
+                + self.text_buffer.snapshot_capacity_bytes()
+                + image_snapshot_bytes
+                + self.system_glyph_buffer.snapshot_capacity_bytes()
+                + (self.prepared.text.instances.capacity()
                     + self.prepared.text.system_instances.capacity()
                     + self.prepared.previous_text.as_ref().map_or(0, |text| text.instances.capacity()))
                     * size_of::<TextInstance>(),
@@ -1179,17 +1191,7 @@ impl Renderer {
             || !self.prepared.preloaded_images.iter().copied().eq(scene.preloaded_images.iter().map(|image| (image.id(), image.generation())))
             || !prepared_images_match(&self.prepared.images, &scene.images)
         {
-            let (images, draws) = self.image_scene_instances(scene)?;
-            let _uploaded_bytes = self.image_buffer.write(&self.device, &self.queue, &images);
-            #[cfg(feature = "perf")]
-            {
-                self.perf.uploaded_bytes += _uploaded_bytes as u64;
-            }
-            self.prepared.image_draws = draws;
-            self.prepared.images.clear();
-            self.prepared
-                .images
-                .extend(scene.images.iter().map(PreparedImageRun::from));
+            self.refresh_images(scene)?;
         }
 
         self.prepared.revision = scene.revision;
@@ -1585,13 +1587,6 @@ fn prepared_images_match(prepared: &[PreparedImageRun], current: &[ImageRun]) ->
             .all(|(prepared, current)| *prepared == PreparedImageRun::from(current))
 }
 
-fn raw_instance_buffer<T>(
-    device: &gpu::Device,
-    _label: &'static str,
-    instances: usize,
-) -> gpu::Buffer {
-    device.buffer(instances.max(1) * size_of::<T>(), false)
-}
 fn transform_buffer(device: &gpu::Device, _label: &'static str) -> gpu::Buffer {
     device.buffer(size_of::<TransformUniform>(), true)
 }
