@@ -5,7 +5,7 @@ static bool is_callable(Value v) {
   return is_function(v);
 }
 
-static Value js_closure(const FunctionInfo* info, u32 captured) {
+static Value closure_new(const FunctionInfo* info, u32 captured) {
   Function* f = gc_alloc(sizeof(Function) + captured * 8, K_FUNCTION);
   f->obj.cell.length = captured;
   f->obj.shape = S->plain[PROTO_FUNCTION];
@@ -13,6 +13,9 @@ static Value js_closure(const FunctionInfo* info, u32 captured) {
   if (info->flags & F_GENERATOR) f->obj.shape = S->plain[info->flags & F_ASYNC ? PROTO_ASYNC_GENERATOR_FUNCTION : PROTO_GENERATOR_FUNCTION];  //? GENERATOR ASYNC_GENERATOR
   return object(f);
 }
+
+// The function that a program made where it says so. What it captures follows in order.
+__attribute__((noinline)) static Value js_closure(u32 at) { return closure_new(&infos[at], infos[at].captured); }
 
 COLD __attribute__((noreturn)) static void not_callable(Value v, Key key) {
   Builder b = { 0 };
@@ -187,7 +190,7 @@ static const FunctionInfo bound_constructor = { bound_call, A_bound, 0, 0, F_CON
 static Value function_bind(Function* f, Value self, u32 argc, const Value* argv) {
   if (!is_callable(self)) js_type_error("Bind must be called on a function");
   const u32 held = argc > 1 ? argc - 1 : 0;
-  const Value bound = js_closure(is_constructor(self) ? &bound_constructor : &bound_info, held + 2);
+  const Value bound = closure_new(is_constructor(self) ? &bound_constructor : &bound_info, held + 2);
   Function* b = FUNCTION(bound);
   b->captured[0] = self;
   b->captured[1] = argv[0];

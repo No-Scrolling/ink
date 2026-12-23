@@ -8,7 +8,7 @@ bun crates/ink-runtime/native/compile.ts <app.js> <output.c> <name> [worker=<bun
 
 `<name>` is a C identifier of at most 11 characters. The first argument can also be the `program.json` that `ink-compiler` writes for an app whose worker or overlay shares modules with it. [`program/README.md`](../program/README.md) describes the calls and values between a program and the Rust runtime.
 
-The output only runs on arm64, and every file linked with it must be compiled with `-ffixed-x28`. Compile the output itself with `-fno-strict-float-cast-overflow` too, because the program relies on what arm64 does with a number that no integer can hold.
+The output only runs on arm64, and every file linked with it must be compiled with `-ffixed-x27 -ffixed-x28`. Compile the output itself with `-fno-strict-float-cast-overflow` too, because the program relies on what arm64 does with a number that no integer can hold.
 
 ## How it works
 
@@ -31,6 +31,8 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 - Types are worked out for the whole program from what the code does. TypeScript types are not used, because nothing checks them when the app runs.
 - A condition that the types settle, such as `typeof Map === "function"`, is answered by the compiler, and code that it rules out is not in the app.
 - A component compiled by React Compiler reads and writes its memo slots like variables. `__inkSlots` in [`compiler-runtime.ts`](../../../packages/ink/src/compiler-runtime.ts) promises that nothing else holds the array.
+- The program names its functions, object literals and strings by number, and tables in the output say what each one is. A number is one instruction, where an address takes two.
+- Calls that read a property go through a register, `js_read` in [`runtime/ink.h`](runtime/ink.h). They are the commonest calls, and this makes them the same instruction, which compresses well.
 - An app cannot compile code while it runs. `new Function` and `eval` throw an error when they are given source code.
 
 To see why a program contains something, set `INK_WHY` to a function of the runtime, a property such as `.normalize` or a prototype such as `PROTO_REGEXP`. The compiler prints the chain of references that leads to it. Set `INK_TIME=1` to print how long compiling took.
@@ -44,7 +46,7 @@ To see why a program contains something, set `INK_WHY` to a function of the runt
 - Name a property key `A_name`, a string constant `TEXT(name)` and a well-known symbol `SYM_name`. The linker makes the ones that are used. For text that is not an identifier, use `str_latin`.
 - End a line with `//? MAP` to leave it out of programs that cannot make an object with the prototype `PROTO_MAP`. Use this wherever shared code handles one kind of object. End it with the name of a runtime function to keep it only in programs that link that function.
 - Do not give a local variable the name of a runtime function, because the linker would link that function.
-- Do not use `S` in a callback of the C library, such as `qsort`. The library may use its register.
+- Do not use `S` or `js_read` in a callback of the C library, such as `qsort`. The library may use their registers.
 - Call the host with `HOST(name, …)`.
 
 A comment above a function says which property it is. The function is linked once the program contains that property's name:

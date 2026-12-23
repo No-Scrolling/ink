@@ -39,6 +39,8 @@ interface Context {
 }
 
 export interface Program {
+  /** What the runtime needs to see before its functions: the program's prototypes, and what its functions and literals are. */
+  tables: string;
   code: string;
   atoms: Atoms;
   sites: number;
@@ -84,6 +86,8 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   let out: Line[] = [];
   let counter = 0;
   const data: string[] = [];
+  const literals = new Map<string, { at: number; row: string }>(), infos = new Map<Func, number>();
+  let literalsLength = 0, infosLength = 0;
 
   const emit = (line: string) => { out.push(line); };
   const capture = (body: () => void): Line[] => { const outer = out; out = []; body(); const lines = out; out = outer; return lines; };
@@ -369,6 +373,16 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     return made;
   }
 
+  /** Where the table of literals has these keys: how many, the site that keeps their shape, and each one. */
+  function literalOf(keys: string[]): number {
+    const name = keys.join(", ");
+    let literal = literals.get(name);
+    if (!literal) {
+      literals.set(name, literal = { at: literalsLength, row: `${keys.length}, RUNTIME_SITES + ${sites++}, ${name},` });
+      literalsLength += keys.length + 2;
+    }
+    return literal.at;
+  }
   const keyName = (node: Node): string => node.type === "PrivateIdentifier" ? node.key : atoms.add(keyText(node));
   function objectLiteral(node: Node): Op {
     const { properties } = node, scope = names.scopeOf.get(node), home = scope?.names.get("#home");
@@ -385,9 +399,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     const values = each(properties.slice(0, plain).map((property: Node) => property.value));
     let made: Op;
     if (plain) {
-      const keys = fresh("k");
-      data.push(`static const Key ${keys}[] = { ${properties.slice(0, plain).map((property: Node) => keyName(property.key)).join(", ")} };`);
-      made = value(`js_object(RUNTIME_SITES + ${sites++}, ${keys}, ${plain})`, T.object);
+      made = value(`js_object(${literalOf(properties.slice(0, plain).map((property: Node) => keyName(property.key)))})`, T.object);
       values.forEach((o, index) => emit(`SLOT(${made.c}, ${index}) = ${val(o)};`));
     } else made = value("js_plain()", T.object);
     if (usesHome) { declareLocal(home!); write(home!, made); }
@@ -411,7 +423,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   // Functions and classes
 
   function allocate(target: Func): Op {
-    return value(`js_closure(${infoOf(target)}, ${target.captures.length})`, T.function);
+    return value(`js_closure(${infoOf(target)})`, T.function);
   }
   function fill(target: Func, made: Op) {
     target.captures.forEach((binding, index) => emit(`FUNCTION(${made.c})->captured[${index}] = ${captured(binding)};`));
@@ -434,7 +446,16 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     return made;
   }
   const reached = new Set<Func>();
-  const infoOf = (target: Func) => `INFO(info_${target.id})`;
+  /** A function's place in the table of them. What starts its body in another way has the body in the next entry. */
+  function infoOf(target: Func): number {
+    let at = infos.get(target);
+    if (at === undefined) {
+      infos.set(target, at = infosLength);
+      infosLength += isSplit(target) ? 2 : 1;
+    }
+    return at;
+  }
+  const isSplit = (target: Func) => target.async || target.generator || target.kind === "constructor" || target.kind === "derived";
 
   function classValue(node: Node): Op {
     const scope = names.scopeOf.get(node)!;
@@ -778,7 +799,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
           if (each.computed) {
             const key = expression(each.key);
             to = placeFirst(each.value, bind);
-            if (rest) { const atom = temp(`js_key(${val(key)})`, 0, "val").c; taken.push(atom); got = value(`js_get(${val(o)}, ${atom})`); }
+            if (rest) { const atom = temp(`js_key(${val(key)})`, 0, "val").c; taken.push(atom); got = value(`js_read(${val(o)}, ${atom})`); }
             else got = element(o, key);
           } else { const key = keyName(each.key); taken.push(key); to = placeFirst(each.value, bind); got = property(o, key); }
           destructure(each.value, got, to);
@@ -812,7 +833,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       if (within(o.t, T.string)) return temp(`(i32)STR(${o.c})->cell.length`, T.int, "int");
       return value(`js_length(${val(o)})`);
     }
-    return value(`js_get(${val(o)}, ${key})`);
+    return value(`js_read(${val(o)}, ${key})`);
   }
   function element(o: Op, key: Op): Op {
     if (typeof key.constant === "string" && !/^\d+$/.test(key.constant)) return property(o, atoms.add(key.constant));
@@ -1468,14 +1489,14 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       target.special.has("new.target") || target.kind === "derived" ? "F_READS_TARGET" : "", target.async ? "F_ASYNC" : "", target.generator ? "F_GENERATOR" : "", prepares(target) ? "F_PREPARES" : "", target.arrow ? "F_ARROW" : "",
     ].filter(Boolean).join(" | ") || "0";
     const needsArgv = node.params?.length ?? 0;
-    const split = target.async || target.generator || target.kind === "constructor" || target.kind === "derived";
-    const generated = `${needsArgv ? Math.min(needsArgv, 255) : 0}, ${length === undefined ? 0 : length < 0 ? node.params.length : length}, ${flags}`;
+    const split = isSplit(target);
+    const generated = `${needsArgv ? Math.min(needsArgv, 255) : 0}, ${length === undefined ? 0 : length < 0 ? node.params.length : length}, ${flags}, ${target.captures.length}`;
     const entry = split ? (target.async ? (target.generator ? "start_async_generator" : "start_async") : target.generator ? "start_generator" : "class_called") : `fn_${target.id}`;
     const nameKey = target.name && !target.name.startsWith("#fields") ? atoms.add(target.name) : "0";
     if (generic && target.kind !== "program") info = split
-      ? `static const BodyInfo info_${target.id} = { { ${entry}, ${nameKey}, ${generated} }, fn_${target.id} };`
-      : `static const FunctionInfo info_${target.id} = { ${entry}, ${nameKey}, ${generated} };`;
-    else if (needsClosure(target) && target.kind !== "program") info = `static const FunctionInfo info_${target.id} = { NULL, 0, 0, 0, 0 };`;
+      ? `{ ${entry}, ${nameKey}, ${generated} }, { fn_${target.id} },`
+      : `{ ${entry}, ${nameKey}, ${generated} },`;
+    else if (needsClosure(target) && target.kind !== "program") info = `{ .captured = ${target.captures.length} },`;
     let head: string, text = `${returns.label ? `${cType[returns.rep]} result;\n` : ""}${written(body)}`;
     if (target.kind === "program") head = "ONCE static void run_program(void)";
     else if (isDirect) {
@@ -1510,6 +1531,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   for (let round = 0; ; round++) {
     changed = false;
     sites = 0; counter = 0; data.length = 0;
+    literals.clear(); literalsLength = 0; infos.clear(); infosLength = 0;
     const seen = called.size;
     // Which functions can run, found from the program down.
     reached.clear();
@@ -1527,7 +1549,12 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       for (const target of cycles(calls)) { const text = texts.get(target)!; text.body = `js_enter();\n${text.body}`; }
       const kept = order.map(target => texts.get(target)!);
       return {
-        code: [...pieces.map(piece => `${piece.head};`), ...kept.map(text => text.prototype), ...kept.map(text => text.info).filter(Boolean), ...data, ...[...pieces, ...kept].map(text => `${text.head} {\n${text.body}\n}`)].join("\n"),
+        tables: [
+          ...pieces.map(piece => `${piece.head};`), ...kept.map(text => text.prototype),
+          "static const FunctionInfo infos[] = {", ...[...infos.keys()].map(target => texts.get(target)!.info), "{ 0 } };",
+          "static const u16 literals[] = {", ...[...literals.values()].map(literal => literal.row), "0 };",
+        ].join("\n"),
+        code: [...data, ...[...pieces, ...kept].map(text => `${text.head} {\n${text.body}\n}`)].join("\n"),
         atoms, sites, globals: names.globals,
       };
     }

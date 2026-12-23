@@ -126,12 +126,11 @@ enum { F_CONSTRUCTOR = 1, F_CLASS = 2, F_DERIVED = 4, F_ARROW = 8, F_ASYNC = 16,
 // A function can read `parameters` arguments, and never fewer than four. Those a call leaves out are
 // undefined. A built-in constructor has the number of its prototype in the upper half of `flags`.
 #define FEWEST_ARGUMENTS 4
-typedef struct FunctionInfo { Code code; Key name; u8 parameters, length; u16 flags; } FunctionInfo;
+typedef struct FunctionInfo { Code code; u16 name; u8 parameters, length; u16 flags, captured; } FunctionInfo;
 typedef FunctionInfo Builtin;
-// Calling a class, a generator or an async function first runs something else than its body.
+// Calling a class, a generator or an async function first runs something else than its body. That follows.
 typedef struct BodyInfo { FunctionInfo info; Code body; } BodyInfo;
 struct Function { Obj obj; const FunctionInfo* info; Value captured[]; };
-#define INFO(i) ((const FunctionInfo*)&(i))
 
 // Text of any length, built a piece at a time.
 typedef struct Builder { Bytes* bytes; u32 length; bool wide; } Builder;
@@ -155,6 +154,7 @@ typedef struct Try { struct Try* up; Iterator* iterators; u64 registers[20]; } T
 
 // The running instance
 
+enum { SITE_RESULT, RUNTIME_SITES };
 #define CACHE_SIZE 512
 // Where looking for a property from an object of some shape ends: in the object itself if `holder` is NULL,
 // and in an object with an undefined value for this if there is no such property. `next` is then the shape of
@@ -181,6 +181,7 @@ enum Proto {
 typedef struct Instance {
   Try* top;             // These two come first, for js_try.
   Iterator* iterators;
+  Value (*read)(Value v, Key key);  // For `js_read`.
   uintptr_t stack_limit;
   Value exception;
   struct Heap* heap;
@@ -213,16 +214,23 @@ typedef struct Instance {
   bool indexed;                 // Whether an object's shape has ever had an index for a name.
   Try guard;                    // Where a call from the host resumes after `die`.
   char message[128];
+  Value globals[GLOBAL_COUNT + 1];
+  Value texts[STRING_COUNT + 1];  // The values of the program's own atoms, where one instruction can read them.
   CacheEntry cache[CACHE_SIZE];
   Obj* nothing;                 // The holder of properties that are not there.
-  Value* sites;                 // What each literal in the program keeps: a shape, a pattern, or a template's strings.
-  Value globals[];
+  Value sites[SITE_COUNT];      // What literals in the program keep: a shape, a pattern, or a template's strings.
 } Instance;
 
 #if defined(__aarch64__)
 register Instance* S __asm__("x28");
+// `js_get`, which programs call more than anything else. Calls through a register are all the same instruction,
+// where a call by address says how far away the function is, so they compress to almost nothing.
+// (Apple's clang crashes without optimisation if the register has a function's type.)
+register uintptr_t js_reader __asm__("x27");
+#define js_read(v, key) (((Value (*)(Value, Key))js_reader)(v, key))
 #else
 static __thread Instance* S;
+#define js_read(v, key) js_get(v, key)
 #endif
 #define G(index) (S->globals[index])
 
@@ -237,8 +245,8 @@ INLINE bool is_array(Value v) { return is_kind(v, K_ARRAY); }
 INLINE bool is_function(Value v) { return is_kind(v, K_FUNCTION) || is_builtin(v); }
 
 #define ATOM_VALUE(key) (S->atoms[key].value)
-#define TEXT(name) ATOM_VALUE(A_##name)
-#define TEXT_OF(key) ATOM_VALUE(key)
+#define TEXT(name) TEXT_OF(A_##name)
+#define TEXT_OF(key) (S->texts[key])
 #define SYMBOL(key) (TAG(T_SYMBOL) | (u32)(key))
 #define SLOT(v, index) (((Plain*)pointer(v))->slots[index])
 #define CELL(v) (((Box*)pointer(v))->value)

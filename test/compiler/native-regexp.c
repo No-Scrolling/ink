@@ -1,6 +1,10 @@
 // Runs the pattern compiler of the native runtime on its own, for native-regexp.test.ts. Each line of
 // input is the flags, a tab and the pattern's UTF-16 units in hexadecimal.
 #include <setjmp.h>
+// The compiler writes these for each program.
+#define GLOBAL_COUNT 0
+#define STRING_COUNT 0
+#define SITE_COUNT 0
 #include "ink.h"
 
 static jmp_buf rejected;

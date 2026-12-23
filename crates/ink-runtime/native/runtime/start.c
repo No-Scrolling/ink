@@ -13,6 +13,7 @@ static void read_atoms(void) {
     at += (size_t)(length >> 1) << wide;
     if (S->atom_count > S->atom_mask) rehash_atoms((S->atom_mask + 1) * 2);
     s->atom = add_atom(string(s), str_hash(s));
+    S->texts[s->atom] = string(s);
   }
   // Then the well-known symbols, with their descriptions, and private names.
   for (u32 i = 0; S->atom_count < ATOM_COUNT; i++) {
@@ -79,7 +80,7 @@ static Value builtin_value(u32 index) {
   Value* made = &S->functions[index];
   if (*made) return *made;
   const Builtin* info = &builtins[index];
-  *made = js_closure(info, 0);
+  *made = closure_new(info, 0);
   if (info->flags & F_CONSTRUCTOR) {
     const enum Proto proto = info->flags >> 8;
     if (parents[proto]) for (u32 i = 0; i < BUILTIN_COUNT; i++) if (builtins[i].flags & F_CONSTRUCTOR && builtins[i].flags >> 8 == parents[proto]) js_set_prototype(*made, builtin_value(i));
@@ -186,25 +187,26 @@ __attribute__((naked, noinline)) static int32_t enter_with(Instance* instance, c
   __asm__(
     "stp x29, x30, [sp, #-32]!\n"
     "mov x29, sp\n"
-    "str x28, [sp, #16]\n"
+    "stp x27, x28, [sp, #16]\n"
     "mov x28, x0\n"
+    "ldr x27, [x0, %1]\n"
     "mov x0, x1\n"
     "bl %0\n"
-    "ldr x28, [sp, #16]\n"
+    "ldp x27, x28, [sp, #16]\n"
     "ldp x29, x30, [sp], #32\n"
-    "ret\n" : : "S"(enter_guarded));
+    "ret\n" : : "S"(enter_guarded), "i"(offsetof(Instance, read)));
 }
 static int32_t enter(InkInstance* instance, Body body, void* context) { return enter_with((Instance*)instance, &(Entering){ body, context }); }
 
 static InkInstance* program_create(const InkHost* host, uint32_t entry) {
-  Instance* instance = calloc(1, sizeof(Instance) + GLOBAL_COUNT * sizeof(Value));
+  Instance* instance = calloc(1, sizeof(Instance));
   if (!instance) return NULL;
   instance->host = host;
+  instance->read = js_get;
   instance->entry = entry;
-  instance->sites = calloc(SITE_COUNT + 1, sizeof(Value));
   instance->functions = calloc(BUILTIN_COUNT + 1, sizeof(Value));
   instance->heap = heap_create();
-  if (!instance->sites || !instance->functions || !instance->heap) return NULL;
+  if (!instance->functions || !instance->heap) return NULL;
   return (InkInstance*)instance;
 }
 
@@ -310,7 +312,7 @@ static void program_interrupt(InkInstance* instance) { __atomic_store_n(&((Insta
 static void program_stop(InkInstance* stopped) {
   Instance* instance = (Instance*)stopped;
   heap_destroy(instance->heap);
-  free(instance->atoms); free(instance->atom_table); free(instance->jobs.items); free(instance->sites); free(instance->functions);
+  free(instance->atoms); free(instance->atom_table); free(instance->jobs.items); free(instance->functions);
   free(instance->out.data);
   free(instance);
 }

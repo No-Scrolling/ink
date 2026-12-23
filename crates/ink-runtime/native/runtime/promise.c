@@ -65,8 +65,8 @@ static const FunctionInfo reject_info = { reject_function, 0, 1, 1, 0 };
 // The two functions that settle a promise share a cell which tells whether one was called.
 static void resolving_functions(Value promise, Value* functions) {
   const Value used = js_cell(JS_FALSE);
-  functions[0] = js_closure(&resolve_info, 2);
-  functions[1] = js_closure(&reject_info, 2);
+  functions[0] = closure_new(&resolve_info, 2);
+  functions[1] = closure_new(&reject_info, 2);
   for (int i = 0; i < 2; i++) { FUNCTION(functions[i])->captured[0] = promise; FUNCTION(functions[i])->captured[1] = used; }
 }
 
@@ -138,7 +138,7 @@ static Value start_async(Function* f, Value self, u32 argc, const Value* argv) {
 }
 
 // Runs a built-in function that waits, as an async function does: what it throws rejects its promise.
-static Value run_async(const BodyInfo* body, Value self, u32 argc, const Value* argv) { return start_async(FUNCTION(js_closure(&body->info, 0)), self, argc, argv); }
+static Value run_async(const BodyInfo* body, Value self, u32 argc, const Value* argv) { return start_async(FUNCTION(closure_new(&body->info, 0)), self, argc, argv); }
 
 static Value js_await(Value v) {
   Coroutine* co = S->running;
@@ -243,7 +243,7 @@ static Value this_constructor(Value self) {
 static Capability capability_new(Value constructor) {
   if (is_our_promise(constructor)) return (Capability){ promise_new(), UNDEFINED, UNDEFINED };
   if (!is_constructor(constructor)) js_type_error("Promise constructor is not a constructor");
-  const Value executor = js_closure(&capability_info, 1);
+  const Value executor = closure_new(&capability_info, 1);
   Vector* both = vector_new(2);
   both->items[0] = both->items[1] = UNDEFINED;
   FUNCTION(executor)->captured[0] = object(both);
@@ -288,7 +288,7 @@ static Value throw_captured(Function* f, Value self, u32 argc, const Value* argv
 static const FunctionInfo return_info = { return_captured, 0, 0, 0, 0 }, throw_info = { throw_captured, 0, 0, 0, 0 };
 static Value finally_function(Function* f, Value self, u32 argc, const Value* argv) {
   const Value result = js_call0(f->captured[0], UNDEFINED);
-  const Value after = js_closure(f->captured[2] == JS_TRUE ? &throw_info : &return_info, 1);
+  const Value after = closure_new(f->captured[2] == JS_TRUE ? &throw_info : &return_info, 1);
   FUNCTION(after)->captured[0] = argv[0];
   return js_invoke1(promise_from(f->captured[1], result), A_then, after);
 }
@@ -300,7 +300,7 @@ static Value promise_finally(Function* f, Value self, u32 argc, const Value* arg
   const Value species = promise_species(self);
   Value both[2];
   for (int i = 0; i < 2; i++) {
-    both[i] = js_closure(&finally_info, 3);
+    both[i] = closure_new(&finally_info, 3);
     FUNCTION(both[i])->captured[0] = argv[0]; FUNCTION(both[i])->captured[1] = species; FUNCTION(both[i])->captured[2] = boolean(i);
   }
   return js_invoke2(self, A_then, both[0], both[1]);
@@ -414,7 +414,7 @@ static Value combine(Value constructor, Value iterable, enum Combine kind) {
       used->items[0] = JS_FALSE;
       for (int i = 0; i < 2; i++) {
         if (kind == COMBINE_ALL && i || kind == COMBINE_ANY && !i) continue;
-        both[i] = js_closure(&combine_info, 4);
+        both[i] = closure_new(&combine_info, 4);
         Value* held = FUNCTION(both[i])->captured;
         held[0] = object(shared); held[1] = integer(index); held[2] = integer(kind | i << 2); held[3] = object(used);
       }

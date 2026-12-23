@@ -224,8 +224,7 @@ INLINE Obj* object_alloc(size_t bytes, enum Kind kind, enum Proto proto) {
   return o;
 }
 
-// The object of a literal in the program. Its values follow in order.
-static Value js_object(u32 site, const Key* keys, u32 count) {
+static Value object_of(u32 site, const u16* keys, u32 count) {
   Shape* shape = pointer(S->sites[site]);
   if (unlikely(!shape)) {
     shape = S->plain[PROTO_OBJECT];
@@ -235,6 +234,9 @@ static Value js_object(u32 site, const Key* keys, u32 count) {
   // Room for a few more, or for a literal that starts empty.
   return object(object_new(shape, count < 4 ? 4 : count));
 }
+
+// The object of a literal in the program. Its values follow in order.
+static Value js_object(u32 at) { return object_of(literals[at + 1], &literals[at + 2], literals[at]); }
 
 // Objects that a constructor makes get room for as many properties as earlier ones came to have. The first shape
 // of its prototype, which nothing was added to make, remembers how many.
