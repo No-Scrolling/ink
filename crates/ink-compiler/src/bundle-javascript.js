@@ -54,7 +54,11 @@ function capabilitiesOf(type, packageName, props) {
   if (type === "RowContent" && props && !props.has("image")) return [];
   return Object.hasOwn(elementCapabilities, type) ? elementCapabilities[type] : [];
 }
+// What an element of a type that is not known can need.
+const everyElement = ["every-element", "ui-canvas", "ui-lists", "ui-playing", "ui-messages", "image", "network", "text-input"];
 const inspectedNativeModules = new Set();
+// Modules which make elements of types that are not written there.
+const makersOfAny = new Set();
 const assets = new Map();
 const icons = new Map();
 const svgIcons = new Map();
@@ -264,10 +268,7 @@ function htmlDecoder(...args) {
                 // A compiled program is asked which elements it still makes.
                 if (!native) for (const name of capabilitiesOf(kind.text, packageName)) requirements.add(name);
               } else if (!path.startsWith(frameworkDirectory + "/") && !path.includes("/.ink/")) {
-                // Dynamic host descriptions need every optional family.
-                requirements.add("every-element");
-                for (const feature of ["ui-canvas", "ui-lists", "ui-playing", "ui-messages"]) requirements.add(feature);
-                requirements.add("image"); requirements.add("network"); requirements.add("text-input");
+                if (native) makersOfAny.add(path); else for (const name of everyElement) requirements.add(name);
               }
             }
           }
@@ -468,7 +469,8 @@ async function specialised() {
     }),
   });
   for (const { type, props, module } of elements) {
-    if (type !== undefined) for (const name of capabilitiesOf(type, packages.get(module), props)) capabilities.add(name);
+    const needs = type !== undefined ? capabilitiesOf(type, packages.get(module), props) : makersOfAny.has(resolve(bundleDirectory, module)) ? everyElement : [];
+    for (const name of needs) capabilities.add(name);
   }
   const result = await Bun.build({ entrypoints: [entry], files: { [entry]: text }, target: "browser", format: "iife", minify: true });
   for (const { inputs } of Object.values(built.metafile.outputs)) {

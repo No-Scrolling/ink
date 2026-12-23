@@ -40,6 +40,7 @@ export class Value {
     if (this.consts) for (const each of this.consts) if (!each) return true;
     return false;
   }
+  get hasOnlyKnownPrimitives(): boolean { return !this.any && !this.kinds; }
   get canBeNullish(): boolean { return this.any || !!this.consts && (this.consts.has(undefined) || this.consts.has(null)); }
 
   /** Adds everything that another value can be, and tells if that changed it. */

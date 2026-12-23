@@ -1082,18 +1082,31 @@ class Pass {
   elements(): Element[] {
     const found: Element[] = [];
     for (const statement of this.body) if (this.live.has(statement)) visit(statement, node => {
-      if (node.type !== "CallExpression" || node.callee.type !== "Identifier" || !node.arguments.length) return;
-      // `node` describes a row of a list that the host fills in.
-      const maker = this.#maker(node.callee) ?? (/^node\d*$/.test(node.callee.name) ? "createElement" : undefined);
+      if (node.type !== "CallExpression" || !node.arguments.length) return;
+      const maker = this.#maker(node.callee) ?? this.#likelyMaker(node.callee);
       if (maker !== "jsx" && maker !== "createElement") return;
-      const type = this.evaluate(node.arguments[0]);
-      // An object is a component or one of React's own types.
-      if (type && !isKnown(type) && type !== falsy) return;
-      const shape = shapeOf(this.#propsOf({ call: node, element: maker }));
+      const shape = shapeOf(this.#propsOf({ call: node, element: maker, shared: false }));
       const props = shape && new Set([...shape].filter(([, { value }]) => !isAbsent(value)).map(([name]) => name));
-      found.push({ type: isKnown(type) ? String(type.is) : undefined, props, module: this.moduleAt(node.start) });
+      for (const type of this.#typesOf(node.arguments[0])) found.push({ type, props, module: this.moduleAt(node.start) });
     });
     return found;
+  }
+
+  /** What makes an element by its name alone: `node` is for a row of a list that the host fills in, and packages reach React's functions through an object. */
+  #likelyMaker(callee: Node): "jsx" | "createElement" | undefined {
+    if (callee.type === "Identifier") return /^node\d*$/.test(callee.name) ? "createElement" : undefined;
+    const name = callee.type === "MemberExpression" && !callee.computed ? keyText(callee.property) : undefined;
+    return name === "createElement" ? name : name === "jsx" || name === "jsxs" ? "jsx" : undefined;
+  }
+
+  /** The types of the host's own elements that this can be, with `undefined` for one that is not known. */
+  #typesOf(node: Node): (string | undefined)[] {
+    const type = this.evaluate(node);
+    if (isKnown(type)) return [String(type.is)];
+    const value = this.#flow?.valueOf(node);
+    if (value && value.hasOnlyKnownPrimitives) return [...value.consts ?? []].map(String);
+    // An object is a component or one of React's own types.
+    return type && type !== falsy ? [] : [undefined];
   }
 }
 
