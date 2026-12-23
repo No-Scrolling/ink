@@ -2,7 +2,7 @@
 #![cfg_attr(not(feature = "image"), allow(unreachable_code, unused_variables, unused_mut))]
 use std::time::{Duration, Instant};
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::VecDeque,
     fmt,
     hash::{Hash, Hasher},
     sync::Arc,
@@ -1753,19 +1753,19 @@ pub struct Engine {
     scroll_activity: Option<Instant>,
     image_animations: ink_protocol::SmallMap<RemoteImageKey, Box<dyn ImageAnimation>>,
     pending_images: Vec<PendingImage>,
-    preloaded_images: BTreeSet<RemoteImageKey>,
+    preloaded_images: ink_protocol::SmallSet<RemoteImageKey>,
     retained_images: ink_protocol::SmallMap<NodeIdentity, ImageData>,
-    visible_retained_images: BTreeSet<NodeIdentity>,
-    visible_images: BTreeSet<RemoteImageKey>,
-    blocking_images: BTreeSet<RemoteImageKey>,
+    visible_retained_images: ink_protocol::SmallSet<NodeIdentity>,
+    visible_images: ink_protocol::SmallSet<RemoteImageKey>,
+    blocking_images: ink_protocol::SmallSet<RemoteImageKey>,
     image_screens: ink_protocol::SmallMap<NodeIdentity, Option<Instant>>,
     /// The last retained image each screen waited for, so a slow one is waited for only once.
     screen_retained_waits: ink_protocol::SmallMap<NodeIdentity, RemoteImageKey>,
-    visible_image_screens: BTreeSet<NodeIdentity>,
+    visible_image_screens: ink_protocol::SmallSet<NodeIdentity>,
     image_zooms: ink_protocol::SmallMap<NodeIdentity, ImageZoomState>,
     #[cfg(feature = "ui-canvas")]
     canvas_ranges: ink_protocol::SmallMap<NodeIdentity, canvas::RangeState>,
-    visible_zoom_images: BTreeSet<NodeIdentity>,
+    visible_zoom_images: ink_protocol::SmallSet<NodeIdentity>,
     image_pinch: Option<ImagePinch>,
     last_native_request: Option<NativeRequest>,
     next_request_id: u64,
@@ -1863,14 +1863,14 @@ impl Engine {
             scroll_activity: None,
             image_animations: Default::default(),
             pending_images: Vec::new(),
-            preloaded_images: BTreeSet::new(),
+            preloaded_images: Default::default(),
             retained_images: Default::default(),
-            visible_retained_images: BTreeSet::new(),
-            visible_images: BTreeSet::new(),
-            blocking_images: BTreeSet::new(),
+            visible_retained_images: Default::default(),
+            visible_images: Default::default(),
+            blocking_images: Default::default(),
             image_screens: Default::default(),
             screen_retained_waits: Default::default(),
-            visible_image_screens: BTreeSet::new(),
+            visible_image_screens: Default::default(),
             marquees: Default::default(),
             #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
             playback_progress: Default::default(),
@@ -1880,7 +1880,7 @@ impl Engine {
             image_zooms: Default::default(),
     #[cfg(feature = "ui-canvas")]
     canvas_ranges: Default::default(),
-            visible_zoom_images: BTreeSet::new(),
+            visible_zoom_images: Default::default(),
             image_pinch: None,
             last_native_request: None,
             next_request_id: 1,
@@ -4488,7 +4488,7 @@ impl Engine {
                     });
                     let started = self.image_screens.entry(node.identity).or_insert(None);
                     if ready { *started = None; } else if started.is_none() { *started = Some(Instant::now()); }
-                    self.blocking_images.extend(blocking);
+                    for key in blocking { self.blocking_images.insert(key); }
                 }
             },
             NodeKind::Stack {
