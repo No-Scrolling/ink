@@ -883,10 +883,16 @@ fn a_loop_binds_its_declarations_before_closures_read_them() {
             let later = 2;
             seen.push(new Own().read(), Own.made, early());
         }
+        for (let i = 3; i < 5; i++) {
+            const early = () => found;
+            let { a: found = i } = {};
+            found *= 2;
+            seen.push(early());
+        }
         __inkPost(JSON.stringify(seen));
     "#,
     );
-    assert_eq!(report, json!(["ab", 1, 2]));
+    assert_eq!(report, json!(["ab", 1, 2, 6, 8]));
 }
 
 #[test]
