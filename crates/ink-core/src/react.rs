@@ -1,7 +1,9 @@
 use std::{
     fmt::Display,
+    iter::Peekable,
     num::NonZeroUsize,
     sync::{Arc, OnceLock},
+    vec::IntoIter,
 };
 
 use ink_protocol::hash_map::{FxHashMap, FxHashSet};
@@ -1807,39 +1809,52 @@ pub(super) fn event(id: usize, name: Prop, args: Vec<Json>) -> Action {
     Action::Event(Event { id, name, args, source: id }.into())
 }
 
-/// Whether the node or one beneath it is to be replaced.
-fn holds_any(node: &Node, ids: &[usize]) -> bool {
-    let holds = |child: &Node| holds_any(child, ids);
-    ids.binary_search(&node.identity.0).is_ok() || match &*node.kind {
+/// Collects the nodes which are to be replaced or have such a node beneath them, parents first, until all of `ids`
+/// are found. Returns how many are left to find.
+fn find_nodes(node: &Node, ids: &[usize], mut left: usize, found: &mut Vec<*const Node>) -> usize {
+    if left == 0 { return 0; }
+    let (before, at) = (left, found.len());
+    found.push(node);
+    if ids.binary_search(&node.identity.0).is_ok() { return left - 1; }
+    let mut visit = |child: &Node| left = find_nodes(child, ids, left, found);
+    match &*node.kind {
         #[cfg(feature = "ui-messages")]
         NodeKind::ConversationComposer { children, .. }
         | NodeKind::Message { children, .. }
-        | NodeKind::MessageQuote { children, .. } => children.iter().any(holds),
+        | NodeKind::MessageQuote { children, .. } => children.iter().for_each(visit),
         #[cfg(feature = "ui-playing")]
-        NodeKind::PlayingTransport { children, .. } => children.iter().any(holds),
+        NodeKind::PlayingTransport { children, .. } => children.iter().for_each(visit),
         #[cfg(any(feature = "ui-playing", feature = "video"))]
-        NodeKind::PlayingLayout { children, .. } => children.iter().any(holds),
+        NodeKind::PlayingLayout { children, .. } => children.iter().for_each(visit),
         NodeKind::Pressable { children, .. }
         | NodeKind::RowTitle { children, .. }
         | NodeKind::Row { children, .. }
-        | NodeKind::Stack { children, .. } => children.iter().any(holds),
+        | NodeKind::Stack { children, .. } => children.iter().for_each(visit),
         #[cfg(feature = "ui-lists")]
         NodeKind::MediaGridRow { children }
-        | NodeKind::ReactList { children, .. } => children.iter().any(holds),
-        NodeKind::Screen(screen) => screen.children.iter().chain(&screen.overlay).any(holds),
-        NodeKind::Tabs { tabs, .. } => tabs.iter().any(|tab| holds(&tab.screen)),
-        _ => false,
+        | NodeKind::ReactList { children, .. } => children.iter().for_each(visit),
+        NodeKind::Screen(screen) => screen.children.iter().chain(&screen.overlay).for_each(visit),
+        NodeKind::Tabs { tabs, .. } => tabs.iter().for_each(|tab| visit(&tab.screen)),
+        _ => {}
     }
+    if left == before { found.truncate(at); }
+    left
 }
 
 fn replace_nodes(node: &mut Node, ids: &[usize], patches: &mut [Option<Node>], reuse: &mut super::reuse::Reuse) {
-    if !holds_any(node, ids) { return; }
+    let mut found = Vec::new();
+    find_nodes(node, ids, ids.len(), &mut found);
+    replace_found(node, ids, patches, reuse, &mut found.into_iter().peekable());
+}
+
+fn replace_found(node: &mut Node, ids: &[usize], patches: &mut [Option<Node>], reuse: &mut super::reuse::Reuse, found: &mut Peekable<IntoIter<*const Node>>) {
+    if found.next_if(|&next| std::ptr::eq(next, node)).is_none() { return; }
     if let Ok(index) = ids.binary_search(&node.identity.0) {
         if let Some(replacement) = patches[index].take() { *node = replacement; }
         return;
     }
     reuse.forget(node);
-    let mut visit = |child: &mut Node| replace_nodes(child, ids, patches, reuse);
+    let mut visit = |child: &mut Node| replace_found(child, ids, patches, reuse, found);
     match std::sync::Arc::get_mut(&mut node.kind).expect("only the layout cache shares a node") {
         #[cfg(feature = "ui-messages")]
         NodeKind::ConversationComposer { children, .. }
