@@ -146,7 +146,7 @@ fn shifting_rows_between_list_edges_preserves_the_visible_anchor_in_one_commit()
     };
     let updates: Vec<_> = commit.0.iter()
         .filter_map(|op| match op {
-            Operation::Update { props, .. } if props.contains_key("keyField") => Some(ink_test::object(props)),
+            Operation::Update { props, .. } if props.contains_key(ink_protocol::prop!("keyField")) => Some(ink_test::object(props)),
             _ => None,
         })
         .collect();
@@ -248,7 +248,7 @@ fn moving_the_visible_anchor_in_one_splice_batch_matches_full_reconciliation() {
         };
         let updates: Vec<_> = commit.0.iter()
             .filter_map(|op| match op {
-                Operation::Update { props, .. } if props.contains_key("keyField") => Some(ink_test::object(props)),
+                Operation::Update { props, .. } if props.contains_key(ink_protocol::prop!("keyField")) => Some(ink_test::object(props)),
                 _ => None,
             })
             .collect();
@@ -379,7 +379,7 @@ fn updating_a_held_rows_closure_preserves_its_press_identity() {
     app.runtime
         .send(
             app.tree
-                .route_native_message(request.event().expect("an event").clone())
+                .route_native_message(request.event().expect("an event"))
                 .unwrap(),
         )
         .unwrap();
@@ -480,7 +480,7 @@ fn gestures() -> SceneApp {
 
 fn deliver(app: &mut SceneApp, expected: &str) {
     let request = app.engine.take_native_request().expect("gesture did not dispatch an event");
-    let routed = app.tree.route_native_message(request.event().expect("an event").clone()).unwrap();
+    let routed = app.tree.route_native_message(request.event().expect("an event")).unwrap();
     app.runtime.send(routed).unwrap();
     let label = format!("Log: {expected}");
     app.pump_until(|app| app.labels().contains(&label));

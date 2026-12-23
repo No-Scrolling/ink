@@ -184,7 +184,7 @@ fn wrapped_inline_link_stays_together_and_tappable() {
     let request = engine.take_native_request().unwrap();
     assert_eq!(request.operation(), "event");
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&ink_protocol::json::write(request.event().unwrap())).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&ink_protocol::json::write(&request.event().unwrap())).unwrap(),
         json!({"type":"event", "id":3, "name":"onPress", "args":[]})
     );
 

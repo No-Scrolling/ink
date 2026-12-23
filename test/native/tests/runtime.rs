@@ -569,6 +569,31 @@ fn an_app_receives_what_the_host_sent() {
 }
 
 #[test]
+fn text_keeps_each_character_wherever_it_falls() {
+    // Text is read eight bytes at a time, so what needs care must be found at every place among them.
+    let (runtime, events) = spawn(source_script(
+        r#"
+        const refuses = text => { try { JSON.parse(text); return false; } catch { return true; } };
+        globalThis.__inkReceive = texts => __inkPost({
+            texts, parsed: JSON.parse(JSON.stringify(texts)), keys: Object.keys(JSON.parse(JSON.stringify(Object.fromEntries(texts.map(text => [text, 1]))))),
+            refused: texts.map(text => refuses('"' + text.slice(0, -1) + '\u0001 and more"')),
+        });
+        __inkPost("ready");
+    "#,
+    ));
+    first_message_or_error(&events).unwrap();
+    let texts: Vec<_> = ["\"", "\\", "\u{1f}", "\u{7f}", "é", "ÿ\"", "漢", "漢\\", "😀", "\u{0}"].iter()
+        .flat_map(|special| (0..18).map(move |before| format!("{}{special}{}", "x".repeat(before), "y".repeat(17 - before))))
+        .collect();
+    runtime.send(parsed(json!(texts))).unwrap();
+    let echoed = ink_test::posted(&first_message_or_error(&events).unwrap());
+    assert_eq!(echoed["texts"], json!(texts));
+    assert_eq!(echoed["parsed"], json!(texts));
+    assert_eq!(echoed["keys"], json!(texts));
+    assert_eq!(echoed["refused"], json!(vec![true; texts.len()]));
+}
+
+#[test]
 fn a_bundle_runs_in_strict_mode() {
     // Modules are strict, and libraries rely on it to reject writes, as Zod does for `_def`.
     let report = posted(
@@ -1049,6 +1074,26 @@ fn a_commit_replaces_only_unpaired_surrogates() {
     };
     let [ink_protocol::Operation::Text { values, .. }] = &commit.0[..] else { panic!("expected a text update") };
     assert_eq!(values[0], "a\u{fffd}b\\ud800\\\u{fffd}\u{1f600}\u{fffd}");
+}
+
+#[test]
+fn a_commit_carries_properties_named_only_at_run_time() {
+    // The compiler numbers the names it can see. "gap" and "nobody" are only in text.
+    let (_runtime, events) = spawn(Script::Compiled(compile_source(
+        r#"__inkCommit([{op:'create', id:1, type:'Stack', props:{title:'seen', ...JSON.parse('{"gap":10,"nobody":1}'), other:2}}]);"#,
+        &[],
+    ), Entry::App));
+    let deadline = Instant::now() + WAIT;
+    let commit = loop {
+        match next_event(&events, deadline) {
+            Event::Commit(commit) => break commit,
+            Event::Error(error) => panic!("{error}"),
+            _ => {}
+        }
+    };
+    let [ink_protocol::Operation::Create { props, .. }] = &commit.0[..] else { panic!("expected a new element") };
+    let sent: Vec<_> = props.iter().map(|(name, value)| (name.name(), value.clone())).collect();
+    assert_eq!(sent, [("title", Value::from("seen")), ("gap", Value::from(10))]);
 }
 
 #[test]

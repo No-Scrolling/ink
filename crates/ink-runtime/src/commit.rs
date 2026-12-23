@@ -1,6 +1,6 @@
-//! Commits from compiled apps: the operations React builds, as an array in the binary form.
+//! Commits from compiled apps, in the form that `program/README.md` describes.
 //! Limits, accounting and errors match the object walk QuickJS uses.
-use ink_protocol::{Decoder, Map, Operation, Points, ReactCommit};
+use ink_protocol::{Decoder, HostKind, Operation, Props, ReactCommit};
 
 use crate::{MAX_MESSAGE_BYTES, bridge::Thrown};
 
@@ -19,48 +19,63 @@ pub(crate) fn path_message_bytes(pairs: usize) -> usize {
     pairs * b"0,0,".len()
 }
 
-pub(crate) fn points(coordinates: &[f32]) -> Result<Points, Thrown> {
-    let (pairs, rest) = coordinates.as_chunks::<2>();
-    if !rest.is_empty() {
-        return Err(Thrown::Type("CanvasPath points must be x, y pairs".into()));
-    }
-    check_size(path_message_bytes(pairs.len()))?;
-    if !coordinates.iter().all(|value| value.is_finite()) {
-        return Err(Thrown::Type("CanvasPath points must be finite numbers".into()));
-    }
-    Ok(pairs.into())
-}
-
-/// `paths` holds the coordinates of the operations whose `points` is true, in order. Returns the
-/// commit and the bytes it occupies in the event queue.
-pub(crate) fn decode(source: &[u8], paths: Vec<Points>) -> Result<(ReactCommit, usize), Thrown> {
+/// Returns the commit and the bytes it occupies in the event queue.
+pub(crate) fn decode(source: &[u8]) -> Result<(ReactCommit, usize), Thrown> {
     let mut source = Decoder::new(source);
-    let mut paths = paths.into_iter();
     let mut operations = Vec::new();
     let (mut bytes, mut extra_queue_bytes) = (0_usize, 0);
-    if !source.array().map_err(refused)? {
-        return Err(Thrown::Type("Expected an array of React operations".into()));
-    }
-    while source.item().map_err(refused)? {
-        let (fields, props_bytes) = operation(&mut source)?;
-        let points = match fields.get("points").and_then(|points| points.as_bool()) {
-            Some(true) => Some(paths.next().ok_or_else(|| Thrown::Type("CanvasPath requires points".into()))?),
-            _ => None,
-        };
-        let operation = Operation::from_fields(fields, points).map_err(|error| Thrown::Type(error.into()))?;
-        bytes = bytes.saturating_add(32).saturating_add(match &operation {
-            Operation::Create { .. } | Operation::Update { .. } => props_bytes,
-            Operation::CanvasPath { points, .. } => {
-                let coordinates = points.as_ref().map_or(0, |points| {
-                    let message_bytes = path_message_bytes(points.len());
-                    extra_queue_bytes += size_of_val(&**points) - message_bytes;
-                    message_bytes
-                });
-                props_bytes.saturating_sub(RESET_ALLOWANCE) + coordinates
+    while let kind @ 1.. = source.byte().map_err(refused)? {
+        let id = |source: &mut Decoder| source.varint().map(|id| id as usize).map_err(refused);
+        bytes = bytes.saturating_add(32);
+        let operation = match kind {
+            1 => Operation::Create {
+                id: id(&mut source)?,
+                r#type: source.string().map_err(refused).map(|kind| HostKind::from_name(&kind))?
+                    .ok_or_else(|| Thrown::Type("unknown React component".into()))?,
+                props: props(&mut source, &mut bytes, 0)?,
+            },
+            2 => Operation::Update { id: id(&mut source)?, props: props(&mut source, &mut bytes, 0)? },
+            3 => {
+                let id = id(&mut source)?;
+                let create = source.byte().map_err(refused)? != 0;
+                // One more than their number, or 0 without any.
+                let points = match source.varint().map_err(refused)? {
+                    0 => None,
+                    pairs => {
+                        let points = source.points(pairs - 1).map_err(refused)?;
+                        let message_bytes = path_message_bytes(points.len());
+                        bytes = bytes.saturating_add(message_bytes);
+                        extra_queue_bytes += size_of_val(&*points) - message_bytes;
+                        if !points.iter().flatten().all(|value| value.is_finite()) {
+                            return Err(Thrown::Type("CanvasPath points must be finite numbers".into()));
+                        }
+                        Some(points.into())
+                    }
+                };
+                if create && points.is_none() {
+                    return Err(Thrown::Type("CanvasPath requires points".into()));
+                }
+                Operation::CanvasPath { id, create, points, props: props(&mut source, &mut bytes, RESET_ALLOWANCE)? }
             }
-            Operation::Text { ids, values } => values.iter().map(|text| text.len()).sum::<usize>() + ids.len() * 16,
-            _ => 0,
-        });
+            4 => {
+                let (mut ids, mut values) = (Vec::new(), Vec::new());
+                for _ in 0..source.varint().map_err(refused)? {
+                    ids.push(id(&mut source)?);
+                    let text = source.string().map_err(refused)?;
+                    bytes = bytes.saturating_add(16 + text.len());
+                    values.push(text);
+                }
+                Operation::Text { ids, values }
+            }
+            5 => Operation::Insert {
+                id: id(&mut source)?,
+                parent: id(&mut source)?,
+                before: Some(id(&mut source)?).filter(|&before| before != 0),
+            },
+            6 => Operation::Remove { id: id(&mut source)?, parent: id(&mut source)? },
+            7 => Operation::Hidden { id: id(&mut source)?, value: source.byte().map_err(refused)? != 0 },
+            _ => return Err(refused(ink_protocol::DecodeError::Malformed)),
+        };
         check_size(bytes)?;
         operations.push(operation);
     }
@@ -68,23 +83,12 @@ pub(crate) fn decode(source: &[u8], paths: Vec<Points>) -> Result<(ReactCommit, 
     Ok((ReactCommit(operations), bytes + extra_queue_bytes))
 }
 
-/// An operation's fields and the length of its properties.
-fn operation(source: &mut Decoder) -> Result<(Map, usize), Thrown> {
-    if !source.object().map_err(refused)? {
-        return Err(Thrown::Type("unknown React operation".into()));
-    }
-    let mut fields = Map::new();
-    let mut props_bytes = 0;
-    while let Some(key) = source.key().map_err(refused)? {
-        let start = source.position();
-        let value = source.value().map_err(refused)?;
-        if key == "props" {
-            props_bytes = source.position() - start;
-            check_size(props_bytes)?;
-        }
-        fields.insert(key, value);
-    }
-    Ok((fields, props_bytes))
+/// Adds the length of an operation's properties to `bytes`, but for the first `free`.
+fn props(source: &mut Decoder, bytes: &mut usize, free: usize) -> Result<Props, Thrown> {
+    let start = source.position();
+    let props = source.props().map_err(refused)?;
+    *bytes = bytes.saturating_add((source.position() - start).saturating_sub(free));
+    Ok(props)
 }
 
 pub(crate) fn refused(error: ink_protocol::DecodeError) -> Thrown {

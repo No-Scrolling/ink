@@ -56,54 +56,80 @@ static bool typed_bytes(Value v, enum Proto proto, InkBytes* bytes) {
 
 //: __inkPost(1) U
 static Value host_post(Function* f, Value self, u32 argc, const Value* argv) {
-  host_check(HOST(post, take_message(write_message(argv[0]))));
+  host_check(HOST(post, take_message(write_message(argv[0], write_sent))));
   return UNDEFINED;
 }
 //: __inkPostBytes(2) U
 static Value host_post_bytes(Function* f, Value self, u32 argc, const Value* argv) {
-  const size_t from = write_message(argv[0]);
+  const size_t from = write_message(argv[0], write_sent);
   InkBytes bytes;
   if (!typed_bytes(argv[1], PROTO_UINT8, &bytes)) { S->out.length = from; js_type_error("Expected Uint8Array"); }
   host_check(HOST(post_bytes, take_message(from), bytes));
   return UNDEFINED;
 }
 
-// The points of a canvas path go to the host by themselves, and `true` in their place.
-static Value take_points(Value operation, InkBytes* points) {
-  if (!is_object(operation) || js_get(operation, A_op) != TEXT(canvaspath)) return operation;
-  const Value list = js_get(operation, A_points);
-  if (is_nullish(list)) return operation;
-  if (!typed_bytes(list, PROTO_FLOAT32, points)) js_type_error("CanvasPath points must be a Float32Array");
-  if (points->length % 8) js_type_error("CanvasPath points must be x, y pairs");
-  const Value copy = js_plain();
-  js_spread(copy, operation);
-  js_define(copy, A_points, JS_TRUE, P_PLAIN);
-  return copy;
+// Writes a commit as ../../program/README.md describes. Its operations are those of `packages/ink/src/host.ts`.
+enum { OP_END, OP_CREATE, OP_UPDATE, OP_PATH, OP_TEXT, OP_INSERT, OP_REMOVE, OP_HIDDEN };
+static void write_id(Value operation, Key key) {
+  const Value id = js_get(operation, key);
+  out_varint(is_nullish(id) ? 0 : (u64)js_number(id));
 }
-// The batch without its points, which are left in `*paths`.
-static Value take_paths(Value batch, Bytes** paths) {
-  const u32 count = ARR(batch)->obj.cell.length;
-  Array* sent = array_new(count);
-  *paths = gc_alloc(sizeof(Bytes) + count * sizeof(InkBytes), K_BYTES);
-  for (u32 i = 0; i < count; i++) {
-    InkBytes points = { NULL, 0 };
-    array_push(sent, take_points(js_elem(batch, number(i)), &points));
-    if (points.data) ((InkBytes*)(*paths)->bytes)[(*paths)->cell.length++] = points;
+static void write_props(Value operation) {
+  const Value props = js_get(operation, A_props);
+  if (!is_object(props)) js_type_error("invalid React properties");
+  write_properties(props, &(Around){ NULL, props, 0 }, true);
+}
+static void write_points(Value operation) {
+  const Value points = js_get(operation, A_points);
+  InkBytes bytes;
+  out_byte(js_truthy(js_get(operation, A_create)));
+  if (is_nullish(points)) { out_varint(0); return; }
+  if (!typed_bytes(points, PROTO_FLOAT32, &bytes)) js_type_error("CanvasPath points must be a Float32Array");
+  if (bytes.length % 8) js_type_error("CanvasPath points must be x, y pairs");
+  out_varint(bytes.length / 8 + 1);
+  memcpy(out_space(bytes.length), bytes.data, bytes.length);
+}
+static void write_changes(Value changes) {
+  const u32 count = array_like_length(changes);
+  if (count % 2) js_type_error("invalid text batch length");
+  out_varint(count / 2);
+  for (u32 i = 0; i < count; i += 2) {
+    out_varint((u64)js_number(js_elem(changes, number(i))));
+    out_text(js_string(js_elem(changes, number(i + 1))), 0);
   }
-  return object(sent);
+}
+static u32 operation_kind(Value operation) {
+  switch (js_atom(js_get(operation, A_op))) {
+    case A_create: return OP_CREATE;
+    case A_update: return OP_UPDATE;
+    case A_canvaspath: return OP_PATH;  //? FLOAT32
+    case A_text: return OP_TEXT;
+    case A_insert: return OP_INSERT;
+    case A_remove: return OP_REMOVE;
+    case A_hidden: return OP_HIDDEN;
+    default: js_type_error("unknown React operation");
+  }
+}
+static void write_operation(Value operation) {
+  const u32 kind = operation_kind(operation);
+  out_byte(kind);
+  if (kind == OP_TEXT) { write_changes(js_get(operation, A_changes)); return; }
+  write_id(operation, A_id);
+  if (kind == OP_CREATE) out_text(js_string(js_get(operation, A_type)), 0);
+  if (kind == OP_PATH) write_points(operation);  //? FLOAT32
+  if (kind <= OP_PATH) write_props(operation);
+  if (kind == OP_INSERT || kind == OP_REMOVE) write_id(operation, A_parent);
+  if (kind == OP_INSERT) write_id(operation, A_before);
+  if (kind == OP_HIDDEN) out_byte(js_truthy(js_get(operation, A_value)));
+}
+static void write_commit(Value batch) {
+  if (!is_array(batch)) js_type_error("Expected an array of React operations");
+  for (u32 i = 0; i < ARR(batch)->obj.cell.length; i++) write_operation(js_elem(batch, number(i)));
+  out_byte(OP_END);
 }
 //: __inkCommit(1) U
 static Value host_commit(Function* f, Value self, u32 argc, const Value* argv) {
-  Value batch = argv[0];
-  if (!is_array(batch)) js_type_error("Expected an array of React operations");
-  Bytes* paths = NULL;
-  batch = take_paths(batch, &paths);  //? FLOAT32
-  const InkBytes message = take_message(write_message(batch));
-  if (paths) for (u32 i = 0; i < paths->cell.length; i++) {
-    const InkBytes points = ((InkBytes*)paths->bytes)[i];
-    host_check(HOST(path, (const float*)points.data, points.length / 4));
-  }
-  host_check(HOST(commit, message));
+  host_check(HOST(commit, take_message(write_message(argv[0], write_commit))));
   return UNDEFINED;
 }
 //: __inkNow(0) D

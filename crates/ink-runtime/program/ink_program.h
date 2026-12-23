@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define INK_PROGRAM_ABI 6
+#define INK_PROGRAM_ABI 7
 
 // Borrowed for one call. Text is UTF-8 without a terminator, and messages are values in the binary
 // form `README.md` describes.
@@ -26,9 +26,7 @@ enum { INK_DONE = 0, INK_PENDING = 1, INK_FAILED = -1 };
 typedef struct InkHostCalls {
   InkBytes (*error)(void *context);
   void (*fail)(void *context, InkBytes message);
-  // Queues the coordinates of the next canvas path in the following commit.
-  int32_t (*path)(void *context, const float *points, size_t count);
-  // A React commit as an array of operations.
+  // A React commit.
   int32_t (*commit)(void *context, InkBytes operations);
   int32_t (*post)(void *context, InkBytes message);
   int32_t (*post_bytes)(void *context, InkBytes message, InkBytes bytes);

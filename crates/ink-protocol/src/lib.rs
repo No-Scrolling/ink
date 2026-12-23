@@ -3,9 +3,11 @@ use std::sync::Arc;
 mod binary;
 pub mod hash_map;
 pub mod json;
+mod props;
 mod small_map;
 mod value;
 pub use binary::{DecodeError, Decoder, decode, encode};
+pub use props::{Prop, Props};
 pub use small_map::{SmallMap, SmallSet};
 pub use smol_str::SmolStr;
 pub use value::{MAX_DEPTH, Map, Value};
@@ -16,18 +18,18 @@ pub enum Operation {
     Create {
         id: usize,
         r#type: HostKind,
-        props: Map,
+        props: Props,
     },
     Update {
         id: usize,
-        props: Map,
+        props: Props,
     },
     CanvasPath {
         id: usize,
         create: bool,
         points: Option<Arc<[[f32; 2]]>>,
         // An omitted style property retains its value. Resets send the default explicitly.
-        props: Map,
+        props: Props,
     },
     Insert {
         id: usize,
@@ -85,7 +87,7 @@ impl Operation {
                 .ok_or("invalid React identifier")
         };
         let props = |fields: &mut Map| match fields.remove("props") {
-            Some(Value::Object(props)) => Ok(props),
+            Some(Value::Object(props)) => Ok(props.into()),
             _ => Err("invalid React properties"),
         };
         let target = || id(fields.get("id"));

@@ -216,11 +216,11 @@ fn commit_work(commit: &ReactCommit) -> Value {
             Operation::Remove { .. } => removes += 1,
             Operation::Update { props, .. } => {
                 changed_rows += props
-                    .get("itemChanges")
+                    .get(ink_protocol::prop!("itemChanges"))
                     .and_then(ink_protocol::Value::as_array)
                     .map_or(0, Vec::len);
                 full_datasets +=
-                    usize::from(props.contains_key("items") || props.contains_key("itemKeys"));
+                    usize::from(props.contains_key(ink_protocol::prop!("items")) || props.contains_key(ink_protocol::prop!("itemKeys")));
             }
             _ => {}
         }

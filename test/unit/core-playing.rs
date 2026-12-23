@@ -10,10 +10,10 @@ fn native_clock_updates_time_speed_pause_and_seek_without_a_commit() {
     engine.set_viewport(1080, 1240);
     let mut tree = ReactTree::default();
     tree.apply(ReactCommit(vec![
-        Operation::Create { id: 1, r#type: HostKind::Screen, props: Map::new() },
+        Operation::Create { id: 1, r#type: HostKind::Screen, props: Props::new() },
         Operation::Create { id: 2, r#type: HostKind::PlayingProgress, props: json!({
             "position":0,"duration":120,"playing":false,"showTimes":true,"clock":7,"onSeek":true
-        }).as_object().unwrap().clone() },
+        }).as_object().unwrap().clone().into() },
         Operation::Insert { id:2,parent:1,before:None }, Operation::Insert { id:1,parent:0,before:None },
     ]), &mut engine).unwrap();
     assert!(engine.update_playback_clock(7, 10.0, 120.0, true, 2.0));
@@ -42,10 +42,10 @@ fn playing_progress_waits_for_its_next_visible_step() {
     engine.set_viewport(1080, 1240);
     let mut tree = ReactTree::default();
     tree.apply(ReactCommit(vec![
-        Operation::Create { id: 1, r#type: HostKind::Screen, props: Map::new() },
+        Operation::Create { id: 1, r#type: HostKind::Screen, props: Props::new() },
         Operation::Create { id: 2, r#type: HostKind::PlayingProgress, props: json!({
             "position":0,"duration":186,"playing":false,"showTimes":true,"clock":7,"onSeek":true
-        }).as_object().unwrap().clone() },
+        }).as_object().unwrap().clone().into() },
         Operation::Insert { id:2,parent:1,before:None }, Operation::Insert { id:1,parent:0,before:None },
     ]), &mut engine).unwrap();
     assert!(engine.update_playback_clock(7, 10.0, 186.0, true, 1.0));
@@ -65,19 +65,19 @@ fn playing_progress_waits_for_its_next_visible_step() {
 #[test]
 fn playback_times_are_not_layout_dimensions() {
     for (milliseconds, seconds) in [(213_000, 213.0), (180_000_000, 180_000.0), (0, 0.0)] {
-        let props = HostProps::Other(Map::from_iter([("duration", json!(milliseconds))]));
+        let props = Props::from_iter([(prop!("duration"), json!(milliseconds))]);
         assert_eq!(
-            playback_seconds(&props, "duration", 1000.0).unwrap(),
+            playback_seconds(&props, prop!("duration"), 1000.0).unwrap(),
             seconds
         );
     }
     for value in [json!(-1), Json::Null, json!("213000"), json!(f64::MAX)] {
-        let props = HostProps::Other(Map::from_iter([("duration", value)]));
-        assert!(playback_seconds(&props, "duration", 1000.0).is_err());
+        let props = Props::from_iter([(prop!("duration"), value)]);
+        assert!(playback_seconds(&props, prop!("duration"), 1000.0).is_err());
     }
 }
 
-fn playing_props(props: Json) -> Map {
+fn playing_props(props: Json) -> Props {
     let mut props = props.as_object().unwrap().clone();
     for (key, value) in json!({
         "title": "NTS 1", "artists": [{ "name": "Live now" }], "position": 600_000, "duration": 3_600_000,
@@ -87,7 +87,7 @@ fn playing_props(props: Json) -> Map {
             props.insert(key.clone(), value.clone());
         }
     }
-    props
+    props.into()
 }
 
 fn mount_playing_screen(props: Json) -> (ReactTree, Engine) {
@@ -115,9 +115,9 @@ fn load_next_image(engine: &mut Engine) {
     engine.complete_native_image(request.id(), 1, 1, vec![255; 4], None);
 }
 
-fn pressed_events(engine: &Engine) -> Vec<(&'static str, crate::Rect)> {
+fn pressed_events(engine: &Engine) -> Vec<(Prop, crate::Rect)> {
     engine.hit_regions.iter().filter_map(|region| match &region.action {
-        Action::Native { operation } => operation.event_target.map(|(_, name)| (name, region.rect)),
+        Action::Event(event) => Some((event.name, region.rect)),
         _ => None,
     }).collect()
 }
@@ -147,7 +147,7 @@ fn playing_screen_hides_progress_and_transport_controls() {
     assert!(!has_text(&engine, "10:00") && !has_text(&engine, "60:00"));
     assert!(!engine.hit_regions.iter().any(|region| matches!(region.action, Action::Seek { .. })));
     let events = pressed_events(&engine);
-    assert_eq!(events.iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["onPlayPause"]);
+    assert_eq!(events.iter().map(|(name, _)| *name).collect::<Vec<_>>(), [prop!("onPlayPause")]);
     let (_, play) = events[0];
     assert!((play.x + play.width / 2.0 - 540.0).abs() < 1.0, "play and pause stay centred");
     let with_bar = playing_screen(json!({ "progress": ["14:00", "15:00"] }));

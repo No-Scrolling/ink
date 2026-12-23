@@ -103,7 +103,7 @@ impl Host {
         while let Some(request) = self.engine.take_native_request() {
             if request.module() == "ink" && request.operation() == "event" {
                 let event = request.event().context("event request has no event")?;
-                push_event(&self.tree.route_native_message(event.clone())?);
+                push_event(&self.tree.route_native_message(event)?);
                 self.engine.complete_native_action(request.id());
                 continue;
             }
