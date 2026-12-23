@@ -7,7 +7,7 @@ use ink_runtime::{AppRuntime, Event, Script};
 use crate::java::{Env, JByteArray, JClass, JObject, JObjectArray, JString, jboolean, jlong};
 use ink_protocol::{Value, json};
 
-use super::{ANDROID_LOG_ERROR, ANDROID_LOG_INFO, android_log, engine};
+use super::{ANDROID_LOG_ERROR, ANDROID_LOG_INFO, android_log, engine, locked};
 
 pub(super) struct ScriptRuntime {
     runtime: AppRuntime,
@@ -297,7 +297,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
             let Some(engine) = engine(handle) else {
                 return false as jboolean;
             };
-            let mut engine = engine.lock_arc();
+            let mut engine = locked(engine);
             engine.javascript_error = None;
             engine.engine.reset_session();
             engine.sent_camera_portal = None;
@@ -339,7 +339,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDrainJavaScript(
     let Some(engine) = engine(handle) else {
         return false as jboolean;
     };
-    let mut engine = engine.lock_arc();
+    let mut engine = locked(engine);
     #[cfg(feature = "audio")]
     let audio_changed = engine.publish_audio();
     #[cfg(not(feature = "audio"))]
@@ -371,7 +371,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptCalls<'
     handle: jlong,
 ) -> JObjectArray<'local> {
     let calls = engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .and_then(|mut engine| {
             engine
                 .script
@@ -396,7 +396,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceive(
 ) {
     let Some(message) = parse(&env.string(message)) else { return };
     if let Some(engine) = engine(handle)
-        && let engine = engine.lock_arc()
+        && let engine = locked(engine)
         && let Some(script) = &engine.script
         && let Err(error) = script.send(message)
     {
@@ -411,7 +411,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeIsLightAppearance(
     handle: jlong,
 ) -> jboolean {
     engine(handle)
-        .map(|engine| engine.lock_arc().engine.scene().light)
+        .map(|engine| locked(engine).engine.scene().light)
         .unwrap_or(false) as jboolean
 }
 
@@ -419,7 +419,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeIsLightAppearance(
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptError<'local>(
     env: Env<'local>, _class: JClass<'local>, handle: jlong,
 ) -> JString<'local> {
-    let Some(error) = engine(handle).map(|engine| engine.lock_arc())
+    let Some(error) = engine(handle).map(locked)
         .and_then(|mut engine| engine.javascript_error.take())
     else {
         return JString::default();
@@ -434,7 +434,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRefreshJavaScript(
 ) -> jboolean {
     let source = env.string(source);
     let Some(engine) = engine(handle) else { return false as jboolean; };
-    let engine = engine.lock_arc();
+    let engine = locked(engine);
     engine.script.as_ref().is_some_and(|script| script.runtime.evaluate_development(source).is_ok()) as jboolean
 }
 
@@ -442,7 +442,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRefreshJavaScript(
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptBytes<'local>(
     env: Env<'local>, _class: JClass<'local>, handle: jlong, id: jlong,
 ) -> JByteArray<'local> {
-    let bytes = engine(handle).map(|engine| engine.lock_arc()).and_then(|engine| engine.script.as_ref().and_then(|script| script.runtime.take_bytes(id as u64)));
+    let bytes = engine(handle).map(locked).and_then(|engine| engine.script.as_ref().and_then(|script| script.runtime.take_bytes(id as u64)));
     match bytes {
         Some(bytes) => env.byte_array(&bytes),
         None => JByteArray::default(),
@@ -454,7 +454,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceiveByte
     env: Env<'_>, _class: JClass<'_>, handle: jlong, message: JString<'_>, bytes: JByteArray<'_>,
 ) -> jboolean {
     let (Some(message), bytes) = (parse(&env.string(message)), env.bytes(bytes)) else { return false as jboolean };
-    (engine(handle).map(|engine| engine.lock_arc()).is_some_and(|engine| engine.script.as_ref().is_some_and(|script| script.runtime.send_bytes(message, bytes).is_ok()))) as jboolean
+    (engine(handle).map(locked).is_some_and(|engine| engine.script.as_ref().is_some_and(|script| script.runtime.send_bytes(message, bytes).is_ok()))) as jboolean
 }
 
 #[unsafe(no_mangle)]
@@ -464,7 +464,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCaptureState(
     // Only an app which captures audio has readings to show.
     if !cfg!(feature = "audio-capture") { return false as jboolean; }
     let value = env.string(value);
-    engine(handle).map(|engine| engine.lock_arc()).is_some_and(|mut engine| {
+    engine(handle).map(locked).is_some_and(|mut engine| {
         if value.is_empty() { engine.engine.remove_capture_state(controller as u64); return false; }
         // Only native modules and the app's own Kotlin publish state, and their builds read fractions.
         cfg!(feature = "json-numbers")
@@ -477,7 +477,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePlaybackClock(
     _env: Env<'_>, _class: JClass<'_>, handle: jlong, controller: jlong,
     position: f32, duration: f32, playing: jboolean, speed: f32,
 ) -> jboolean {
-    engine(handle).map(|engine| engine.lock_arc()).is_some_and(|mut engine|
+    engine(handle).map(locked).is_some_and(|mut engine|
         engine.engine.update_playback_clock(controller as u64, position, duration, playing, speed)) as jboolean
 }
 
@@ -485,7 +485,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePlaybackClock(
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRemovePlaybackClock(
     _env: Env<'_>, _class: JClass<'_>, handle: jlong, controller: jlong,
 ) {
-    if let Some(mut engine) = engine(handle).map(|engine| engine.lock_arc()) {
+    if let Some(mut engine) = engine(handle).map(locked) {
         engine.engine.remove_playback_clock(controller as u64);
     }
 }

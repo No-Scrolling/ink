@@ -52,4 +52,3 @@ libc = { version = "0.2", optional = true }
 jni-sys = "0.3"
 ndk = { workspace = true, features = ["rwh_06"] }
 ndk-sys = "0.6.0"
-parking_lot = { version = "0.12.5", features = ["arc_lock"] }
