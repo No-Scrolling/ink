@@ -8,8 +8,8 @@ Fetch the pinned test262 commit, then run the suite on each engine:
 
 ```sh
 bun test/conformance/fetch.ts
+bun run test conformance
 bun run test conformance --engine quickjs
-bun run test conformance --engine compiled
 ```
 
 The suite is not part of the default suites. On a 12-core Mac, QuickJS takes under a minute. The compiled engine takes about 18 minutes with nine jobs. Later runs are faster, because only tests whose generated C changed are built and run again.
@@ -29,7 +29,7 @@ Each test runs in its own process, so a crash or a hang fails only that test. Bo
 Most compiled tests build with `-O0` to save time. One test in 20 also builds with the flags of release apps, and a run fails if the two builds disagree. Add `--release` to build every test with the release flags:
 
 ```sh
-bun test/conformance/run.ts --engine compiled --release
+bun test/conformance/run.ts --release
 ```
 
 ## Check what a release leaves out
@@ -47,7 +47,7 @@ Every test that Bun passes must still pass after it.
 After you fix a rule, or change the pinned commit, update the lists:
 
 ```sh
-bun test/conformance/run.ts --engine compiled --update
+bun test/conformance/run.ts --update
 ```
 
 This removes the tests that now pass and adds new failures under `# Unsorted`. Move those to a group that says why they fail.

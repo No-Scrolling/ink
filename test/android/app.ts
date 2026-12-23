@@ -6,10 +6,10 @@ import { parseArgs } from "node:util";
 import "./prepare-app";
 
 const { values: { serial, engine } } = parseArgs({
-  options: { serial: { type: "string" }, engine: { type: "string", default: "quickjs" } },
+  options: { serial: { type: "string" }, engine: { type: "string", default: "compiled" } },
 });
 if (!serial || !/^[\w.:-]+$/.test(serial) || (engine !== "quickjs" && engine !== "compiled")) {
-  throw new Error("Usage: bun test/android/app.ts --serial SERIAL [--engine quickjs|compiled]");
+  throw new Error("Usage: bun test/android/app.ts --serial SERIAL [--engine compiled|quickjs]");
 }
 // Only a release build compiles the app.
 const compiled = engine === "compiled";

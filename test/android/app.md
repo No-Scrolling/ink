@@ -1,6 +1,6 @@
 # Full Android SDK contracts
 
-Run `bun run test android-app --serial emulator-5554`. Add `--engine compiled` to run the same contracts against a release APK.
+Run `bun run test android-app --serial emulator-5554`. It tests a release APK. Add `--engine quickjs` to run the same contracts against a development one.
 
 The runner builds a genuine app through the Ink CLI, installs the unique `com.vandam.ink.sdkcontracts` package and launches the production activity. Public SDK operations travel through the app's JavaScript, run by QuickJS or compiled to machine code, then Rust/JNI and the actual Kotlin adapters. Observations return through production console messages in PID-filtered logcat; assertions live independently in the host runner.
 
@@ -15,7 +15,7 @@ The contracts cover:
 - An overlay running beside the app and its worker, updating, hiding and reopening with a new runtime.
 - Persistent connections whose handlers run in the background runtime with Secure storage credentials and a shared store: idempotent starts, ordered sends, binary decoding, recovery after a server close, `reconnect`, `stop`, rejected offline sends, delivery from the foreground service after pressing Home, and restoration after a force stop.
 
-With `--engine compiled`, the runner copies the fixture to `.test-output/`, generates a throwaway signing key there and builds a release APK. It also checks that the light template, which uses every part of Ink, builds as a release, that the APK ships no JavaScript, and that a job queued by a QuickJS build runs the compiled worker after `adb install -r` updates the app. That earlier build is a development APK signed with the throwaway key.
+For a release, the runner copies the fixture to `.test-output/`, generates a throwaway signing key there and builds a release APK. It also checks that the light template, which uses every part of Ink, builds as a release, that the APK ships no JavaScript, and that a job queued by a QuickJS build runs the compiled worker after `adb install -r` updates the app. That earlier build is a development APK signed with the throwaway key.
 
 The fixture's `ink.toml` sets `[network] allow_cleartext = true`, so both engines can reach the local server. This is the ordinary per-app setting and changes no other app's network policy.
 

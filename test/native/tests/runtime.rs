@@ -1010,40 +1010,23 @@ fn a_loop_binds_its_declarations_before_closures_read_them() {
 }
 
 #[test]
-fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
-    let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
-    let bytecode = ink_runtime::compile(source, "app.js").unwrap();
-    assert!(!String::from_utf8_lossy(&bytecode).contains("sum + value"), "function source text must be stripped");
-    let (_runtime, events) = AppRuntime::spawn_script(
-        ink_runtime::Script::Bytecode(bytecode), || {}, None::<fn() -> ink_error::Result<ink_runtime::Script>>, None,
-    ).unwrap();
-    let posted = ink_test::posted(&first_message_or_error(&events).unwrap());
-    assert_eq!(posted, json!({"total": 6, "strict": true}));
+fn development_errors_say_where_they_were_thrown() {
+    let source = "function fail() {\n  throw new Error('from line two');\n}\nPromise.resolve().then(fail);\n";
+    let (_runtime, events) = spawn(source.into());
     let deadline = Instant::now() + WAIT;
     let error = loop {
         if let Event::Error(error) = next_event(&events, deadline) { break error; }
     };
-    assert!(error.contains("from line four"), "{error}");
-    assert!(error.contains("app.js:4"), "{error}");
+    assert!(error.contains("from line two"), "{error}");
+    assert!(error.contains("app.js:2"), "{error}");
 }
 
 #[test]
-fn bytecode_from_another_format_is_rejected_before_evaluation() {
+fn deferred_loaders_supply_the_app_and_web_runtime() {
     let (_runtime, events) = AppRuntime::spawn_script(
-        ink_runtime::Script::Bytecode(b"__inkPost('ran')".to_vec()), || {}, None::<fn() -> ink_error::Result<ink_runtime::Script>>, None,
-    ).unwrap();
-    let error = first_message_or_error(&events).unwrap_err();
-    assert!(error.contains("not Ink bytecode"), "{error}");
-}
-
-#[test]
-fn deferred_loaders_supply_bytecode_for_the_app_and_web_runtime() {
-    let web = ink_runtime::compile("globalThis.webValue = 'web ready';", "ink-web.js").unwrap();
-    let app = ink_runtime::compile("__inkLoadWeb(); __inkPost(globalThis.webValue);", "app.js").unwrap();
-    let (_runtime, events) = AppRuntime::spawn_script(
-        ink_runtime::Script::Load(Box::new(move || Ok(ink_runtime::Script::Bytecode(app)))),
+        Script::Load(Box::new(|| Ok("__inkLoadWeb(); __inkPost(globalThis.webValue);".into()))),
         || {},
-        Some(move || Ok(ink_runtime::Script::Bytecode(web.clone()))),
+        Some(|| Ok("globalThis.webValue = 'web ready';".into())),
         None,
     ).unwrap();
     assert_eq!(first_message_or_error(&events).unwrap(), Value::from("web ready"));

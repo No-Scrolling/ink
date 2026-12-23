@@ -9,9 +9,9 @@ if (!["ink-dev", "release"].includes(profile))
   throw new Error("Expected --profile ink-dev or release");
 if (profileIndex >= 0) arguments_.splice(profileIndex, 2);
 const engineIndex = arguments_.indexOf("--engine");
-const engine = engineIndex < 0 ? "quickjs" : arguments_[engineIndex + 1];
+const engine = engineIndex < 0 ? "compiled" : arguments_[engineIndex + 1];
 if (!["quickjs", "compiled"].includes(engine))
-  throw new Error("Expected --engine quickjs or compiled");
+  throw new Error("Expected --engine compiled or quickjs");
 if (engineIndex >= 0) arguments_.splice(engineIndex, 2);
 const suites = arguments_.length ? arguments_ : ["runtime", "scene"];
 if (suites.some((suite) => !["runtime", "scene", "performance", "packages"].includes(suite)))

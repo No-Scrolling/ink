@@ -1,6 +1,5 @@
-//! Runs JavaScript source and bytecode.
+//! Runs JavaScript source in development builds.
 mod array;
-pub(crate) mod bytecode;
 mod commit;
 mod data_views;
 mod encoding;
@@ -22,7 +21,7 @@ use rquickjs::CatchResultExt;
 use rquickjs::IntoJs;
 #[cfg(feature = "network")]
 use rquickjs::function::Opt;
-use rquickjs::{Context, Ctx, Exception, Function, Persistent, Runtime, TypedArray, Value};
+use rquickjs::{Context, Ctx, Exception, FromJs, Function, Persistent, Runtime, TypedArray, Value, context::EvalOptions};
 
 use crate::{Engine, Script, WebLoader, bridge::{Bridge, Thrown}, host::NativeResult};
 
@@ -73,13 +72,13 @@ impl QuickJs {
                     "__inkLoadWeb",
                     Function::new(ctx.clone(), move |ctx: Ctx<'_>| {
                         load_web()
-                            .and_then(|source| bytecode::evaluate(&ctx, source, "ink-web.js"))
+                            .and_then(|source| run(&ctx, source, "ink-web.js"))
                             .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
                     })?,
                 )
             }).map_err(Error::caused_by)?;
         }
-        engine.context.with(|ctx| bytecode::evaluate(&ctx, script, "app.js"))?;
+        engine.context.with(|ctx| run(&ctx, script, "app.js"))?;
         Ok(engine)
     }
 
@@ -88,6 +87,22 @@ impl QuickJs {
             run(&ctx).map_err(|error| error!("{}", rquickjs::CaughtError::from_error(&ctx, error)))
         })
     }
+}
+
+fn run(ctx: &Ctx<'_>, script: Script, filename: &str) -> Result<()> {
+    match script {
+        Script::Source(source) => evaluate(ctx, source, filename)
+            .map_err(|error| error!("{}", rquickjs::CaughtError::from_error(ctx, error))),
+        Script::Compiled(..) => Err(error!("{filename}: QuickJS cannot load a compiled program")),
+        Script::Load(load) => run(ctx, load()?, filename),
+    }
+}
+
+/// The value of a script which stack traces call `filename`.
+fn evaluate<'js, T: FromJs<'js>>(ctx: &Ctx<'js>, source: impl Into<Vec<u8>>, filename: &str) -> rquickjs::Result<T> {
+    let mut options = EvalOptions::default();
+    options.filename = Some(filename.into());
+    ctx.eval_with_options(source, options)
 }
 
 impl Engine for QuickJs {
@@ -216,7 +231,7 @@ fn install(ctx: &Ctx<'_>, bridge: Rc<Bridge>) -> rquickjs::Result<()> {
             state.post_bytes(message, length, bytes).map_err(|error| throw(&ctx, error))
         })?,
     )?;
-    bytecode::evaluate_bytecode::<()>(ctx, include_bytes!(concat!(env!("OUT_DIR"), "/encoding.jsbc")))?;
+    evaluate::<()>(ctx, include_str!("../encoding.js"), "ink/encoding.js")?;
     global.set("__inkIsProxy", Function::new(ctx.clone(), |value: Value<'_>| {
         unsafe { rquickjs::qjs::JS_IsProxy(value.as_raw()) }
     })?)?;
@@ -247,7 +262,7 @@ fn install(ctx: &Ctx<'_>, bridge: Rc<Bridge>) -> rquickjs::Result<()> {
         Function::new(ctx.clone(), move |id: u32| state.cancel(id))?,
     )?;
     global.set("__inkNow", Function::new(ctx.clone(), move || bridge.now())?)?;
-    bytecode::evaluate_bytecode::<()>(ctx, include_bytes!(concat!(env!("OUT_DIR"), "/host.jsbc")))?;
-    bytecode::evaluate_bytecode::<()>(ctx, include_bytes!(concat!(env!("OUT_DIR"), "/events.jsbc")))?;
+    evaluate::<()>(ctx, include_str!("../host.js"), "ink/host.js")?;
+    evaluate::<()>(ctx, include_str!("../events.js"), "ink/events.js")?;
     data_views::install(ctx)
 }

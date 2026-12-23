@@ -18,11 +18,11 @@ bun run bench --rounds 1 --samples 20 --warmup 4
 | `journeys` | 21 | Search, structural changes, persisted startup and resource/navigation states |
 | `renderer` | 17 | All existing renderer cases and the five new text, upload and artwork cases |
 
-To measure apps compiled to machine code instead of QuickJS, add `--engine compiled`:
+The benchmarks measure apps compiled to machine code. To measure QuickJS, which development builds use, add `--engine quickjs`:
 
 ```sh
-bun run bench --engine compiled
-bun run bench:core --engine compiled
+bun run bench --engine quickjs
+bun run bench:core --engine quickjs
 ```
 
 A compiled run uses the flags of an Android release and loads each program once per process, so `startup-runtime-to-library` excludes loading it. Compiled apps have no native data search, so the journey that waits for its cache to warm runs the same JavaScript search as the first one. Compare engines by alternating separate runs.
@@ -50,7 +50,7 @@ bun run bench:core --rounds 1 --samples 20 --warmup 4
 bun run bench:core --baseline .test-output/performance/<previous-run>
 ```
 
-This focused runner retains the original defaults and saved core baseline comparison. It is opt-in and separate from `bun run test`. It executes the real QuickJS runtime, commit transport, React tree and Rust layout engine. No Bun execution substitutes for QuickJS.
+This focused runner retains the original defaults and saved core baseline comparison. It is opt-in and separate from `bun run test`. It executes the real runtime, commit transport, React tree and Rust layout engine. No Bun execution substitutes for QuickJS.
 
 ## Workloads
 
@@ -67,7 +67,7 @@ This focused runner retains the original defaults and saved core baseline compar
 | `rows-native-scroll-1000`, `rows-react-scroll-1000` | Scroll standard rows and custom nested track components. Both must show the correct moving content and retain bounded hosts. The native path produces no JS window work; the custom React path must actually exercise JS window materialisation. |
 | `rows-pure-scroll-1000` | Scroll a module-level, expression-only custom row. Check moving content, bounded hosts and a tap returning the current item after scrolling. This exercises native template compilation when supported and the original React path in saved baselines. |
 | `rows-decoded-image-arrival` | Feed authored decoded RGBA through the real native-image completion boundary. Check the artwork dimensions/pixels, scene image revision and neighbouring rows. This measures scene application only; it supplies the decoder's output and does not measure file reads, decoding or GPU upload. |
-| `startup-runtime-to-library` | Start a fresh QuickJS runtime, React tree and engine, then reach a usable root screen. Source and icons are already read; this is not Android process launch or storage hydration. Every sample is a new runtime, including discarded warm-ups. |
+| `startup-runtime-to-library` | Start a fresh runtime, React tree and engine, then reach a usable root screen. Source and icons are already read; this is not Android process launch or storage hydration. Every sample is a new runtime, including discarded warm-ups. |
 | `navigation-open/back/tab` | Use native hit testing, native back and the compiled file router. Open an album with 100 rows, return to retained state and switch tabs. Check released page hosts, retained selection and valid back history. |
 | `conversation-controlled-input` | Edit the real multiline native editor and apply the resulting controlled React acknowledgement. Check the final draft, UTF-16 cursor and retained hosts. Android IME delivery is outside this measurement. |
 | `conversation-append/prepend` | Exercise `ConversationScreen`'s native message template, replies, author labels and reactions. Check new content, retained history, prepend anchor positions, receipt counts and bounded windows. |

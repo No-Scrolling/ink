@@ -5,8 +5,8 @@
 ## Run the suite
 
 ```sh
+bun run test web-platform
 bun run test web-platform --engine quickjs
-bun run test web-platform --engine compiled
 ```
 
 The suite is not part of the default suites. Add `--filter TEXT` to run the files whose path contains the text.
