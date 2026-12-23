@@ -1,5 +1,5 @@
 // Runs random programs on QuickJS and on the compiled engine and shrinks the ones which differ.
-// Usage: bun test/random/run.ts [--seconds N | --programs N] [--seed N] [--jobs N] [--release] [--print]
+// Usage: bun test/random/run.ts [--seconds N | --programs N] [--seed N] [--jobs N] [--release] [--collect] [--print]
 import { parseArgs } from "node:util";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -14,6 +14,7 @@ const { values } = parseArgs({
     jobs: { type: "string", default: "4" },
     failures: { type: "string", default: "5" },
     release: { type: "boolean" },
+    collect: { type: "boolean" },
     print: { type: "boolean" },
   },
 });
@@ -31,9 +32,11 @@ const work = join(output, `work-${process.pid}`);
 const runner = process.env.INK_TEST_RUNNER ?? resolve(root, "target/ink-dev/ink-conformance");
 // Programs share a build, because the parts of the engine they use take most of its time.
 const batchSize = 30;
-const flags = values.release
-  ? ["-Oz", "-fvisibility=hidden", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-mno-outline", "-fno-ident"]
+const flags = values.release || values.collect
+  ? ["-Os", "-fvisibility=hidden", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-mno-outline", "-fno-ident"]
   : ["-O0"];
+// Frees whatever the collector cannot see soon after it is made.
+if (values.collect) flags.push("-DCOLLECT_EVERY=61");
 
 if (values.print) {
   console.log(script([{ id: "random", source: program(new Choices(seed), "random") }]));
