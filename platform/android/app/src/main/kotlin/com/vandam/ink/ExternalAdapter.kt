@@ -27,7 +27,9 @@ internal class ExternalAdapter(private val activity: Activity) : NativeAdapter, 
                 pending = Pending(requestId, complete)
             } else {
                 var url = input.optString("url")
-                if (operation == "browser-auth") {
+                // Only @ink/auth asks to sign in, and it declares the auth capability.
+                val signIn = BuildConfig.INK_AUTH_ENABLED && operation == "browser-auth"
+                if (signIn) {
                     val config = input.getJSONObject("config")
                     val redirect = config.getString("redirectUri")
                     val redirectUri = Uri.parse(redirect)
@@ -49,12 +51,15 @@ internal class ExternalAdapter(private val activity: Activity) : NativeAdapter, 
                 java.net.URI(url)
                 val uri = Uri.parse(url)
                 val scheme = uri.scheme?.lowercase() ?: throw IllegalArgumentException("URL requires a scheme")
-                if (scheme in listOf("http", "https")) {
+                if (scheme == "http" || scheme == "https") {
                     require(!uri.host.isNullOrBlank() && uri.userInfo == null) { "Invalid web URL" }
-                    if (operation == "browser-auth") require(scheme == "https" || (BuildConfig.DEBUG && scheme == "http" && uri.host in setOf("localhost", "127.0.0.1", "10.0.2.2"))) { "OAuth authorisation must use HTTPS" }
-                    val browser = activity.packageManager.queryIntentServices(Intent("android.support.customtabs.action.CustomTabsService"), 0)
-                        .map { it.serviceInfo.packageName }.firstOrNull { name -> activity.packageManager.resolveActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(name), 0) != null }
-                    if (browser == null && operation == "browser-auth") throw UnsupportedOperationException("Custom Tabs unavailable")
+                    if (signIn) require(scheme == "https" || (BuildConfig.DEBUG && scheme == "http" && uri.host in setOf("localhost", "127.0.0.1", "10.0.2.2"))) { "OAuth authorisation must use HTTPS" }
+                    var browser: String? = null
+                    for (service in activity.packageManager.queryIntentServices(Intent("android.support.customtabs.action.CustomTabsService"), 0)) {
+                        val name = service.serviceInfo.packageName
+                        if (activity.packageManager.resolveActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(name), 0) != null) { browser = name; break }
+                    }
+                    if (browser == null && signIn) throw UnsupportedOperationException("Custom Tabs unavailable")
                     intent = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
                     if (browser != null) {
                         intent.setPackage(browser)
@@ -69,7 +74,9 @@ internal class ExternalAdapter(private val activity: Activity) : NativeAdapter, 
                     }
                 } else {
                     require(operation == "open-url") { "OAuth authorisation must use HTTPS" }
-                    require(scheme !in setOf("javascript", "data", "file", "content", "intent", "about", "blob")) { "Unsupported URL scheme" }
+                    when (scheme) {
+                        "javascript", "data", "file", "content", "intent", "about", "blob" -> throw IllegalArgumentException("Unsupported URL scheme")
+                    }
                     require(!uri.schemeSpecificPart.isNullOrBlank()) { "URL requires a destination" }
                     val action = when (scheme) {
                         "tel" -> Intent.ACTION_DIAL
@@ -98,6 +105,7 @@ internal class ExternalAdapter(private val activity: Activity) : NativeAdapter, 
         }, 250)
     }
     fun handleIntent(intent: Intent) {
+        if (!BuildConfig.INK_AUTH_ENABLED) return
         val current = pending ?: return
         val expected = current.redirect ?: return
         val uri = intent.data ?: return
