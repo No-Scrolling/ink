@@ -52,8 +52,10 @@ test.skipIf(!existsSync(suite))("both regular expression compilers give the same
     const made = run.stdout.toString().split("\n");
     const different = list.filter(([pattern, flags], at) => {
       let expected = "rejected";
-      try { expected = `${compileRegExp(pattern, flags).join(" ")} `; }
-      catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+      // Only literals take properties of strings: their members are not in the runtime, so `new RegExp` refuses them.
+      if (!/\\p\{(Basic_Emoji|Emoji_Keycap_Sequence|RGI_Emoji\w*)\}/.test(pattern))
+        try { expected = `${compileRegExp(pattern, flags).join(" ")} `; }
+        catch (error) { if (!(error instanceof SyntaxError)) throw error; }
       return made[at] !== expected;
     });
     expect(different).toEqual([]);
