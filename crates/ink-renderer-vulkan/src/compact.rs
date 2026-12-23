@@ -10,7 +10,7 @@ use std::{
 };
 
 use ab_glyph::{Font, PxScale, ScaleFont};
-use rustc_hash::{FxHashMap, FxHashSet};
+use ink_protocol::hash_map::{FxHashMap, FxHashSet};
 #[cfg(any(feature = "image", not(target_os = "android")))]
 use anyhow::Context;
 use anyhow::{Result, anyhow};
@@ -440,7 +440,7 @@ impl ImageCache {
 
     fn trim(&mut self, protected: &FxHashSet<u64>) {
         // Rejected images remain available for their current draw, then retire when unpinned.
-        for id in self.transient.extract_if(|id| !protected.contains(id)).collect::<Vec<_>>() {
+        for id in self.transient.iter().copied().filter(|id| !protected.contains(id)).collect::<Vec<_>>() {
             self.images.remove(&id);
         }
         if !std::mem::take(&mut self.policy_changed) {

@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use ink_protocol::hash_map::{FxHashMap, FxHashSet};
 
 use anyhow::{Context, Result, bail, ensure};
 use crate::ReactIcon;
@@ -279,7 +279,7 @@ pub struct ReactTree {
     #[cfg(feature = "ui-lists")]
     list_pagination: ink_protocol::SmallMap<usize, super::list::ListPagination>,
     #[cfg(feature = "ui-lists")]
-    native_events: rustc_hash::FxHashMap<usize, RowEvent>,
+    native_events: ink_protocol::hash_map::FxHashMap<usize, RowEvent>,
     #[cfg(any(feature = "ui-lists", feature = "ui-playing", feature = "ui-messages"))]
     next_native_id: usize,
     #[cfg(feature = "ui-playing")]

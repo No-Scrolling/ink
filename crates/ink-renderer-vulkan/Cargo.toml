@@ -10,8 +10,8 @@ ab_glyph.workspace = true
 anyhow.workspace = true
 bytemuck.workspace = true
 ink-core = { path = "../ink-core", default-features = false }
+ink-protocol = { path = "../ink-protocol" }
 miniz_oxide.workspace = true
-rustc-hash = "2.1.3"
 image = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

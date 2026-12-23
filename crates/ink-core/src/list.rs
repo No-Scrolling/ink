@@ -1,6 +1,6 @@
 use std::{ops::Range, sync::Arc};
 
-use rustc_hash::FxHashMap;
+use ink_protocol::hash_map::FxHashMap;
 
 mod sequence;
 use sequence::{Entry, Tree};

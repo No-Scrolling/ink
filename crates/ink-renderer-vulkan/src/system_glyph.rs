@@ -1,7 +1,7 @@
 use crate::gpu;
 use std::collections::VecDeque;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use ink_protocol::hash_map::{FxHashMap, FxHashSet};
 
 use anyhow::{Result, anyhow, ensure};
 use ink_core::{Scene, is_emoji_grapheme, text_graphemes};
