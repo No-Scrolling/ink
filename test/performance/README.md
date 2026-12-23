@@ -254,4 +254,4 @@ To see what a release APK contains, run the size tool on an app that has release
 bun run size examples/counter
 ```
 
-It builds the release and prints the size of the APK, of each file and of each part of `libink_android.so`. The compressed column uses the highest zip level, because `libink_android.so` is stored without compression in the APK. Add `--json FILE` to save the numbers for a comparison.
+It builds the release and prints the size of the APK, which is what people download, then the size of each file and of each part of `libink_android.so`. The compressed column compresses each of them on its own at the highest zip level, so its numbers are a little higher than what they take in the APK. Add `--json FILE` to save the numbers for a comparison: `total.stored` is the size of the APK, and `total.compressed` is what its files take in an ordinary zip archive.

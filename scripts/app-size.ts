@@ -1,4 +1,4 @@
-// Builds an app's release APK and says where its bytes come from.
+// Builds an app's release APK, says how large the file is that people download, and where its bytes come from.
 // Usage: bun scripts/app-size.ts <app directory> [--json <file>]
 import { deflateRawSync } from "node:zlib";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
@@ -85,7 +85,7 @@ function attribute(library: Uint8Array, linkMap: string) {
 }
 
 function table(title: string, sizes: [string, Size][]) {
-  console.log(`\n${title.padEnd(44)}${"stored".padStart(10)}${"compressed".padStart(12)}`);
+  console.log(`\n${title.padEnd(44)}${"unpacked".padStart(10)}${"compressed".padStart(12)}`);
   for (const [name, { stored, compressed }] of sizes.sort((a, b) => b[1].compressed - a[1].compressed)) {
     console.log(`${name.slice(0, 43).padEnd(44)}${stored.toLocaleString("en-GB").padStart(10)}${compressed.toLocaleString("en-GB").padStart(12)}`);
   }
@@ -108,8 +108,8 @@ try {
     taken.add(file.toLowerCase());
     await Bun.write(join(contents, file), Bun.spawnSync(["unzip", "-p", apk, name]).stdout);
   }
-  // The download: every file compressed as far as zip can.
-  const archive = join(temporary, "download.zip");
+  // What an APK compresses to, however it was packed itself, for a comparison with one that was not.
+  const archive = join(temporary, "compressed.zip");
   if (Bun.spawnSync(["zip", "-9", "-q", "-r", archive, "."], { cwd: contents }).exitCode) throw new Error("Could not compress the APK");
   const total: Size = { stored: Bun.file(apk).size, compressed: Bun.file(archive).size };
 
@@ -123,9 +123,9 @@ try {
   if (!library) throw new Error(`${apk} has no libink_android.so`);
   const files = [...entries].map(([name, parts]) => [name, measure(parts)] as [string, Size]);
   const parts = [...attribute(library, await Bun.file(map).text())].map(([name, parts]) => [name, measure(parts)] as [string, Size]);
-  console.log(`\n${newest.name}: ${total.stored.toLocaleString("en-GB")} bytes, ${total.compressed.toLocaleString("en-GB")} compressed`);
+  console.log(`\n${newest.name}: ${total.stored.toLocaleString("en-GB")} bytes to download`);
   table("Files in the APK", files);
-  // Parts compress on their own here, so together they come to slightly more than the library.
+  // Parts are compressed on their own and less tightly here, so together they come to slightly more than the library.
   table("Parts of libink_android.so", parts.filter(([, size]) => size.stored >= 1024));
   if (values.json) await Bun.write(resolve(values.json), JSON.stringify({ apk: newest.name, total, files: Object.fromEntries(files), library: Object.fromEntries(parts) }, null, 2) + "\n");
 } finally {
