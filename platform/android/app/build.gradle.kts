@@ -129,6 +129,13 @@ val inkPermissions = inkCapabilities.get().flatMap { name ->
     val declaration = inkCapabilityCatalogue[name] as Map<*, *>
     (declaration["permissions"] as List<*>).map { it as String }
 }.distinct().sorted()
+// MapLibre asks for these in every app, but Ink's maps work without them. Removing one takes it from
+// every library, so what the app's own native code declares stays.
+val inkUnusedPermissions = if (inkUsesMaps.get()) {
+    val native = rootProject.findProject(":app-native")?.file("src/main/AndroidManifest.xml")?.takeIf { it.isFile }?.readText().orEmpty()
+    listOf("ACCESS_WIFI_STATE", "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION").map { "android.permission.$it" }
+        .filter { it !in inkPermissions && it !in native }
+} else emptyList()
 val inkFeatures = buildList {
     if (inkUsesCameraPermission.get()) {
         add("android.hardware.camera")
@@ -140,6 +147,7 @@ val generateInkPermissionManifest by tasks.registering {
     inputs.file(inkCapabilitiesFile)
     inputs.file(inkCapabilityCatalogueFile)
     inputs.property("permissions", inkPermissions.joinToString())
+    inputs.property("unusedPermissions", inkUnusedPermissions.joinToString())
     inputs.property("features", inkFeatures.joinToString())
     inputs.property("nfc", inkUsesNfc)
     inputs.property("overlayHost", inkUsesApplicationOverlays.zip(inkUsesAccessibilityOverlays) { application, accessibility -> "$application,$accessibility" })
@@ -162,9 +170,12 @@ val generateInkPermissionManifest by tasks.registering {
         output.parentFile.mkdirs()
         output.writeText(buildString {
             appendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
-            appendLine("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">")
+            appendLine("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" xmlns:tools=\"http://schemas.android.com/tools\">")
             inkPermissions.forEach { permission ->
                 appendLine("    <uses-permission android:name=\"$permission\" />")
+            }
+            inkUnusedPermissions.forEach { permission ->
+                appendLine("    <uses-permission android:name=\"$permission\" tools:node=\"remove\" />")
             }
             inkFeatures.forEach { feature ->
                 appendLine("    <uses-feature android:name=\"$feature\" android:required=\"false\" />")
@@ -259,6 +270,9 @@ val generateInkPermissionManifest by tasks.registering {
                 appendLine("            </intent-filter>")
                 appendLine("        </receiver>")
                 appendLine("        <receiver android:name=\"com.vandam.ink.InkLightPushDismissReceiver\" android:exported=\"false\" />")
+                // The push connector's own, which the check of a release only accepts if Ink names them.
+                appendLine("        <service android:name=\"org.unifiedpush.android.connector.internal.RaiseToForegroundService\" android:exported=\"true\" />")
+                appendLine("        <receiver android:name=\"org.unifiedpush.android.connector.internal.MessagingReceiverImpl\" android:exported=\"true\" />")
             }
             if (hasInkComponents) {
                 appendLine("    </application>")

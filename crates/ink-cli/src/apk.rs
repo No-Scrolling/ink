@@ -111,6 +111,7 @@ pub fn verify(project: &Project, apk: &Path, sdk: &Path, signer: &Path) -> Resul
     let mut permissions: BTreeSet<String> = generated
         .descendants()
         .filter(|n| n.has_tag_name("uses-permission"))
+        .filter(|n| n.attribute(("http://schemas.android.com/tools", "node")) != Some("remove"))
         .filter_map(|n| attribute(n, "name").map(str::to_owned))
         .collect();
     // Added by the UnifiedPush connector and AndroidX, independently of Ink's capability manifest.
