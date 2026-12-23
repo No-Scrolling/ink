@@ -628,9 +628,6 @@ dependencies {
     if (inkUsesMaps.get()) {
         implementation("org.maplibre.gl:android-sdk:11.11.0")
     }
-    if (inkUsesWebSockets.get()) {
-        implementation("com.squareup.okhttp3:okhttp:5.4.0")
-    }
     if (inkUsesLightSdkPush.get()) {
         implementation("org.unifiedpush.android:connector:3.3.2")
     }
