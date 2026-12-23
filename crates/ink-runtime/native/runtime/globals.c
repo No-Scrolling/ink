@@ -304,6 +304,22 @@ static Value host_is_plain(Function* f, Value self, u32 argc, const Value* argv)
   u32 left = 4096;
   return boolean(plain_data(argv[0], 0, &left));
 }
+// Whether two elements' properties look the same to native code, which gets no functions, children or refs.
+// Only says so of objects made alike, as those that one place in a component makes are.
+//: __inkSameProps(2) B
+static Value host_same_props(Function* f, Value self, u32 argc, const Value* argv) {
+  if (!is_kind(argv[0], K_OBJECT) || !is_kind(argv[1], K_OBJECT)) return JS_FALSE;
+  Obj *const before = OBJ(argv[0]), *const after = OBJ(argv[1]);
+  const Shape* s = before->shape;
+  if (after->shape != s) return JS_FALSE;
+  for (u32 i = 0; i < s->cell.length; i++) {
+    const Prop p = s->props->items[i];
+    if (p.key == A_children || p.key == A_ref) continue;
+    const Value a = *slot(before, i), b = *slot(after, i);
+    if (p.flags & P_ACCESSOR || (a != b && !(is_function(a) && is_function(b)) && !js_same(a, b))) return JS_FALSE;
+  }
+  return JS_TRUE;
+}
 //: __inkSameArrayRange(5) B
 static Value host_same_range(Function* f, Value self, u32 argc, const Value* argv) {
   const u32 earlier = to_int32(js_number(argv[1])), later = to_int32(js_number(argv[3])), count = to_int32(js_number(argv[4]));

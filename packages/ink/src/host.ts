@@ -2,6 +2,8 @@ import { pressHandler } from "./press";
 import type { Destination } from "./navigation";
 
 declare const __inkCommit: (operations: Operation[]) => void;
+/** In a compiled app, tells quickly when only children, refs or the functions of handlers differ. It may miss that. */
+declare const __inkSameProps: ((previous: Props, props: Props) => boolean) | undefined;
 
 type Props = Record<string, unknown>;
 /**
@@ -155,8 +157,9 @@ export function update(instance: Instance, type: string, props: Props) {
   instance.props = props;
   if (!instance.mounted) return;
   if (hostCodecs[type]?.update(instance, previous, props)) return;
+  const same = typeof __inkSameProps === "function" && __inkSameProps(previous, props);
   if (isText) {
-    if (previous.size !== props.size || previous.width !== props.width
+    if (!same && (previous.size !== props.size || previous.width !== props.width
       || previous.align !== props.align || previous.maxLines !== props.maxLines
       || previous.tabularNumbers !== props.tabularNumbers || previous.weight !== props.weight
       || previous.letterSpacing !== props.letterSpacing || previous.lineHeight !== props.lineHeight
@@ -164,7 +167,7 @@ export function update(instance: Instance, type: string, props: Props) {
       || (previous.onPress !== props.onPress && nativeValue(previous.onPress) !== nativeValue(props.onPress))
       || nativeValue(previous.onDoubleTap) !== nativeValue(props.onDoubleTap)
       || nativeValue(previous.onSwipe) !== nativeValue(props.onSwipe)
-      || nativeValue(previous.onLongPress) !== nativeValue(props.onLongPress)) {
+      || nativeValue(previous.onLongPress) !== nativeValue(props.onLongPress))) {
       queue({ op: "update", id: instance.id, props: nativeProps(props, type) });
       return;
     }
@@ -176,6 +179,7 @@ export function update(instance: Instance, type: string, props: Props) {
     }
     return;
   }
+  if (same) return;
   let previousCount = 0;
   let changed = false;
   for (const name of Object.keys(previous)) {

@@ -2079,7 +2079,7 @@ export class Flow {
     add(":clearTimeout :clearInterval", () => UNDEFINED);
     // These only look at what they are given.
     add(":__inkCommit :__inkPost :__inkPostBytes", () => UNDEFINED);
-    add(":__inkIsDenseArray :__inkIsPlainData :__inkSameArrayRange", () => BOOLEAN);
+    add(":__inkIsDenseArray :__inkIsPlainData :__inkSameArrayRange :__inkSameProps", () => BOOLEAN);
     add(":__inkIsProxy", (_, args) => { const value = argument(args, 0); return value.isEmpty ? NOTHING : value.any || [...value.objects ?? []].some(each => each.escaped) ? BOOLEAN : constant(false); });
 
     add("Reflect:ownKeys", function (_, args, node, make) { return this.#array(node, make, args.list[0]?.isEmpty ? NOTHING : ANY); });
