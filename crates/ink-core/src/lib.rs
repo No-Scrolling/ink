@@ -2693,6 +2693,7 @@ impl Engine {
     }
 
     pub fn image_pinch_update(&mut self, scale_factor: f32, x: f32, y: f32) -> bool {
+        if !cfg!(feature = "image") { return false; }
         if !scale_factor.is_finite() || scale_factor <= 0.0 {
             return false;
         }
@@ -2727,6 +2728,7 @@ impl Engine {
     }
 
     pub fn image_pinch_end(&mut self) {
+        if !cfg!(feature = "image") { return; }
         if let Some(pinch) = self.image_pinch { self.emit_image_crop(pinch.image); }
         self.image_pinch = None;
     }
@@ -2772,6 +2774,7 @@ impl Engine {
     }
 
     fn zoomable_image_at(&self, x: f32, y: f32) -> Option<NodeIdentity> {
+        if !cfg!(feature = "image") { return None; }
         self.scene.images.iter().rev().find_map(|run| {
             let identity = NodeIdentity(run.zoom_id?);
             if !run.clip.contains(x, y)
@@ -2823,6 +2826,7 @@ impl Engine {
     }
 
     fn emit_image_crop(&mut self, image: NodeIdentity) {
+        if !cfg!(feature = "image") { return; }
         let Some(zoom) = self.image_zooms.get(&image).copied().filter(|zoom| zoom.crop_events) else { return; };
         let transform = zoom.transform;
         let x = (((zoom.viewport.x + zoom.viewport.width / 2.0 - transform.translation_x) / transform.scale - zoom.content.x) / zoom.content.width).clamp(0.0, 1.0);
@@ -2832,6 +2836,7 @@ impl Engine {
 
     #[cfg(feature = "text-input")]
     fn text_input_at(&self, x: f32, y: f32) -> Option<TextInputLayout> {
+        if !cfg!(feature = "text-input") { return None; }
         self.text_inputs.iter().rev().copied().find(|input| {
             if input.scrolling
                 && !self
