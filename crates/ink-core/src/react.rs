@@ -570,7 +570,7 @@ impl ReactTree {
                 .collect::<Result<Vec<_>>>()?;
             if patches.iter().all(Option::is_some) {
                 let text_patches = engine.fixed_text_patches(&patches);
-                replace_nodes(&mut engine.root, &roots, &mut patches);
+                replace_nodes(&mut engine.root, &roots, &mut patches, &mut engine.reuse);
                 if patches.iter().all(Option::is_none) {
                     #[cfg(feature = "perf")]
                     {
@@ -606,7 +606,7 @@ impl ReactTree {
             _ => None,
         };
         let mut screen = &root;
-        while let NodeKind::Tabs { value, tabs } = &screen.kind {
+        while let NodeKind::Tabs { value, tabs } = &*screen.kind {
             let Some(index) = engine.active_tab_index(value, tabs.len()) else {
                 break;
             };
@@ -969,7 +969,7 @@ impl ReactTree {
                 text.into()
             };
             let mut node = Node::text(text, *size, *align, *max_lines, *style);
-            if let NodeKind::Text { width: node_width, links, strikethrough: node_strikethrough, line_height: node_line_height, scroll: node_scroll, .. } = &mut node.kind {
+            if let NodeKind::Text { width: node_width, links, strikethrough: node_strikethrough, line_height: node_line_height, scroll: node_scroll, .. } = node.kind_mut() {
                 *node_width = *width;
                 *links = text_links;
                 *node_strikethrough = *strikethrough;
@@ -980,7 +980,7 @@ impl ReactTree {
             if *double_tap || *swipe || *long_press {
                 // Gestures cover the whole text block, like a pressable Stack, so the block also
                 // takes onPress. Link regions would sit above it without the gestures.
-                if let NodeKind::Text { links, .. } = &mut node.kind { links.clear(); }
+                if let NodeKind::Text { links, .. } = node.kind_mut() { links.clear(); }
                 return Ok(Some(Node { identity: NodeIdentity(0), kind: NodeKind::Pressable {
                     children: vec![node], selected: false, haptic: true,
                     long_action: long_press.then(|| event(id, "onLongPress", vec![])),
@@ -989,7 +989,7 @@ impl ReactTree {
                         double_action: double_tap.then(|| event(id, "onDoubleTap", vec![])),
                         swipe: swipe.then_some(NodeIdentity(id)),
                     },
-                } }));
+                }.into() }));
             }
             return Ok(Some(node));
         }
@@ -1088,7 +1088,7 @@ impl ReactTree {
                     };
                     drawings.push(drawing);
                 }
-                Node { identity: NodeIdentity(id), kind: NodeKind::Canvas { width, height, drawings } }
+                Node { identity: NodeIdentity(id), kind: NodeKind::Canvas { width, height, drawings }.into() }
             }
             #[cfg(feature = "ui-lists")]
             HostKind::NativeList => {
@@ -1116,7 +1116,7 @@ impl ReactTree {
                     kind: NodeKind::ReactList {
                         children: self.children(host, depth)?, start, rows, revision, gap,
                         follow_end: props.get("followEnd") == Some(&Json::Bool(true)),
-                    },
+                    }.into(),
                 }
             },
 
@@ -1155,7 +1155,7 @@ impl ReactTree {
                     Some(title.to_owned()),
                     false,
                 );
-                if let NodeKind::Screen(screen) = &mut screen.kind {
+                if let NodeKind::Screen(screen) = screen.kind_mut() {
                     screen.footer = Some((label.to_owned(),
                         (props.get("pending") != Some(&Json::Bool(true)))
                             .then(|| event(id, "onConfirm", vec![]))));
@@ -1165,7 +1165,7 @@ impl ReactTree {
             #[cfg(feature = "ui-messages")]
             HostKind::ConversationComposer => {
                 ensure!((2..=3).contains(&host.children.len), "Composer requires two or three children");
-                Node { identity: NodeIdentity(id), kind: NodeKind::ConversationComposer { children: self.children(host, depth)? } }
+                Node { identity: NodeIdentity(id), kind: NodeKind::ConversationComposer { children: self.children(host, depth)? }.into() }
             },
             #[cfg(feature = "ui-messages")]
             HostKind::MessageContent => {
@@ -1173,15 +1173,15 @@ impl ReactTree {
                 return self.render_message(id, host);
             }
             #[cfg(feature = "ui-messages")]
-            HostKind::Message => Node { identity: NodeIdentity(id), kind: NodeKind::Message { children: self.children(host, depth)?, outgoing: props.get("outgoing") == Some(&Json::Bool(true)) } },
+            HostKind::Message => Node { identity: NodeIdentity(id), kind: NodeKind::Message { children: self.children(host, depth)?, outgoing: props.get("outgoing") == Some(&Json::Bool(true)) }.into() },
             #[cfg(feature = "ui-messages")]
-            HostKind::MessageQuote => Node { identity: NodeIdentity(id), kind: NodeKind::MessageQuote { children: self.children(host, depth)? } },
-            HostKind::LinkPreview => Node { identity: NodeIdentity(id), kind: NodeKind::LinkPreview { children: self.children(host, depth)? } },
+            HostKind::MessageQuote => Node { identity: NodeIdentity(id), kind: NodeKind::MessageQuote { children: self.children(host, depth)? }.into() },
+            HostKind::LinkPreview => Node { identity: NodeIdentity(id), kind: NodeKind::LinkPreview { children: self.children(host, depth)? }.into() },
             #[cfg(feature = "ui-playing")]
             HostKind::PlayingTransport => {
                 let loading = props.get("loading") == Some(&Json::Bool(true));
                 ensure!(!loading || host.children.len == 3, "Loading transport requires three controls");
-                Node { identity: NodeIdentity(id), kind: NodeKind::PlayingTransport { children: self.children(host, depth)?, loading } }
+                Node { identity: NodeIdentity(id), kind: NodeKind::PlayingTransport { children: self.children(host, depth)?, loading }.into() }
             },
             #[cfg(any(feature = "ui-playing", feature = "video"))]
             HostKind::PlayingLayout => {
@@ -1191,20 +1191,20 @@ impl ReactTree {
                     centred: props.get("centered") == Some(&Json::Bool(true)),
                     hide_controls: props.get("hideControls") == Some(&Json::Bool(true)),
                     bleed: props.get("bleed") == Some(&Json::Bool(true)),
-                } }
+                }.into() }
             },
             #[cfg(feature = "ui-playing")]
             HostKind::PlayingLabel => Node { identity: NodeIdentity(id), kind: NodeKind::PlayingLabel {
                 text: string(&host.props, "text").unwrap_or_default().to_owned(),
                 size: number(&host.props, "size")?.unwrap_or(22.0),
-            } },
+            }.into() },
             HostKind::Pressable => Node { identity: NodeIdentity(id), kind: NodeKind::Pressable {
                 gestures: gestures(id, props),
                 haptic: props.get("haptic") != Some(&Json::Bool(false)),
                 selected: props.get("selected") == Some(&Json::Bool(true)),
                 long_action: (props.get("onLongPress") == Some(&Json::Bool(true))).then(|| event(id, "onLongPress", vec![])),
                 children: self.children(host, depth)?, action: (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![])),
-            } },
+            }.into() },
             HostKind::CaptureReadout => Node { identity: NodeIdentity(id), kind: NodeKind::CaptureReadout {
                 controller: props.get("controller").and_then(Json::as_u64).filter(|id| *id > 0 && *id <= 9_007_199_254_740_991).context("Invalid capture controller")?,
                 kind: match string(props, "kind") {
@@ -1213,27 +1213,27 @@ impl ReactTree {
                     Some("pitch") => CaptureKind::Pitch,
                     _ => bail!("Invalid capture readout"),
                 },
-            } },
+            }.into() },
             HostKind::PitchIndicator => Node { identity: NodeIdentity(id), kind: NodeKind::PitchIndicator {
                 cents: props.get("cents").filter(|value| !value.is_null()).map(|value| {
                     let cents = value.as_f64().context("PitchIndicator requires numeric cents")?;
                     ensure!(cents.is_finite(), "PitchIndicator requires finite cents");
                     Ok(cents.clamp(-50.0, 50.0) as f32)
                 }).transpose()?,
-            } },
+            }.into() },
             #[cfg(any(feature = "ui-playing", feature = "video"))]
             HostKind::PlayingProgress => Node { identity: NodeIdentity(id), kind: NodeKind::PlayingProgress {
                 position: playback_seconds(props, "position", 1.0)?, duration: playback_seconds(props, "duration", 1.0)?, seek: props.get("onSeek") == Some(&Json::Bool(true)),
                 playing: props.get("playing") == Some(&Json::Bool(true)),
                 style: if props.get("showTimes") == Some(&Json::Bool(true)) { ProgressStyle::Times } else { ProgressStyle::Bar },
                 clock: props.get("clock").and_then(Json::as_u64), speed: playback_speed(props)?,
-            } },
+            }.into() },
             HostKind::RowTitle => Node { identity: NodeIdentity(id), kind: NodeKind::RowTitle {
                 size: number(props, "size")?.unwrap_or(26.0),
                 text: string(props, "text").unwrap_or_default().to_owned(),
                 max_lines: number(props, "maxLines")?.map(|value| value.max(1.0) as u32),
                 children: self.children(host, depth)?,
-            } },
+            }.into() },
             HostKind::Row => Node {
                 identity: NodeIdentity(id),
                 kind: NodeKind::Row {
@@ -1244,14 +1244,14 @@ impl ReactTree {
                         .then(|| event(id, "onLongPress", vec![])),
                     action: (props.get("onPress") == Some(&Json::Bool(true)))
                         .then(|| event(id, "onPress", vec![])),
-                },
+                }.into(),
             },
             HostKind::RowContent => self.render_row(id, props)?,
             HostKind::Avatar => self.render_avatar(id, props)?,
             #[cfg(feature = "ui-lists")]
             HostKind::MediaGridRow => {
                 ensure!(host.children.len <= 3, "Media grid rows have at most three cells");
-                Node { identity: NodeIdentity(id), kind: NodeKind::MediaGridRow { children: self.children(host, depth)? } }
+                Node { identity: NodeIdentity(id), kind: NodeKind::MediaGridRow { children: self.children(host, depth)? }.into() }
             },
             #[cfg(feature = "ui-lists")]
             HostKind::MediaCell => {
@@ -1267,7 +1267,7 @@ impl ReactTree {
                     play: self.icon(string(props, "videoIcon").context("Media cell requires a video icon")?)?,
                     action: (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![])),
                     long_action: (props.get("onLongPress") == Some(&Json::Bool(true))).then(|| event(id, "onLongPress", vec![])),
-                } }
+                }.into() }
             },
             HostKind::Screen | HostKind::MediaPickerScreen => {
                 let left_action = string(props, "leftIcon").map(|icon| {
@@ -1317,7 +1317,7 @@ impl ReactTree {
                     );
                     if let Some(label) = string(&state.props, "retryLabel") {
                         ensure!(state.props.get("onRetry") == Some(&Json::Bool(true)), "Error state requires onRetry");
-                        if let NodeKind::Screen(screen) = &mut screen.kind {
+                        if let NodeKind::Screen(screen) = screen.kind_mut() {
                             screen.footer = Some((label.to_owned(), (state.props.get("disabled") != Some(&Json::Bool(true)))
                                 .then(|| event(state_id, "onRetry", vec![]))));
                         }
@@ -1334,7 +1334,7 @@ impl ReactTree {
                     }
                     Node::screen(children, props.title, props.centered)
                 };
-                if let NodeKind::Screen(screen) = &mut screen.kind {
+                if let NodeKind::Screen(screen) = screen.kind_mut() {
                     if state.is_none() {
                         for (_, child) in self.child_nodes(host) {
                             if !child.hidden && child.kind == HostKind::ScreenOverlay {
@@ -1398,7 +1398,7 @@ impl ReactTree {
                         long_action,
                         children: vec![stack],
                         gestures,
-                    } }
+                    }.into() }
                 } else {
                     stack
                 }
@@ -1468,7 +1468,7 @@ impl ReactTree {
                 Node { identity: NodeIdentity(0), kind: NodeKind::VideoView {
                     controller,
                     loading: props.get("loading").and_then(Json::as_bool).unwrap_or(false),
-                } }
+                }.into() }
             },
             #[cfg(feature = "maps")]
             HostKind::MapView => {
@@ -1525,7 +1525,7 @@ impl ReactTree {
                     height,
                     fit,
                 );
-                if let NodeKind::Image { preload, retain_while_loading, looping, fill_width, avatar: image_avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } = &mut node.kind {
+                if let NodeKind::Image { preload, retain_while_loading, looping, fill_width, avatar: image_avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } = node.kind_mut() {
                     *play_icon = props.get("playIcon") == Some(&Json::Bool(true));
                     *press = (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![]));
                     *video = match props.get("videoController") {
@@ -1601,7 +1601,7 @@ impl ReactTree {
                 } else { None };
                 Node { identity: NodeIdentity(id), kind: NodeKind::Icon {
                     mask, size: number(props, "size")?.unwrap_or(28.0), tone, bounds,
-                } }
+                }.into() }
             }
             HostKind::Toggle => {
                 let value = props
@@ -1624,7 +1624,7 @@ impl ReactTree {
                             .then(|| event(id, "onChange", vec![Json::Bool(!value)])),
                         off: Mask::toggle_circle(false),
                         on: Mask::toggle_circle(true),
-                    },
+                    }.into(),
                 }
             }
             HostKind::Button | HostKind::Field => {
@@ -1641,7 +1641,7 @@ impl ReactTree {
                         label,
                         action,
                     );
-                    if let NodeKind::Field { disabled, .. } = &mut field.kind {
+                    if let NodeKind::Field { disabled, .. } = field.kind_mut() {
                         *disabled = props.get("disabled") == Some(&Json::Bool(true));
                     }
                     field
@@ -1654,7 +1654,7 @@ impl ReactTree {
                         props.get("selected") == Some(&Json::Bool(true)),
                         action,
                     );
-                    if let NodeKind::Button { action, long_action, .. } = &mut button.kind {
+                    if let NodeKind::Button { action, long_action, .. } = button.kind_mut() {
                         *long_action = (action.is_some() && props.get("onLongPress") == Some(&Json::Bool(true)))
                             .then(|| event(id, "onLongPress", vec![]));
                     }
@@ -1681,7 +1681,7 @@ impl Engine {
         let mut result = Vec::with_capacity(patches.len());
         for patch in patches {
             let node = patch.as_ref()?;
-            let NodeKind::Text { width: Some(width), text, font_size, align, max_lines: Some(1), style, links, strikethrough: false, line_height, scroll: false } = &node.kind else { return None; };
+            let NodeKind::Text { width: Some(width), text, font_size, align, max_lines: Some(1), style, links, strikethrough: false, line_height, scroll: false } = &*node.kind else { return None; };
             let previous = self.fixed_text_runs.get(&node.identity)?;
             if !links.is_empty() || *align == TextAlign::Justify || previous.width != *width || previous.font_size != *font_size
                 || previous.align != *align || previous.style != *style || previous.line_height != *line_height { return None; }
@@ -1802,47 +1802,53 @@ fn event_operation(id: usize, name: &'static str, args: Vec<Json>) -> NativeOper
     operation
 }
 
-fn replace_nodes(node: &mut Node, ids: &[usize], patches: &mut [Option<Node>]) {
-    if ids.is_empty() { return; }
+/// Whether anything beneath the node, or the node itself, was replaced.
+fn replace_nodes(node: &mut Node, ids: &[usize], patches: &mut [Option<Node>], reuse: &mut super::reuse::Reuse) -> bool {
+    if ids.is_empty() { return false; }
     if let Ok(index) = ids.binary_search(&node.identity.0) {
-        if let Some(replacement) = patches[index].take() { *node = replacement; }
-        return;
+        let Some(replacement) = patches[index].take() else { return false };
+        *node = replacement;
+        return true;
     }
-    match &mut node.kind {
+    let held = reuse.unshare(node);
+    let mut changed = false;
+    let mut visit = |child: &mut Node| changed |= replace_nodes(child, ids, patches, reuse);
+    match std::sync::Arc::get_mut(&mut node.kind).expect("only the layout cache shares a node") {
         #[cfg(feature = "ui-messages")]
         NodeKind::ConversationComposer { children, .. }
         | NodeKind::Message { children, .. }
         | NodeKind::MessageQuote { children, .. } => {
-            for child in children { replace_nodes(child, ids, patches); }
+            children.iter_mut().for_each(visit);
         },
         #[cfg(feature = "ui-playing")]
         NodeKind::PlayingTransport { children, .. } => {
-            for child in children { replace_nodes(child, ids, patches); }
+            children.iter_mut().for_each(visit);
         },
         #[cfg(any(feature = "ui-playing", feature = "video"))]
         NodeKind::PlayingLayout { children, .. } => {
-            for child in children { replace_nodes(child, ids, patches); }
+            children.iter_mut().for_each(visit);
         },
         NodeKind::Pressable { children, .. }
         | NodeKind::RowTitle { children, .. }
         | NodeKind::Row { children, .. }
         | NodeKind::Stack { children, .. } => {
-            for child in children { replace_nodes(child, ids, patches); }
+            children.iter_mut().for_each(visit);
         },
         #[cfg(feature = "ui-lists")]
         NodeKind::MediaGridRow { children }
         | NodeKind::ReactList { children, .. } => {
-            for child in children { replace_nodes(child, ids, patches); }
+            children.iter_mut().for_each(visit);
         },
         NodeKind::Screen(screen) => {
-            for child in &mut screen.children { replace_nodes(child, ids, patches); }
-            for child in &mut screen.overlay { replace_nodes(child, ids, patches); }
+            screen.children.iter_mut().chain(&mut screen.overlay).for_each(visit);
         }
         NodeKind::Tabs { tabs, .. } => {
-            for tab in tabs { replace_nodes(&mut tab.screen, ids, patches); }
+            tabs.iter_mut().for_each(|tab| visit(&mut tab.screen));
         }
         _ => {}
     }
+    if !changed && let Some(entry) = held { reuse.share(node, entry); }
+    changed
 }
 
 fn icon_reference(reference: &str) -> (&str, bool) {

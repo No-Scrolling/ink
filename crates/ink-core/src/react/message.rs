@@ -85,14 +85,14 @@ impl ReactTree {
         let action = |part, name: &'static str| (props.get(name) == Some(&Json::Bool(true))).then(|| target(part, name, vec![]));
         let press = |child, action, long_action, haptic| Node { identity: NodeIdentity(0), kind: NodeKind::Pressable {
             children: vec![child], action, long_action, selected: false, haptic, gestures: Default::default(),
-        } };
+        }.into() };
         let stack = |children, gap, axis, align| Node::stack(children, axis, Some(gap), align, Justification::Start);
         let text = |label: String, size, lines| Node::text(label.into(), Some(size), TextAlign::Start, lines, TextStyle::default());
         let picture = |picture: &Picture, fit| -> Result<Node> {
             ensure!(picture.width.is_finite() && picture.height.is_finite() && picture.width > 0.0
                 && picture.height > 0.0 && picture.width <= 100_000.0 && picture.height <= 100_000.0, "invalid message image dimensions");
             let mut node = Node::image(super::super::image_support()?, image_source(&picture.src)?, None, false, false, picture.width, picture.height, fit);
-            if let NodeKind::Image { looping, .. } = &mut node.kind { *looping = true; }
+            if let NodeKind::Image { looping, .. } = node.kind_mut() { *looping = true; }
             Ok(node)
         };
         let mut labels = vec![text(message.label, 14.0, None)];
@@ -108,7 +108,7 @@ impl ReactTree {
         if let Some(reply) = message.reply {
             let quoted = stack(vec![text(format!("Replying to {}", reply.author), 14.0, None), text(reply.text, 14.0, Some(1))],
                 3.0, Axis::Vertical, Alignment::Start);
-            content.push(press(Node { identity: NodeIdentity(0), kind: NodeKind::MessageQuote { children: vec![quoted] } }, action(3, "onReplyPress"), None, true));
+            content.push(press(Node { identity: NodeIdentity(0), kind: NodeKind::MessageQuote { children: vec![quoted] }.into() }, action(3, "onReplyPress"), None, true));
         }
         if let Some(image) = message.image {
             let mut image = picture(&image, ImageFit::Contain)?;
@@ -124,7 +124,7 @@ impl ReactTree {
                 if let Some(url) = part.url { links.push((start..body.len(), target(5 + index, "onLinkPress", vec![url.into()]))); }
             }
             let mut body = text(body, 20.0, None);
-            if let NodeKind::Text { links: targets, .. } = &mut body.kind { *targets = links; }
+            if let NodeKind::Text { links: targets, .. } = body.kind_mut() { *targets = links; }
             content.push(body);
         }
         if let Some(preview) = message.preview {
@@ -146,12 +146,12 @@ impl ReactTree {
                 stack(vec![picture(&Picture { src, width: 56.0, height: 56.0 }, ImageFit::Contain)?, labels],
                     10.0, Axis::Horizontal, Alignment::Centre)
             } else { labels });
-            content.push(press(Node { identity: NodeIdentity(0), kind: NodeKind::LinkPreview { children } }, action(4, "onPreviewPress"), action(0, "onLongPress"), true));
+            content.push(press(Node { identity: NodeIdentity(0), kind: NodeKind::LinkPreview { children }.into() }, action(4, "onPreviewPress"), action(0, "onLongPress"), true));
         }
         let body = stack(vec![metadata, stack(content, 8.0, Axis::Vertical, Alignment::Stretch)], 4.0, Axis::Vertical, Alignment::Stretch);
         Ok(Some(Node { identity: NodeIdentity(id), kind: NodeKind::Message {
             outgoing: message.outgoing,
             children: vec![press(body, action(0, "onPress"), action(0, "onLongPress"), false)],
-        } }))
+        }.into() }))
     }
 }

@@ -665,7 +665,8 @@ pub enum CameraPreviewKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     identity: NodeIdentity,
-    kind: NodeKind,
+    /// Shared, so that keeping a subtree to compare with the next layout copies nothing.
+    kind: std::sync::Arc<NodeKind>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -687,7 +688,7 @@ enum ProgressStyle {
     Space,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 enum NodeKind {
     #[cfg(feature = "ui-canvas")]
     Canvas { width: f32, height: f32, drawings: Vec<canvas::Drawing> },
@@ -835,7 +836,7 @@ enum NodeKind {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct ScreenNode {
     children: Vec<Node>,
     overlay: Vec<Node>,
@@ -867,6 +868,11 @@ pub(crate) struct ActionBarItem {
 }
 
 impl Node {
+    /// The content of a node which is still being built.
+    fn kind_mut(&mut self) -> &mut NodeKind {
+        std::sync::Arc::get_mut(&mut self.kind).expect("a node is built before it is shared")
+    }
+
     pub fn screen(children: Vec<Self>, title: Option<String>, centred: bool) -> Self {
         Self {
             identity: NodeIdentity(0),
@@ -889,7 +895,7 @@ impl Node {
                 immersive: false,
                 title_action: None,
                 overlay_bars: false,
-            })),
+            })).into(),
         }
     }
 
@@ -908,7 +914,7 @@ impl Node {
                 gap,
                 align,
                 justify,
-            },
+            }.into(),
         }
     }
 
@@ -932,7 +938,7 @@ impl Node {
                 strikethrough: false,
                 line_height: None,
                 scroll: false,
-            },
+            }.into(),
         }
     }
 
@@ -958,7 +964,7 @@ impl Node {
                 prefix,
                 suffix,
                 clear,
-            },
+            }.into(),
         }
     }
 
@@ -976,7 +982,7 @@ impl Node {
                 underline,
                 action,
                 long_action: None,
-            },
+            }.into(),
         }
     }
 
@@ -988,14 +994,14 @@ impl Node {
                 value,
                 action,
                 disabled: false,
-            },
+            }.into(),
         }
     }
 
-    pub const fn icon(mask: Mask, size: f32, tone: Tone) -> Self {
+    pub fn icon(mask: Mask, size: f32, tone: Tone) -> Self {
         Self {
             identity: NodeIdentity(0),
-            kind: NodeKind::Icon { mask, size, tone, bounds: None },
+            kind: NodeKind::Icon { mask, size, tone, bounds: None }.into(),
         }
     }
 
@@ -1035,35 +1041,35 @@ impl Node {
                 width,
                 height,
                 fit,
-            },
+            }.into(),
         }
     }
 
     #[cfg(feature = "camera")]
-    pub const fn camera_preview(controller: ControllerId, kind: CameraPreviewKind) -> Self {
+    pub fn camera_preview(controller: ControllerId, kind: CameraPreviewKind) -> Self {
         Self {
             identity: NodeIdentity(0),
-            kind: NodeKind::CameraPreview { controller, kind },
+            kind: NodeKind::CameraPreview { controller, kind }.into(),
         }
     }
 
     #[cfg(feature = "maps")]
-    pub const fn map_view(controller: ControllerId) -> Self {
+    pub fn map_view(controller: ControllerId) -> Self {
         Self {
             identity: NodeIdentity(0),
-            kind: NodeKind::MapView { controller },
+            kind: NodeKind::MapView { controller }.into(),
         }
     }
 
     pub fn tabs_with_value(value: usize, tabs: Vec<Tab>) -> Self {
         Self {
             identity: NodeIdentity(0),
-            kind: NodeKind::Tabs { value, tabs },
+            kind: NodeKind::Tabs { value, tabs }.into(),
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Tab {
     icon: Mask,
     action: Action,
@@ -3102,7 +3108,7 @@ impl Engine {
 
     #[cfg(feature = "text-input")]
     fn text_input_numeric_for(&self, state: StateId) -> Option<bool> {
-        match &self.text_input_node(state)?.kind {
+        match &*self.text_input_node(state)?.kind {
             #[cfg(feature = "text-input")]
             NodeKind::TextInput { numeric, .. } => Some(*numeric),
             _ => None,
@@ -3112,7 +3118,7 @@ impl Engine {
     #[cfg(feature = "text-input")]
     fn text_input_node(&self, state: StateId) -> Option<&Node> {
         fn find(node: &Node, target: StateId) -> Option<&Node> {
-            match &node.kind {
+            match &*node.kind {
                 #[cfg(feature = "text-input")]
                 NodeKind::TextInput { state, .. } if *state == target => Some(node),
                 #[cfg(feature = "ui-messages")]
@@ -3638,7 +3644,7 @@ impl Engine {
     }
 
     fn auto_focus(&self, node: &Node) -> Option<(NodeIdentity, StateId, TextInputAction)> {
-        match &node.kind {
+        match &*node.kind {
             #[cfg(feature = "text-input")]
             NodeKind::TextInput {
                 state,
@@ -3727,7 +3733,7 @@ impl Engine {
     fn measure_inner(&mut self, node: &Node, available: Rect) -> MeasuredSize {
         #[cfg(feature = "perf")]
         { self.perf.nodes_measured += 1; }
-        match &node.kind {
+        match &*node.kind {
             #[cfg(feature = "ui-canvas")]
             NodeKind::Canvas { width, height, .. } => {
                 let scale = self.viewport.scale.min(available.width / width).min(available.height / height);
@@ -4053,7 +4059,7 @@ impl Engine {
     fn layout_node_inner(&mut self, node: &Node, rect: Rect, screen_bottom_inset: bool) {
         let visible = rect.intersection(self.clip);
         if self.scrolling
-            && !match &node.kind {
+            && !match &*node.kind {
                 NodeKind::Screen(_) | NodeKind::Stack { .. } | NodeKind::Tabs { .. } => true,
                 #[cfg(feature = "ui-lists")]
                 NodeKind::MediaGridRow { .. } | NodeKind::MediaCell { .. } | NodeKind::ReactList { .. } => true,
@@ -4063,7 +4069,7 @@ impl Engine {
         {
             return;
         }
-        match &node.kind {
+        match &*node.kind {
             #[cfg(feature = "ui-canvas")]
             NodeKind::Canvas { width, height, drawings } => self.layout_canvas(node.identity, *width, *height, drawings, rect),
             #[cfg(feature = "ui-lists")]
@@ -4142,7 +4148,7 @@ impl Engine {
                     let size = self.measure(child, Rect { width, ..rect });
                     let child_rect = Rect { x, y: rect.y + (rect.height - size.height) / 2.0, width, height: size.height };
                     #[cfg(feature = "text-input")]
-                    if let NodeKind::TextInput { placeholder, state, action, prefix, suffix, clear, .. } = &child.kind {
+                    if let NodeKind::TextInput { placeholder, state, action, prefix, suffix, clear, .. } = &*child.kind {
                         self.layout_text_input(placeholder, *state, *action, prefix, suffix, clear,
                             Rect { width: width + side + gap, ..child_rect }, side + gap);
                         continue;
@@ -4269,7 +4275,7 @@ impl Engine {
                     _ => None,
                 });
                 if let Some(action) = tap.as_ref() {
-                    let hit = if children.first().is_some_and(|child| matches!(child.kind, NodeKind::Icon { .. })) {
+                    let hit = if children.first().is_some_and(|child| matches!(*child.kind, NodeKind::Icon { .. })) {
                         let width = rect.width.max(self.scaled(52.0));
                         let height = rect.height.max(self.scaled(52.0));
                         Rect { x: rect.x - (width - rect.width) / 2.0, y: rect.y - (height - rect.height) / 2.0, width, height }
@@ -4963,7 +4969,7 @@ impl Engine {
             };
         }
         if children.len() == 1
-            && matches!(laid_out(&children[0]).kind, NodeKind::Stack {
+            && matches!(*laid_out(&children[0]).kind, NodeKind::Stack {
                 axis: Axis::Vertical, justify: Justification::SpaceBetween, ..
             })
         {
@@ -5133,7 +5139,7 @@ impl Engine {
 
     /// The widest line of a row's title and subtitle.
     fn row_text_width(&mut self, text: &Node, available: f32) -> f32 {
-        let NodeKind::Stack { children, .. } = &text.kind else { return available; };
+        let NodeKind::Stack { children, .. } = &*text.kind else { return available; };
         children.iter().map(|line| self.measure(line, Rect { x: 0.0, y: 0.0, width: available, height: f32::INFINITY }).width)
             .fold(0.0, f32::max).min(available)
     }
@@ -5226,9 +5232,9 @@ impl Engine {
             } else {
                 size.width.min(rect.width)
             };
-            let page_centred_child = (matches!(child.kind, NodeKind::Image { .. })
+            let page_centred_child = (matches!(*child.kind, NodeKind::Image { .. })
                 && matches!(align, Alignment::Centre | Alignment::Stretch)
-                || matches!(laid_out(child).kind, NodeKind::Stack { axis: Axis::Vertical, align: Alignment::Centre, .. }))
+                || matches!(*laid_out(child).kind, NodeKind::Stack { axis: Axis::Vertical, align: Alignment::Centre, .. }))
                 && self.scroll_max > 0.0
                 && (rect.x - self.scaled(CONTENT_INSET_START)).abs() < 1.0
                 && (rect.width
@@ -5259,7 +5265,7 @@ impl Engine {
 
     fn measure_horizontal_children(&mut self, children: &[Node], gap: f32, rect: Rect) -> Vec<MeasuredSize> {
         let mut sizes: Vec<_> = children.iter().map(|child| self.measure(child, rect)).collect();
-        let shrinkable = |child: &Node| matches!(laid_out(child).kind,
+        let shrinkable = |child: &Node| matches!(*laid_out(child).kind,
             NodeKind::Text { width: None, .. } | NodeKind::Stack { axis: Axis::Vertical, .. } | NodeKind::Row { .. });
         let label_width: f32 = children.iter().zip(&sizes)
             .filter(|(child, _)| shrinkable(child)).map(|(_, size)| size.width).sum();
@@ -6650,14 +6656,14 @@ fn image_id(key: &RemoteImageKey) -> u64 {
 /// The node whose kind decides how it is sized: gesture handlers wrap a node in a Pressable,
 /// which must not change its layout.
 fn laid_out(node: &Node) -> &Node {
-    match &node.kind {
+    match &*node.kind {
         NodeKind::Pressable { children, .. } if children.len() == 1 => laid_out(&children[0]),
         _ => node,
     }
 }
 
 fn stretchable(node: &Node) -> bool {
-    match &laid_out(node).kind {
+    match &*laid_out(node).kind {
         NodeKind::Stack { .. }
         | NodeKind::RowTitle { .. }
         | NodeKind::Row { .. }
@@ -6687,7 +6693,7 @@ fn stretchable(node: &Node) -> bool {
 }
 
 fn full_bleed_image(node: &Node) -> bool {
-    match &node.kind {
+    match &*node.kind {
         NodeKind::Image { bleed: true, .. } => true,
         _ => false,
     }
@@ -6732,7 +6738,7 @@ fn constrained_axis(content_start: f32, content_size: f32, view_start: f32, view
 }
 
 fn fills_remaining_screen(node: &Node) -> bool {
-    match &node.kind {
+    match &*node.kind {
         #[cfg(any(feature = "ui-playing", feature = "video"))]
         NodeKind::PlayingLayout { .. } => true,
         #[cfg(feature = "camera")]
