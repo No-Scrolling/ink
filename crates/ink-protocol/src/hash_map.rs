@@ -40,6 +40,7 @@ impl Table {
         }
     }
 
+    #[inline]
     fn entry(&self, slot: usize) -> usize {
         self.slots[slot].entry as usize - 1
     }
