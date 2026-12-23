@@ -32,6 +32,8 @@ fn main() {
             "-fno-unwind-tables",
             "-fno-asynchronous-unwind-tables",
             "-ffp-contract=off",
+            // Casts of numbers that no integer can hold are otherwise undefined.
+            "-fno-strict-float-cast-overflow",
             // Shared fragments barely compress and slow every call down.
             "-mno-outline",
             "-fno-ident",

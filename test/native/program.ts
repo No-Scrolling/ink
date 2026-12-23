@@ -5,10 +5,11 @@ import { mkdir } from "node:fs/promises";
 
 export const libraryExtension = process.platform === "darwin" ? "dylib" : "so";
 
-// The flags Android releases use, for measurements. See crates/ink-cli/src/app-build.rs.
-// A program keeps its instance and heap in these on arm64.
-export const programFlags = process.arch === "arm64" ? ["-ffixed-x27", "-ffixed-x28"] : [];
+// A program keeps its instance and heap in these registers on arm64. Numbers that no integer can hold convert as
+// the processor does it, which C otherwise leaves undefined.
+export const programFlags = ["-fno-strict-float-cast-overflow", ...process.arch === "arm64" ? ["-ffixed-x27", "-ffixed-x28"] : []];
 
+// The flags Android releases use, for measurements. See crates/ink-cli/src/app-build.rs.
 const releaseFlags = ["-Os", "-mno-outline", "-fvisibility=hidden", "-fno-asynchronous-unwind-tables", "-fno-ident"];
 
 // INK_COMPILER=porffor selects the previous compiler, in `crates/ink-runtime/program`.
