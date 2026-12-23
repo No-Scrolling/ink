@@ -10,6 +10,7 @@ static Value js_closure(const FunctionInfo* info, u32 captured) {
   f->obj.cell.length = captured;
   f->obj.shape = S->plain[PROTO_FUNCTION];
   f->info = info;
+  if (info->flags & F_GENERATOR) f->obj.shape = S->plain[info->flags & F_ASYNC ? PROTO_ASYNC_GENERATOR_FUNCTION : PROTO_GENERATOR_FUNCTION];  //? GENERATOR ASYNC_GENERATOR
   return object(f);
 }
 
@@ -132,31 +133,32 @@ static Value function_call(Function* f, Value self, u32 argc, const Value* argv)
   return js_call(self, argv[0], argc ? argc - 1 : 0, argv + 1);
 }
 
-// The elements of an array-like object, borrowed when it is an array without holes.
-static const Value* list_of(Value v, u32* count) {
-  if (is_nullish(v)) { *count = 0; return NULL; }
+// The elements of an array-like object.
+static Value list_of(Value v) {
+  if (is_nullish(v)) return js_array(0, NULL);
   if (!is_object(v)) js_type_error("CreateListFromArrayLike called on non-object");
-  if (!is_array(v)) {
-    const u32 length = array_like_length(v);
-    Array* a = array_new(length);
-    for (u32 i = 0; i < length; i++) array_push(a, js_elem(v, number(i)));
-    v = object(a);
+  const u32 length = array_like_length(v);
+  // A real array without holes is copied at once, and the callee cannot change what it was passed.
+  if (is_array(v)) {
+    const Value list = js_array(length, ARR(v)->items->items);
+    for (u32 i = 0; i < length; i++) if (ARR(list)->items->items[i] == HOLE) { const Value item = js_elem(v, number(i)); ARR(list)->items->items[i] = item; }
+    return list;
   }
-  const Array* a = ARR(v);
-  *count = a->obj.cell.length;
-  for (u32 i = 0; i < *count; i++) if (a->items->items[i] == HOLE) a->items->items[i] = UNDEFINED;
-  return a->items->items;
+  Array* a = array_new(length);
+  for (u32 i = 0; i < length; i++) array_push(a, js_elem(v, number(i)));
+  return object(a);
 }
 
 //: Function.prototype.apply(2) *
 static Value function_apply(Function* f, Value self, u32 argc, const Value* argv) {
-  u32 count;
-  const Value* list = list_of(argv[1], &count);
-  return js_call(self, argv[0], count, list);
+  if (!is_callable(self)) not_callable(self, 0);
+  const Value list = list_of(argv[1]);
+  return js_call_list(self, argv[0], list);
 }
 
 // A bound function holds its target, `this` and arguments.
 static Value bound_call(Function* f, Value self, u32 argc, const Value* argv) {
+  js_enter();
   const u32 held = f->obj.cell.length - 2;
   Value* all = __builtin_alloca((held + argc) * 8 + 8);
   memcpy(all, f->captured + 2, held * 8);
@@ -176,12 +178,39 @@ static Value function_bind(Function* f, Value self, u32 argc, const Value* argv)
   b->captured[0] = self;
   b->captured[1] = argv[0];
   if (held) memcpy(b->captured + 2, argv + 1, held * 8);
-  const double length = js_number(js_get(self, A_length)) - held;
+  double length = 0;
+  if (js_has_own(self, A_length)) {
+    const Value of = js_get(self, A_length);
+    if (is_number(of) && !isnan(to_double(of))) length = trunc(to_double(of)) - held;
+  }
   js_define(bound, A_length, number(length > 0 ? length : 0), P_CONFIGURABLE);
   const Value name = js_get(self, A_name);
   js_define(bound, A_name, string(str_concat(str_latin("bound ", 6), is_string(name) ? STR(name) : STR(EMPTY_STRING))), P_CONFIGURABLE);
   return bound;
 }
 
+// There is no source to give back, so every function reads as a native one.
+//: Function.prototype.toString(0) S
+static Value function_to_string(Function* f, Value self, u32 argc, const Value* argv) {
+  if (!is_callable(self)) js_type_error("Function.prototype.toString requires that 'this' be a Function");
+  Builder b = { 0 };
+  build_text(&b, "function ");
+  if (is_kind(self, K_FUNCTION) && FUNCTION(self)->info->name && FUNCTION(self)->info->code != bound_call) build_str(&b, STR(function_name(FUNCTION(self)->info->name)));
+  build_text(&b, "() { [native code] }");
+  return string(build_end(&b));
+}
+
+//: Function.prototype[Symbol.hasInstance](1) B
+static Value function_has_instance(Function* f, Value self, u32 argc, const Value* argv) { return boolean(is_callable(self) && ordinary_instance(argv[0], self)); }
+
+//= Function.prototype.name ""
+//= Function.prototype.length 0
+
+COLD __attribute__((noreturn)) static void no_code(void) { js_error(PROTO_EVAL_ERROR, "Code generation from strings disallowed for this context"); }
 //: new Function(1) FUNCTION
-static Value function_construct(Function* f, Value self, u32 argc, const Value* argv) { js_error(PROTO_EVAL_ERROR, "Code generation from strings disallowed for this context"); }
+static Value function_construct(Function* f, Value self, u32 argc, const Value* argv) { no_code(); }
+//: eval(1)
+static Value global_eval(Function* f, Value self, u32 argc, const Value* argv) {
+  if (is_string(argv[0])) no_code();
+  return argv[0];
+}

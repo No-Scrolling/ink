@@ -1,6 +1,6 @@
 // Properties that arrays, functions and strings have without them being in a shape.
 
-enum { ARRAY_FROZEN = 8, ARRAY_SEALED = 16, ARRAY_ARGUMENTS = 32, FUNCTION_REVEALED = 8 };
+enum { ARRAY_FROZEN = 8, ARRAY_SEALED = 16, ARRAY_ARGUMENTS = 32, ARRAY_FIXED_LENGTH = 64, FUNCTION_REVEALED = 8 };
 
 // A function's `length`, `name` and `prototype` are made the first time anything looks at one of them.
 static void function_reveal(Obj* o) {
@@ -23,7 +23,7 @@ static enum Exotic exotic_get(Obj* o, Key key, Value* value, u32* flags) {
   const u32 index = ATOM(key).index;
   switch (o->cell.kind) {
     case K_ARRAY:
-      if (key == A_length && !(o->cell.flags & ARRAY_ARGUMENTS)) { *value = integer(o->cell.length); *flags = o->cell.flags & ARRAY_FROZEN ? 0 : P_WRITABLE; return EX_VALUE; }
+      if (key == A_length && !(o->cell.flags & ARRAY_ARGUMENTS)) { *value = integer(o->cell.length); *flags = o->cell.flags & (ARRAY_FROZEN | ARRAY_FIXED_LENGTH) ? 0 : P_WRITABLE; return EX_VALUE; }
       if (index >= o->cell.length || ((Array*)o)->items->items[index] == HOLE) return EX_NONE;
       *value = ((Array*)o)->items->items[index];
       *flags = o->cell.flags & ARRAY_FROZEN ? P_ENUMERABLE : o->cell.flags & ARRAY_SEALED ? P_ENUMERABLE | P_WRITABLE : P_PLAIN;
@@ -55,8 +55,9 @@ static enum Exotic exotic_set(Obj* o, Key key, Value value) {
   if (key == A_length && !(o->cell.flags & ARRAY_ARGUMENTS)) {
     const double length = js_number(value);
     if (length != (u32)length) js_error(PROTO_RANGE_ERROR, "Invalid array length");
-    if (o->cell.flags & ARRAY_FROZEN) return EX_ABSENT;
-    array_resize(a, length);
+    if (o->cell.flags & (ARRAY_FROZEN | ARRAY_FIXED_LENGTH)) return EX_ABSENT;
+    if (length >= o->cell.length) array_resize(a, length);
+    else if (!array_truncate(a, length)) return EX_ABSENT;
     return EX_VALUE;
   }
   if (index == NOT_INDEX) return EX_NONE;
@@ -64,9 +65,38 @@ static enum Exotic exotic_set(Obj* o, Key key, Value value) {
     if (a->items->items[index] != HOLE) { if (o->cell.flags & ARRAY_FROZEN) return EX_ABSENT; a->items->items[index] = value; return EX_VALUE; }
     if (shape_find(o->shape, key) >= 0) return EX_NONE;
   }
-  if (is_closed(o)) return EX_ABSENT;
+  if (is_closed(o) || (index >= o->cell.length && o->cell.flags & ARRAY_FIXED_LENGTH)) return EX_ABSENT;
   array_set(a, index, value);
   return EX_VALUE;
+}
+
+// Shortens an array, stopping above the last element that cannot be deleted.
+static bool array_truncate(Array* a, u32 length) {
+  Obj* o = &a->obj;
+  u32 stop = length;
+  if (o->cell.flags & (ARRAY_FROZEN | ARRAY_SEALED)) for (u32 i = o->cell.length; i > stop; i--) if (a->items->items[i - 1] != HOLE) stop = i;
+  for (u32 i = 0; i < o->shape->cell.length; i++) {
+    const Prop p = o->shape->props->items[i];
+    const u32 index = ATOM(p.key).index;
+    if (index != NOT_INDEX && index >= stop && !(p.flags & P_CONFIGURABLE)) stop = index + 1;
+  }
+  for (u32 i = o->shape->cell.length; i--;) {
+    const Key key = o->shape->props->items[i].key;
+    const u32 index = ATOM(key).index;
+    if (index != NOT_INDEX && index >= stop) js_delete(object(o), key);
+  }
+  array_resize(a, stop);
+  return stop == length;
+}
+
+// An element of a typed array can only be given a value.
+static bool typed_define(Obj* o, Key key, const Descriptor* d) {
+  Value value;
+  u32 flags;
+  if (exotic_get(o, key, &value, &flags) != EX_VALUE) return false;
+  if (d->has & (D_GET | D_SET) || (d->has & ~d->flags & P_PLAIN)) return false;
+  if (d->has & D_VALUE) typed_set_property(o, key, d->value);
+  return true;
 }
 
 static enum Exotic exotic_delete(Obj* o, Key key) {

@@ -140,22 +140,63 @@ static Value error_uri(Function* f, Value self, u32 argc, const Value* argv) { r
 //: new EvalError(1) EVAL_ERROR
 static Value error_eval(Function* f, Value self, u32 argc, const Value* argv) { return error_construct(PROTO_EVAL_ERROR, argv[0], argv[1]); }
 
-//= Error.prototype.message ""
-//= Error.prototype.name "Error"
-//= TypeError.prototype.name "TypeError"
-//= RangeError.prototype.name "RangeError"
-//= SyntaxError.prototype.name "SyntaxError"
-//= ReferenceError.prototype.name "ReferenceError"
-//= URIError.prototype.name "URIError"
-//= EvalError.prototype.name "EvalError"
+//: new AggregateError(2) AGGREGATE_ERROR
+static Value error_aggregate(Function* f, Value self, u32 argc, const Value* argv) {
+  const Value error = error_construct(PROTO_AGGREGATE_ERROR, argv[1], argv[2]), errors = js_array(0, NULL);
+  js_append_all(errors, argv[0]);
+  js_define(error, A_errors, errors, P_WRITABLE | P_CONFIGURABLE);
+  return error;
+}
 
-//: Error.prototype.toString(0) S
-static Value error_to_string(Function* f, Value self, u32 argc, const Value* argv) {
-  if (!is_object(self)) js_type_error("Error.prototype.toString requires that 'this' be an Object");
-  const Value name = js_get(self, A_name), message = js_get(self, A_message);
+//: Error.isError(1) B
+static Value error_is_error(Function* f, Value self, u32 argc, const Value* argv) { return boolean(is_kind(argv[0], K_ERROR)); }
+
+// There are no frames to list, so a stack is the name and message.
+static Value error_stack(Value error) {
+  const Value name = js_get(error, A_name), message = js_get(error, A_message);
   Str* first = is_undefined(name) ? str_latin("Error", 5) : js_string(name);
   Str* second = is_undefined(message) ? STR(EMPTY_STRING) : js_string(message);
   if (!first->cell.length) return string(second);
   if (!second->cell.length) return string(first);
   return string(str_concat(str_concat(first, str_latin(": ", 2)), second));
+}
+//: get Error.prototype.stack(0) US
+static Value error_get_stack(Function* f, Value self, u32 argc, const Value* argv) {
+  if (!is_object(self)) js_type_error("Error.prototype.stack requires that 'this' be an Object");
+  return is_kind(self, K_ERROR) ? error_stack(self) : UNDEFINED;
+}
+//: set Error.prototype.stack(1) U
+static Value error_set_stack(Function* f, Value self, u32 argc, const Value* argv) {
+  if (!is_object(self) || self == S->protos[PROTO_ERROR] || !is_string(argv[0])) js_type_error("Cannot set the stack of this value");
+  js_define(self, A_stack, argv[0], P_PLAIN);
+  return UNDEFINED;
+}
+//: Error.captureStackTrace(1) U
+static Value error_capture(Function* f, Value self, u32 argc, const Value* argv) {
+  if (!is_object(argv[0])) js_type_error("Invalid argument");
+  js_define(argv[0], A_stack, error_stack(argv[0]), P_WRITABLE | P_CONFIGURABLE);
+  return UNDEFINED;
+}
+
+//= Error.prototype.message ""
+//= Error.prototype.name "Error"
+//= TypeError.prototype.name "TypeError"
+//= TypeError.prototype.message ""
+//= RangeError.prototype.name "RangeError"
+//= RangeError.prototype.message ""
+//= SyntaxError.prototype.name "SyntaxError"
+//= SyntaxError.prototype.message ""
+//= ReferenceError.prototype.name "ReferenceError"
+//= ReferenceError.prototype.message ""
+//= URIError.prototype.name "URIError"
+//= URIError.prototype.message ""
+//= EvalError.prototype.name "EvalError"
+//= EvalError.prototype.message ""
+//= AggregateError.prototype.name "AggregateError"
+//= AggregateError.prototype.message ""
+
+//: Error.prototype.toString(0) S
+static Value error_to_string(Function* f, Value self, u32 argc, const Value* argv) {
+  if (!is_object(self)) js_type_error("Error.prototype.toString requires that 'this' be an Object");
+  return error_stack(self);
 }

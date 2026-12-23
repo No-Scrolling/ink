@@ -39,7 +39,8 @@ static void rehash_atoms(u32 size) {
   S->atom_table = calloc(size, sizeof *S->atom_table);
   if (!S->atom_table) out_of_memory();
   for (Key key = 1; key < S->atom_count; key++) {
-    if (!is_string(S->atoms[key].value)) continue;
+    // A symbol's description can be a string too.
+    if (S->atoms[key].next == NOT_INDEX || !is_string(S->atoms[key].value)) continue;
     u32* bucket = &S->atom_table[str_hash(STR(S->atoms[key].value)) & S->atom_mask];
     S->atoms[key].next = *bucket;
     *bucket = key;
@@ -69,6 +70,7 @@ static Key js_atom(Value v) {
 static Value new_symbol(Value description) {
   const Key key = add_atom(UNDEFINED, 0);
   S->atoms[key].value = description;
+  S->atoms[key].next = NOT_INDEX;
   return TAG(T_SYMBOL) | key;
 }
 INLINE bool is_symbol_key(Key key) { return S->atoms[key].next == NOT_INDEX; }
@@ -366,13 +368,20 @@ COLD __attribute__((noreturn)) static void read_only(Key key) {
 
 INLINE bool is_closed(const Obj* o) { return o->shape->cell.flags & SHAPE_CLOSED; }
 
+// Whether a new element of an array may meet a setter first.
+static bool asks_prototype(const Obj* o, Key key) {
+  const u32 index = ATOM(key).index;
+  return o->cell.kind == K_ARRAY && index != NOT_INDEX && o->shape->proto != S->protos[PROTO_ARRAY]
+    && (index >= o->cell.length || ((const Array*)o)->items->items[index] == HOLE);
+}
+
 static bool js_try_set(Value target, Key key, Value value, Value receiver) {
   Value at = proto_of(target);
   if (at == HOLE) nullish_error(target, key, "Cannot set properties of");
   for (; is_object(at); at = OBJ(at)->shape->proto) {
     Obj* o = OBJ(at);
     if (o->cell.kind == K_PROXY) return proxy_set(at, key, value, receiver);  //? PROXY
-    if (at == receiver && is_exotic(o) && !is_closed(o)) {
+    if (at == receiver && is_exotic(o) && !is_closed(o) && !asks_prototype(o, key)) {
       const enum Exotic e = exotic_set(o, key, value);
       if (e != EX_NONE) return e == EX_VALUE;
     }
@@ -395,15 +404,14 @@ static bool js_try_set(Value target, Key key, Value value, Value receiver) {
     break;
   }
   if (!is_object(receiver)) return false;
-  Obj* o = OBJ(receiver);
+  // Another receiver is asked what it has and told what to define, which a proxy can see.
   if (receiver != target) {
-    Found found;
-    if (own_property(o, key, &found)) {
-      if (found.flags & P_ACCESSOR || !(found.flags & P_WRITABLE)) return false;
-      js_define(receiver, key, value, found.flags);
-      return true;
-    }
+    Descriptor current, d = { D_VALUE, 0, value, UNDEFINED, UNDEFINED };
+    if (!get_own_property(receiver, key, &current)) d = (Descriptor){ D_ALL_DATA, P_PLAIN, value, UNDEFINED, UNDEFINED };
+    else if (current.has & D_GET || !(current.flags & P_WRITABLE)) return false;
+    return define_own_property(receiver, key, &d);
   }
+  Obj* o = OBJ(receiver);
   if (is_closed(o)) return false;
   if (is_exotic(o)) {
     const enum Exotic e = exotic_set(o, key, value);
@@ -422,6 +430,11 @@ static void js_set(Value target, Key key, Value value) {
     }
   }
   if (!js_try_set(target, key, value, target)) read_only(key);
+}
+
+// `super.key = value` in a method of `home`.
+static void js_set_super(Value home, Key key, Value value, Value self) {
+  if (!js_try_set(js_get_prototype(home), key, value, self)) read_only(key);
 }
 
 // Creates or replaces an own property without calling setters.
@@ -483,7 +496,7 @@ static bool js_delete(Value target, Key key) {
 static bool js_has_own(Value target, Key key) {
   if (is_string(target)) return key == A_length || ATOM(key).index < STR(target)->cell.length;
   if (!is_object(target)) return false;
-  if (OBJ(target)->cell.kind == K_PROXY) return proxy_has(target, key);  //? PROXY
+  if (OBJ(target)->cell.kind == K_PROXY) { Descriptor d; return proxy_get_own(target, key, &d); }  //? PROXY
   Found found;
   return own_property(OBJ(target), key, &found);
 }
@@ -505,55 +518,80 @@ static Value js_get_prototype(Value v) {
   return proto;
 }
 
-static void js_set_prototype(Value target, Value proto) {
-  if (!is_object(target) || !(is_object(proto) || proto == JS_NULL)) return;
+static bool set_prototype(Value target, Value proto) {
+  if (is_kind(target, K_PROXY)) return proxy_set_prototype(target, proto);  //? PROXY
   Obj* o = OBJ(target);
-  if (o->shape->proto == proto) return;
-  if (is_closed(o)) js_type_error("Object is not extensible");
-  for (Value at = proto; is_object(at); at = OBJ(at)->shape->proto) if (at == target) js_type_error("Cyclic prototype value");
+  if (o->shape->proto == proto) return true;
+  if (is_closed(o) || target == S->protos[PROTO_OBJECT]) return false;
+  for (Value at = proto; is_object(at); at = OBJ(at)->shape->proto) if (at == target) return false;
   if (is_object(proto)) OBJ(proto)->cell.flags |= SHAPE_PROTO;
   if (o->shape->cell.length == 0 && !(o->shape->cell.flags & SHAPE_UNIQUE)) o->shape = shape_of_proto(proto);
   else own_shape(o)->proto = proto;
   flush_cache();
+  return true;
 }
 
-// Not by the atoms themselves: the C library may be using the register that holds the instance.
-static int by_index(const void* a, const void* b) {
-  const u64 x = *(const u64*)a, y = *(const u64*)b;
-  return x < y ? -1 : x > y;
+static void js_set_prototype(Value target, Value proto) {
+  if (!is_object(target) || !(is_object(proto) || proto == JS_NULL)) return;
+  if (!set_prototype(target, proto)) js_type_error(is_closed(OBJ(target)) ? "Object is not extensible" : "Cyclic prototype value");
+}
+
+// A Shell sort, because `qsort` would call back with the instance's register in the C library's use.
+static void sort_indices(Key* keys, u32 count) {
+  u32 gap = 1;
+  while (gap < count / 3) gap = gap * 3 + 1;
+  for (; gap; gap /= 3) for (u32 i = gap; i < count; i++) {
+    const Key key = keys[i];
+    u32 at = i;
+    for (; at >= gap && ATOM(keys[at - gap]).index > ATOM(key).index; at -= gap) keys[at] = keys[at - gap];
+    keys[at] = key;
+  }
+}
+
+// Names which are indices go upwards, merged from the elements and the shape.
+static void add_indices(Array* keys, Value target, u32 which) {
+  const u32 count = is_string(target) ? STR(target)->cell.length : exotic_length(OBJ(target));
+  Shape* s = is_object(target) ? OBJ(target)->shape : NULL;
+  u32 named = 0;
+  if (s) for (u32 i = 0; i < s->cell.length; i++) named += ATOM(s->props->items[i].key).index != NOT_INDEX;
+  Key* sorted = NULL;
+  u32 found = 0;
+  if (named) {
+    sorted = (Key*)((Bytes*)gc_alloc(sizeof(Bytes) + named * sizeof(Key), K_BYTES))->bytes;
+    for (u32 i = 0; i < s->cell.length; i++) {
+      const Prop p = s->props->items[i];
+      if (ATOM(p.key).index != NOT_INDEX && !(which & KEYS_ENUMERABLE && !(p.flags & P_ENUMERABLE))) sorted[found++] = p.key;
+    }
+    sort_indices(sorted, found);
+  }
+  const Value* elements = is_array(target) ? ARR(target)->items->items : NULL;
+  u32 at = 0;
+  for (u32 i = 0; i < count; i++) {
+    while (at < found && ATOM(sorted[at]).index < i) array_push(keys, S->atoms[sorted[at++]].value);
+    if (elements && elements[i] == HOLE) continue;
+    array_push(keys, string(number_text(i)));
+  }
+  while (at < found) array_push(keys, S->atoms[sorted[at++]].value);
 }
 
 // Names in the order the language gives them: indices upwards, then the rest as they were added.
 static Value js_own_keys(Value target, u32 which) {
-  Array* keys = array_new(8);
-  if (is_string(target) || is_object(target)) {
-    if (is_kind(target, K_PROXY)) return proxy_keys(target);  //? PROXY
-    const u32 count = is_string(target) ? STR(target)->cell.length : exotic_length(OBJ(target));
-    if (which & KEYS_STRINGS) for (u32 i = 0; i < count; i++) {
-      if (is_array(target) && ARR(target)->items->items[i] == HOLE) continue;
-      array_push(keys, string(number_text(i)));
+  if (is_kind(target, K_PROXY)) return proxy_keys(target, which);  //? PROXY
+  const bool is_holder = is_object(target);
+  Array* keys = array_new(is_holder ? OBJ(target)->shape->cell.length : 8);
+  if (!is_holder && !is_string(target)) return object(keys);
+  Obj* o = is_holder ? OBJ(target) : NULL;
+  if (which & KEYS_STRINGS) {
+    // A plain object has nothing outside its shape, and rarely an index in it.
+    bool indices = !o || o->cell.kind != K_OBJECT;
+    if (!indices) for (u32 i = 0; i < o->shape->cell.length && !indices; i++) indices = ATOM(o->shape->props->items[i].key).index != NOT_INDEX;
+    if (indices) add_indices(keys, target, which);
+    if (!(which & KEYS_ENUMERABLE)) {
+      if (!o || (o->cell.kind == K_ARRAY && !(o->cell.flags & ARRAY_ARGUMENTS)) || (o->cell.kind == K_BOXED && is_string(((Boxed*)o)->value))) array_push(keys, S->atoms[A_length].value);
     }
   }
-  if (!is_object(target)) return object(keys);
-  Obj* o = OBJ(target);
-  if (which & KEYS_STRINGS && !(which & KEYS_ENUMERABLE)) {
-    if (o->cell.kind == K_ARRAY) array_push(keys, S->atoms[A_length].value);
-  }
+  if (!o) return object(keys);
   Shape* s = o->shape;
-  u32 indices = 0;
-  for (u32 i = 0; i < s->cell.length; i++) indices += ATOM(s->props->items[i].key).index != NOT_INDEX;
-  if (indices && which & KEYS_STRINGS) {
-    u64* sorted = malloc(indices * sizeof(u64));
-    if (!sorted) out_of_memory();
-    u32 count = 0;
-    for (u32 i = 0; i < s->cell.length; i++) {
-      const Prop p = s->props->items[i];
-      if (ATOM(p.key).index != NOT_INDEX && !(which & KEYS_ENUMERABLE && !(p.flags & P_ENUMERABLE))) sorted[count++] = (u64)ATOM(p.key).index << 32 | p.key;
-    }
-    qsort(sorted, count, sizeof(u64), by_index);
-    for (u32 i = 0; i < count; i++) array_push(keys, S->atoms[(Key)sorted[i]].value);
-    free(sorted);
-  }
   for (u32 pass = KEYS_STRINGS; pass <= KEYS_SYMBOLS; pass <<= 1) {
     if (!(which & pass)) continue;
     for (u32 i = 0; i < s->cell.length; i++) {
@@ -564,6 +602,236 @@ static Value js_own_keys(Value target, u32 which) {
     }
   }
   return object(keys);
+}
+
+// Whether what an object holds can be read straight from a shape that nothing changes in place.
+static bool is_steady(Value v) {
+  if (!is_kind(v, K_OBJECT)) return false;
+  const Shape* s = OBJ(v)->shape;
+  if (s->cell.flags & SHAPE_UNIQUE) return false;
+  for (u32 i = 0; i < s->cell.length; i++) if (ATOM(s->props->items[i].key).index != NOT_INDEX) return false;
+  return true;
+}
+
+typedef void (*Visit)(Value context, Key key, Value value);
+
+// Visits the own enumerable properties of a value, reading each just before its turn.
+static void each_own(Value source, u32 which, Value context, Visit visit) {
+  which |= KEYS_ENUMERABLE;
+  if (is_steady(source)) {
+    Obj* o = OBJ(source);
+    Shape* s = o->shape;
+    const u32 count = s->cell.length;
+    for (u32 pass = KEYS_STRINGS; pass <= KEYS_SYMBOLS; pass <<= 1) {
+      if (!(which & pass)) continue;
+      for (u32 i = 0; i < count; i++) {
+        const Prop p = s->props->items[i];
+        if (is_private(p.key) || is_symbol_key(p.key) != (pass == KEYS_SYMBOLS)) continue;
+        if (likely(o->shape == s && !(p.flags & P_ACCESSOR))) { if (p.flags & P_ENUMERABLE) visit(context, p.key, *slot(o, i)); continue; }
+        Descriptor d;
+        if (get_own_property(source, p.key, &d) && d.flags & P_ENUMERABLE) visit(context, p.key, js_get(source, p.key));
+      }
+    }
+    return;
+  }
+  // A proxy lists every key, so that each is asked for only once.
+  const Value keys = js_own_keys(source, which & ~KEYS_ENUMERABLE);
+  for (u32 i = 0; i < ARR(keys)->obj.cell.length; i++) {
+    const Key key = js_atom(ARR(keys)->items->items[i]);
+    Descriptor d;
+    if (get_own_property(source, key, &d) && d.flags & P_ENUMERABLE) visit(context, key, js_get(source, key));
+  }
+}
+
+// Property descriptors
+
+static Value revealed(Value v) { return is_builtin(v) ? builtin_value((u32)v) : v; }
+
+static bool get_own_property(Value target, Key key, Descriptor* d) {
+  if (is_kind(target, K_PROXY)) return proxy_get_own(target, key, d);  //? PROXY
+  Found found;
+  if (!own_property(OBJ(target), key, &found)) return false;
+  *d = (Descriptor){ D_ALL_DATA, found.flags & P_PLAIN, UNDEFINED, UNDEFINED, UNDEFINED };
+  if (found.flags & P_ACCESSOR) {
+    d->has = D_ALL_ACCESSOR;
+    d->get = revealed(GETTER(found.value));
+    d->set = revealed(SETTER(found.value));
+  } else d->value = revealed(found.value);
+  return true;
+}
+
+static bool array_define_length(Array* a, const Descriptor* d) {
+  Obj* o = &a->obj;
+  const bool writable = !(o->cell.flags & (ARRAY_FROZEN | ARRAY_FIXED_LENGTH));
+  u32 length = o->cell.length;
+  if (d->has & D_VALUE) {
+    const u32 wanted = to_int32(js_number(d->value));
+    if (wanted != js_number(d->value)) js_error(PROTO_RANGE_ERROR, "Invalid array length");
+    length = wanted;
+  }
+  if (d->has & (D_GET | D_SET) || d->flags & d->has & (P_CONFIGURABLE | P_ENUMERABLE)) return false;
+  if (!writable) return !(d->flags & d->has & P_WRITABLE) && length == o->cell.length;
+  bool done = true;
+  if (length >= o->cell.length) array_resize(a, length);
+  else done = array_truncate(a, length);
+  if (d->has & P_WRITABLE && !(d->flags & P_WRITABLE)) o->cell.flags |= ARRAY_FIXED_LENGTH;
+  return done;
+}
+
+// [[DefineOwnProperty]], with ValidateAndApplyPropertyDescriptor. False means it was refused.
+static bool define_own_property(Value target, Key key, const Descriptor* d) {
+  if (is_kind(target, K_PROXY)) return proxy_define_own(target, key, d);  //? PROXY
+  Obj* o = OBJ(target);
+  const u32 index = ATOM(key).index;
+  if (o->cell.kind == K_ARRAY) {
+    if (key == A_length && !(o->cell.flags & ARRAY_ARGUMENTS)) return array_define_length((Array*)o, d);
+    if (index != NOT_INDEX && index >= o->cell.length && o->cell.flags & ARRAY_FIXED_LENGTH) return false;
+  }
+  if (o->cell.kind == K_FUNCTION) function_reveal(o);
+  if (o->cell.kind == K_TYPED && index != NOT_INDEX) return typed_define(o, key, d);  //? TYPED
+  Descriptor current;
+  const bool accessor = d->has & (D_GET | D_SET), data = d->has & (D_VALUE | P_WRITABLE);
+  if (!get_own_property(target, key, &current)) {
+    if (is_closed(o)) return false;
+    const u32 flags = d->flags & d->has & P_PLAIN;
+    if (accessor) js_define_accessor(target, key, d->has & D_GET ? d->get : UNDEFINED, d->has & D_SET ? d->set : UNDEFINED, flags);
+    else js_define(target, key, d->has & D_VALUE ? d->value : UNDEFINED, flags);
+    return true;
+  }
+  const bool was_accessor = current.has & D_GET;
+  if (!(current.flags & P_CONFIGURABLE)) {
+    if (d->flags & d->has & P_CONFIGURABLE) return false;
+    if (d->has & P_ENUMERABLE && (d->flags ^ current.flags) & P_ENUMERABLE) return false;
+    if ((accessor && !was_accessor) || (data && was_accessor)) return false;
+    if (was_accessor) {
+      if ((d->has & D_GET && d->get != current.get) || (d->has & D_SET && d->set != current.set)) return false;
+    } else if (!(current.flags & P_WRITABLE)) {
+      if (d->flags & d->has & P_WRITABLE) return false;
+      if (d->has & D_VALUE && !js_same(d->value, current.value)) return false;
+    }
+  }
+  const bool becomes_accessor = accessor || (was_accessor && !data);
+  u32 flags = (current.flags & ~(d->has & P_PLAIN)) | (d->flags & d->has & P_PLAIN);
+  if (becomes_accessor != was_accessor && !(d->has & P_WRITABLE)) flags &= ~P_WRITABLE;
+  if (becomes_accessor) {
+    js_define_accessor(target, key, d->has & D_GET ? d->get : was_accessor ? current.get : UNDEFINED, d->has & D_SET ? d->set : was_accessor ? current.set : UNDEFINED, flags & (P_ENUMERABLE | P_CONFIGURABLE));
+    return true;
+  }
+  const Value value = d->has & D_VALUE ? d->value : was_accessor ? UNDEFINED : current.value;
+  if (!was_accessor && flags == current.flags) {
+    if (value == current.value) return true;
+    // An element that keeps its attributes stays where it is.
+    if (o->cell.kind == K_ARRAY && index < o->cell.length && ((Array*)o)->items->items[index] != HOLE) { ((Array*)o)->items->items[index] = value; return true; }
+  }
+  js_define(target, key, value, flags);
+  return true;
+}
+
+static Descriptor to_descriptor(Value v) {
+  if (!is_object(v)) js_type_error("Property description must be an object");
+  Descriptor d = { 0, 0, UNDEFINED, UNDEFINED, UNDEFINED };
+  static const Key names[] = { A_enumerable, A_configurable, A_value, A_writable, A_get, A_set };
+  static const u8 bits[] = { P_ENUMERABLE, P_CONFIGURABLE, D_VALUE, P_WRITABLE, D_GET, D_SET };
+  for (u32 i = 0; i < 6; i++) {
+    if (!js_has(v, names[i])) continue;
+    const Value part = js_get(v, names[i]);
+    d.has |= bits[i];
+    if (bits[i] & P_PLAIN) { if (js_truthy(part)) d.flags |= bits[i]; }
+    else if (bits[i] == D_VALUE) d.value = part;
+    else {
+      if (!is_undefined(part) && !is_callable(part)) js_type_error("Getter and setter must be functions");
+      if (bits[i] == D_GET) d.get = part; else d.set = part;
+    }
+  }
+  if (d.has & (D_GET | D_SET) && d.has & (D_VALUE | P_WRITABLE)) js_type_error("A property cannot have both accessors and a value");
+  return d;
+}
+
+static Value from_descriptor(const Descriptor* d) {
+  const Value v = js_plain();
+  if (d->has & D_VALUE) js_define(v, A_value, d->value, P_PLAIN);
+  if (d->has & P_WRITABLE) js_define(v, A_writable, boolean(d->flags & P_WRITABLE), P_PLAIN);
+  if (d->has & D_GET) js_define(v, A_get, d->get, P_PLAIN);
+  if (d->has & D_SET) js_define(v, A_set, d->set, P_PLAIN);
+  if (d->has & P_ENUMERABLE) js_define(v, A_enumerable, boolean(d->flags & P_ENUMERABLE), P_PLAIN);
+  if (d->has & P_CONFIGURABLE) js_define(v, A_configurable, boolean(d->flags & P_CONFIGURABLE), P_PLAIN);
+  return v;
+}
+
+static void define_or_throw(Value target, Key key, const Descriptor* d) {
+  if (!define_own_property(target, key, d)) js_type_error("Cannot redefine property");
+}
+
+// Integrity
+
+static bool is_extensible(Value v) {
+  if (is_kind(v, K_PROXY)) return proxy_is_extensible(v);  //? PROXY
+  return !is_closed(OBJ(v));
+}
+
+static bool prevent_extensions(Value v) {
+  if (is_kind(v, K_PROXY)) return proxy_prevent_extensions(v);  //? PROXY
+  Obj* o = OBJ(v);
+  if (o->cell.kind == K_FUNCTION) function_reveal(o);
+  own_shape(o)->cell.flags |= SHAPE_CLOSED;
+  return true;
+}
+
+// Object.seal, and with `frozen` Object.freeze.
+static bool seal_object(Value v, bool frozen) {
+  if (!prevent_extensions(v)) return false;
+  if (is_kind(v, K_PROXY)) { seal_each(v, frozen); return true; }  //? PROXY
+  Obj* o = OBJ(v);
+  if (o->cell.kind == K_TYPED && typed_length(o)) js_type_error("Cannot freeze array buffer views with elements");  //? TYPED
+  if (o->cell.kind == K_ARRAY) o->cell.flags |= frozen ? ARRAY_SEALED | ARRAY_FROZEN : ARRAY_SEALED;
+  Shape* s = own_shape(o);
+  for (u32 i = 0; i < s->cell.length; i++) {
+    Prop* p = &s->props->items[i];
+    if (is_private(p->key)) continue;
+    p->flags &= frozen && !(p->flags & P_ACCESSOR) ? ~(P_CONFIGURABLE | P_WRITABLE) : ~P_CONFIGURABLE;
+  }
+  flush_cache();
+  return true;
+}
+
+static void seal_each(Value v, bool frozen) {
+  const Value keys = js_own_keys(v, KEYS_STRINGS | KEYS_SYMBOLS);
+  for (u32 i = 0; i < ARR(keys)->obj.cell.length; i++) {
+    const Key key = js_atom(ARR(keys)->items->items[i]);
+    Descriptor d = { P_CONFIGURABLE, 0, UNDEFINED, UNDEFINED, UNDEFINED }, current;
+    if (frozen) {
+      if (!get_own_property(v, key, &current)) continue;
+      if (!(current.has & D_GET)) d.has |= P_WRITABLE;
+    }
+    define_or_throw(v, key, &d);
+  }
+}
+
+// Object.isSealed, and with `frozen` Object.isFrozen.
+static bool is_sealed(Value v, bool frozen) {
+  if (!is_object(v)) return true;
+  if (is_extensible(v)) return false;
+  Obj* o = OBJ(v);
+  if (o->cell.kind == K_PROXY) {  //? PROXY
+    const Value keys = js_own_keys(v, KEYS_STRINGS | KEYS_SYMBOLS);  //? PROXY
+    for (u32 i = 0; i < ARR(keys)->obj.cell.length; i++) {  //? PROXY
+      Descriptor d;  //? PROXY
+      if (!get_own_property(v, js_atom(ARR(keys)->items->items[i]), &d)) continue;  //? PROXY
+      if (d.flags & P_CONFIGURABLE || (frozen && d.has & D_VALUE && d.flags & P_WRITABLE)) return false;  //? PROXY
+    }  //? PROXY
+    return true;  //? PROXY
+  }  //? PROXY
+  if (o->cell.kind == K_TYPED && typed_length(o)) return false;  //? TYPED
+  if (o->cell.kind == K_ARRAY) {
+    if (frozen && !(o->cell.flags & (ARRAY_FROZEN | ARRAY_FIXED_LENGTH)) && !(o->cell.flags & ARRAY_ARGUMENTS)) return false;
+    if (!(o->cell.flags & (frozen ? ARRAY_FROZEN : ARRAY_SEALED))) for (u32 i = 0; i < o->cell.length; i++) if (((Array*)o)->items->items[i] != HOLE) return false;
+  }
+  for (u32 i = 0; i < o->shape->cell.length; i++) {
+    const Prop p = o->shape->props->items[i];
+    if (is_private(p.key)) continue;
+    if (p.flags & P_CONFIGURABLE || (frozen && !(p.flags & P_ACCESSOR) && p.flags & P_WRITABLE)) return false;
+  }
+  return true;
 }
 
 // Elements
@@ -601,7 +869,7 @@ static void js_set_elem(Value target, Value key, Value value) {
     if (likely(is_array(target)) && !is_closed(OBJ(target))) {
       Array* a = ARR(target);
       if (likely(index < a->obj.cell.length && a->items->items[index] != HOLE)) { a->items->items[index] = value; return; }
-      if (index == a->obj.cell.length) { array_push(a, value); return; }
+      if (index == a->obj.cell.length && !(a->obj.cell.flags & ARRAY_FIXED_LENGTH) && a->obj.shape->proto == S->protos[PROTO_ARRAY]) { array_push(a, value); return; }
     }
     if (is_kind(target, K_TYPED)) { typed_set(OBJ(target), index, value); return; }  //? TYPED
   }
