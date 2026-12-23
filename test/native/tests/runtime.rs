@@ -955,6 +955,17 @@ fn importing_what_is_not_in_the_bundle_rejects() {
 }
 
 #[test]
+fn a_program_clears_the_stack_of_an_error() {
+    if !compiled_engine() {
+        return; // QuickJS only takes text for a stack.
+    }
+    let (_runtime, events) = spawn(source_script(
+        "const error = new Error('kept');\nerror.stack = undefined;\n__inkPost([error.stack, error.message].join());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from(",kept"));
+}
+
+#[test]
 fn a_bigint_literal_names_a_property() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost(Object.keys({ 999999999999999999n: 1, 1n() {}, 0x10n: 3 }).join());",
