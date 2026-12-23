@@ -64,10 +64,22 @@ impl TextStyle {
         Self { weight: FontWeight::Regular, tabular_numbers, letter_spacing: 0.0 }
     }
 
+    #[inline]
+    pub fn weight(self) -> FontWeight {
+        if sets!("weight") { self.weight } else { FontWeight::Regular }
+    }
+
+    #[inline]
+    pub fn tabular_numbers(self) -> bool {
+        self.tabular_numbers && (sets!("tabularNumbers") || uses!("row") || uses!("toggle") || uses!("capture")
+            || cfg!(any(feature = "ui-playing", feature = "video")))
+    }
+
     /// The letter spacing in pixels for text laid out at `size` pixels of ascent-to-descent
     /// height, the scale glyphs are rasterised at.
+    #[inline]
     pub fn letter_spacing_pixels(self, size: f32) -> f32 {
-        if self.letter_spacing == 0.0 { return 0.0; }
+        if !sets!("letterSpacing") || self.letter_spacing == 0.0 { return 0.0; }
         self.letter_spacing * size / primary().height_per_em
     }
 }
@@ -345,9 +357,9 @@ impl TextWidth {
     pub fn new(size: f32, style: TextStyle) -> Self {
         Self {
             size,
-            weight: style.weight,
+            weight: style.weight(),
             spacing: style.letter_spacing_pixels(size),
-            tabular_width: style.tabular_numbers.then(|| tabular_digit_width(size, style.weight)),
+            tabular_width: style.tabular_numbers().then(|| tabular_digit_width(size, style.weight())),
             previous: None,
             width: 0.0,
         }

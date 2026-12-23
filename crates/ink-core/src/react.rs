@@ -513,8 +513,8 @@ impl ReactTree {
                     };
                     if node.props == next && !native_list { continue; }
                     node.props = next;
-                    if dismiss_keyboard { self.pending_dismiss_keyboard.insert(id); }
-                    if scroll_to_end { self.pending_scroll_to_end.insert(id); }
+                    if dismiss_keyboard && sets!("dismissKeyboard") { self.pending_dismiss_keyboard.insert(id); }
+                    if scroll_to_end && sets!("scrollToEnd") { self.pending_scroll_to_end.insert(id); }
                     targets.insert(self.update_target(id)?);
                 }
                 Operation::Text { ids, values } => {
@@ -1679,6 +1679,7 @@ impl Engine {
     // keep the normal layout path, including links and pressable wrappers.
     fn fixed_text_patches(&mut self, patches: &[Option<Node>]) -> Option<Vec<(usize, super::SmolStr)>> {
         let mut result = Vec::with_capacity(patches.len());
+        if !sets!("width") || !sets!("maxLines") { return None; }
         for patch in patches {
             let node = patch.as_ref()?;
             let NodeKind::Text { width: Some(width), text, font_size, align, max_lines: Some(1), style, links, strikethrough: false, line_height, scroll: false } = &*node.kind else { return None; };

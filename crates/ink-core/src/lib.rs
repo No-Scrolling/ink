@@ -60,6 +60,17 @@ mod leave_out {
     }
 }
 
+/// Whether the app can set anything that a long press does.
+#[inline(always)]
+fn long_presses() -> bool {
+    sets!("onLongPress") || sets!("onNextLongPress") || sets!("onPreviousLongPress")
+}
+
+#[inline(always)]
+fn horizontal_stacks() -> bool {
+    sets!("axis") || uses!("row") || cfg!(feature = "ui-messages")
+}
+
 mod arabic;
 mod bidi;
 mod fonts;
@@ -2603,7 +2614,7 @@ impl Engine {
         };
         let region = self.hit_region_at(x, y).filter(|region| region.target == *target).cloned();
         let Some(region) = region else { return PointerOutcome::default(); };
-        let Some(action) = region.long_action else { return PointerOutcome::default(); };
+        let Some(action) = region.long_action.filter(|_| long_presses()) else { return PointerOutcome::default(); };
         self.pointers.clear();
         self.gesture_owner = Some(id);
         #[cfg(feature = "ui-canvas")]
@@ -3772,6 +3783,7 @@ impl Engine {
             NodeKind::LinkPreview { .. } if !uses!("link-preview") => MeasuredSize { width: 0.0, height: 0.0 },
             NodeKind::CaptureReadout { .. } if !uses!("capture") => MeasuredSize { width: 0.0, height: 0.0 },
             NodeKind::PitchIndicator { .. } if !uses!("pitch") => MeasuredSize { width: 0.0, height: 0.0 },
+            NodeKind::Stack { axis: Axis::Horizontal, .. } if !horizontal_stacks() => MeasuredSize { width: 0.0, height: 0.0 },
             #[cfg(feature = "ui-canvas")]
             NodeKind::Canvas { width, height, .. } => {
                 let scale = self.viewport.scale.min(available.width / width).min(available.height / height);
@@ -4117,6 +4129,7 @@ impl Engine {
             NodeKind::LinkPreview { .. } if !uses!("link-preview") => {}
             NodeKind::CaptureReadout { .. } if !uses!("capture") => {}
             NodeKind::PitchIndicator { .. } if !uses!("pitch") => {}
+            NodeKind::Stack { axis: Axis::Horizontal, .. } if !horizontal_stacks() => {}
             #[cfg(feature = "ui-canvas")]
             NodeKind::Canvas { width, height, drawings } => self.layout_canvas(node.identity, *width, *height, drawings, rect),
             #[cfg(feature = "ui-lists")]
@@ -4574,7 +4587,7 @@ impl Engine {
                 }
                 let run = self.scene.text.len();
                 self.layout_text_lines(&lines, size, *line_height, *align, *style, *strikethrough, rect);
-                if node.identity.0 != 0 && *max_lines == Some(1) && links.is_empty() && !strikethrough && self.scene.text.len() == run + 1 {
+                if sets!("width") && sets!("maxLines") && node.identity.0 != 0 && *max_lines == Some(1) && links.is_empty() && !strikethrough && self.scene.text.len() == run + 1 {
                     if let Some(width) = width { let fixed = FixedTextRun {
                         run, width: *width, font_size: *font_size, align: *align, style: *style, line_height: *line_height,
                     };
@@ -4617,23 +4630,29 @@ impl Engine {
                 scrolling: self.scrolling,
             }),
             NodeKind::Image { support, source, fallback, fit, zoomable, looping, preload, retain_while_loading, avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } => {
+                let (video, background) = (video.filter(|_| sets!("videoController")), background.filter(|_| sets!("background")));
+                let (swipe, rotation) = (swipe.filter(|_| sets!("onSwipe")), rotation.filter(|_| sets!("rotation")));
+                let overlay = overlay.as_ref().filter(|_| sets!("overlay"));
+                let looping = *looping && sets!("loop");
+                let retain_while_loading = *retain_while_loading && sets!("retainWhileLoading");
+                let preload = if sets!("preload") || cfg!(feature = "ui-playing") { preload.as_slice() } else { &[] };
                 if let Some(controller) = video && rect.intersection(self.clip).width > 0.0 {
-                    self.scene.video_portal = Some(MapPortal { controller: *controller, rect, clip: rect.intersection(self.clip) });
+                    self.scene.video_portal = Some(MapPortal { controller, rect, clip: rect.intersection(self.clip) });
                 }
                 if let Some(colour) = background {
-                    self.scene.quads.push(Quad { rect, clip: self.clip, colour: self.scene.colour(*colour), scrolling: self.scrolling });
+                    self.scene.quads.push(Quad { rect, clip: self.clip, colour: self.scene.colour(colour), scrolling: self.scrolling });
                 }
                 if let Some(action) = press { self.push_hit_region(rect, action.clone()); }
                 if let Some((next, previous)) = swipe {
                     self.swipe_regions.push(SwipeRegion {
                         node: node.identity, rect: rect.intersection(self.clip), image: true,
-                        directions: SwipeDirections { left: *next, right: *previous, ..SwipeDirections::default() },
+                        directions: SwipeDirections { left: next, right: previous, ..SwipeDirections::default() },
                     });
                 }
                 if rotation.unwrap_or(0) == 0 { self.layout_media_placeholder(*support, source, *fit, rotation.is_some(), rect); }
-                self.layout_image(*support, node.identity, source, fallback.as_ref(), *fit, *zoomable, *retain_while_loading, *looping, *avatar, *rotation, *crop, *crop_events, rect);
+                self.layout_image(*support, node.identity, source, fallback.as_ref(), *fit, *zoomable, retain_while_loading, looping, *avatar, rotation, *crop, *crop_events, rect);
                 if uses!("image-guides") { self.layout_image_guides(horizontal_guides, rect); }
-                if *play_icon { self.layout_play_icon(rect); }
+                if *play_icon && sets!("playIcon") { self.layout_play_icon(rect); }
                 if let Some((source, bounds)) = overlay {
                     let overlay_rect = Rect { x: rect.x + bounds.x * rect.width, y: rect.y + bounds.y * rect.height,
                         width: bounds.width * rect.width, height: bounds.height * rect.height };
@@ -4646,7 +4665,7 @@ impl Engine {
                 if visible.width > 0.0 && visible.height > 0.0 {
                     for source in preload {
                         if let ImageSource::Native(module, url) = source {
-                            let key = remote_image_key(*support, module, url, rect, *fit, *looping, rotation.is_some());
+                            let key = remote_image_key(*support, module, url, rect, *fit, looping, rotation.is_some());
                             self.visible_images.insert(key.clone());
                             if self.preloaded_images.insert(key.clone()) {
                                 if let Some(RemoteImageState::Ready { image, .. }) = self.remote_images.get(&key) {
@@ -4752,6 +4771,11 @@ impl Engine {
         let overlay_bars = overlay_bars && uses!("overlay-bars");
         let media_picker = media_picker && uses!("media-picker");
         let auto_scroll_bar = auto_scroll_bar && uses!("auto-scroll-bar");
+        let left_action = left_action.filter(|_| sets!("leftIcon"));
+        let right_action = right_action.filter(|_| sets!("rightIcon"));
+        let pinned_header = pinned_header && sets!("pinnedHeader");
+        let wide = wide && sets!("wide");
+        let overlays = if uses!("screen-overlay") { overlays } else { &[] };
         let action_bar = if uses!("action-bar") { action_bar } else { &[] };
         // Immersive screens keep the header's space, so hiding it never moves the content.
         let has_header = title.is_some() || self.back_icon.is_some() || left_action.is_some() || right_action.is_some();
@@ -6267,7 +6291,8 @@ impl Engine {
         links: &[(std::ops::Range<usize>, Action)],
         first_line_inset: f32,
     ) -> WrappedLines {
-        let max_lines = max_lines.map_or(usize::MAX, |value| value as usize);
+        let max_lines = max_lines.filter(|_| sets!("maxLines") || uses!("row") || uses!("toggle")
+            || cfg!(any(feature = "ui-messages", feature = "ui-playing", feature = "video"))).map_or(usize::MAX, |value| value as usize);
         if max_lines == 0 {
             return Vec::new().into();
         }
@@ -6375,7 +6400,7 @@ impl Engine {
     /// The height of each line: `em` times the size when set, otherwise Ink's default. Glyphs
     /// sit in the middle, so the extra space is split evenly above and below them.
     fn line_height(&self, size: f32, em: Option<f32>) -> f32 {
-        em.map_or_else(|| self.text_line_height(size), |em| self.scaled(size * em))
+        em.filter(|_| sets!("lineHeight")).map_or_else(|| self.text_line_height(size), |em| self.scaled(size * em))
     }
 
     fn text_line_height(&self, size: f32) -> f32 {
