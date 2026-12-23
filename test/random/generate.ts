@@ -402,6 +402,7 @@ class Generator {
       () => `${inner(type)}.filter(${this.callback([of], boolean, depth)})`,
       () => `${inner(type)}.slice(${this.small()}${this.choices.chance(2) ? `, ${this.small()}` : ""})`,
       () => `${inner(type)}.concat(${inner(type)})`,
+      () => `(Array.prototype.concat(${inner(type)}, ${inner(type)}) as ${name(type)})`,
       () => `[...${inner(type)}, ...${inner(type)}]`,
       () => `Array.from({ length: ${this.choices.next(5)} }, (_: unknown, ${this.callback([number], of, depth).slice(1)})`,
       () => `new Array<${name(of)}>(${this.choices.next(4)}).fill(${inner(of)})`,

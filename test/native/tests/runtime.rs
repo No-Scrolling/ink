@@ -974,6 +974,14 @@ fn a_program_finds_the_global_object_without_its_name() {
 }
 
 #[test]
+fn concat_called_on_the_array_prototype_joins_its_arguments() {
+    let (_runtime, events) = spawn(source_script(
+        "__inkPost(JSON.stringify(Array.prototype.concat(...[[1], [2, 3]], 4)));",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("[1,2,3,4]"));
+}
+
+#[test]
 fn a_bigint_literal_names_a_property() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost(Object.keys({ 999999999999999999n: 1, 1n() {}, 0x10n: 3 }).join());",
