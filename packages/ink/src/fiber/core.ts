@@ -315,7 +315,9 @@ function workHost(fiber: Fiber) {
   if (!node) node = fiber.node = hostNode(fiber, type);
   update(node, type, next);
   fiber.childDirty = false;
-  reconcile(fiber, textContent(type, next) === null ? next.children : null);
+  const children = textContent(type, next) === null ? next.children : null;
+  // Most host nodes have no children of their own to match.
+  if (children != null || fiber.children !== null && fiber.children.length) reconcile(fiber, children);
   fiber.props = next;
   if (fiber.flags & SYNC) sync(fiber);
   const ref = next.ref;
@@ -351,7 +353,9 @@ export function reconcile(parent: Fiber, children: unknown) {
   }
   const count = list ? list.length : 1;
   const previous = parent.children ?? none;
-  const result: Fiber[] = [];
+  // The old array serves again for as long as each fiber is where it was.
+  let result: Fiber[] | null = null;
+  let length = 0;
   let old = 0;
   let byKey: Map<string | number, Fiber> | null = null;
   let moved = false;
@@ -376,7 +380,7 @@ export function reconcile(parent: Fiber, children: unknown) {
     if (!byKey && old < previous.length) {
       const candidate = previous[old];
       if (candidate.key === key && (key !== null || candidate.index === index)) {
-        if (sameType(candidate.type, type)) fiber = candidate;
+        if (candidate.type === type || sameType(candidate.type, type)) fiber = candidate;
         old++;
         if (!fiber) remove(parent, candidate);
       } else if (key === null && candidate.key === null && candidate.index > index) {
@@ -395,7 +399,7 @@ export function reconcile(parent: Fiber, children: unknown) {
       const name = key ?? index;
       const match = byKey.get(name);
       // One of another type stays in the map, to be removed with the rest in its old order, as React does.
-      if (match && sameType(match.type, type)) {
+      if (match && (match.type === type || sameType(match.type, type))) {
         byKey.delete(name);
         fiber = match;
         moved = true;
@@ -409,10 +413,18 @@ export function reconcile(parent: Fiber, children: unknown) {
       fiber = createFiber(parent, type, key, index, next);
       moved = true;
     }
+    if (result === null) {
+      if (previous[length] === fiber) {
+        length++;
+        continue;
+      }
+      result = previous.slice(0, length);
+    }
     result.push(fiber);
   }
   if (byKey) for (const left of byKey.values()) remove(parent, left);
   else for (let i = old; i < previous.length; i++) remove(parent, previous[i]);
+  result ??= length === previous.length ? previous : previous.slice(0, length);
   parent.children = result;
   if (moved) reorder(parent);
   for (let i = 0; i < result.length; i++) {
