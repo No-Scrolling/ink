@@ -6,10 +6,8 @@ use ink_font::{Font, GlyphId};
 
 use crate::{is_emoji_grapheme, unicode};
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 mod android;
-#[cfg(any(target_os = "android", test))]
-mod xml;
 
 /// A weight of the primary font family. Add a variant here, to [`FontWeight::ALL`] and to
 /// `bundled_font_bytes` to support another weight.
@@ -124,7 +122,7 @@ pub fn install_primary_font(weight: FontWeight, bytes: Vec<u8>) -> ink_error::Re
 
 struct Primary {
     #[cfg(target_os = "android")]
-    family: &'static android::SystemFamily,
+    family: android::SystemFamily,
     #[cfg(not(target_os = "android"))]
     faces: [OnceLock<Font<'static>>; PRIMARY_FACES],
     raster_scale: f32,
@@ -138,8 +136,7 @@ fn primary() -> &'static Primary {
         #[cfg(target_os = "android")]
         {
             let family = android::SystemFamily::load();
-            let (_, regular) = family.face(FontWeight::Regular);
-            let height_per_em = height_per_em(regular);
+            let height_per_em = height_per_em(family.regular());
             Primary { family, raster_scale: height_per_em, height_per_em }
         }
         #[cfg(not(target_os = "android"))]
@@ -247,9 +244,7 @@ fn glyph_for_character(character: char, weight: FontWeight) -> (usize, &'static 
     }
     #[cfg(target_os = "android")]
     {
-        static FONTS: OnceLock<android::SystemFonts> = OnceLock::new();
-        let fonts = FONTS.get_or_init(|| android::SystemFonts::load(self::primary().family));
-        if let Some(resolved) = fonts.resolve(character) {
+        if let Some(resolved) = android::fallback(character) {
             return resolved;
         }
     }
