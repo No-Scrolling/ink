@@ -153,10 +153,10 @@ static Value re_group(Str* s, const i32* slots, u32 group) {
 
 // The object of the named groups, whose values are those of the groups or, for `indices`, their bounds.
 static Value re_named(const u32* program, const Value* groups) {
-  if (!program[5]) return UNDEFINED;
+  if (!program[4]) return UNDEFINED;
   const Value named = object(object_new(shape_of_proto(JS_NULL), 4));
-  const u32* at = program + 6;
-  for (u32 i = 0; i < program[5]; i++) {
+  const u32* at = program + 5;
+  for (u32 i = 0; i < program[4]; i++) {
     const u32 group = at[0], length = at[1];
     Builder b = { 0 };
     for (u32 j = 0; j < length; j++) build_unit(&b, at[2 + j]);

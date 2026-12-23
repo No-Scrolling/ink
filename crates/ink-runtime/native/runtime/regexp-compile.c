@@ -1,6 +1,8 @@
 // Compiles a pattern which is only known when the app runs. This is ../regexp.ts again, step for step:
 // both must give the same words. See there for the form of a program.
 
+#include <pthread.h>
+
 // Growing lists of words. A thrown error leaves them for the collector.
 typedef struct ReList { u32* at; u32 length, capacity; } ReList;
 // A set of characters, as sorted pairs of first and last, and of strings which are not one character,
@@ -10,7 +12,7 @@ typedef struct RePattern {
   ReList source, code, names;  // Each name is its group, its length and its units.
   u64 taken;                   // Names which a group in the current alternative may already have.
   u32 at, groups, registers, total;
-  bool unicode, sets, ignore_case, multiline, dot_all, case_needed, named;
+  bool unicode, sets, ignore_case, multiline, dot_all, named;
 } RePattern;
 
 #define RE_LAST 0x10ffff
@@ -90,77 +92,97 @@ static bool re_contains(ReList ranges, u32 c) {
   return false;
 }
 
+// What matches a character without regard to case has the same form as it: Canonicalize in ECMA-262.
+static u32 re_fold(u32 c, bool unicode) {
+  if (unicode) return u_foldCase(c, 0);
+  const u32 upper = c > 0xffff ? c : u_toupper(c);
+  if (upper == c || (c >= 0x80 && upper < 0x80)) return c;
+  // A character which becomes several matches only itself.
+  u16 units[4];
+  int error = 0;
+  return u_strToUpper(units, 4, (const u16*)&(u16){ c }, 1, "", &error) == 1 ? upper : c;
+}
+
+// The characters with another form, each before that form.
+enum { RE_FORMS = 4096 };
+static u32 re_forms[2][RE_FORMS], re_form_count[2];
+static void re_list_forms(void) {
+  for (int unicode = 0; unicode < 2; unicode++) {
+    for (u32 c = 0; c < 0x20000 && re_form_count[unicode] < RE_FORMS; c++) {
+      const u32 form = re_fold(c, unicode);
+      if (form == c) continue;
+      re_forms[unicode][re_form_count[unicode]++] = c;
+      re_forms[unicode][re_form_count[unicode]++] = form;
+    }
+  }
+}
+
 // The set and every character which matches one of its members without regard to case.
 static void re_close(ReList* ranges, bool unicode) {
-  const u32* table = unicode ? re_case_unicode : re_case_legacy;
   ReList more = { 0 };
-  for (u32 i = 0; i < table[0]; i++) {
-    const u32* run = table + 1 + i * 3;
-    const u32 step = run[1] >> 31 ? 2 : 1, last = run[1] & 0x7fffffff;
-    for (u32 c = run[0]; c <= last; c += step) if (re_contains(*ranges, c)) re_range(&more, c + run[2], c + run[2]);
+  if (!unicode && (!ranges->length || ranges->at[ranges->length - 1] < 0x80)) {
+    for (u32 c = 'a'; c <= 'z'; c++) {
+      if (re_contains(*ranges, c)) re_range(&more, c - 32, c - 32);
+      else if (re_contains(*ranges, c - 32)) re_range(&more, c, c);
+    }
+    if (more.length) re_unite(ranges, more);
+    return;
   }
-  if (more.length) re_unite(ranges, more);
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, re_list_forms);
+  // The form itself comes first, and then all that share it.
+  for (int again = 0; again < 2; again++) {
+    more.length = 0;
+    for (u32 i = 0; i < re_form_count[unicode]; i += 2) {
+      const u32 c = re_forms[unicode][i], form = re_forms[unicode][i + 1];
+      if (re_contains(*ranges, c)) re_range(&more, form, form);
+      else if (re_contains(*ranges, form)) re_range(&more, c, c);
+    }
+    if (more.length) re_unite(ranges, more);
+  }
 }
 
 // Properties
 
-static u32 re_number(const u8** at) {
-  u32 value = 0;
-  for (u32 shift = 0;; shift += 7) {
-    value |= (u32)(**at & 127) << shift;
-    if (!(*(*at)++ & 128)) return value;
-  }
-}
+enum { ICU_ID_CONTINUE = 15, ICU_ID_START, ICU_SCRIPT = 0x100a, ICU_CATEGORIES = 0x2000 };
+#define BIT(n) (1ull << (n))
+// Those of ICU's first 64 properties that patterns cannot name.
+#define ICU_OTHERS (BIT(9) | BIT(12) | BIT(14) | BIT(34) | 0x1full << 37 | 0x1full << 44 | BIT(63))
 
-// Reads past an entry's names, telling whether one of them is `name`.
-static bool re_names(const u8** at, const char* name) {
-  bool found = false;
-  while (**at) {
-    if (name && !strcmp((const char*)*at, name)) found = true;
-    *at += strlen((const char*)*at) + 1;
+// ICU also accepts names in other cases or with other separators, which are errors in a pattern.
+static bool re_is_name(const char* name, int property, i32 value) {
+  for (int choice = 0; choice < 5; choice++) {
+    const char* other = property < ICU_SCRIPT ? u_getPropertyName(property, choice) : u_getPropertyValueName(property, value, choice);
+    if (other && !strcmp(name, other)) return true;
   }
-  (*at)++;
-  return found;
-}
-
-static void re_skip_entry(const u8** at) {
-  for (u32 references = *(*at)++; references; references--) re_number(at);
-  for (u32 count = re_number(at); count; count--) re_number(at);
-}
-
-// The places where membership of a property changes.
-static ReList re_edges(u32 index) {
-  const u8* at = re_properties;
-  for (u32 i = 0; i < index; i++) { re_names(&at, NULL); re_skip_entry(&at); }
-  re_names(&at, NULL);
-  const u32 references = *at++;
-  const u8* list = at;
-  for (u32 i = 0; i < references; i++) re_number(&at);
-  ReList edges = { 0 };
-  for (u32 count = re_number(&at), last = 0; count; count--) re_add(&edges, last += re_number(&at));
-  for (u32 i = 0; i < references; i++) {
-    const ReList other = re_edges(re_number(&list));
-    ReList both = { 0 };
-    u32 a = 0, b = 0;
-    while (a < edges.length || b < other.length) {
-      if (b >= other.length || (a < edges.length && edges.at[a] < other.at[b])) re_add(&both, edges.at[a++]);
-      else if (a >= edges.length || other.at[b] < edges.at[a]) re_add(&both, other.at[b++]);
-      else a++, b++;
-    }
-    edges = both;
-  }
-  return edges;
+  return false;
 }
 
 static bool re_property(const char* name, ReList* ranges) {
-  const u8* at = re_properties;
-  for (u32 index = 0; *at; index++) {
-    if (!re_names(&at, name)) { re_skip_entry(&at); continue; }
-    *ranges = re_edges(index);
-    for (u32 i = 1; i < ranges->length; i += 2) ranges->at[i]--;
-    return true;
+  if (!strcmp(name, "Any")) { re_range(ranges, 0, RE_LAST); return true; }
+  if (!strcmp(name, "ASCII")) { re_range(ranges, 0, 0x7f); return true; }
+  const bool extended = !strncmp(name, "Script_Extensions=", 18) || !strncmp(name, "scx=", 4);
+  const bool script = extended || !strncmp(name, "Script=", 7) || !strncmp(name, "sc=", 3);
+  const char* after = strchr(name, '=');
+  if (after && !script && strncmp(name, "General_Category=", 17) && strncmp(name, "gc=", 3)) return false;
+  int property = script ? ICU_SCRIPT : ICU_CATEGORIES;
+  i32 value = !strcmp(name, "Assigned") ? ~1 : u_getPropertyValueEnum(property, after ? after + 1 : name);
+  if (value == -1 && !after) {
+    property = u_getPropertyEnum(name);
+    if (property < 0 || property > 64 || (property < 64 && ICU_OTHERS >> property & 1)) return false;
   }
-  return false;
+  if (value != ~1 && !re_is_name(after ? after + 1 : name, property, value)) return false;
+  bool in = false;
+  for (u32 c = 0; c <= RE_LAST + 1; c++) {
+    int error = 0;
+    const bool has = c > RE_LAST ? false : property == ICU_CATEGORIES ? value >> u_charType(c) & 1 : property < ICU_SCRIPT ? u_hasBinaryProperty(c, property)
+      : extended ? uscript_hasScript(c, value) : uscript_getScript(c, &error) == value;
+    if (has != in) re_add(ranges, has ? c : c - 1);
+    in = has;
+    // Characters differ in the first four planes, at the start of the fifteenth, and in each plane's last two.
+    if (c >= 0x40000 && (c & 0xffff) == (c >> 16 == 14 ? 0x1000 : 0)) c = (c | 0xffff) - 2;
+  }
+  return true;
 }
 
 // Reading
@@ -216,7 +238,7 @@ static i32 re_unicode_escape(RePattern* p, bool wide) {
 
 // A group's name and the `>` after it, as UTF-16.
 static ReList re_group_name(RePattern* p) {
-  ReList name = { 0 }, first = { 0 }, rest = { 0 };
+  ReList name = { 0 };
   for (;;) {
     i32 c = re_peek(p, 0);
     p->at++;
@@ -226,11 +248,7 @@ static ReList re_group_name(RePattern* p) {
       c = re_unicode_escape(p, true);
     } else if (c >= 0xd800 && c < 0xdc00 && re_peek(p, 0) >= 0xdc00 && re_peek(p, 0) < 0xe000) c = 0x10000 + ((c - 0xd800) << 10) + re_take(p) - 0xdc00;
     bool fine = c >= 0 && (c == '$' || c == '_' || (c < 128 && (re_letter(c) || (name.length && re_digit(c)))));
-    if (!fine && c >= 128) {
-      ReList* allowed = name.length ? &rest : &first;
-      if (!allowed->length) re_property(name.length ? "ID_Continue" : "ID_Start", allowed);
-      fine = re_contains(*allowed, c) || (name.length && (c == 0x200c || c == 0x200d));
-    }
+    if (!fine && c >= 128) fine = u_hasBinaryProperty(c, name.length ? ICU_ID_CONTINUE : ICU_ID_START) || (name.length && (c == 0x200c || c == 0x200d));
     if (!fine) re_fail("Invalid capture group name");
     if (c > 0xffff) { re_add(&name, 0xd7c0 + (c >> 10)); re_add(&name, 0xdc00 | (c & 0x3ff)); }
     else re_add(&name, c);
@@ -383,7 +401,7 @@ static u32 re_set_character(RePattern* p) {
 
 // Adds a string of `\q{…}`, which is given as its length and characters.
 static void re_string(RePattern* p, ReSet* set, ReList* string) {
-  if (p->ignore_case) for (u32 i = 1; i < string->length; i++) string->at[i] = re_fold(re_case_unicode, string->at[i]);
+  if (p->ignore_case) for (u32 i = 1; i < string->length; i++) string->at[i] = re_fold(string->at[i], true);
   if (string->at[0] == 1) re_range(&set->ranges, string->at[1], string->at[1]);
   else if (!re_has_string(&set->strings, string->at)) re_add_all(&set->strings, string->at, string->length);
 }
@@ -646,7 +664,6 @@ static void re_modifiers(RePattern* p, u32 back) {
 }
 
 static void re_backreference_to(RePattern* p, ReList groups, u32 back) {
-  if (p->ignore_case) p->case_needed = true;
   re_emit2(p, RE_BACKREF | back | (p->ignore_case ? RE_ICASE : 0), groups.length);
   re_add_all(&p->code, groups.at, groups.length);
 }
@@ -814,14 +831,8 @@ static Bytes* re_compile(const Str* pattern, const Str* flags) {
   u32 count = 0;
   for (u32 at = 0; at < p.names.length; at += 2 + p.names.at[at + 1]) count++;
   ReList out = { 0 };
-  re_add_all(&out, (const u32[]){ bits, p.groups, p.registers, 0, 0, count }, 6);
+  re_add_all(&out, (const u32[]){ bits, p.groups, p.registers, 5 + p.names.length, count }, 5);
   re_add_all(&out, p.names.at, p.names.length);
-  if (p.case_needed) {
-    const u32* table = p.unicode ? re_case_unicode : re_case_legacy;
-    out.at[4] = out.length;
-    re_add_all(&out, table, 1 + table[0] * 3);
-  }
-  out.at[3] = out.length;
   re_add_all(&out, p.code.at, p.code.length);
   Bytes* program = gc_alloc(sizeof(Bytes) + (size_t)out.length * 4, K_BYTES);
   program->cell.length = out.length * 4;

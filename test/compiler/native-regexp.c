@@ -17,7 +17,7 @@ static u32 str_point(const Str* s, u32* at) {
   return 0x10000 + ((unit & 0x3ff) << 10) + (str_at(s, (*at)++) & 0x3ff);
 }
 
-#include "regexp-tables.c"
+static u32 re_fold(u32 c, bool unicode);
 #include "regexp-match.c"
 #include "regexp-compile.c"
 

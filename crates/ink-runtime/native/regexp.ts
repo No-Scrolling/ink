@@ -1,8 +1,8 @@
 // Compiles a regular expression to the program that runtime/regexp-match.c runs. runtime/regexp-compile.c
 // does the same for patterns made while the app runs, step for step: both must give the same words.
 //
-// A program is: flags, the number of groups, the number of registers, where the code starts, where the
-// case table is (or 0), the number of named groups, then each name as its group, length and units.
+// A program is: flags, the number of groups, the number of registers, where the code starts, the number
+// of named groups, then each name as its group, length and units.
 
 export const FLAGS = "dgimsuvy";
 const bit = (flag: string) => 1 << FLAGS.indexOf(flag);
@@ -56,7 +56,7 @@ function includes(ranges: Ranges, c: number): boolean {
 /** Runs of `[first, last | 1 << 31 if every other one, difference]`: each member matches itself plus the difference. */
 const caseRuns: Partial<Record<"unicode" | "legacy", number[]>> = {};
 
-export function caseTable(unicode: boolean): number[] {
+function caseTable(unicode: boolean): number[] {
   const mode = unicode ? "unicode" : "legacy";
   if (caseRuns[mode]) return caseRuns[mode];
   const classes = new Map<number, number[]>(), parent = new Map<number, number>();
@@ -121,7 +121,7 @@ let everything: string[] | undefined;
 const properties = new Map<string, Ranges>();
 
 /** The code points with a property, asked of the engine which runs the compiler. */
-export function property(name: string): Ranges {
+function property(name: string): Ranges {
   let found = properties.get(name);
   if (found) return found;
   const pattern = new RegExp(`\\p{${name}}+`, "gu");
@@ -166,7 +166,7 @@ export function compileRegExp(pattern: string, flags: string): number[] {
   let ignoreCase = !!(bits & bit("i")), multiline = !!(bits & bit("m")), dotAll = !!(bits & bit("s"));
   const source = unicode ? Array.from(pattern, c => c.codePointAt(0)!) : Array.from({ length: pattern.length }, (_, i) => pattern.charCodeAt(i));
   const code: number[] = [];
-  let at = 0, groups = 1, registers = 0, caseNeeded = false;
+  let at = 0, groups = 1, registers = 0;
   const names: Name[] = [];
   /** Names which a group in the current alternative may already have. */
   let taken = new Set<string>();
@@ -662,7 +662,6 @@ export function compileRegExp(pattern: string, flags: string): number[] {
   }
 
   function backreference(list: number[], back: number) {
-    if (ignoreCase) caseNeeded = true;
     code.push(Re.BACKREF | back | (ignoreCase ? ICASE : 0), list.length, ...list);
   }
 
@@ -689,93 +688,11 @@ export function compileRegExp(pattern: string, flags: string): number[] {
   if (at < source.length) fail("Unmatched ')'");
   code.push(Re.SAVE, 1, Re.MATCH);
 
-  const header = [bits, groups, registers, 0, 0, names.length];
+  const header = [bits, groups, registers, 0, names.length];
   for (const { group, name } of names) {
     header.push(group, name.length);
     for (let i = 0; i < name.length; i++) header.push(name.charCodeAt(i));
   }
-  if (caseNeeded) {
-    const table = caseTable(unicode);
-    header[4] = header.length;
-    header.push(table.length / 3, ...table);
-  }
   header[3] = header.length;
   return header.concat(code).map(word => word >>> 0);
-}
-
-// Run as a program, writes the tables that runtime/regexp-compile.c needs, which compiles patterns that
-// are only known when the app runs. test262 has a file naming every property, aliases included.
-if (import.meta.main) {
-  const fs = await import("node:fs");
-  const generated = `${import.meta.dirname}/../../../test/conformance/test262/test/built-ins/RegExp/property-escapes/generated`;
-  const names = new Set(["ID_Start", "ID_Continue"]);
-  for (const file of fs.readdirSync(generated)) {
-    if (!file.endsWith(".js")) continue;
-    for (const [, name] of fs.readFileSync(`${generated}/${file}`, "utf8").matchAll(/\\[pP]\{([A-Za-z_]+(?:=[A-Za-z0-9_]+)?)\}/g)) names.add(name);
-  }
-  const sets = new Map<string, string[]>();
-  for (const name of [...names].sort()) {
-    let ranges: number[];
-    try { ranges = property(name); }
-    catch { continue; }
-    const key = ranges.join();
-    if (!sets.has(key)) sets.set(key, []);
-    sets.get(key)!.push(name);
-  }
-  const bytes: number[] = [];
-  const write = (value: number) => { for (; value > 127; value >>>= 7) bytes.push(value & 127 | 128); bytes.push(value); };
-  /** Where membership changes. The symmetric difference of two sets changes where just one of them does. */
-  const edges = (key: string) => new Set((key ? key.split(",").map(Number) : []).map((point, i) => point + (i & 1)));
-  const xor = (a: Set<number>, b: Set<number>) => {
-    const out = new Set(a);
-    for (const point of b) if (!out.delete(point)) out.add(point);
-    return out;
-  };
-  // Many properties are nearly the sum of others, such as a category and its parts, or the two
-  // properties of a script, so each is written as what it differs by from those before it.
-  const written: Set<number>[] = [];
-  for (const [key, list] of [...sets].sort((a, b) => a[0].length - b[0].length)) {
-    for (const name of list) bytes.push(...Buffer.from(name), 0);
-    bytes.push(0);
-    const whole = edges(key), references: number[] = [];
-    let rest = whole;
-    for (;;) {
-      let best = -1, size = rest.size - 1;
-      written.forEach((other, index) => {
-        let shared = 0;
-        for (const point of other) if (rest.has(point)) shared++;
-        const left = rest.size + other.size - shared * 2;
-        if (left < size) best = index, size = left;
-      });
-      if (best < 0 || references.length === 255) break;
-      references.push(best);
-      rest = xor(rest, written[best]);
-    }
-    written.push(whole);
-    bytes.push(references.length);
-    for (const index of references) write(index);
-    write(rest.size);
-    let last = 0;
-    for (const point of [...rest].sort((a, b) => a - b)) { write(point - last); last = point; }
-  }
-  bytes.push(0);
-  const lines = <T>(list: T[]) => Array.from({ length: Math.ceil(list.length / 24) }, (_, i) => `  ${list.slice(i * 24, i * 24 + 24).join(",")},`).join("\n");
-  const cases = (unicode: boolean) => { const table = caseTable(unicode); return lines([table.length / 3, ...table]); };
-  fs.writeFileSync(`${import.meta.dirname}/runtime/regexp-tables.c`, `// Made by \`bun ../regexp.ts\`. Unicode ${process.versions.unicode}.
-
-// For each case table: the number of runs, then each as caseTable in ../regexp.ts gives them.
-static const u32 re_case_unicode[] = {
-${cases(true)}
-};
-static const u32 re_case_legacy[] = {
-${cases(false)}
-};
-// Each property: its names, an empty one, the number of earlier properties which it differs from and
-// their numbers, then how many places differ and the distance to each from the one before. All the
-// numbers but the first are base 128, least digits first.
-static const u8 re_properties[] = {
-${lines(bytes)}
-};
-`);
-  console.log(`${sets.size} properties, ${bytes.length} bytes`);
 }

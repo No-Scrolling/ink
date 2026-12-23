@@ -16,6 +16,28 @@ typedef int32_t i32;
 typedef uint64_t u64;
 typedef int64_t i64;
 
+// Android and macOS carry ICU, so that no app needs Unicode tables of its own. macOS has no headers for it.
+#ifdef __APPLE__
+__asm__(".linker_option \"-licucore\"");
+#endif
+u8 u_hasBinaryProperty(i32 c, int property);
+int8_t u_charType(i32 c);
+i32 u_toupper(i32 c);
+i32 u_foldCase(i32 c, u32 options);
+const char* u_getPropertyName(int property, int choice);
+int u_getPropertyEnum(const char* name);
+const char* u_getPropertyValueName(int property, i32 value, int choice);
+i32 u_getPropertyValueEnum(int property, const char* name);
+int uscript_getScript(i32 c, int* error);
+u8 uscript_hasScript(i32 c, int script);
+i32 u_strToUpper(u16* to, i32 room, const u16* from, i32 length, const char* locale, int* error);
+i32 u_strToLower(u16* to, i32 room, const u16* from, i32 length, const char* locale, int* error);
+const void* unorm2_getNFCInstance(int* error);
+const void* unorm2_getNFDInstance(int* error);
+const void* unorm2_getNFKCInstance(int* error);
+const void* unorm2_getNFKDInstance(int* error);
+i32 unorm2_normalize(const void* form, const u16* from, i32 length, u16* to, i32 room, int* error);
+
 #define likely(x) __builtin_expect(!!(x), 1)
 #define unlikely(x) __builtin_expect(!!(x), 0)
 #define COLD __attribute__((cold, noinline))
