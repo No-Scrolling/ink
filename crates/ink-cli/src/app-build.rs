@@ -14,6 +14,8 @@ fn main() {
     println!("cargo:rustc-link-arg=-Wl,--no-eh-frame-hdr");
     // Says which symbols belong to a crash.
     println!("cargo:rustc-link-arg=-Wl,--build-id=fast");
+    // Packs the relocations RELR cannot express, which Android reads from API 23.
+    println!("cargo:rustc-link-arg=-Wl,--pack-dyn-relocs=android+relr");
     // Lets strings share their tails.
     println!("cargo:rustc-link-arg=-Wl,-O2");
     // Rust's linker puts functions which are alike next to each other, where they compress better,
