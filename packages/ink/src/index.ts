@@ -3,7 +3,7 @@ import type { IconAsset } from "./assets";
 import type { ReactElement, ReactNode } from "react";
 import type {} from "react/jsx-runtime";
 import type {} from "react/jsx-dev-runtime";
-import { createElement } from "./react";
+import { jsx } from "./react";
 import { scrolling } from "./scroll";
 import type { Destination } from "./navigation";
 import { pressHandler, type GestureProps, type PressProps } from "./press";
@@ -55,11 +55,11 @@ export function Screen({ header, children, overlay, leftAction, rightAction, act
   titleIcon?: IconAsset;
 }) {
   const scroll = scrolling.useScreen?.();
-  const screen = createElement("Screen", { ...props, ...actionBarProps(actionBar), scrollToEnd: scroll ? scroll.requests : 0, pinnedHeader: header != null, leftIcon: leftAction?.icon, onLeftPress: leftAction?.onPress, rightIcon: rightAction?.icon, onRightPress: rightAction?.onPress },
-    header != null && createElement(Stack, { gap: 47 }, header),
+  const screen = jsx("Screen", { ...props, ...actionBarProps(actionBar), scrollToEnd: scroll ? scroll.requests : 0, pinnedHeader: header != null, leftIcon: leftAction?.icon, onLeftPress: leftAction?.onPress, rightIcon: rightAction?.icon, onRightPress: rightAction?.onPress, children: [
+    header != null && jsx(Stack, { gap: 47, children: header }),
     children,
-    overlay != null && createElement("ScreenOverlay", null, overlay),
-  );
+    overlay != null && jsx("ScreenOverlay", { children: overlay }),
+  ] });
   return scroll ? scroll.provide(screen) : screen;
 }
 
@@ -126,7 +126,7 @@ export function Button<const D extends Destination>(props: PressProps<D> & {
   icon?: IconAsset;
 }) {
   const { href, url, onPress, ...rest } = props;
-  return createElement("Button", { ...rest, onPress: pressHandler({ href, url, onPress }) });
+  return jsx("Button", { ...rest, onPress: pressHandler({ href, url, onPress }) });
 }
 
 export { Row, Image, Avatar } from "./image";
@@ -139,7 +139,7 @@ export function Field<const D extends Destination>(props: PressProps<D> & {
   children?: ReactNode;
 }) {
   const { href, url, onPress, ...rest } = props;
-  return createElement("Field", { ...rest, onPress: pressHandler({ href, url, onPress }) });
+  return jsx("Field", { ...rest, onPress: pressHandler({ href, url, onPress }) });
 }
 
 export function Toggle(props: {
@@ -149,7 +149,7 @@ export function Toggle(props: {
   disabled?: boolean;
   onChange: (value: boolean) => void;
 }) {
-  return createElement("Toggle", props);
+  return jsx("Toggle", props);
 }
 
 export function Icon(props: {
@@ -157,7 +157,7 @@ export function Icon(props: {
   size?: number;
   tone?: "primary" | "muted";
 }) {
-  return createElement("Icon", props);
+  return jsx("Icon", props);
 }
 
 export { TextInput } from "./input";

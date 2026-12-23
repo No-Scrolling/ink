@@ -1,11 +1,13 @@
 import type * as React from "react";
-import { createElement as element, isValidElement as valid, Fragment as fragment } from "./fiber/element";
+import { createElement as element, jsx as automatic, isValidElement as valid, Fragment as fragment } from "./fiber/element";
 import { createContext as context, useContext as contextValue } from "./fiber/context";
 import { useState as state, useEffect as effect, useLayoutEffect as layout, useMemo as memoised, useCallback as callback, useRef as ref } from "./fiber/core";
 import { memo as memoise } from "./fiber/memo";
 
 // Keep the public React declarations while executing Ink's runtime.
 export const createElement = element as unknown as typeof React.createElement;
+/** As `createElement`, but the props object becomes the element's, children and all, without a copy. */
+export const jsx = automatic as unknown as (type: string | React.ElementType, props: object) => React.ReactElement;
 export const createContext = context as unknown as typeof React.createContext;
 export const useContext = contextValue as unknown as typeof React.useContext;
 export const isValidElement = valid as unknown as typeof React.isValidElement;
