@@ -143,7 +143,7 @@ impl ReactTree {
                 stack(vec![picture(&Picture { src, width: 56.0, height: 56.0 }, ImageFit::Contain)?, labels],
                     10.0, Axis::Horizontal, Alignment::Centre)
             } else { labels });
-            content.push(press(Node { identity: NodeIdentity(0), kind: NodeKind::LinkPreview { children }.into() }, action(4, prop!("onPreviewPress")), action(0, prop!("onLongPress")), true));
+            content.push(press(Node { identity: NodeIdentity(0), kind: NodeKind::LinkPreview { support: super::super::included(supported!("link-preview"))?, children }.into() }, action(4, prop!("onPreviewPress")), action(0, prop!("onLongPress")), true));
         }
         let body = stack(vec![metadata, stack(content, 8.0, Axis::Vertical, Alignment::Stretch)], 4.0, Axis::Vertical, Alignment::Stretch);
         Ok(Some(Node { identity: NodeIdentity(id), kind: NodeKind::Message {

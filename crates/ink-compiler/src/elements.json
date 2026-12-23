@@ -1,5 +1,6 @@
 {
   "field": ["Field"],
+  "canvas-path": ["CanvasPath"],
   "toggle": ["Toggle"],
   "tabs": ["Tabs"],
   "row": ["Row", "RowTitle", "RowContent"],
