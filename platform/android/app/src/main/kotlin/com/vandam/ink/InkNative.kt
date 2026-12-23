@@ -98,6 +98,10 @@ internal object InkNative {
     /** Milliseconds until the scene changes on its own, zero for every frame, or -1 when idle. */
     inline fun nativeNextSceneFrame(handle: Long): Long = nativeCall(handle, 4, 0)
     inline fun nativeAnimateScene(handle: Long): Boolean = nativeCall(handle, 7, 0) != 0L
+    /** Queue a buffer for the next frame even if it looks like the one on the screen. */
+    inline fun nativeRedraw(handle: Long) {
+        nativeCall(handle, 22, 0)
+    }
     inline fun nativeFrameReady(handle: Long): Boolean = nativeCall(handle, 8, 0) != 0L
 
     @JvmStatic

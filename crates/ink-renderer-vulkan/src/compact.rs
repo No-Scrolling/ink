@@ -70,6 +70,8 @@ struct InstanceBuffer {
     capacity: usize,
     stride: usize,
     snapshot: Vec<[u32; 4]>,
+    /// Whether the instances differ from those of the last frame compared.
+    changed: bool,
 }
 
 impl InstanceBuffer {
@@ -97,6 +99,7 @@ impl InstanceBuffer {
             capacity: 0,
             stride: size_of::<T>() / 16,
             snapshot: Vec::new(),
+            changed: false,
         }
     }
 
@@ -137,6 +140,7 @@ impl InstanceBuffer {
                 .rposition(|(current, next)| current != next)
                 .map_or(start, |index| (index + 1).next_multiple_of(self.stride))
         };
+        self.changed |= start < end || self.snapshot.len() != vectors.len();
         let uploaded_bytes = if start < end {
             queue.write_buffer(
                 self.buffer(),
@@ -502,6 +506,8 @@ struct SystemGlyphDraw {
 #[derive(Debug)]
 pub enum RenderOutcome {
     Presented,
+    /// The frame on the screen already shows the scene, so none was drawn.
+    Unchanged,
     Skipped,
     SurfaceLost,
     Deferred,
@@ -571,6 +577,8 @@ pub struct Renderer {
     system_glyph_atlas: SystemGlyphAtlas,
     glyph_atlas: GlyphAtlas,
     prepared: PreparedScene,
+    /// How the frame on the screen was drawn, or none when the next one must be drawn.
+    shown: Option<Vec<u32>>,
     #[cfg(feature = "perf")]
     perf: RenderPerfMetrics,
 }
@@ -602,6 +610,7 @@ impl Renderer {
     /// # Safety
     /// `window` must point to a live Android `ANativeWindow` retained until [`Self::detach`] or drop.
     pub unsafe fn attach(&mut self, window: *mut std::ffi::c_void, width: u32, height: u32) -> Result<()> {
+        self.invalidate();
         unsafe { self.surface.attach(window, width, height)? };
         self.config.width = width;
         self.config.height = height;
@@ -702,6 +711,7 @@ impl Renderer {
             system_glyph_atlas,
             glyph_atlas,
             prepared: PreparedScene::default(),
+            shown: None,
             #[cfg(feature = "perf")]
             perf: RenderPerfMetrics::default(),
         })
@@ -711,9 +721,16 @@ impl Renderer {
         if width == 0 || height == 0 {
             return;
         }
+        self.invalidate();
         self.config.width = width;
         self.config.height = height;
         self.surface.resize(self.config.width, self.config.height);
+    }
+
+    /// Draw the next frame even if it looks like the one on the screen, for a window which
+    /// lost that one or waits for a new buffer.
+    pub fn invalidate(&mut self) {
+        self.shown = None;
     }
 
     pub fn frame_ready(&self) -> bool {
@@ -749,6 +766,8 @@ impl Renderer {
             self.resize(scene.width, scene.height);
         }
         if self.system_glyph_atlas.begin_scene(scene, &self.queue) {
+            // The remaining pages got new numbers, which the frame on the screen does not use.
+            self.invalidate();
             self.prepared.ready = false;
             self.prepared.text_runs.clear();
         }
@@ -824,11 +843,23 @@ impl Renderer {
             self.perf.uploaded_bytes += image_bytes + glyph_bytes + system_glyph_bytes;
         }
 
+        // A streamed page is overwritten while its frame is drawn, so it cannot be compared.
+        let streaming_text = !self.prepared.text.atlas_batches.is_empty();
+        let drawing = (!streaming_text).then(|| self.drawing(scene, scroll_y, overlay_end));
+        let contents_changed = self.take_content_changes();
+        // Taken until the new frame is on its way, so that one which fails is drawn again.
+        let shown = self.shown.take();
+        if drawing.is_some() && drawing == shown && !contents_changed && !self.surface.outdated() {
+            self.shown = shown;
+            #[cfg(feature = "perf")]
+            { self.perf.frame_ns += elapsed_ns(frame_started); }
+            return Ok(RenderOutcome::Unchanged);
+        }
+
         #[cfg(feature = "perf")]
         let acquire_started = Instant::now();
         #[cfg(feature = "perf")]
         let acquire_trace = PerfTraceSection::new(b"Ink acquire\0");
-        let streaming_text = !self.prepared.text.atlas_batches.is_empty();
         let Some(mut pass) = self.surface.begin(scene.light, streaming_text)? else {
             return Ok(RenderOutcome::Deferred);
         };
@@ -1026,7 +1057,59 @@ impl Renderer {
             self.perf.frame_ns += elapsed_ns(frame_started);
             drop(frame_trace);
         }
-        Ok(if presented { RenderOutcome::Presented } else { RenderOutcome::Deferred })
+        if !presented {
+            return Ok(RenderOutcome::Deferred);
+        }
+        self.shown = drawing;
+        Ok(RenderOutcome::Presented)
+    }
+
+    /// Whether buffers or textures hold something else than when this was last asked.
+    fn take_content_changes(&mut self) -> bool {
+        let mut changed = self.device.take_texture_changes();
+        for buffer in [
+            &mut self.quad_buffer,
+            &mut self.overlay_buffer,
+            &mut self.line_buffer,
+            &mut self.text_buffer,
+            &mut self.system_glyph_buffer,
+            #[cfg(any(feature = "image", not(target_os = "android")))]
+            &mut self.image_buffer,
+        ] {
+            changed |= std::mem::take(&mut buffer.changed);
+        }
+        changed
+    }
+
+    /// Everything a frame depends on besides the contents of its buffers and textures.
+    /// Whatever `render_frame` passes to a draw must be here.
+    fn drawing(&self, scene: &Scene, scroll_y: f32, overlay_end: u32) -> Vec<u32> {
+        let prepared = &self.prepared;
+        let clip = scene.scroll_clip.map_or([f32::NAN; 4], |clip| [clip.x, clip.y, clip.width, clip.height]);
+        let mut drawing = vec![scene.width, scene.height, scene.light as u32, scroll_y.to_bits(), overlay_end];
+        drawing.extend(clip.map(f32::to_bits));
+        for range in [&prepared.quad_fixed, &prepared.quad_scroll, &prepared.line_fixed, &prepared.line_scroll] {
+            drawing.extend([range.start, range.end]);
+        }
+        let mut draw = |texture: u64, instances: &Range<u32>, scrolling: bool| {
+            drawing.extend([texture as u32, (texture >> 32) as u32, instances.start, instances.end, scrolling as u32]);
+        };
+        // The number of draws keeps those of one kind apart from those of the next.
+        #[cfg(any(feature = "image", not(target_os = "android")))]
+        {
+            draw(prepared.image_draws.len() as u64, &(0..0), false);
+            for image in &prepared.image_draws {
+                draw(image.id, &image.instances, image.scrolling);
+            }
+        }
+        draw(prepared.text.system_draws.len() as u64, &(0..0), false);
+        for glyphs in &prepared.text.system_draws {
+            draw(glyphs.page as u64, &glyphs.instances, glyphs.scrolling);
+        }
+        for glyphs in &prepared.text.draws {
+            draw(glyphs.location.page as u64, &glyphs.instances, glyphs.scrolling);
+        }
+        drawing
     }
 
     #[cfg(feature = "perf")]
@@ -1097,6 +1180,7 @@ impl Renderer {
 
     #[cfg(target_arch = "wasm32")]
     pub fn fallback_fonts_changed(&mut self) {
+        self.invalidate();
         self.glyph_atlas.characters.retain(|_, glyph| glyph.id.0 != 0);
         self.prepared.ready = false;
         self.prepared.text_runs.clear();

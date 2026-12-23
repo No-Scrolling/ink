@@ -23,6 +23,9 @@ ash = { version = "0.38.0", default-features = false, features = ["loaded", "std
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 libloading = { version = "0.8.9", optional = true }
 
+[dev-dependencies]
+ink-core = { path = "../ink-core", features = ["image"] }
+
 [build-dependencies]
 naga = { version = "30.0.1", features = ["spv-out", "wgsl-in"] }
 

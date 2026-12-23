@@ -4,7 +4,7 @@
 //! and frames never wait for one another.
 use crate::glyph_atlas::MaskUpload;
 use ink_error::{Result, error};
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{ops::Range, rc::Rc, sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}}};
 
 #[link(wasm_import_module = "ink_gpu")]
 unsafe extern "C" {
@@ -56,6 +56,9 @@ impl Drop for Handle {
         unsafe { release(self.id) }
     }
 }
+
+/// Whether a texture was written since the last frame compared.
+static TEXTURES_CHANGED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 pub struct Device;
@@ -138,6 +141,7 @@ impl Device {
             bytes.len(),
             size[0] as usize * size[1] as usize * inner.channels
         );
+        TEXTURES_CHANGED.store(true, Relaxed);
         unsafe {
             texture_write(
                 inner.handle.id,
@@ -162,11 +166,16 @@ impl Device {
     }
 
     pub fn clear_texture(&self, texture: &Texture) {
+        TEXTURES_CHANGED.store(true, Relaxed);
         unsafe { texture_clear(texture.0.handle.id) }
     }
 
     /// Writes reach the queue immediately, so there is nothing pending to discard.
     pub fn discard_texture_uploads(&self, _textures: &[&Texture]) {}
+
+    pub fn take_texture_changes(&self) -> bool {
+        TEXTURES_CHANGED.swap(false, Relaxed)
+    }
 
     pub fn pipeline_cache_data(&self) -> Result<Vec<u8>> {
         Ok(Vec::new())
@@ -230,6 +239,10 @@ impl Surface {
 
     /// The page sizes the canvas to the scene.
     pub fn resize(&mut self, _width: u32, _height: u32) {}
+
+    pub fn outdated(&self) -> bool {
+        false
+    }
 
     pub fn frame_ready(&self) -> Result<bool> {
         Ok(true)
