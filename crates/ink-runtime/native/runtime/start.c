@@ -282,11 +282,15 @@ static int32_t collect_body(void* context) {
 }
 static void program_collect(InkInstance* instance) { enter(instance, collect_body, NULL); }
 #define QUIET_MS 1000
+// Room for messages that outlasts a quiet spell.
+#define MOST_KEPT 65536
 // Collects while nothing else is waiting: at once after a lot of work, or once the program has been quiet
 // for a while, and then unused memory goes back to the system too.
 static int32_t idle_body(void* context) {
   int64_t* wait = context;
-  if (!S->started || !H->allocated) return INK_DONE;
+  if (!S->started) return INK_DONE;
+  // Marking what is alive takes far more work than a small update does, so many of them share one collection.
+  if (little_to_free() && S->out.capacity <= MOST_KEPT) return INK_DONE;
   const double now = HOST_CALL(now)(S->host->context);
   if (H->allocated != H->seen) {
     if (H->allocated > IDLE_LIMIT && H->allocated > H->live) gc_collect();
@@ -296,7 +300,7 @@ static int32_t idle_body(void* context) {
   const double left = QUIET_MS - (now - H->quiet_since);
   if (left > 0) { *wait = left < 1 ? 1 : left; return INK_DONE; }
   // One large message would otherwise keep its space for good.
-  if (S->out.capacity > 65536) { free(S->out.data); memset(&S->out, 0, sizeof S->out); }
+  if (S->out.capacity > MOST_KEPT) { free(S->out.data); memset(&S->out, 0, sizeof S->out); }
   gc_collect();
   release_free_blocks();
   release_free_stacks();
