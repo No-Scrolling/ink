@@ -953,7 +953,7 @@ impl Renderer {
                     reset_scissor(&mut pass, scene);
                 }
             }
-            if let Some(pipeline) = &self.line_pipeline {
+            if ink_core::draws_lines() && let Some(pipeline) = &self.line_pipeline {
                 if !self.prepared.line_fixed.is_empty() {
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &self.fixed_transform);
@@ -1132,7 +1132,7 @@ impl Renderer {
             self.prepared.quad_scroll = fixed_end..quads.len() as u32;
             self.prepared.quads.clone_from(&scene.quads);
         }
-        if !self.prepared.ready || viewport_changed || self.prepared.lines != scene.lines {
+        if ink_core::draws_lines() && (!self.prepared.ready || viewport_changed || self.prepared.lines != scene.lines) {
             if !scene.lines.is_empty() && self.line_pipeline.is_none() {
                 self.line_pipeline = Some(self.device.pipeline(self.config.format, gpu::PipelineKind::Line)?);
             }

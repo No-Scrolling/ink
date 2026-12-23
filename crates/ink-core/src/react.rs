@@ -91,6 +91,7 @@ enum HostProps {
 
 #[derive(Clone)]
 struct CanvasPathProps {
+    _support: support!("canvas-path"),
     points: Arc<[[f32; 2]]>,
     // Retain every field of a delta even if an invalid style prevents presenting it.
     width: Option<f32>,
@@ -128,6 +129,7 @@ impl CanvasPathProps {
         props: Props,
         previous: Option<&Self>,
     ) -> Result<Self> {
+        let support = super::included(supported!("canvas-path"))?;
         let points = points.or_else(|| previous.map(|path| path.points.clone()))
             .context("CanvasPath requires points")?;
         let width = if props.get(prop!("strokeWidth")).is_some() {
@@ -140,7 +142,7 @@ impl CanvasPathProps {
         } else {
             previous.map_or(Some(super::Colour::WHITE), |path| path.colour)
         };
-        Ok(Self { points, width, colour })
+        Ok(Self { _support: support, points, width, colour })
     }
 }
 
@@ -613,7 +615,7 @@ impl ReactTree {
             _ => None,
         };
         let mut screen = &root;
-        while let NodeKind::Tabs { value, tabs } = &*screen.kind {
+        while let NodeKind::Tabs { value, tabs, .. } = &*screen.kind {
             let Some(index) = engine.active_tab_index(value, tabs.len()) else {
                 break;
             };
@@ -1146,7 +1148,7 @@ impl ReactTree {
                             .unwrap_or_else(empty_screen),
                     ));
                 }
-                Node::tabs_with_value(active as usize, tabs)
+                Node::tabs_with_value(super::included(supported!("tabs"))?, active as usize, tabs)
             }
             HostKind::Confirmation => {
                 let title = string(props, prop!("title")).context("Confirmation requires title")?;
@@ -1178,7 +1180,7 @@ impl ReactTree {
             HostKind::Message => Node { identity: NodeIdentity(id), kind: NodeKind::Message { children: self.children(host, depth)?, outgoing: props.flag(prop!("outgoing"), false) }.into() },
             #[cfg(feature = "ui-messages")]
             HostKind::MessageQuote => Node { identity: NodeIdentity(id), kind: NodeKind::MessageQuote { children: self.children(host, depth)? }.into() },
-            HostKind::LinkPreview => Node { identity: NodeIdentity(id), kind: NodeKind::LinkPreview { children: self.children(host, depth)? }.into() },
+            HostKind::LinkPreview => Node { identity: NodeIdentity(id), kind: NodeKind::LinkPreview { support: super::included(supported!("link-preview"))?, children: self.children(host, depth)? }.into() },
             #[cfg(feature = "ui-playing")]
             HostKind::PlayingTransport => {
                 let loading = props.flag(prop!("loading"), false);
@@ -1208,6 +1210,7 @@ impl ReactTree {
                 children: self.children(host, depth)?, action: handler(id, props, prop!("onPress")),
             }.into() },
             HostKind::CaptureReadout => Node { identity: NodeIdentity(id), kind: NodeKind::CaptureReadout {
+                support: super::included(supported!("capture"))?,
                 controller: props.get(prop!("controller")).and_then(Json::as_u64).filter(|id| *id > 0 && *id <= 9_007_199_254_740_991).context("Invalid capture controller")?,
                 kind: match string(props, prop!("kind")) {
                     Some("recorder") => CaptureKind::Recording,
@@ -1217,6 +1220,7 @@ impl ReactTree {
                 },
             }.into() },
             HostKind::PitchIndicator => Node { identity: NodeIdentity(id), kind: NodeKind::PitchIndicator {
+                support: super::included(supported!("pitch"))?,
                 cents: props.get(prop!("cents")).filter(|value| !value.is_null()).map(|value| {
                     let cents = value.as_f64().context("PitchIndicator requires numeric cents")?;
                     ensure!(cents.is_finite(), "PitchIndicator requires finite cents");
@@ -1231,6 +1235,7 @@ impl ReactTree {
                 clock: props.get(prop!("clock")).and_then(Json::as_u64), speed: playback_speed(props)?,
             }.into() },
             HostKind::RowTitle => Node { identity: NodeIdentity(id), kind: NodeKind::RowTitle {
+                support: super::included(supported!("row"))?,
                 size: number(props, prop!("size"))?.unwrap_or(26.0),
                 text: string(props, prop!("text")).unwrap_or_default().to_owned(),
                 max_lines: number(props, prop!("maxLines"))?.map(|value| value.max(1.0) as u32),
@@ -1239,6 +1244,7 @@ impl ReactTree {
             HostKind::Row => Node {
                 identity: NodeIdentity(id),
                 kind: NodeKind::Row {
+                    support: super::included(supported!("row"))?,
                     children: self.children(host, depth)?,
                     has_image: props.flag(prop!("hasImage"), false),
                     selected: props.flag(prop!("selected"), false),
@@ -1615,6 +1621,7 @@ impl ReactTree {
                 Node {
                     identity: NodeIdentity(id),
                     kind: NodeKind::Toggle {
+                        support: super::included(supported!("toggle"))?,
                         subtitle: string(props, prop!("subtitle")).map(str::to_owned),
                         label: string(props, prop!("label"))
                             .context("Toggle requires a label")?
@@ -1637,6 +1644,7 @@ impl ReactTree {
                 .then(|| event(id, prop!("onPress"), vec![]));
                 if host.kind == HostKind::Field {
                     let mut field = Node::field(
+                        super::included(supported!("field"))?,
                         string(props, prop!("label")).context("Field requires a label")?,
                         label,
                         action,
@@ -1916,7 +1924,8 @@ fn host_enabled(kind: HostKind) -> bool {
         HostKind::Barcode => uses!("barcode"),
         HostKind::MediaPickerScreen => uses!("media-picker"),
         HostKind::Confirmation => uses!("footer"),
-        HostKind::Canvas | HostKind::CanvasIcon | HostKind::CanvasPath | HostKind::CanvasRectangle | HostKind::CanvasText => cfg!(feature = "ui-canvas"),
+        HostKind::CanvasPath => cfg!(feature = "ui-canvas") && uses!("canvas-path"),
+        HostKind::Canvas | HostKind::CanvasIcon | HostKind::CanvasRectangle | HostKind::CanvasText => cfg!(feature = "ui-canvas"),
         HostKind::Image | HostKind::Avatar => cfg!(feature = "image"),
         HostKind::TextInput => cfg!(feature = "text-input"),
         HostKind::CameraPreview => cfg!(feature = "camera"),

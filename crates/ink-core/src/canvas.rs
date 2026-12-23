@@ -233,9 +233,9 @@ impl Engine {
                         self.canvas_quad(Rect { x: area.x + area.width - half, y: area.y + half,
                             width: thickness, height: (area.height - thickness).max(0.0) }, *colour);
                     }
-                    if let Some(node) = swipe {
+                    if let Some(node) = swipe && let Some(support) = supported!("gestures") {
                         self.swipe_regions.push(super::SwipeRegion {
-                            node: *node, rect: area.intersection(self.clip),
+                            _support: support, node: *node, rect: area.intersection(self.clip),
                             directions: super::SwipeDirections::ALL, image: false,
                         });
                     }
