@@ -1,8 +1,8 @@
 //! Read-only query workers, shared by embedded and platform SQLite backends.
 use crate::{Cancellation, Connection, DatabaseBackend, Failure};
 use ink_runtime::{Jobs, NativeCall, Responder};
+use ink_protocol::SmallMap;
 use std::{
-    collections::HashMap,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -17,7 +17,7 @@ pub(crate) struct Sqlite {
     backend: Arc<dyn DatabaseBackend>,
     responder: Responder,
     jobs: Option<Jobs<Connection>>,
-    pending: Arc<Mutex<HashMap<u64, Cancellation>>>,
+    pending: Arc<Mutex<SmallMap<u64, Cancellation>>>,
 }
 impl Sqlite {
     pub(crate) fn new(backend: Arc<dyn DatabaseBackend>, responder: Responder) -> Self {
@@ -71,7 +71,7 @@ impl Drop for Sqlite {
 struct Worker {
     backend: Arc<dyn DatabaseBackend>,
     responder: Responder,
-    pending: Arc<Mutex<HashMap<u64, Cancellation>>>,
+    pending: Arc<Mutex<SmallMap<u64, Cancellation>>>,
 }
 impl Worker {
     fn run(self, connection: &mut Connection, job: Job) {

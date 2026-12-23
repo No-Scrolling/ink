@@ -141,7 +141,7 @@ fn percent_decode(text: &str) -> String {
 }
 
 fn forbidden_host(c: char) -> bool {
-    "\0\t\n\r #/:<>?@[\\]^|".contains(c)
+    matches!(c, '\0' | '\t' | '\n' | '\r' | ' ' | '#' | '/' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '^' | '|')
 }
 
 fn host(input: &str, opaque: bool) -> Option<String> {

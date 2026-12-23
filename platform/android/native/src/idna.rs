@@ -40,7 +40,7 @@ fn to_ascii(domain: &str) -> Option<String> {
         )?;
         let text = |value| env.call_object(value, c"toString", c"()Ljava/lang/String;", &[]);
         let errors = env.read_string(text(env.call_object(info, c"getErrors", c"()Ljava/util/Set;", &[])?)?)?;
-        let allowed = errors.trim_matches(['[', ']']).split(", ").all(|error| error.is_empty() || ALLOWED.contains(&error));
+        let allowed = errors.split(['[', ',', ' ', ']']).all(|error| error.is_empty() || ALLOWED.contains(&error));
         if !allowed {
             return Some(None);
         }
