@@ -180,13 +180,21 @@ static Shape* shape_add(Shape* from, Key key, u32 flags) {
   return s;
 }
 
-// Shapes of objects with this prototype and no properties start from one place.
+#define CACHE_AT(shape, key) (&S->cache[((uintptr_t)(shape) >> 4 ^ (key)) % CACHE_SIZE])
+
+// Shapes of objects with this prototype and no properties start from one place. The cache has them
+// with the prototype in place of a shape.
 static Shape* shape_of_proto(Value proto) {
-  for (Shape* s = S->empty->children; s; s = s->sibling) if (s->proto == proto) return s;
-  Shape* s = shape_new(proto);
+  if (proto == JS_NULL) return S->empty;
+  CacheEntry* c = CACHE_AT(pointer(proto), 0);
+  if (likely(c->shape == pointer(proto) && !c->key)) return (Shape*)c->holder;
+  Shape* s = S->empty->children;
+  while (s && s->proto != proto) s = s->sibling;
+  if (s) { *c = (CacheEntry){ pointer(proto), 0, 0, false, false, (Obj*)s }; return s; }
+  s = shape_new(proto);
   s->sibling = S->empty->children;
   S->empty->children = s;
-  if (is_object(proto)) OBJ(proto)->cell.flags |= SHAPE_PROTO;
+  OBJ(proto)->cell.flags |= SHAPE_PROTO;
   return s;
 }
 
@@ -313,7 +321,6 @@ static Value get_slow(Value v, Key key, Value receiver, bool raw) {
     const u32 index = ATOM(key).index;
     if (index < s->cell.length) return string(str_char(str_at(s, index)));
   }
-  Obj* const first = OBJ(at);
   for (; is_object(at); at = OBJ(at)->shape->proto) {
     Obj* o = OBJ(at);
     if (is_exotic(o)) {
@@ -330,26 +337,52 @@ static Value get_slow(Value v, Key key, Value receiver, bool raw) {
       const Value getter = GETTER(*slot(o, found));
       return is_undefined(getter) ? UNDEFINED : js_call0(getter, receiver);
     }
-    if (is_object(v) && !(first->shape->cell.flags & SHAPE_UNIQUE) && !(o->shape->cell.flags & SHAPE_UNIQUE && o == first)) {
-      S->cache[((uintptr_t)first->shape >> 4 ^ key) % CACHE_SIZE] = (CacheEntry){ first->shape, key, found, o == first ? NULL : o };
-    }
     return raw ? *slot(o, found) : reveal(o, found);
   }
   return UNDEFINED;
 }
 
-INLINE CacheEntry* cached(Obj* o, Key key) {
-  CacheEntry* c = &S->cache[((uintptr_t)o->shape >> 4 ^ key) % CACHE_SIZE];
-  return likely(c->shape == o->shape && c->key == key) ? c : NULL;
+// Looks for a property and keeps where it is. NULL if that depends on more than the object's shape.
+static const CacheEntry* look_up(Obj* first, Key key) {
+  Shape* const shape = first->shape;
+  CacheEntry* c = CACHE_AT(shape, key);
+  if (c->shape == shape && c->key == (key | ACCESSOR_KEY)) return c;
+  if (shape->cell.flags & SHAPE_UNIQUE) return NULL;
+  bool ordinary = true;
+  for (Obj* o = first;; o = OBJ(o->shape->proto)) {
+    if (is_exotic(o)) {
+      Value value;
+      u32 flags;
+      if (o->cell.kind == K_PROXY || exotic_get(o, key, &value, &flags) != EX_NONE) return NULL;
+      ordinary = false;
+      // Reading a function's name can give it a shape of its own.
+      if (first->shape != shape) return NULL;
+    }
+    const i32 found = shape_find(o->shape, key);
+    if (found >= 0) {
+      const u32 flags = o->shape->props->items[found].flags;
+      *c = (CacheEntry){ shape, flags & P_ACCESSOR ? key | ACCESSOR_KEY : key, found, o == first && flags & P_WRITABLE && !(flags & P_ACCESSOR), false, o == first ? NULL : o };
+      return c;
+    }
+    if (!is_object(o->shape->proto)) break;
+  }
+  if (!ordinary) return NULL;
+  *c = (CacheEntry){ shape, key, 0, false, true, S->nothing };
+  return c;
 }
+INLINE const CacheEntry* cached(Obj* o, Key key) {
+  const CacheEntry* c = CACHE_AT(o->shape, key);
+  return likely(c->shape == o->shape && c->key == key) ? c : look_up(o, key);
+}
+INLINE Value* cached_slot(Obj* o, const CacheEntry* c) { return slot(c->holder ? c->holder : o, c->slot); }
 
 static Value js_get(Value v, Key key) {
   if (likely(is_object(v))) {
     Obj* o = OBJ(v);
     const CacheEntry* c = cached(o, key);
-    // Elements and lengths are not in shapes, so an exotic object only hits on names.
     if (likely(c)) {
-      const Value found = *slot(c->holder ? c->holder : o, c->slot);
+      const Value found = *cached_slot(o, c);
+      if (unlikely(c->key != key)) return is_undefined(GETTER(found)) ? UNDEFINED : js_call0(GETTER(found), v);
       if (likely(!is_builtin(found))) return found;
     }
   }
@@ -424,9 +457,13 @@ static bool js_try_set(Value target, Key key, Value value, Value receiver) {
 static void js_set(Value target, Key key, Value value) {
   if (likely(is_object(target))) {
     Obj* o = OBJ(target);
-    if (likely(o->cell.kind == K_OBJECT && !(o->cell.flags & SHAPE_PROTO))) {
+    const CacheEntry* c = cached(o, key);
+    if (likely(c)) {
+      if (likely(c->writable)) { *slot(o, c->slot) = value; touch(o); return; }
+      if (c->absent) { add_property(o, key, value, P_PLAIN); return; }
+    } else if (o->cell.kind == K_OBJECT) {
       const i32 at = shape_find(o->shape, key);
-      if (at >= 0 && (o->shape->props->items[at].flags & (P_WRITABLE | P_ACCESSOR)) == P_WRITABLE) { *slot(o, at) = value; return; }
+      if (at >= 0 && (o->shape->props->items[at].flags & (P_WRITABLE | P_ACCESSOR)) == P_WRITABLE) { *slot(o, at) = value; touch(o); return; }
     }
   }
   if (!js_try_set(target, key, value, target)) read_only(key);
