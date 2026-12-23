@@ -48,7 +48,7 @@ val inkManifest = providers.provider {
     }
     val manifest = JsonSlurper().parse(source) as? Map<*, *>
         ?: error("Ink capability manifest must be a JSON object")
-    if (manifest.keys != setOf("version", "capabilities", "without", "formats")) {
+    if (manifest.keys != setOf("version", "capabilities", "without", "drawnFormats", "scannedFormats")) {
         error("Ink capability manifest has unknown fields")
     }
     val version = (manifest["version"] as? Number)?.toInt()
@@ -74,8 +74,8 @@ val inkCodeFormats = listOf("qr", "aztec", "data-matrix", "pdf417", "codabar", "
 val inkCapabilities = inkManifest.map { manifest -> (manifest["capabilities"] as List<*>).map { it as String }.toSet() }
 // Groups of elements which a release's program cannot name, for `ink-core` to leave out.
 val inkWithout = inkManifest.map { manifest -> (manifest["without"] as List<*>).joinToString(",") }
-// The barcode formats the app can ask for, whose readers and writers R8 keeps. `null` keeps all of them.
-val inkFormats = inkManifest.map { manifest -> (manifest["formats"] as List<*>?)?.map { it as String } ?: inkCodeFormats }
+// The barcode formats the app can draw and scan, whose writers and readers R8 keeps. `null` keeps all of them.
+fun inkFormats(use: String) = inkManifest.map { manifest -> (manifest[use] as List<*>?)?.map { it as String } ?: inkCodeFormats }
 fun inkUses(capability: String) = inkCapabilities.map { capability in it }
 val inkUsesLightSdk = inkUses("light-sdk")
 val inkUsesLightSdkRingtone = inkUses("light-sdk-ringtone")
@@ -296,7 +296,9 @@ android {
     defaultConfig {
         buildConfigField("boolean", "INK_TEXT_INPUT_ENABLED", inkUses("text-input").get().toString())
         for (name in inkCodeFormats) {
-            buildConfigField("boolean", "INK_CODE_${name.uppercase().replace('-', '_')}", (name in inkFormats.get()).toString())
+            val constant = name.uppercase().replace('-', '_')
+            buildConfigField("boolean", "INK_DRAW_$constant", (name in inkFormats("drawnFormats").get()).toString())
+            buildConfigField("boolean", "INK_SCAN_$constant", (name in inkFormats("scannedFormats").get()).toString())
         }
         for (name in listOf("auth", "clipboard", "connectivity", "image", "secure-store")) {
             buildConfigField("boolean", "INK_${name.uppercase().replace('-', '_')}_ENABLED", inkUses(name).get().toString())

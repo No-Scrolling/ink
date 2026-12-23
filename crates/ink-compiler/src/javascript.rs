@@ -29,16 +29,16 @@ struct IconUse {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Metadata {
-    #[serde(rename = "devRuntimeHash")]
     dev_runtime_hash: Option<String>,
-    #[serde(rename = "refreshCompatibilityHash")]
     refresh_compatibility_hash: Option<String>,
     inputs: Vec<std::path::PathBuf>,
     assets: Vec<Asset>,
     capabilities: Vec<Capability>,
     elements: Vec<String>,
-    formats: Vec<String>,
+    drawn_formats: Vec<String>,
+    scanned_formats: Vec<String>,
     icons: Vec<IconUse>,
 }
 
@@ -124,7 +124,8 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         uses.assets.extend(worker.assets);
         uses.capabilities.extend(worker.capabilities);
         uses.elements.extend(worker.elements);
-        uses.formats.extend(worker.formats);
+        uses.drawn_formats.extend(worker.drawn_formats);
+        uses.scanned_formats.extend(worker.scanned_formats);
         uses.icons.extend(worker.icons);
         Some(fs::read(output)?)
     } else {
@@ -152,7 +153,8 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         uses.assets.extend(overlay.assets);
         uses.capabilities.extend(overlay.capabilities);
         uses.elements.extend(overlay.elements);
-        uses.formats.extend(overlay.formats);
+        uses.drawn_formats.extend(overlay.drawn_formats);
+        uses.scanned_formats.extend(overlay.scanned_formats);
         uses.icons.extend(overlay.icons);
         Some(fs::read(output)?)
     } else {
@@ -216,8 +218,11 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     capabilities.resolve_dependencies()?;
     capabilities.leave_out(&uses.elements)?;
     // Code which declares a capability itself can ask for any format.
-    let declared = |capability| project.config.capabilities.contains(&capability);
-    capabilities.formats(uses.formats, declared(Capability::BarcodeGenerate) || declared(Capability::CodeScanner));
+    let undeclared = |capability| !project.config.capabilities.contains(&capability);
+    capabilities.formats(
+        undeclared(Capability::BarcodeGenerate).then_some(uses.drawn_formats),
+        undeclared(Capability::CodeScanner).then_some(uses.scanned_formats),
+    );
     if capabilities.iter().any(|capability| capability == Capability::LightSdkToolManager) && project.config.tool_manager.is_none() {
         anyhow::bail!("Tool Manager support requires a [tool_manager] manifest in ink.toml");
     }
