@@ -990,6 +990,27 @@ fn dates_have_time_zones_of_one_digit() {
 }
 
 #[test]
+fn structured_clone_copies_a_graph_and_refuses_what_it_cannot_copy() {
+    let (_runtime, events) = spawn(source_script(
+        "class Point { constructor() { this.x = 1; } }
+        const source = { list: [1, , 3], date: new Date(5), map: new Map([['k', new Set([1n])]]), point: new Point(), bytes: new Uint8Array([1, 2, 3]).subarray(1), error: new RangeError('no', { cause: 7 }) };
+        source.self = source;
+        const copy = structuredClone(source);
+        source.bytes[0] = 9;
+        const refused = value => { try { structuredClone(value); return 'copied'; } catch (error) { return error.name; } };
+        __inkPost(JSON.stringify([
+          copy !== source && copy.self === copy, copy.list.length, 1 in copy.list, copy.date.getTime(), copy.map.get('k').has(1n),
+          copy.point instanceof Point, copy.point.x, [...copy.bytes], copy.error instanceof RangeError, copy.error.message, copy.error.cause,
+          refused(() => 1), refused({ a: Symbol() }), refused(Promise.resolve()),
+        ]));",
+    ));
+    assert_eq!(
+        first_message_or_error(&events).unwrap(),
+        Value::from("[true,3,false,5,true,false,1,[2,3],true,\"no\",7,\"DataCloneError\",\"DataCloneError\",\"DataCloneError\"]")
+    );
+}
+
+#[test]
 fn a_bigint_literal_names_a_property() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost(Object.keys({ 999999999999999999n: 1, 1n() {}, 0x10n: 3 }).join());",

@@ -14,6 +14,7 @@ const entryNames = ["app", "worker", "overlay"];
 
 // The globals that Ink writes in JavaScript. A module is linked only when something names one.
 const globals: Record<string, string[]> = {
+  clone: ["structuredClone"],
   encoding: ["TextEncoder", "TextDecoder"],
   events: ["DOMException", "Event", "CustomEvent", "EventTarget", "AbortSignal", "AbortController"],
 };
