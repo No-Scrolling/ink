@@ -25,7 +25,6 @@ design-fonts = []
 external-primary-font = []
 
 [dependencies]
-unicode-bidi = { version = "0.3.18", default-features = false, features = ["std"] }
 ahash = "0.8.12"
 rustc-hash = "2.1.3"
 ink-protocol = { path = "../ink-protocol" }
@@ -33,6 +32,10 @@ ab_glyph.workspace = true
 ab_glyph_rasterizer = "0.1.10"
 anyhow.workspace = true
 memmap2 = "0.9.11"
+
+# Android has the bidirectional algorithm in ICU.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 ink-protocol = { path = "../ink-protocol", features = ["json-numbers"] }

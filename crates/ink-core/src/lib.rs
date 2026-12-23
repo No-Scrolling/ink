@@ -13,6 +13,7 @@ use ab_glyph::{Font, PxScale, ScaleFont};
 pub use ink_protocol::SmolStr;
 
 mod arabic;
+mod bidi;
 mod fonts;
 mod unicode;
 #[cfg(feature = "ui-canvas")]
