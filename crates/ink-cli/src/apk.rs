@@ -66,7 +66,7 @@ pub fn verify(project: &Project, apk: &Path, sdk: &Path, signer: &Path) -> Resul
     );
     output(
         Command::new(signer.with_file_name("zipalign"))
-            .args(["-c", "-P", "16", "4"])
+            .args(["-c", "4"])
             .arg(apk),
     )?;
 
@@ -98,8 +98,8 @@ pub fn verify(project: &Project, apk: &Path, sdk: &Path, signer: &Path) -> Resul
         "Release APK permits backups"
     );
     ensure!(
-        attribute(application, "extractNativeLibs") == Some("false"),
-        "Release APK extracts native libraries"
+        attribute(application, "extractNativeLibs") == Some("true"),
+        "Release APK does not extract native libraries"
     );
 
     let generated = std::fs::read_to_string(
@@ -204,14 +204,16 @@ pub fn verify(project: &Project, apk: &Path, sdk: &Path, signer: &Path) -> Resul
                     .any(|suffix| leaf.ends_with(suffix)),
             "Development source or signing material packaged in release APK: {name}"
         );
-        if name.starts_with("lib/") && name.ends_with(".so") {
+        let library = name.starts_with("lib/") && name.ends_with(".so");
+        ensure!(
+            !(library || name.ends_with(".dex"))
+                || entry.compression() != zip::CompressionMethod::Stored,
+            "Uncompressed code makes the release APK larger to download: {name}"
+        );
+        if library {
             ensure!(
                 name.starts_with("lib/arm64-v8a/"),
                 "Unexpected native ABI: {name}"
-            );
-            ensure!(
-                entry.compression() == zip::CompressionMethod::Stored,
-                "Native library is compressed: {name}"
             );
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes)?;
