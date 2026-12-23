@@ -346,6 +346,9 @@ function htmlDecoder(...args) {
   }}],
 }; }
 
+// Keeps the paths that head the code of each module, and the names of functions.
+const readable = { whitespace: false, identifiers: false, syntax: true };
+
 // The web APIs as a script, for the bundle which `networkEntry` is in.
 async function webFactory(bundle) {
   const webDirectory = dirname(networkEntry);
@@ -380,10 +383,9 @@ async function webFactory(bundle) {
 // in them. Bun's own order of the chunks' modules differs from a single bundle's.
 async function link() {
   const entries = Object.entries(JSON.parse(entry));
-  const readable = { whitespace: false, identifiers: false, syntax: false };
   const orders = {};
   for (const [name, path] of entries) {
-    const single = await Bun.build({ ...buildOptions(), entrypoints: [path], format: "esm", minify: readable });
+    const single = await Bun.build({ ...buildOptions(), entrypoints: [path], format: "esm", minify: { ...readable, syntax: false } });
     if (!single.success) throw new AggregateError(single.logs, `Could not order the modules of ${name}`);
     // A module loaded on demand has no place in the order.
     if (Object.values(single.metafile.inputs).some(input => input.imports.some(item => item.kind === "dynamic-import"))) return;
@@ -419,24 +421,35 @@ if (linking) {
   process.exit(0);
 }
 
-// Keeps the names that the code of each module is headed with, and those of functions.
-const readable = { whitespace: false, identifiers: false, syntax: true };
-let result = await Bun.build({ ...buildOptions(), ...native && { format: "esm", minify: readable } });
-let specialised;
-if (native && result.success) {
-  const { specialise } = await import(resolve(process.env.INK_RELEASE_ROOT ?? resolve(await realpath(frameworkDirectory), "../../.."), "crates/ink-runtime/native/specialise.ts"));
-  const modules = new Map(Object.keys(result.metafile.inputs).map(path => [path, inspectedPackages.get(resolve(bundleDirectory, path))]));
-  specialised = specialise(await result.outputs[0].text(), {
-    modules: new Set(modules.keys()),
-    own: module => /^(?:ink|@ink\/.*|ink-framework(?:-.*)?)$/.test(modules.get(module) ?? ""),
+// A bundle to compile, without what its own calls show can never happen.
+async function specialised() {
+  const sdk = process.env.INK_RELEASE_ROOT ?? resolve(await realpath(frameworkDirectory), "../../..");
+  const { specialise } = await import(resolve(sdk, "crates/ink-runtime/native/specialise.ts"));
+  const built = await Bun.build({ ...buildOptions(), format: "esm", minify: readable });
+  if (!built.success) return built;
+  const packages = new Map(Object.keys(built.metafile.inputs).map(path => [path, inspectedPackages.get(resolve(bundleDirectory, path))]));
+  const own = module => /^(?:ink|@ink\/.*|ink-framework(?:-.*)?)$/.test(packages.get(module) ?? "");
+  const { text, elements, modules } = specialise(await built.outputs[0].text(), {
+    modules: new Set(packages.keys()),
+    own,
+    answers: elements => ({
+      // Ink's own modules never pass on what could be a link.
+      __INK_TEXT_LINKS__: elements.some(({ type = "Text", props, module }) => type === "Text" && (props ? props.has("href") || props.has("url") : !own(module))),
+    }),
   });
-  for (const { type, props, module } of specialised.elements) {
-    for (const name of capabilitiesOf(type, modules.get(module), props)) capabilities.add(name);
+  for (const { type, props, module } of elements) {
+    if (type !== undefined) for (const name of capabilitiesOf(type, packages.get(module), props)) capabilities.add(name);
   }
-  const { metafile } = result;
-  result = await Bun.build({ entrypoints: [entry], files: { [entry]: specialised.text }, target: "browser", format: "iife", minify: true });
-  result.metafile = metafile;
+  const result = await Bun.build({ entrypoints: [entry], files: { [entry]: text }, target: "browser", format: "iife", minify: true });
+  for (const { inputs } of Object.values(built.metafile.outputs)) {
+    for (const path of Object.keys(inputs)) if (!modules.has(path)) delete inputs[path];
+  }
+  result.metafile = built.metafile;
+  return result;
 }
+
+const build = () => native ? specialised() : Bun.build(buildOptions());
+let result = await build();
 if (result.success && deferredDecoders.size) {
   const contributions = new Set();
   for (const { inputs } of Object.values(result.metafile.outputs)) {
@@ -448,7 +461,7 @@ if (result.success && deferredDecoders.size) {
   // still reachable so those parsers and the decoder continue to share the same table.
   if ([...deferredDecoders.values()].some(({ table }) => contributions.has(table))) {
     deferHtmlDecodeTree = false;
-    result = await Bun.build(buildOptions());
+    result = await build();
   } else {
     for (const [decoder, { table, name }] of deferredDecoders) {
       if (!contributions.has(decoder)) continue;
@@ -498,7 +511,7 @@ if (!result.success) { for (const log of result.logs) console.error(log); proces
 if (!development) {
   for (const bundle of Object.values(result.metafile.outputs)) {
     for (const [path, contribution] of Object.entries(bundle.inputs)) {
-      if (contribution.bytesInOutput === 0 || specialised && !specialised.modules.has(path)) continue;
+      if (contribution.bytesInOutput === 0) continue;
       for (const name of moduleCapabilities.get(resolve(bundleDirectory, path)) ?? []) capabilities.add(name);
     }
   }

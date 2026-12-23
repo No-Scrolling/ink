@@ -17,8 +17,8 @@ type Shape = Map<string, Property>;
 /** What is known of a value: the primitive it always is, that it is an object, or that and its only properties. */
 type Value = { is: Primitive } | { shape?: Shape } | undefined;
 
-/** An element of the host, with the properties it can be given unless those are not known. */
-export interface Element { type: string; props?: Set<string>; module: string }
+/** An element that a module makes of a type which is not a component, with the properties it can be given. What is not known is absent. */
+export interface Element { type?: string; props?: Set<string>; module: string }
 
 export interface Specialised {
   text: string;
@@ -32,6 +32,8 @@ export interface Sources {
   modules: Set<string>;
   /** Whether a module is Ink's own. Those make no element again out of another. */
   own: (module: string) => boolean;
+  /** Values for properties of `globalThis` that depend on which elements are left. */
+  answers?: (elements: Element[]) => Record<string, boolean>;
 }
 
 const functionTypes = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
@@ -77,9 +79,14 @@ function spread(into: Shape, from: Shape) {
 }
 
 export function specialise(text: string, sources: Sources): Specialised {
+  let answers: Record<string, boolean> = {};
   for (let round = 1; ; round++) {
-    const pass = new Pass(text, sources), next = pass.run();
-    if (next === text || round === ROUNDS) return { text, elements: pass.elements(), modules: pass.modules() };
+    const pass = new Pass(text, sources, answers), next = pass.run();
+    if (next === text || round === ROUNDS) {
+      const elements = pass.elements(), known = answers;
+      answers = sources.answers?.(elements) ?? {};
+      if (round === ROUNDS || Object.keys(answers).every(name => name in known)) return { text, elements, modules: pass.modules() };
+    }
     text = next;
   }
 }
@@ -111,8 +118,8 @@ class Pass {
   #added?: Set<string> | "any";
   #seen?: Set<string> | "any";
 
-  constructor(readonly text: string, readonly sources: Sources) {
-    const tree = parse(text, {});
+  constructor(readonly text: string, readonly sources: Sources, readonly answers: Record<string, boolean>) {
+    const tree = parse(text, { module: true });
     this.names = resolve(tree);
     this.body = tree.body;
     this.top = new Set(this.body);
@@ -177,6 +184,7 @@ class Pass {
       case "ObjectExpression": return node.properties.every((each: Node) => each.type === "SpreadElement" ? !!this.#spread(each.argument) && this.#isPure(each.argument) : !each.computed && this.#isPure(each.value));
       case "ClassExpression": case "ClassDeclaration": return !node.superClass && node.body.body.every((each: Node) => !each.computed && each.type !== "StaticBlock" && (!each.static || each.type === "MethodDefinition" || this.#isPure(each.value)));
       case "MemberExpression": {
+        if (this.#answered(node) !== undefined) return true;
         const object = this.evaluate(node.object);
         // The rest of a chain does not run.
         if (isNullish(object)) return isAbsent(this.evaluate(node)) && this.#isPure(node.object);
@@ -366,7 +374,11 @@ class Pass {
   /** Which of the functions that make elements and components a name is for. */
   #maker(node: Node): "jsx" | "createElement" | "cloneElement" | "memo" | undefined {
     const func = node.type === "Identifier" ? this.#plain(node) : undefined;
-    if (func?.node.type !== "FunctionDeclaration") return undefined;
+    return func && this.#makerOf(func);
+  }
+
+  #makerOf(func: Func): "jsx" | "createElement" | "cloneElement" | "memo" | undefined {
+    if (func.node.type !== "FunctionDeclaration") return undefined;
     const name = /^(jsx|createElement|cloneElement|memo)\d*$/.exec(func.node.id.name)?.[1], module = name && this.moduleAt(func.node.start);
     return module && this.sources.own(module) && /\/fiber\/(element|memo)\.ts$/.test(module) ? name as "jsx" : undefined;
   }
@@ -374,7 +386,8 @@ class Pass {
   #usesOf(func: Func): Uses {
     const found = this.#uses.get(func);
     if (found) return found;
-    const uses: Uses = { open: func.special.has("arguments"), sites: [] };
+    // What makes elements keeps its parameters, because the pass knows those by their places.
+    const uses: Uses = { open: func.special.has("arguments") || /^(jsx|createElement|cloneElement)$/.test(this.#makerOf(func) ?? ""), sites: [] };
     this.#uses.set(func, uses);
     const names = new Set(this.#holders.get(func));
     if (func.node.type !== "FunctionDeclaration") this.#use(func.node, uses, names);
@@ -583,6 +596,8 @@ class Pass {
       }
       case "BinaryExpression": return this.#compute(node.operator, this.evaluate(node.left), this.evaluate(node.right));
       case "MemberExpression": {
+        const answer = this.#answered(node);
+        if (answer !== undefined) return { is: answer };
         const object = this.evaluate(node.object);
         if (isNullish(object)) return node.optional || this.#endsEarly(node.object) ? absent : undefined;
         return node.computed || node.property.type === "PrivateIdentifier" ? undefined : property(object, keyText(node.property));
@@ -594,6 +609,12 @@ class Pass {
       }
       default: return undefined;
     }
+  }
+
+  #answered(node: Node): boolean | undefined {
+    if (node.computed || node.object.type !== "Identifier" || node.object.name !== "globalThis" || this.reads.get(node.object)) return undefined;
+    const name = keyText(node.property);
+    return Object.hasOwn(this.answers, name) ? this.answers[name] : undefined;
   }
 
   /** Whether `?.` in a chain ends it. */
@@ -699,6 +720,12 @@ class Pass {
     const answer = this.#answer(node);
     if (answer !== undefined) return answer;
     switch (node.type) {
+      case "BlockStatement": {
+        const end = node.body.findIndex((each: Node) => this.#ends(each));
+        const left = end < 0 ? [] : node.body.slice(end + 1);
+        if (!left.length || left.every(declaresVar)) break;
+        return `${this.text.slice(node.start, node.body[0].start)}${node.body.filter((each: Node) => !left.includes(each) || declaresVar(each)).map((each: Node) => this.#render(each)).join("\n")}\n}`;
+      }
       case "Property": return node.shorthand ? this.#shorthand(node) : this.#copy(node);
       case "ObjectExpression": return this.#object(node);
       case "ObjectPattern": return this.#pattern(node);
@@ -761,8 +788,9 @@ class Pass {
   #answer(node: Node): string | undefined {
     if (!/^(Identifier|(Member|Logical|Conditional|Binary|Unary|Chain|Call)Expression)$/.test(node.type)) return undefined;
     if (node.type === "Identifier" ? !this.reads.get(node) : node.type === "MemberExpression" ? this.#isTarget(node) : node.type === "UnaryExpression" && node.argument.type === "Literal") return undefined;
-    // `x += 1` and `x++` read `x` as well.
     const parent = this.parents.get(node);
+    if (parent.type === "ExportSpecifier") return undefined;
+    // `x += 1` and `x++` read `x` as well.
     if (parent.type === "UpdateExpression" || parent.type === "AssignmentExpression" && parent.left === node || parent.type === "UnaryExpression" && parent.operator === "delete") return undefined;
     const value = this.evaluate(node);
     if (!isKnown(value) || !this.#isPure(node)) return undefined;
@@ -878,18 +906,19 @@ class Pass {
     return reads?.all ? undefined : reads;
   }
 
-  /** The elements of the host that are left. */
   elements(): Element[] {
     const found: Element[] = [];
     for (const statement of this.body) if (this.live.has(statement)) visit(statement, node => {
+      if (node.type !== "CallExpression" || node.callee.type !== "Identifier" || !node.arguments.length) return;
       // `node` describes a row of a list that the host fills in.
-      if (node.type !== "CallExpression" || node.callee.type !== "Identifier" || !/^node\d*$/.test(node.callee.name) && !/^(jsx|createElement)$/.test(this.#maker(node.callee) ?? "")) return;
-      const [type, config, ...inside] = node.arguments, name = type && this.evaluate(type);
-      if (!isKnown(name) || typeof name.is !== "string") return;
-      const props = config ? this.evaluate(config) : absent, shape = isNullish(props) ? new Map() : shapeOf(props);
-      const given = shape && new Set([...shape].filter(([, { value }]) => !isAbsent(value)).map(([name]) => name));
-      if (inside.length) given?.add("children");
-      found.push({ type: name.is, props: given, module: this.moduleAt(node.start) });
+      const maker = this.#maker(node.callee) ?? (/^node\d*$/.test(node.callee.name) ? "createElement" : undefined);
+      if (maker !== "jsx" && maker !== "createElement") return;
+      const type = this.evaluate(node.arguments[0]);
+      // An object is a component or one of React's own types.
+      if (type && !isKnown(type)) return;
+      const shape = shapeOf(this.#propsOf({ call: node, element: maker }));
+      const props = shape && new Set([...shape].filter(([, { value }]) => !isAbsent(value)).map(([name]) => name));
+      found.push({ type: isKnown(type) ? String(type.is) : undefined, props, module: this.moduleAt(node.start) });
     });
     return found;
   }

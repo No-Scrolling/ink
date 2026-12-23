@@ -1,5 +1,5 @@
 // Writes random programs of components and functions, specialises them as a release does, and shrinks the
-// ones which then show something else. Both run in Bun, because the pass turns JavaScript into JavaScript.
+// ones which then show something else, or an element that the pass did not find. Both run in Bun, because the pass turns JavaScript into JavaScript.
 // Usage: bun test/random/components.ts [--programs N] [--seed N] [--failures N] [--print]
 import { parseArgs } from "node:util";
 import { specialise } from "../../crates/ink-runtime/native/specialise";
@@ -38,7 +38,7 @@ function cloneElement(source, config, ...children) {
 // packages/ink/src/fiber/memo.ts
 function memo(type, compare) { return { $$typeof: Symbol.for("react.memo"), type, compare }; }
 // packages/ink/src/fiber/core.ts
-var fuel = 0;
+var fuel = 0, hosts = [];
 function tick() { if (--fuel < 0) throw Error("fuel"); }
 function show(value, depth) {
   tick();
@@ -51,6 +51,7 @@ function show(value, depth) {
   let { type, key, props } = value;
   if (typeof type === "function") return each(type(props));
   if (type.$$typeof) { type.compare?.(props, props); return each(type.type(props)); }
+  hosts.push({ type: String(type), props: Object.keys(props).filter((name) => props[name] !== void 0) });
   return "<" + [String(type) + "#" + key, ...fields(props, "=")].join(" ") + ">";
 }
 // app.js
@@ -88,7 +89,7 @@ class Generator {
     const none: Scope = { values: [], spreads: [], elements: [] };
     for (let left = 4 + this.choices.next(8); left > 0; left--) [this.component, this.component, this.component, this.component, this.callable, this.callable, this.variable, this.object][this.choices.next(8)].call(this);
     const shown = Array.from({ length: 1 + this.choices.next(4) }, () => `() => log(${this.element(none, 3)})`);
-    return `${framework}${this.lines.join("\n")}\nfor (const show of [${shown.join(", ")}]) try { fuel = 3000; show(); } catch (error) { output.push("throws " + error.name); }\n__inkPost(output.join("\\n"));\n`;
+    return `${framework}${this.lines.join("\n")}\nfor (const show of [${shown.join(", ")}]) try { fuel = 3000; show(); } catch (error) { output.push("throws " + error.name); }\n__inkPost(output.join("\\n"), hosts);\n`;
   }
 
   private literal() { return this.choices.pick(literals); }
@@ -254,21 +255,25 @@ class Generator {
   }
 }
 
-/** What a program shows, or why it does not run. */
-function run(text: string): string {
-  let shown = "nothing";
+/** What a program shows, or why it does not run, and the elements of the host that it shows. */
+function run(text: string): { shown: string; hosts: { type: string; props: string[] }[] } {
+  let result = { shown: "nothing", hosts: [] };
   try {
-    new Function("__inkPost", `"use strict";\n${text}`)((output: string) => { shown = output; });
-  } catch (error) { return `does not run: ${error}`; }
-  return shown;
+    new Function("__inkPost", `"use strict";\n${text}`)((shown: string, hosts: []) => { result = { shown, hosts }; });
+  } catch (error) { result.shown = `does not run: ${error}`; }
+  return result;
 }
 
 function compare(choices: number[]): { text: string; next: string; before: string; after: string } | undefined {
-  const text = new Generator(new Choices(0, choices)).program(), before = run(text);
+  const text = new Generator(new Choices(0, choices)).program(), { shown: before, hosts } = run(text);
   let next = "", after: string;
   try {
-    next = specialise(text, sources).text;
-    after = run(next);
+    const { text: left, elements } = specialise(text, sources);
+    next = left;
+    after = run(next).shown;
+    // A release leaves out what the host needs only for elements that are not there.
+    const missed = hosts.find(host => !elements.some(({ type = host.type, props }) => type === host.type && host.props.every(name => props?.has(name) ?? true)));
+    if (missed) after += `\nwithout ${JSON.stringify(missed)}`;
   } catch (error) { after = String(error); }
   return before === after ? undefined : { text, next, before, after };
 }

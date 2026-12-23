@@ -103,6 +103,28 @@ export default function Page() { return <Screen>{${row}}</Screen>; }
   });
 }, 60_000);
 
+test("pages ask to open links only when something can be one", async () => {
+  await withProject(async root => {
+    for (const [content, needed] of [
+      ['<Button onPress={() => {}}>Next</Button>', false],
+      ['<Line text="Read" />', false],
+      ['<Button url="https://example.com">Read</Button>', true],
+      ['<Line text="Read" link="https://example.com" />', true],
+      ['<Text {...JSON.parse(\'{"url":"https://example.com"}\')}>Read</Text>', true],
+      ['cloneElement(<Text>Read</Text>, { url: "https://example.com" })', true],
+      ['createElement("Te" + "xt".slice(0), { url: "https://example.com" }, "Read")', true],
+    ] as const) {
+      await writeFile(resolve(root, "app/index.tsx"), `import { cloneElement, createElement } from "react";
+import { Button, Screen, Text } from "ink";
+export function Line({ text, link }: { text: string; link?: string }) { return link ? <Text url={link}>{text}</Text> : <Text>{text}</Text>; }
+export default function Page() { return <Screen>{${content}}</Screen>; }
+`);
+      expect(await compile(root, true, "native")).toMatchObject({ exitCode: 0 });
+      expect({ content, needed: (await manifest(root)).capabilities.includes("external") }).toEqual({ content, needed });
+    }
+  });
+}, 60_000);
+
 test("vibration is opt-in and does not require LightOS", async () => {
   await withProject(async root => {
     await symlink(resolve(repository, "packages/vibration"), resolve(root, "node_modules/@ink/vibration"));
