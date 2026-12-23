@@ -238,6 +238,25 @@ test("fast refresh preserves state for body edits and resets it when the hook si
   });
 }, 30_000);
 
+test("fast refresh shows edited text which never changes while the app runs", async () => {
+  const labelled = (label: string, extra = "") => counter("Count").replace("</Text></Screen>", `</Text><Text>${label}</Text>${extra}</Screen>`);
+  await project(async (_root, build) => {
+    const app = runtime();
+    app.evaluate(await build(labelled("Increase"), true));
+    await app.settle();
+    app.send("increase"); await app.settle();
+    app.batches.length = 0;
+    app.evaluate(await build(labelled("Add one"), true));
+    await app.settle();
+    expect(app.batches.flat().some(op => op.changes?.includes("Add one"))).toBe(true);
+    app.batches.length = 0;
+    app.evaluate(await build(labelled("Add one", "<Text>{String(count * 2)}</Text><Text>New</Text>"), true));
+    await app.settle();
+    expect(app.batches.flat().flatMap(op => op.op === "create" ? [op.props?.text] : [])).toEqual(["2", "New"]);
+    expect(app.messages.filter(message => message.type === "error")).toEqual([]);
+  });
+}, 30_000);
+
 test("Suspense replaces its fallback after a lazy component resolves", async () => {
   await project(async (_root, build) => {
     const app = runtime();
