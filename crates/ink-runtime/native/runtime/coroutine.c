@@ -7,8 +7,8 @@
 
 #define STACK_BYTES (1u << 20)
 #define STACKS_AT_ONCE 64
-// Room for what the runtime and the C library do below the last check.
-#define STACK_MARGIN (48u << 10)
+// Room for what the runtime, the C library and functions that call each other directly do below the last check.
+#define STACK_MARGIN (192u << 10)
 
 enum Mode { MODE_NEXT, MODE_THROW, MODE_RETURN };
 enum { CO_NEW, CO_SUSPENDED, CO_RUNNING, CO_DONE, CO_FAILED };

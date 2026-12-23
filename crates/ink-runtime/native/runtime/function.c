@@ -33,7 +33,9 @@ INLINE Value call_info(const FunctionInfo* info, Function* f, Value self, u32 ar
   return likely(argc >= FEWEST_ARGUMENTS && argc >= info->parameters) ? info->code(f, self, argc, argv) : call_padded(info, f, self, argc, argv);
 }
 
+// Every way to call a function whose name the compiler does not know checks the stack for it.
 static Value js_call(Value callee, Value self, u32 argc, const Value* argv) {
+  js_enter();
   if (likely(is_kind(callee, K_FUNCTION))) return call_info(FUNCTION(callee)->info, FUNCTION(callee), self, argc, argv);
   if (is_builtin(callee)) return call_info(&builtins[(u32)callee], NULL, self, argc, argv);
   if (is_kind(callee, K_PROXY)) return proxy_call(callee, self, argc, argv);  //? PROXY
@@ -67,6 +69,7 @@ static bool is_constructor(Value v) {
 }
 
 static Value js_construct(Value callee, u32 argc, const Value* argv, Value new_target) {
+  js_enter();
   if (!is_constructor(callee)) js_type_error("Not a constructor");
   if (is_kind(callee, K_PROXY)) return proxy_construct(callee, argc, argv, new_target);  //? PROXY
   Function* f = is_builtin(callee) ? NULL : FUNCTION(callee);
