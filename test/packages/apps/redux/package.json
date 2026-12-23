@@ -1,0 +1,1 @@
+{ "name": "packages-redux", "private": true, "dependencies": { "ink": "workspace:*" } }

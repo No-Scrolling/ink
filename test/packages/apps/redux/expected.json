@@ -1,0 +1,4 @@
+{
+  "store": [["z", "a"], [2, 3, 1], "y", "z", "loading", "ready", "negative"],
+  "selectors": [3, 3, 4, 2]
+}

@@ -32,6 +32,16 @@ The packages differ in how they use JavaScript.
 | `ids` | uuid, nanoid | Randomness |
 | `polyglot` | node-polyglot | Messages and plurals without `Intl` |
 | `fuse` | Fuse.js | Fuzzy search |
+| `dayjs` | Day.js | Methods found by names put together as the app runs |
+| `jszip` | JSZip | Scripts in the UMD style, and timers that stand in for `setImmediate` |
+| `markdown_ast` | micromark, remark | Packages with different files for a page and for a worker |
+| `io_ts` | io-ts, fp-ts | Curried functions, and classes that bind their own methods |
+| `flexsearch` | FlexSearch | `import()` of a Node.js module |
+| `immutable` | Immutable.js | Tries, hashing and lazy sequences |
+| `graphql` | GraphQL.js | A parser, a type system and asynchronous execution |
+| `chevrotain` | Chevrotain | Parsers that run their own rules to learn the grammar |
+| `redux` | Redux Toolkit | Immer, thunks and middleware |
+| `d3` | d3-array, d3-scale, d3-shape | Functions that carry their settings as methods |
 | `longevity` | Effect and React | Repeated work over a long time |
 
 `zod_published` runs Zod's test files through a small stand-in for Vitest in `vitest.js`. `expected.json` lists each test that fails, by reason. A listed test that passes fails the suite, so remove it from the list.
@@ -50,6 +60,6 @@ INK_ROUNDS=4000 cargo test --profile ink-dev -p ink-test --test longevity -- --n
 Ink's runtime is neither Node.js nor a browser.
 
 - A package that needs Node's APIs does not run.
-- `Intl`, `crypto`, `URL` and `File` are not provided. `@ink/network` provides `URL`. Packages that need randomness must be given a source of it.
-- Compiled apps cannot evaluate strings, so `eval` and `new Function` throw. This affects `_.template` in lodash, `compile` in `@messageformat/core` and `z.compile` in Zod.
+- `Intl`, `crypto`, `URL`, `Buffer` and `File` are not provided. `@ink/network` provides `URL`. Packages that need randomness must be given a source of it. Without `Intl`, Luxon, Temporal polyfills and the time zone plugin of Day.js do not work.
+- Compiled apps cannot evaluate strings, so `eval` and `new Function` throw. This affects `_.template` in lodash, `compile` in `@messageformat/core`, `z.compile` in Zod, Ajv, Nunjucks, AlaSQL, and Handlebars templates that are not compiled beforehand.
 - Release bundles are minified, which renames classes and functions. Do not rely on `constructor.name`.

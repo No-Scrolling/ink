@@ -76,23 +76,33 @@ macro_rules! apps {
 }
 
 apps! {
+    chevrotain
     curves
+    d3
     date_fns
+    dayjs
     decimal
     effect_concurrency
     entities
     fflate
+    flexsearch
     fuse
+    graphql
     hashes
     htmlparser
     ids
     immer
+    immutable
+    io_ts
+    jszip
     linkify
     lodash
     markdown
+    markdown_ast
     mobx
     polyglot
     query
+    redux
     rxjs
     valibot
     xstate

@@ -1,0 +1,1 @@
+{ "name": "packages-jszip", "private": true, "dependencies": { "ink": "workspace:*" } }
