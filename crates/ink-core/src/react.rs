@@ -995,6 +995,7 @@ impl ReactTree {
         }
         let props = &host.props;
         let mut node = match host.kind {
+            kind if !host_enabled(kind) => bail!("native component is not included in this build"),
             #[cfg(not(feature = "ui-canvas"))]
             HostKind::Canvas => bail!("native component is not included in this build"),
             #[cfg(feature = "ui-canvas")]
@@ -1892,6 +1893,17 @@ fn playback_speed(props: &HostProps) -> Result<f32> {
 
 fn host_enabled(kind: HostKind) -> bool {
     match kind {
+        HostKind::Button => uses!("button"),
+        HostKind::Field => uses!("field"),
+        HostKind::Toggle => uses!("toggle"),
+        HostKind::Tabs => uses!("tabs"),
+        HostKind::Row | HostKind::RowTitle | HostKind::RowContent => uses!("row"),
+        HostKind::LinkPreview => uses!("link-preview"),
+        HostKind::CaptureReadout => uses!("capture"),
+        HostKind::PitchIndicator => uses!("pitch"),
+        HostKind::Barcode => uses!("barcode"),
+        HostKind::MediaPickerScreen => uses!("media-picker"),
+        HostKind::Confirmation => uses!("footer"),
         HostKind::Canvas | HostKind::CanvasIcon | HostKind::CanvasPath | HostKind::CanvasRectangle | HostKind::CanvasText => cfg!(feature = "ui-canvas"),
         HostKind::Image | HostKind::Avatar => cfg!(feature = "image"),
         HostKind::TextInput => cfg!(feature = "text-input"),
@@ -1913,6 +1925,7 @@ fn long_press(id: usize, props: &HostProps) -> Option<super::Action> {
 
 /// Double-tap and swipe handlers from a host's `onDoubleTap` and `onSwipe` props.
 fn gestures(id: usize, props: &HostProps) -> super::Gestures {
+    if !uses!("gestures") { return Default::default(); }
     super::Gestures {
         double_action: (props.get("onDoubleTap") == Some(&Json::Bool(true))).then(|| event(id, "onDoubleTap", vec![])),
         swipe: (props.get("onSwipe") == Some(&Json::Bool(true))).then_some(NodeIdentity(id)),

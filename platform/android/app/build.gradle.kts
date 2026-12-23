@@ -39,14 +39,14 @@ val inkCapabilityCatalogueFile = repositoryRoot.file("crates/ink-compiler/capabi
 val inkCatalogue = JsonSlurper().parse(inkCapabilityCatalogueFile) as Map<*, *>
 val inkCapabilityCatalogue = inkCatalogue["capabilities"] as Map<*, *>
 val supportedInkCapabilities = inkCapabilityCatalogue.keys.map { it as String }.toSet()
-val inkCapabilities = providers.provider {
+val inkManifest = providers.provider {
     val source = inkCapabilitiesFile.get()
     if (!source.isFile) {
         error("Ink capability manifest does not exist: $source")
     }
     val manifest = JsonSlurper().parse(source) as? Map<*, *>
         ?: error("Ink capability manifest must be a JSON object")
-    if (manifest.keys != setOf("version", "capabilities")) {
+    if (manifest.keys != setOf("version", "capabilities", "without")) {
         error("Ink capability manifest has unknown fields")
     }
     val version = (manifest["version"] as? Number)?.toInt()
@@ -66,8 +66,11 @@ val inkCapabilities = providers.provider {
     if (unknown.isNotEmpty()) {
         error("Unknown Ink capabilities: ${unknown.joinToString(", ")}")
     }
-    names.toSet()
+    manifest
 }
+val inkCapabilities = inkManifest.map { manifest -> (manifest["capabilities"] as List<*>).map { it as String }.toSet() }
+// Groups of elements which a release's program cannot name, for `ink-core` to leave out.
+val inkWithout = inkManifest.map { manifest -> (manifest["without"] as List<*>).joinToString(",") }
 fun inkUses(capability: String) = inkCapabilities.map { capability in it }
 val inkUsesLightSdk = inkUses("light-sdk")
 val inkUsesLightSdkRingtone = inkUses("light-sdk-ringtone")
@@ -470,6 +473,9 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         }
     })
     if (variant == "release") {
+        val without = providers.environmentVariable("INK_WITHOUT_OVERRIDE").orElse(inkWithout)
+        inputs.property("inkWithout", without)
+        environment("INK_WITHOUT", without.get())
         // The pinned toolchain is stable, and rebuilding std needs its unstable flags.
         environment("RUSTC_BOOTSTRAP", "1")
         environment(

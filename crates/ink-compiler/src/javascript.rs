@@ -37,6 +37,7 @@ struct Metadata {
     inputs: Vec<std::path::PathBuf>,
     assets: Vec<Asset>,
     capabilities: Vec<Capability>,
+    elements: Vec<String>,
     icons: Vec<IconUse>,
 }
 
@@ -80,6 +81,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     write_if_changed(&builder, include_bytes!("bundle-javascript.js"))?;
     write_if_changed(&project.work_path().join("data-views.js"), include_bytes!("data-views.js"))?;
     write_if_changed(&project.work_path().join("native-lists.js"), include_bytes!("native-lists.js"))?;
+    write_if_changed(&project.work_path().join("elements.json"), include_bytes!("elements.json"))?;
     write_if_changed(&project.work_path().join("web-usage.js"), include_bytes!("web-usage.js"))?;
     write_if_changed(&project.work_path().join("file-routes.js"), include_bytes!("file-routes.js"))?;
     let app = serde_json::json!({ "name": project.config.name, "package": project.config.package, "version": project.config.version }).to_string();
@@ -119,6 +121,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         uses.inputs.extend(worker.inputs);
         uses.assets.extend(worker.assets);
         uses.capabilities.extend(worker.capabilities);
+        uses.elements.extend(worker.elements);
         uses.icons.extend(worker.icons);
         Some(fs::read(output)?)
     } else {
@@ -145,6 +148,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         uses.inputs.extend(overlay.inputs);
         uses.assets.extend(overlay.assets);
         uses.capabilities.extend(overlay.capabilities);
+        uses.elements.extend(overlay.elements);
         uses.icons.extend(overlay.icons);
         Some(fs::read(output)?)
     } else {
@@ -206,6 +210,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         .args(["--noEmit", "--project", "tsconfig.json"]))?;
 
     capabilities.resolve_dependencies()?;
+    capabilities.leave_out(&uses.elements)?;
     if capabilities.iter().any(|capability| capability == Capability::LightSdkToolManager) && project.config.tool_manager.is_none() {
         anyhow::bail!("Tool Manager support requires a [tool_manager] manifest in ink.toml");
     }
