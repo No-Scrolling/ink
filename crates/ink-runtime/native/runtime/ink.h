@@ -155,7 +155,7 @@ typedef struct Try { struct Try* up; Iterator* iterators; u64 registers[20]; } T
 // The running instance
 
 enum { SITE_RESULT, RUNTIME_SITES };
-#define CACHE_SIZE 512
+#define CACHE_SIZE 1024
 // Where looking for a property from an object of some shape ends: in the object itself if `holder` is NULL,
 // and in an object with an undefined value for this if there is no such property. `next` is then the shape of
 // objects that have been given one.
