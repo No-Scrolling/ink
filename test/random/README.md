@@ -1,0 +1,33 @@
+# Random programs
+
+This suite writes random TypeScript programs, runs each one on QuickJS and on the compiled engine, and reports every program whose output differs. It finds combinations of language features that nobody thought to write a test for.
+
+## Run the suite
+
+```sh
+bun test/random/run.ts                          # one minute, with a new seed
+bun test/random/run.ts --seconds 600 --seed 42  # ten minutes, from a seed you choose
+bun test/random/run.ts --release                # with the C flags of release apps
+bun test/random/run.ts --seed 42 --print        # print a program
+```
+
+The suite is not part of the default suites, because each run is different. Add `--programs N` to run a fixed number of programs in place of `--seconds`.
+
+## Read a failure
+
+The runner shrinks each failure to a small program and prints it with both outputs. It also writes it to `target/random/<seed>.ts`.
+
+Fix the rule that is wrong, then add a small test for that rule to the suite which covers it. Do not commit the random program.
+
+## Change what programs contain
+
+[`generate.ts`](generate.ts) makes every decision by asking `Choices` for a number, and 0 always means the simplest option. To shrink a failure, the runner removes and lowers numbers and generates the program again, so every smaller program is also valid.
+
+Programs must give one right answer:
+
+- They end. Loops have small bounds, and `tick` stops a program that runs for too long.
+- They do not read the clock, a time zone, a locale or a random number.
+- They only log the name of an error, because engines word messages differently.
+- They leave out rules where the compiled engine differs on purpose. [`expected/compiled.txt`](../conformance/expected/compiled.txt) lists those.
+
+Programs carry TypeScript types, and values match them. TypeScript itself reports a few errors, such as comparisons that are always false.

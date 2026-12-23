@@ -30,6 +30,7 @@ Android suites also work with a headless emulator. Start `emulator -avd Light_Ph
 | `android` | Selected production Kotlin adapters on Android, using a separate fixture APK. See `android/README.md` for prerequisites and cleanup. |
 | `android-app` | Public store, network, background and overlay SDKs through a real Android app, Rust/JNI and Kotlin, run by QuickJS or, with `--engine compiled`, from a release APK. Uses SQLite, a local HTTP server and process restarts. See `android/app.md`. |
 | `conformance` | A slice of test262 on either engine, through Ink's compiler and `AppRuntime`. See [conformance/README.md](conformance/README.md). |
+| `random` | Random programs that must give the same output on both engines. It runs on its own with `bun test/random/run.ts`. See [random/README.md](random/README.md). |
 | `web-platform` | The Web Platform Tests for URLs and streams, bundled with `@ink/network` and run by `AppRuntime` on either engine. See [web-platform/README.md](web-platform/README.md). |
 | `visual` | Saved pixels from the real Android renderer, compared with explicitly reviewed references. Requires prior approval; see `visual/README.md`. |
 
