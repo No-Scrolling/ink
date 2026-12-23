@@ -293,10 +293,12 @@ static Value js_primitive(Value v, int hint) {
 
 static bool js_truthy(Value v) {
   if (is_object(v)) return true;
+  // Most of what is asked is a boolean, or an object that may be missing.
+  if (v >= UNDEFINED && v < TAG(T_SYMBOL)) return v == JS_TRUE || is_builtin(v);
   if (is_number(v)) { const double d = to_double(v); return d < 0 || d > 0; }
   if (is_string(v)) return STR(v)->cell.length;
   if (is_bigint(v)) return !bigint_is_zero(v);  //? BIGINT
-  return v == JS_TRUE || is_symbol(v) || is_builtin(v);
+  return true;
 }
 
 static Value js_object_of(Value v) {
