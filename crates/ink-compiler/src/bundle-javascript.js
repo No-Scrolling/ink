@@ -193,6 +193,8 @@ async function svgReference(path) {
 }
 function buildOptions(bootstrap = false) { return {
   entrypoints: [entry], target: "browser", format: development && !bootstrap ? "cjs" : "iife", minify: !development,
+  // Bun names this without making it for a package that only asks whether there is a `require`.
+  banner: development || native ? undefined : "var __require;",
   sourcemap: development ? "external" : "none",
   metafile: true,
   define: { self: "globalThis", "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production"), "import.meta.env": JSON.stringify(publicEnvironment), "import.meta": JSON.stringify({ env: publicEnvironment }), ...process.env.INK_APP && { "globalThis.__INK_APP__": process.env.INK_APP } },
@@ -495,8 +497,10 @@ async function specialised() {
     const needs = type !== undefined ? capabilitiesOf(type, packages.get(module), props) : makersOfAny.has(resolve(bundleDirectory, module)) ? everyElement : [];
     for (const name of needs) capabilities.add(name);
   }
+  // Bun takes a script which only mentions `module` or `exports` for a CommonJS module, and nothing would run it. An
+  // export prevents that, and the format in which Bun adds no code for its sake is the one of modules.
   // What the text still imports is what the first build could not find.
-  const result = await Bun.build({ entrypoints: [entry], files: { [entry]: text }, target: "browser", format: "iife", minify: true, external: ["*"] });
+  const result = await Bun.build({ entrypoints: [entry], files: { [entry]: `${text}\nexport {};\n` }, target: "browser", format: "esm", banner: "(() => {", footer: "})();", minify: true, external: ["*"], define: { require: "undefined" } });
   for (const { inputs } of Object.values(built.metafile.outputs)) {
     for (const path of Object.keys(inputs)) if (!modules.has(path)) delete inputs[path];
   }
