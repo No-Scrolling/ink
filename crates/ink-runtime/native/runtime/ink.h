@@ -162,6 +162,8 @@ enum { SITE_RESULT, RUNTIME_SITES };
 typedef struct CacheEntry { Shape* shape; Key key; u16 slot; bool writable, absent; Obj* holder; Shape* next; } CacheEntry;
 // Added to the key of an accessor, so that only those who can call it find it.
 #define ACCESSOR_KEY 0x80000000u
+// Added to the key of a built-in method that nothing has read as a value yet, so that `js_get` does not find it.
+#define BUILTIN_KEY 0x40000000u
 typedef struct Atom { Value value; u32 index, next; } Atom;
 #define NOT_INDEX 0xffffffffu
 

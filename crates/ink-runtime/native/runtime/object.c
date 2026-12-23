@@ -374,7 +374,7 @@ static Value get_slow(Value v, Key key, Value receiver, bool raw) {
 static CacheEntry* look_up(Obj* first, Key key) {
   Shape* const shape = first->shape;
   CacheEntry* c = CACHE_AT(shape, key);
-  if (c->shape == shape && c->key == (key | ACCESSOR_KEY)) return c;
+  if (c->shape == shape && (c->key & ~(ACCESSOR_KEY | BUILTIN_KEY)) == key) return c;
   if (shape->cell.flags & SHAPE_UNIQUE) return NULL;
   bool ordinary = true;
   for (Obj* o = first;; o = OBJ(o->shape->proto)) {
@@ -389,7 +389,8 @@ static CacheEntry* look_up(Obj* first, Key key) {
     const i32 found = shape_find(o->shape, key);
     if (found >= 0) {
       const u32 flags = o->shape->props->items[found].flags;
-      *c = (CacheEntry){ shape, flags & P_ACCESSOR ? key | ACCESSOR_KEY : key, found, o == first && flags & P_WRITABLE && !(flags & P_ACCESSOR), false, o == first ? NULL : o, NULL };
+      const u32 mark = flags & P_ACCESSOR ? ACCESSOR_KEY : is_builtin(*slot(o, found)) ? BUILTIN_KEY : 0;
+      *c = (CacheEntry){ shape, key | mark, found, o == first && flags & P_WRITABLE && !(flags & P_ACCESSOR), false, o == first ? NULL : o, NULL };
       return c;
     }
     if (!is_object(o->shape->proto)) break;
@@ -407,11 +408,11 @@ INLINE Value* cached_slot(Obj* o, const CacheEntry* c) { return slot(c->holder ?
 __attribute__((noinline)) static Value get_missed(Value v, Key key) {
   if (likely(is_object(v))) {
     Obj* o = OBJ(v);
-    const CacheEntry* c = look_up(o, key);
+    CacheEntry* c = look_up(o, key);
     if (likely(c)) {
       const Value found = *cached_slot(o, c);
-      if (c->key != key) return is_undefined(GETTER(found)) ? UNDEFINED : js_call0(GETTER(found), v);
-      if (likely(!is_builtin(found))) return found;
+      if (c->key & ACCESSOR_KEY) return is_undefined(GETTER(found)) ? UNDEFINED : js_call0(GETTER(found), v);
+      if (likely(!is_builtin(found))) { c->key = key; return found; }
     }
   }
   return get_slow(v, key, v, false);
@@ -421,10 +422,7 @@ static Value js_get(Value v, Key key) {
   if (likely(is_object(v))) {
     Obj* o = OBJ(v);
     const CacheEntry* c = CACHE_AT(o->shape, key);
-    if (likely(c->shape == o->shape && c->key == key)) {
-      const Value found = *cached_slot(o, c);
-      if (likely(!is_builtin(found))) return found;
-    }
+    if (likely(c->shape == o->shape && c->key == key)) return *cached_slot(o, c);
   }
   return get_missed(v, key);
 }
@@ -946,16 +944,10 @@ INLINE bool as_index(Value v, u32* index) {
   return *index == d && *index != NOT_INDEX;
 }
 
-static Value js_elem(Value target, Value key) {
+__attribute__((noinline)) static Value elem_missed(Value target, Value key) {
   u32 index;
   if (as_index(key, &index)) {
-    if (likely(is_array(target))) {
-      const Array* a = ARR(target);
-      if (likely(index < a->obj.cell.length)) {
-        const Value v = a->items->items[index];
-        if (likely(v != HOLE)) return v;
-      }
-    } else if (is_string(target)) {
+    if (is_string(target)) {
       Str* s = STR(target);
       if (index < s->cell.length) return string(str_char(str_at(s, index)));
     }
@@ -963,6 +955,20 @@ static Value js_elem(Value target, Value key) {
   }
   if (is_nullish(target)) nullish_error(target, is_string(key) ? js_atom(key) : 0, "Cannot read properties of");
   return js_get(target, js_key(key));
+}
+
+// Calls nothing on the way that most reads take either.
+static Value js_elem(Value target, Value key) {
+  if (likely(is_array(target))) {
+    const Array* a = ARR(target);
+    const double d = to_double(key);
+    const u32 index = (u32)d;
+    if (likely(index < a->obj.cell.length && index == d)) {
+      const Value v = a->items->items[index];
+      if (likely(v != HOLE)) return v;
+    }
+  }
+  return elem_missed(target, key);
 }
 
 static void js_set_elem(Value target, Value key, Value value) {

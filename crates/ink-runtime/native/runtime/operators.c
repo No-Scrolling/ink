@@ -94,8 +94,12 @@ static Value js_run3(Value f, Value a, Value b, Value c) { return call_short(f, 
 static Value js_call_list(Value f, Value self, Value list) { return js_call(f, self, ARR(list)->obj.cell.length, ARR(list)->items->items); }
 
 INLINE Value read_method(Value target, Key key) {
-  const CacheEntry* c;
-  if (likely(is_object(target) && (c = cached(OBJ(target), key)) && c->key == key && !c->absent)) return *cached_slot(OBJ(target), c);
+  if (likely(is_object(target))) {
+    Obj* o = OBJ(target);
+    const CacheEntry* c = CACHE_AT(o->shape, key);
+    if (unlikely(c->shape != o->shape || (c->key & ~BUILTIN_KEY) != key)) c = look_up(o, key);
+    if (likely(c && !(c->key & ACCESSOR_KEY) && !c->absent)) return *cached_slot(o, c);
+  }
   return get_slow(target, key, target, true);
 }
 INLINE Value find_method(Value target, Key key) {
