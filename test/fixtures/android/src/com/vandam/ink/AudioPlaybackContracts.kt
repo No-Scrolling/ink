@@ -343,7 +343,7 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         fun queueBecomes(expected: List<String>, description: String) {
             val deadline = SystemClock.elapsedRealtime() + 10_000
             while (queue() != expected) {
-                check(SystemClock.elapsedRealtime() < deadline) { "Timed out: $description" }
+                check(SystemClock.elapsedRealtime() < deadline) { "Timed out with ${queue()}: $description" }
                 SystemClock.sleep(20)
             }
         }
@@ -408,7 +408,8 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
                 try {
                     onMain { second.activate(2, config) }
                     eventually("a second controller sees the whole queue") {
-                        reconnected.lastOrNull()?.takeIf { it.getBoolean("ready") && it.has("queue") }?.let { ids(it) == held && it.getInt("index") == 2 } == true
+                        // Later messages leave out a queue which has not changed.
+                        reconnected.lastOrNull { it.has("queue") }?.let { it.getBoolean("ready") && ids(it) == held && it.getInt("index") == 2 } == true
                     }
                 } finally { onMain { second.stop() } }
                 // A new queue of the loading item alone discards the deferred items.
