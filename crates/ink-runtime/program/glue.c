@@ -168,6 +168,87 @@ static jsval ink_utf8_decode(uint32_t bytes, uint32_t length, int fatal, int str
   return ink_string(s, end);
 }
 
+// Values, in the form `README.md` describes. Outgoing messages share one growing buffer.
+
+static uint8_t* ink_out;
+static size_t ink_out_capacity;
+static InkBytes ink_in;
+static size_t ink_in_at;
+
+// Room for `size` more bytes, which are then part of the message.
+static uint8_t* ink_out_space(size_t size) {
+  if (size > ink_out_capacity - ink_out_length) {
+    size_t capacity = ink_out_capacity ? ink_out_capacity : 4096;
+    while (size > capacity - ink_out_length) capacity *= 2;
+    uint8_t* const grown = realloc(ink_out, capacity);
+    if (!grown) ink_die();
+    ink_out = grown;
+    ink_out_capacity = capacity;
+  }
+  ink_out_length += size;
+  return ink_out + ink_out_length - size;
+}
+
+static void ink_out_byte(uint8_t byte) { *ink_out_space(1) = byte; }
+
+static void ink_out_varint(uint64_t value) {
+  for (; value >= 0x80; value >>= 7) ink_out_byte((uint8_t)value | 0x80);
+  ink_out_byte((uint8_t)value);
+}
+
+// Integers up to 2^53 are exact, so they travel as varints.
+static void ink_out_number(double value) {
+  if (value == trunc(value) && fabs(value) <= 9007199254740992.0) {
+    ink_out_byte(value < 0 ? 5 : 4);
+    ink_out_varint(value < 0 ? (uint64_t)-value - 1 : (uint64_t)value);
+  } else if (isfinite(value)) {
+    ink_out_byte(6);
+    memcpy(ink_out_space(8), &value, 8);
+  } else ink_out_byte(1);
+}
+
+static void ink_out_utf8(uint32_t text, int type, size_t size) { ink_encode(text, type, ink_out_space(size)); }
+
+static void ink_out_string(uint32_t text, int type) {
+  const size_t size = ink_encode(text, type, NULL);
+  ink_out_byte(7);
+  ink_out_varint(size);
+  ink_out_utf8(text, type, size);
+}
+
+// One more than its bytes, so that zero ends an object.
+static void ink_out_key(uint32_t text, int type) {
+  const size_t size = ink_encode(text, type, NULL);
+  ink_out_varint(size + 1);
+  ink_out_utf8(text, type, size);
+}
+
+static const uint8_t* ink_in_bytes(size_t length) {
+  if (length > ink_in.length - ink_in_at) ink_die();
+  ink_in_at += length;
+  return ink_in.data + ink_in_at - length;
+}
+
+static uint8_t ink_in_byte(void) { return *ink_in_bytes(1); }
+
+static double ink_in_varint(void) {
+  uint64_t value = 0;
+  for (int shift = 0; shift < 64; shift += 7) {
+    const uint8_t byte = ink_in_byte();
+    value |= (uint64_t)(byte & 0x7f) << shift;
+    if (byte < 0x80) break;
+  }
+  return (double)value;
+}
+
+static double ink_in_float(void) {
+  double value;
+  memcpy(&value, ink_in_bytes(8), 8);
+  return value;
+}
+
+static jsval ink_in_text(size_t length) { return ink_string(ink_in_bytes(length), length); }
+
 // Host calls
 
 static jsval ink_error_text(void) {
@@ -179,27 +260,15 @@ static int ink_path(uint32_t points, uint32_t count) {
   return ink_host->path(ink_host->context, (const float*)(MEM + *(u32*)(MEM + points + 4) + 4), count);
 }
 
-static int ink_commit(uint32_t text, int type) {
-  u8* owned;
-  const int status = ink_host->commit(ink_host->context, ink_text(text, type, &owned));
-  free(owned);
-  return status;
-}
+static InkBytes ink_written(size_t from) { return (InkBytes){ ink_out + from, ink_out_length - from }; }
 
-static int ink_post(uint32_t text, int type) {
-  u8* owned;
-  const int status = ink_host->post(ink_host->context, ink_text(text, type, &owned));
-  free(owned);
-  return status;
-}
+static int ink_commit(size_t from) { return ink_host->commit(ink_host->context, ink_written(from)); }
 
-static int ink_post_bytes(uint32_t text, int type, uint32_t bytes, uint32_t length) {
-  u8* owned;
-  const InkBytes message = ink_text(text, type, &owned);
+static int ink_post(size_t from) { return ink_host->post(ink_host->context, ink_written(from)); }
+
+static int ink_post_bytes(size_t from, uint32_t bytes, uint32_t length) {
   const InkBytes payload = { MEM + *(u32*)(MEM + bytes + 4) + 4, length };
-  const int status = ink_host->post_bytes(ink_host->context, message, payload);
-  free(owned);
-  return status;
+  return ink_host->post_bytes(ink_host->context, ink_written(from), payload);
 }
 
 static int ink_next_id(double* id) { return ink_host->next_id(ink_host->context, id); }
@@ -373,15 +442,17 @@ typedef struct { InkBytes message; const InkBytes* bytes; } InkMessage;
 
 static int32_t ink_receive_body(void* context) {
   const InkMessage* input = context;
-  jsbits argv[2] = { porf_pack(ink_string(input->message.data, input->message.length)), JV_UNDEFINED_BITS };
+  ink_in = input->message;
+  ink_in_at = 0;
+  jsbits argv[1] = { JV_UNDEFINED_BITS };
   // Without the hook the program posts no bytes, so it cannot be waiting for any.
   if (input->bytes && ink_hooks[INK_ALLOCATE]) {
     jsbits length = porf_pack(porf_box_num(input->bytes->length));
     const jsval bytes = ink_call(INK_ALLOCATE, 1, &length);
-    argv[1] = porf_pack(bytes);
+    argv[0] = porf_pack(bytes);
     memcpy(MEM + *(u32*)(MEM + porf_jv_ptr(bytes) + 4) + 4, input->bytes->data, input->bytes->length);
   }
-  ink_call(INK_RECEIVE, 2, argv);
+  ink_call(INK_RECEIVE, 1, argv);
   return INK_DONE;
 }
 
@@ -443,6 +514,12 @@ static void ink_release(void) {
 
 static int32_t ink_idle_body(void* context) {
   (void)context;
+  // One large message would otherwise keep its space for good.
+  if (ink_out_capacity > 65536) {
+    free(ink_out);
+    ink_out = NULL;
+    ink_out_capacity = ink_out_length = 0;
+  }
   porf_scrub_stack();
   porf_gc_idle();
   ink_release();
@@ -484,6 +561,7 @@ static int64_t ink_free(void* context) {
   // One mapping holds the collector's tables, `porf_gc_kinds` first.
   if (porf_gc_kinds) munmap(porf_gc_kinds, (size_t)(PORF_ARENA_RESERVE >> 4) + (size_t)(PORF_ARENA_RESERVE >> 7) * 4
     + (size_t)(PORF_ARENA_RESERVE >> 9) + PORF_GC_NPAGES + (size_t)PORF_GC_NPAGES * sizeof(struct porf_gc_page));
+  free(ink_out);
   free(porf_try_data);
   free(porf_promise_job_queue);
   free(porf_gc_touched);

@@ -1,7 +1,7 @@
 //! Apps compiled to machine code. These declarations mirror `program/ink_program.h`.
 use std::{ffi::c_void, sync::atomic::AtomicBool};
 
-pub const ABI: u32 = 4;
+pub const ABI: u32 = 5;
 
 pub(crate) const FAILED: i32 = -1;
 pub(crate) const PENDING: i32 = 1;

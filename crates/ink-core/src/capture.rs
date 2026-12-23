@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::Value;
+use ink_protocol::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CaptureKind { Recording, Level, Pitch }

@@ -247,7 +247,7 @@ export function Tabs({ children }: { children: ReactNode }) {
   const ownsStart = [...layout.pages.values()].some(page => page.path === "/");
   useLayoutEffect(() => {
     registerTabs?.(layout.group, paths, ownsStart);
-  }, [layout.group, JSON.stringify(paths), ownsStart, registerTabs]);
+  }, [layout.group, paths.join("\0"), ownsStart, registerTabs]);
   const selected = tabs.find(tab => tab.path === (layout.tabPath ?? layout.activePath)) ?? tabs[0];
   const active = items.indexOf(selected);
   const visible = paths.includes(layout.activePath) || layout.tabPath === layout.activePath;

@@ -31,12 +31,12 @@ rustc-hash = "2.1.3"
 ink-protocol = { path = "../ink-protocol" }
 ab_glyph.workspace = true
 ab_glyph_rasterizer = "0.1.10"
-serde_json.workspace = true
-serde.workspace = true
 anyhow.workspace = true
 memmap2 = "0.9.11"
 
 [dev-dependencies]
+ink-protocol = { path = "../ink-protocol", features = ["json-numbers"] }
+serde_json.workspace = true
 arabic_reshaper = "0.4.2"
 # What src/unicode.bin is made from, to compare it with.
 unicode-bidi = "0.3.18"

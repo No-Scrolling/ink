@@ -15,8 +15,7 @@ const WAIT: Duration = Duration::from_secs(10);
 const HARNESS: &str = r#"
 const pending = new Map();
 let next = 1;
-globalThis.__inkReceive = source => {
-  const message = JSON.parse(source);
+globalThis.__inkReceive = message => {
   if (message.type === "result" && pending.has(message.id)) {
     pending.get(message.id)(message);
     pending.delete(message.id);
@@ -26,7 +25,7 @@ function call(module, operation, payload) {
   const id = next++;
   return new Promise(resolve => {
     pending.set(id, resolve);
-    __inkPost(JSON.stringify({ type: "call", id, module, operation, payload, timeoutMs: 30000, binary: false }));
+    __inkPost({ type: "call", id, module, operation, payload, timeoutMs: 30000, binary: false });
   });
 }
 function report(value) { __inkPost(JSON.stringify({ type: "report", value })); }
@@ -79,7 +78,7 @@ fn next(events: &EventReceiver, kind: &str) -> Value {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match events.recv_timeout(remaining).expect("runtime produced no message in time") {
             Event::Message(source) => {
-                let value: Value = serde_json::from_str(&source).unwrap();
+                let value: Value = ink_test::posted(&source);
                 if value["type"] == kind {
                     return value;
                 }
@@ -160,7 +159,7 @@ fn store_changes_notify_other_runtimes_but_not_the_writer() {
     loop {
         match writing.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap() {
             Event::Message(source) => {
-                let value: Value = serde_json::from_str(&source).unwrap();
+                let value: Value = ink_test::posted(&source);
                 assert_ne!(value["type"], "observed", "writer received {value}");
                 if value["type"] == "report" {
                     break;
@@ -241,7 +240,7 @@ fn cancelled_sqlite_queries_stop_and_never_resolve() {
   // An unbounded recursive query only ends when interrupted.
   call("sqlite", "query", { id, sql: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n", parameters: [] })
     .then(() => { settled = true; });
-  __inkPost(JSON.stringify({ type: "cancel", id: next - 1 }));
+  __inkPost({ type: "cancel", id: next - 1 });
   const after = await call("sqlite", "query", { id, sql: "SELECT 42 AS answer", parameters: [] });
   report({ settled, after });
 })();
@@ -259,7 +258,7 @@ fn modules_without_a_rust_implementation_still_reach_the_platform() {
     loop {
         match events.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap() {
             Event::Message(source) => {
-                let call: Value = serde_json::from_str(&source).unwrap();
+                let call: Value = ink_test::posted(&source);
                 assert_eq!((call["type"].as_str(), call["module"].as_str()), (Some("call"), Some("clipboard")));
                 break;
             }
@@ -349,7 +348,7 @@ fn store_skips_notifications_for_rejected_writes_and_stopped_runtimes() {
     // The rejected write produces no second notification.
     loop {
         match sibling.recv_timeout(Duration::from_millis(200)) {
-            Ok(Event::Message(source)) => panic!("unexpected sibling message {source}"),
+            Ok(Event::Message(source)) => panic!("unexpected sibling message {source:?}"),
             Ok(_) => {}
             Err(_) => break,
         }

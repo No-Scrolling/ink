@@ -1,5 +1,9 @@
 use super::*;
 
+macro_rules! json {
+    ($($json:tt)+) => { ink_protocol::json::parse(&serde_json::json!($($json)+).to_string()).unwrap() };
+}
+
 #[test]
 fn native_clock_updates_time_speed_pause_and_seek_without_a_commit() {
     let mut engine = Engine::new();
@@ -61,25 +65,27 @@ fn playing_progress_waits_for_its_next_visible_step() {
 #[test]
 fn playback_times_are_not_layout_dimensions() {
     for (milliseconds, seconds) in [(213_000, 213.0), (180_000_000, 180_000.0), (0, 0.0)] {
-        let props = HostProps::Other(Map::from_iter([("duration".into(), json!(milliseconds))]));
+        let props = HostProps::Other(Map::from_iter([("duration", json!(milliseconds))]));
         assert_eq!(
             playback_seconds(&props, "duration", 1000.0).unwrap(),
             seconds
         );
     }
     for value in [json!(-1), Json::Null, json!("213000"), json!(f64::MAX)] {
-        let props = HostProps::Other(Map::from_iter([("duration".into(), value)]));
+        let props = HostProps::Other(Map::from_iter([("duration", value)]));
         assert!(playback_seconds(&props, "duration", 1000.0).is_err());
     }
 }
 
-fn playing_props(props: Json) -> Map<String, Json> {
+fn playing_props(props: Json) -> Map {
     let mut props = props.as_object().unwrap().clone();
     for (key, value) in json!({
         "title": "NTS 1", "artists": [{ "name": "Live now" }], "position": 600_000, "duration": 3_600_000,
         "playing": true, "onPlayPause": true, "pauseIcon": "filled:pause", "playIcon": "filled:play_arrow",
-    }).as_object().unwrap() {
-        props.entry(key.clone()).or_insert_with(|| value.clone());
+    }).as_object().unwrap().iter() {
+        if props.get(key).is_none() {
+            props.insert(key.clone(), value.clone());
+        }
     }
     props
 }

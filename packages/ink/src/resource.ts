@@ -129,6 +129,8 @@ export function resource<Args extends unknown[], T>(options: {
         (typeof part !== "number" || !Number.isFinite(part)))) {
       throw new Error("Resource keys must contain only strings, finite numbers, booleans or null.");
     }
-    return entryFor(JSON.stringify(parts), args).source;
+    // A string's length marks where it ends, so no two lists of parts make one key.
+    const key = parts.map(part => typeof part === "string" ? `${part.length}:${part}` : String(part)).join(",");
+    return entryFor(key, args).source;
   };
 }

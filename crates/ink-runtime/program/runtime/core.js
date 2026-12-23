@@ -1,4 +1,6 @@
 // The calls the C entry points make into JavaScript.
+import { read } from 'node:internal/ink/values';
+
 export const RECEIVE = 0, RESOLVE = 1, ALLOCATE = 2, RUN_JOBS = 3, REJECTION = 4, DESCRIBE = 5, FIRE_TIMER = 6;
 
 export const hook = (slot, callback) => {
@@ -19,15 +21,19 @@ Error.captureStackTrace ??= (target) => {
   Object.defineProperty(target, "stack", { value: "", writable: true, configurable: true });
 };
 
-hook(RECEIVE, (source, bytes) => {
-  globalThis.__inkReceive(source, bytes);
+hook(RECEIVE, bytes => {
+  globalThis.__inkReceive(read(), bytes);
 });
 
 hook(RESOLVE, (id, value, kind, message, retryable) => {
   const resolver = globalThis.__inkResolveNativeResult;
   if (typeof resolver === "function") resolver(id, value, kind, message, retryable);
   // Embedders can supply __inkReceive without loading the Ink SDK.
-  else globalThis.__inkReceive(JSON.stringify({ id, kind, message, retryable, type: "result", value }));
+  else {
+    const result = { id, kind, message, retryable, type: "result", value };
+    for (const name of Object.keys(result)) if (result[name] === undefined) delete result[name];
+    globalThis.__inkReceive(result);
+  }
 });
 
 hook(RUN_JOBS, limit => {
@@ -58,6 +64,17 @@ hook(REJECTION, () => {
   return first;
 });
 
+// As `JSON.stringify` quotes a string, which would otherwise be linked for this alone.
+const escapes = { '"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r" };
+const quote = text => {
+  let quoted = '"';
+  for (const character of text) {
+    const code = character.charCodeAt(0);
+    quoted += escapes[character] ?? (code < 32 ? "\\u" + code.toString(16).padStart(4, "0") : character);
+  }
+  return quoted + '"';
+};
+
 const debug = value => {
   if (value === undefined) return 'Undefined"undefined"';
   if (value === null) return 'Null"null"';
@@ -65,7 +82,7 @@ const debug = value => {
     case "number": return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 && !Object.is(value, -0)
       ? "Int(" + value + ")" : "Float(" + value + ")";
     case "boolean": return "Bool(" + value + ")";
-    case "string": return "String(Ok(" + JSON.stringify(value) + "))";
+    case "string": return "String(Ok(" + quote(value) + "))";
     case "bigint": return 'BigInt"BigInt"';
     case "symbol": return "Symbol";
     case "function": return "Function";

@@ -6,7 +6,6 @@ use std::{
 };
 
 use ink_runtime::{NativeCall, Responder};
-use serde_json::json;
 
 use crate::{Cancellation, DatabaseBackend};
 
@@ -92,7 +91,7 @@ impl Store {
                             .call
                             .payload
                             .get("key")
-                            .and_then(serde_json::Value::as_str)
+                            .and_then(ink_runtime::Value::as_str)
                     {
                         self.notify(job.session, key);
                     }
@@ -105,7 +104,7 @@ impl Store {
     }
 
     fn notify(&self, writer: u64, key: &str) {
-        let message = json!({"type": "store-changed", "key": key}).to_string();
+        let message = ink_runtime::Value::object([("type", "store-changed".into()), ("key", key.into())]);
         let mut sessions = self.sessions.lock().unwrap();
         sessions
             .retain(|(session, responder)| *session == writer || responder.send(message.clone()));

@@ -946,7 +946,6 @@ dependencies = [
  "ndk",
  "ndk-sys",
  "parking_lot",
- "serde",
  "serde_json",
 ]
 
@@ -970,6 +969,7 @@ dependencies = [
  "indicatif",
  "ink-compiler",
  "ink-core",
+ "ink-protocol",
  "ink-renderer-vulkan",
  "ink-runtime",
  "owo-colors",
@@ -1009,7 +1009,6 @@ dependencies = [
  "ink-protocol",
  "memmap2",
  "rustc-hash 2.1.3",
- "serde",
  "serde_json",
  "unicode-bidi",
  "unicode-linebreak",
@@ -1034,8 +1033,6 @@ dependencies = [
 name = "ink-protocol"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
  "smol_str",
 ]
 
@@ -1063,8 +1060,6 @@ dependencies = [
  "idna",
  "ink-protocol",
  "rquickjs",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1092,6 +1087,7 @@ dependencies = [
  "anyhow",
  "ink-audio",
  "ink-core",
+ "ink-protocol",
  "ink-renderer-vulkan",
  "serde",
  "serde_json",

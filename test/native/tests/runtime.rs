@@ -1,5 +1,5 @@
-use ink_runtime::{AppRuntime, Entry, Event, Script};
-use ink_test::{WAIT, command, compile_bundles, link_bundles, compile_source, compiled_engine, compiled_runtime, message, next_event, source_script, spawn};
+use ink_runtime::{AppRuntime, Entry, Event, Script, Value};
+use ink_test::{WAIT, command, compile_bundles, link_bundles, compile_source, compiled_engine, compiled_runtime, message, next_event, parsed, source_script, spawn};
 use serde_json::json;
 use std::time::Instant;
 
@@ -19,16 +19,16 @@ fn cancellation_rejects_once_and_ignores_a_late_native_reply() {
         "user-cancelled"
     );
     runtime
-        .send(json!({"type":"result", "id":call["id"], "value":"too late"}).to_string())
+        .send(parsed(json!({"type":"result", "id":call["id"], "value":"too late"})))
         .unwrap();
     runtime
-        .send(json!({"type":"test", "command":"echo", "value":"after reply"}).to_string())
+        .send(parsed(json!({"type":"test", "command":"echo", "value":"after reply"})))
         .unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
         match next_event(&events, deadline) {
             Event::Message(source) => {
-                let value: serde_json::Value = serde_json::from_str(&source).unwrap();
+                let value = ink_test::posted(&source);
                 assert_ne!(value["label"], "settled");
                 assert_ne!(value["label"], "rejected");
                 if value["label"] == "echo" {
@@ -46,13 +46,13 @@ fn cancellation_rejects_once_and_ignores_a_late_native_reply() {
 fn pre_aborted_requests_never_cross_the_native_bridge() {
     let (runtime, events) = compiled_runtime("runtime", "bridge");
     runtime
-        .send(json!({"type":"test", "command":"call", "preAborted":true}).to_string())
+        .send(parsed(json!({"type":"test", "command":"call", "preAborted":true})))
         .unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
         match next_event(&events, deadline) {
             Event::Message(source) => {
-                let value: serde_json::Value = serde_json::from_str(&source).unwrap();
+                let value = ink_test::posted(&source);
                 assert_ne!(value["type"], "call");
                 if value["label"] == "rejected" {
                     assert_eq!(value["value"], "before-send");
@@ -70,7 +70,7 @@ fn native_error_shape_survives_real_quickjs_delivery() {
     let (runtime, events) = compiled_runtime("runtime", "bridge");
     command(&runtime, "call");
     let call = message(&events, |value| value["type"] == "call");
-    runtime.send(json!({"type":"result", "id":call["id"], "kind":"permission-denied", "message":"No access", "retryable":true}).to_string()).unwrap();
+    runtime.send(parsed(json!({"type":"result", "id":call["id"], "kind":"permission-denied", "message":"No access", "retryable":true}))).unwrap();
     assert_eq!(
         message(&events, |value| value["label"] == "rejected")["value"],
         json!(["permission-denied", "No access", true])
@@ -80,7 +80,7 @@ fn native_error_shape_survives_real_quickjs_delivery() {
     loop {
         match next_event(&events, deadline) {
             Event::Message(source) => {
-                let value: serde_json::Value = serde_json::from_str(&source).unwrap();
+                let value = ink_test::posted(&source);
                 assert_ne!(
                     value["type"], "cancel",
                     "settled request retained its abort listener"
@@ -106,7 +106,7 @@ fn binary_requests_own_their_copy_and_js_results_outlive_subsequent_deliveries()
     assert_eq!(runtime.take_bytes(id), None);
     runtime
         .send_bytes(
-            json!({"type":"result", "id":id, "value":"received"}).to_string(),
+            parsed(json!({"type":"result", "id":id, "value":"received"})),
             vec![255, 128, 0],
         )
         .unwrap();
@@ -116,7 +116,7 @@ fn binary_requests_own_their_copy_and_js_results_outlive_subsequent_deliveries()
     );
     runtime
         .send_bytes(
-            json!({"type":"result", "id":id, "value":"duplicate"}).to_string(),
+            parsed(json!({"type":"result", "id":id, "value":"duplicate"})),
             vec![7, 8, 9],
         )
         .unwrap();
@@ -135,13 +135,13 @@ fn pending_request_capacity_recovers_after_native_completion() {
     for round in 0..8 {
         runtime
             .send(
-                json!({"type":"test", "command":"pending", "count":32, "round":round}).to_string(),
+                parsed(json!({"type":"test", "command":"pending", "count":32, "round":round})),
             )
             .unwrap();
         loop {
             match next_event(&events, deadline) {
                 Event::Message(source) => {
-                    let value: serde_json::Value = serde_json::from_str(&source).unwrap();
+                    let value = ink_test::posted(&source);
                     if value["type"] == "call" {
                         ids.push(value["id"].clone());
                     }
@@ -156,12 +156,12 @@ fn pending_request_capacity_recovers_after_native_completion() {
         }
     }
     runtime
-        .send(json!({"type":"test", "command":"pending", "count":1, "round":8}).to_string())
+        .send(parsed(json!({"type":"test", "command":"pending", "count":1, "round":8})))
         .unwrap();
     loop {
         match next_event(&events, deadline) {
             Event::Message(source) => {
-                let value: serde_json::Value = serde_json::from_str(&source).unwrap();
+                let value = ink_test::posted(&source);
                 if value["type"] == "call" {
                     ids.push(value["id"].clone());
                 }
@@ -176,7 +176,7 @@ fn pending_request_capacity_recovers_after_native_completion() {
     }
     assert_eq!(ids.len(), 256);
     runtime
-        .send(json!({"type":"result", "id":ids[0], "value":"released"}).to_string())
+        .send(parsed(json!({"type":"result", "id":ids[0], "value":"released"})))
         .unwrap();
     command(&runtime, "call");
     let call = message(&events, |value| value["type"] == "call");
@@ -196,11 +196,11 @@ fn native_input_limits_reject_without_poisoning_the_runtime() {
     );
     assert!(
         runtime
-            .send_bytes("{}".into(), vec![0; 512 * 1024 + 1])
+            .send_bytes("{}", vec![0; 512 * 1024 + 1])
             .is_err()
     );
     runtime
-        .send(json!({"type":"test", "command":"echo", "value":"still alive"}).to_string())
+        .send(parsed(json!({"type":"test", "command":"echo", "value":"still alive"})))
         .unwrap();
     assert_eq!(
         message(&events, |value| value["label"] == "echo")["value"],
@@ -217,7 +217,7 @@ fn draining_output_releases_its_shared_byte_budget() {
     while !ready || !output {
         match next_event(&events, deadline) {
             Event::Message(value) => {
-                assert_eq!(value.len(), 40000);
+                assert_eq!(value.as_str().unwrap().len(), 40000);
                 output = true;
             }
             Event::Ready => ready = true,
@@ -256,9 +256,9 @@ fn stopping_interrupts_an_infinite_microtask_chain_and_closes_delivery() {
     assert!(matches!(next_event(&events, deadline), Event::Ready));
     let started = Instant::now();
     runtime.stop();
-    assert!(runtime.send("{}".into()).is_err());
-    assert!(runtime.send_latest(1, "{}".into()).is_err());
-    assert!(runtime.send_bytes("{}".into(), vec![]).is_err());
+    assert!(runtime.send("{}").is_err());
+    assert!(runtime.send_latest(1, "{}").is_err());
+    assert!(runtime.send_bytes("{}", vec![]).is_err());
     loop {
         if matches!(next_event(&events, deadline), Event::Stopped) {
             break;
@@ -282,7 +282,7 @@ fn stopping_a_program_which_never_yields_releases_it() {
     let script = || program.map_or_else(|| source.into(), |program| Script::Compiled(program, Entry::App));
     for command in ["loop", "recurse", "return"] {
         let (runtime, events) = spawn(script());
-        runtime.send(command.into()).unwrap();
+        runtime.send(command).unwrap();
         loop {
             match next_event(&events, Instant::now() + WAIT) {
                 Event::Message(message) => break assert_eq!(message, command),
@@ -339,26 +339,26 @@ fn runtimes_of_one_program_share_nothing_while_they_run_at_once() {
     }
     for round in 1..=rounds.len() {
         let expected = |name: &str| (0..round).map(|round| format!("{name}{round}")).collect::<Vec<_>>().join(",");
-        assert_eq!(posted(&first_events), expected("a"));
-        assert_eq!(posted(&second_events), expected("b"));
+        assert_eq!(posted(&first_events), Value::from(expected("a")));
+        assert_eq!(posted(&second_events), Value::from(expected("b")));
     }
 
-    first.send("loop".into()).unwrap();
-    assert_eq!(posted(&first_events), "loop");
-    second.send("on".into()).unwrap();
-    assert!(posted(&second_events).ends_with("b19,on"));
+    first.send("loop").unwrap();
+    assert_eq!(posted(&first_events), Value::from("loop"));
+    second.send("on").unwrap();
+    assert!(posted(&second_events).as_str().unwrap().ends_with("b19,on"));
     let (stopped, done) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         drop(first);
         stopped.send(())
     });
     done.recv_timeout(WAIT).expect("could not stop a runtime in a loop");
-    second.send("still".into()).unwrap();
-    assert!(posted(&second_events).ends_with("b19,on,still"));
+    second.send("still").unwrap();
+    assert!(posted(&second_events).as_str().unwrap().ends_with("b19,on,still"));
 
     let (restarted, events) = spawn(script());
-    restarted.send("new".into()).unwrap();
-    assert_eq!(posted(&events), "new");
+    restarted.send("new").unwrap();
+    assert_eq!(posted(&events), Value::from("new"));
 }
 
 #[test]
@@ -377,10 +377,10 @@ fn an_instance_evaluates_only_its_own_bundle_of_a_program() {
     assert!(program.has(Entry::App) && program.has(Entry::Worker) && !program.has(Entry::Overlay));
     let (app, app_events) = spawn(Script::Compiled(program, Entry::App));
     let (worker, worker_events) = spawn(Script::Compiled(program, Entry::Worker));
-    app.send("?".into()).unwrap();
-    worker.send("!".into()).unwrap();
+    app.send("?").unwrap();
+    worker.send("!").unwrap();
     for (events, expected) in [(app_events, ["app", "app?"]), (worker_events, ["worker", "worker!"])] {
-        let posted: Vec<String> = std::iter::from_fn(|| Some(next_event(&events, Instant::now() + WAIT)))
+        let posted: Vec<Value> = std::iter::from_fn(|| Some(next_event(&events, Instant::now() + WAIT)))
             .filter_map(|event| match event {
                 Event::Message(message) => Some(message),
                 Event::Ready => None,
@@ -388,7 +388,7 @@ fn an_instance_evaluates_only_its_own_bundle_of_a_program() {
             })
             .take(2)
             .collect();
-        assert_eq!(posted, expected);
+        assert_eq!(posted, expected.map(Value::from));
     }
 
     let (_missing, events) = spawn(Script::Compiled(program, Entry::Overlay));
@@ -426,7 +426,7 @@ fn entries_of_a_linked_program_evaluate_modules_in_their_own_order() {
         (Entry::Worker, ["shared", "second", "shared worker"]),
     ] {
         let (_runtime, events) = spawn(Script::Compiled(program, entry));
-        let posted: Vec<String> =
+        let posted: Vec<Value> =
             std::iter::from_fn(|| Some(next_event(&events, Instant::now() + WAIT)))
                 .filter_map(|event| match event {
                     Event::Message(message) => Some(message),
@@ -435,7 +435,7 @@ fn entries_of_a_linked_program_evaluate_modules_in_their_own_order() {
                 })
                 .take(3)
                 .collect();
-        assert_eq!(posted, expected);
+        assert_eq!(posted, expected.map(Value::from));
     }
 }
 
@@ -450,10 +450,10 @@ fn a_program_built_as_releases_are_keeps_its_instance_between_calls() {
     );
     let (runtime, events) = spawn(Script::Compiled(program, Entry::App));
     let posted = || first_message_or_error(&events).unwrap();
-    assert_eq!(posted(), "ready");
+    assert_eq!(posted(), Value::from("ready"));
     for expected in ["a1", "b2"] {
-        runtime.send(expected[..1].into()).unwrap();
-        assert_eq!(posted(), expected);
+        runtime.send(&expected[..1]).unwrap();
+        assert_eq!(posted(), Value::from(expected));
     }
 }
 
@@ -476,7 +476,7 @@ fn unhandled_rejection_is_terminal_but_a_same_turn_handler_is_not() {
         }
     }
     assert!(error);
-    assert!(runtime.send("{}".into()).is_err());
+    assert!(runtime.send("{}").is_err());
 }
 
 #[test]
@@ -492,7 +492,80 @@ fn a_regular_expression_source_escapes_slashes_around_wide_characters() {
 /// What a script posts first, on either engine.
 fn posted(source: &str) -> serde_json::Value {
     let (_runtime, events) = spawn(source_script(source));
-    serde_json::from_str(&first_message_or_error(&events).unwrap()).unwrap()
+    ink_test::posted(&first_message_or_error(&events).unwrap())
+}
+
+#[test]
+fn a_posted_value_holds_what_its_json_would() {
+    let report = posted(
+        r#"
+        const shared = { n: 1 };
+        const inherited = Object.create({ above: 1 });
+        inherited.own = 2;
+        Object.defineProperty(inherited, "hidden", { value: 3, enumerable: false });
+        const named = { toJSON(name) { return name; } };
+        __inkPost({
+            gone: undefined, f: () => 1, s: Symbol("s"), [Symbol("key")]: 1, dropped: { toJSON() {} },
+            items: [undefined, () => 1, Symbol("s"), NaN, Infinity, -Infinity, , null, true, false],
+            numbers: [0, -0, 7, -7, 1.5, -2.25, 2 ** 53, -(2 ** 53), 1e300],
+            text: "é \ud83d\ude00 \ud800x\udc00 \u0000",
+            date: new Date(0), named, list: [named], boxed: [new Number(3), new String("s"), new Boolean(false)],
+            inherited, views: [new Uint8Array([1, 2]), new Map([[1, 2]]), new Set([1])],
+            twice: [shared, shared], get computed() { return "got"; },
+            ["__proto__"]: "a key like any other", "é": 1, "": 2,
+        });
+    "#,
+    );
+    assert_eq!(
+        report,
+        json!({
+            "items": [null, null, null, null, null, null, null, null, true, false],
+            "numbers": [0, 0, 7, -7, 1.5, -2.25, 9007199254740992_i64, -9007199254740992_i64, 1e300],
+            "text": "é 😀 \u{fffd}x\u{fffd} \u{0}",
+            "date": "1970-01-01T00:00:00.000Z", "named": "named", "list": ["0"], "boxed": [3, "s", false],
+            "inherited": {"own": 2}, "views": [{"0": 1, "1": 2}, {}, {}],
+            "twice": [{"n": 1}, {"n": 1}], "computed": "got",
+            "__proto__": "a key like any other", "é": 1, "": 2
+        })
+    );
+}
+
+#[test]
+fn a_value_without_a_json_form_is_refused_and_leaves_nothing_behind() {
+    let report = posted(
+        r#"
+        const failure = value => { try { __inkPost(value); return "sent"; } catch (error) { return error.name; } };
+        const cycle = { a: [] };
+        cycle.a.push(cycle);
+        let deep = [];
+        for (let i = 0; i < 100000; i++) deep = [deep];
+        const names = [undefined, () => 1, { big: 1n }, [1, cycle], deep, { get x() { throw new SyntaxError("no"); } }].map(failure);
+        __inkPost(names);
+    "#,
+    );
+    assert_eq!(
+        report,
+        json!(["TypeError", "TypeError", "TypeError", "TypeError", "RangeError", "SyntaxError"])
+    );
+}
+
+#[test]
+fn an_app_receives_what_the_host_sent() {
+    let (runtime, events) = spawn(source_script(
+        r#"
+        globalThis.__inkReceive = value => __inkPost([Object.keys(value), Object.getPrototypeOf(value) === Object.prototype, value]);
+        __inkPost("ready");
+    "#,
+    ));
+    first_message_or_error(&events).unwrap();
+    let sent = json!({"__proto__": {"a": 1}, "list": [[], {}, null, -3, 0.5, 9007199254740991_i64], "text": "é 😀 \u{0}"});
+    runtime.send(parsed(&sent)).unwrap();
+    let echoed = ink_test::posted(&first_message_or_error(&events).unwrap());
+    assert_eq!(echoed[1], true);
+    assert_eq!(echoed[2], sent);
+    let mut keys: Vec<_> = echoed[0].as_array().unwrap().clone();
+    keys.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    assert_eq!(keys, [json!("__proto__"), json!("list"), json!("text")]);
 }
 
 #[test]
@@ -623,11 +696,11 @@ fn latest_delivery_coalesces_by_key_and_releases_replaced_payload_bytes() {
     let (runtime, events, release) = gated_runtime();
     for index in 0..100 {
         runtime
-            .send_latest(7, json!({"value":index}).to_string())
+            .send_latest(7, parsed(json!({"value":index})))
             .unwrap();
     }
     runtime
-        .send_latest(8, json!({"value":"other"}).to_string())
+        .send_latest(8, parsed(json!({"value":"other"})))
         .unwrap();
     assert!(
         runtime.queue_metrics().0 < 100,
@@ -649,12 +722,13 @@ fn latest_delivery_coalesces_by_key_and_releases_replaced_payload_bytes() {
 fn aggregate_command_bytes_are_bounded_and_terminal_failure_reclaims_the_queue() {
     let (runtime, events, release) = gated_runtime();
     for _ in 0..16 {
-        runtime.send("x".repeat(1024 * 1024)).unwrap();
+        // A string of this length fills a message of 1 MiB.
+        runtime.send("x".repeat(1024 * 1024 - 4)).unwrap();
     }
     assert_eq!(runtime.queue_metrics().0, 16 * 1024 * 1024);
     assert!(
         runtime
-            .send("x".into())
+            .send("x")
             .unwrap_err()
             .to_string()
             .contains("queue is full")
@@ -680,10 +754,10 @@ fn aggregate_command_bytes_are_bounded_and_terminal_failure_reclaims_the_queue()
 #[test]
 fn outbound_binary_byte_budget_recovers_after_consuming_an_owned_buffer() {
     let source = r#"
-        for (let id = 1; id <= 16; id++) __inkPostBytes(JSON.stringify({type:'call', binary:true, id}), new Uint8Array(524288).fill(id));
-        try { __inkPostBytes(JSON.stringify({type:'call', binary:true, id:17}), new Uint8Array([17])); }
+        for (let id = 1; id <= 16; id++) __inkPostBytes({type:'call', binary:true, id}, new Uint8Array(524288).fill(id));
+        try { __inkPostBytes({type:'call', binary:true, id:17}, new Uint8Array([17])); }
         catch (error) { __inkPost(JSON.stringify({type:'full', message:error.message})); }
-        globalThis.__inkReceive = () => __inkPostBytes(JSON.stringify({type:'call', binary:true, id:18}), new Uint8Array([18]));
+        globalThis.__inkReceive = () => __inkPostBytes({type:'call', binary:true, id:18}, new Uint8Array([18]));
     "#;
     let (runtime, events) = spawn(source_script(source));
     let full = message(&events, |value| value["type"] == "full");
@@ -697,13 +771,13 @@ fn outbound_binary_byte_budget_recovers_after_consuming_an_owned_buffer() {
     let first = runtime.take_bytes(1).unwrap();
     assert_eq!(first.len(), 512 * 1024);
     assert!(first.iter().all(|byte| *byte == 1));
-    runtime.send("release".into()).unwrap();
+    runtime.send("release").unwrap();
     message(&events, |value| value["id"] == 18);
     assert_eq!(runtime.take_bytes(18), Some(vec![18]));
     assert_eq!(runtime.take_bytes(2).unwrap().len(), 512 * 1024);
 }
 
-fn first_message_or_error(events: &ink_runtime::EventReceiver) -> Result<String, String> {
+fn first_message_or_error(events: &ink_runtime::EventReceiver) -> Result<Value, String> {
     let deadline = Instant::now() + WAIT;
     loop {
         match next_event(events, deadline) {
@@ -751,7 +825,7 @@ fn frozen_arrays_refuse_every_write() {
     let (_runtime, events) = spawn(source_script(
         "const list = Object.freeze([2, 1]);\nconst refused = [() => { list[0] = 9; }, () => { list[2] = 9; }, () => list.sort(), () => list.reverse(), () => { delete list[0]; }].map(write => { try { write(); return false; } catch { return true; } });\nconst closed = Object.preventExtensions([1]);\ntry { closed[1] = 2; } catch {}\n__inkPost(JSON.stringify([refused, list, closed.length]));",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "[[true,true,true,true,true],[2,1],1]");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("[[true,true,true,true,true],[2,1],1]"));
 }
 
 #[test]
@@ -759,7 +833,7 @@ fn reflect_set_reports_refusals_and_throws_what_a_setter_throws() {
     let (_runtime, events) = spawn(source_script(
         "const list = [1];\nObject.defineProperty(list, 0, { writable: false });\nlet thrown = 'nothing';\ntry { Reflect.set({ set value(next) { throw new RangeError('no'); } }, 'value', 1); } catch (error) { thrown = error.name; }\n__inkPost(JSON.stringify([Reflect.set(list, 0, 2), list[0], thrown]));",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "[false,1,\"RangeError\"]");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("[false,1,\"RangeError\"]"));
 }
 
 #[test]
@@ -767,7 +841,7 @@ fn a_repeated_group_matches_past_65535_times() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost(String(/^(?:a|bc)+$/.test('bc'.repeat(70000))));",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "true");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("true"));
 }
 
 #[test]
@@ -775,7 +849,7 @@ fn a_loosely_compared_constant_keeps_its_branch() {
     let (_runtime, events) = spawn(source_script(
         "let taken = 'neither';\nif (true == 1) taken = 'then'; else taken = 'else';\n__inkPost(taken);",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "then");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("then"));
 }
 
 #[test]
@@ -783,7 +857,7 @@ fn bigints_read_padded_strings_and_serialise_through_to_json() {
     let (_runtime, events) = spawn(source_script(
         "BigInt.prototype.toJSON = function () { return String(this); };\n__inkPost(JSON.stringify([BigInt(' 12 '), BigInt(''), BigInt('\\n0x1f')]));",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "[\"12\",\"0\",\"31\"]");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("[\"12\",\"0\",\"31\"]"));
 }
 
 #[test]
@@ -791,7 +865,7 @@ fn a_bigint_literal_names_a_property() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost(Object.keys({ 999999999999999999n: 1, 1n() {}, 0x10n: 3 }).join());",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "1,16,999999999999999999");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("1,16,999999999999999999"));
 }
 
 #[test]
@@ -799,7 +873,7 @@ fn reflect_construct_reads_an_array_like() {
     let (_runtime, events) = spawn(source_script(
         "let thrown; try { Reflect.construct(function () {}, { get length() { throw new Error('length'); } }); } catch (error) { thrown = error.message; }\n__inkPost(thrown + ',' + Reflect.construct(Array, { length: 2, 0: 'a', 1: 'b' }).join(''));",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "length,ab");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("length,ab"));
 }
 
 #[test]
@@ -807,7 +881,7 @@ fn a_parenthesised_optional_member_call_compiles() {
     let (_runtime, events) = spawn(source_script(
         "const a = { b() { return this._b; }, _b: { c: 'c' } };\n__inkPost((a?.b)().c);",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "c");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("c"));
 }
 
 #[test]
@@ -815,7 +889,7 @@ fn a_template_tag_gets_one_frozen_strings_object_per_call_site() {
     let (_runtime, events) = spawn(source_script(
         "const tag = (strings) => strings;\nconst at = (value) => tag`a${value}b`;\n__inkPost([at(1) === at(2), Object.isFrozen(at(1)), Object.isFrozen(at(1).raw), at(1) === tag`a${1}b`].join());",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "true,true,true,false");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("true,true,true,false"));
 }
 
 #[test]
@@ -823,7 +897,7 @@ fn bigint_as_int_n_wraps_at_any_width() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost([BigInt.asIntN(64, 2n ** 63n), BigInt.asUintN(65, -1n), -0x80000001n].join());",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "-9223372036854775808,36893488147419103231,-2147483649");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("-9223372036854775808,36893488147419103231,-2147483649"));
 }
 
 #[test]
@@ -831,7 +905,7 @@ fn reflect_set_writes_typed_array_elements() {
     let (_runtime, events) = spawn(source_script(
         "const bytes = new Uint8Array([42]);\n__inkPost([Reflect.set(bytes, '0', 7), Reflect.set(bytes, '-0', 1), Reflect.set(bytes, 9, 1), bytes[0], Object.keys(bytes)].join());",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "true,true,true,7,0");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("true,true,true,7,0"));
 }
 
 #[test]
@@ -839,7 +913,7 @@ fn a_var_may_share_its_name_with_a_function() {
     let (_runtime, events) = spawn(source_script(
         "const before = typeof twice;\nvar twice = 1;\nfunction twice() {}\n__inkPost([before, twice].join());",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "function,1");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("function,1"));
 }
 
 #[test]
@@ -847,7 +921,7 @@ fn a_negative_bigint_is_truthy() {
     let (_runtime, events) = spawn(source_script(
         "const at = (value) => value;\n__inkPost([!at(-1n), at(-5n) ? 1 : 0, Boolean(at(-5n)), !at(0n), at(-(2n ** 70n)) && 2].map(String).join());",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "false,1,true,true,2");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("false,1,true,true,2"));
 }
 
 #[test]
@@ -855,7 +929,7 @@ fn a_function_declared_after_a_var_of_its_name_is_kept() {
     let (_runtime, events) = spawn(source_script(
         "var held;\nfunction held(value) { return value; }\n__inkPost(held(\"kept\"));",
     ));
-    assert_eq!(first_message_or_error(&events).unwrap(), "kept");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("kept"));
 }
 
 #[test]
@@ -903,7 +977,7 @@ fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let (_runtime, events) = AppRuntime::spawn_script(
         ink_runtime::Script::Bytecode(bytecode), || {}, None::<fn() -> anyhow::Result<ink_runtime::Script>>, None,
     ).unwrap();
-    let posted: serde_json::Value = serde_json::from_str(&first_message_or_error(&events).unwrap()).unwrap();
+    let posted = ink_test::posted(&first_message_or_error(&events).unwrap());
     assert_eq!(posted, json!({"total": 6, "strict": true}));
     let deadline = Instant::now() + WAIT;
     let error = loop {
@@ -932,7 +1006,7 @@ fn deferred_loaders_supply_bytecode_for_the_app_and_web_runtime() {
         Some(move || Ok(ink_runtime::Script::Bytecode(web.clone()))),
         None,
     ).unwrap();
-    assert_eq!(first_message_or_error(&events).unwrap(), "web ready");
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("web ready"));
 }
 
 #[test]
@@ -945,15 +1019,13 @@ fn a_commit_replaces_only_unpaired_surrogates() {
     let deadline = Instant::now() + WAIT;
     let commit = loop {
         match next_event(&events, deadline) {
-            Event::Commit(commit) => break serde_json::to_value(&commit).unwrap(),
+            Event::Commit(commit) => break commit,
             Event::Error(error) => panic!("{error}"),
             _ => {}
         }
     };
-    assert_eq!(
-        commit[0]["values"][0],
-        "a\u{fffd}b\\ud800\\\u{fffd}\u{1f600}\u{fffd}"
-    );
+    let [ink_protocol::Operation::Text { values, .. }] = &commit.0[..] else { panic!("expected a text update") };
+    assert_eq!(values[0], "a\u{fffd}b\\ud800\\\u{fffd}\u{1f600}\u{fffd}");
 }
 
 #[test]
@@ -962,12 +1034,12 @@ fn bytes_for_a_program_which_posts_none_are_dropped() {
         "globalThis.__inkReceive = (message, bytes) => __inkPost(message + ':' + typeof bytes);",
         &[],
     ), Entry::App));
-    runtime.send_bytes("reply".into(), vec![1, 2, 3]).unwrap();
+    runtime.send_bytes("reply", vec![1, 2, 3]).unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
         match next_event(&events, deadline) {
             Event::Message(value) => {
-                assert_eq!(value, "reply:undefined");
+                assert_eq!(value, Value::from("reply:undefined"));
                 break;
             }
             Event::Error(error) => panic!("{error}"),

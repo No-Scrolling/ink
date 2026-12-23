@@ -3,6 +3,7 @@ use ab_glyph::Font;
 use anyhow::bail;
 use ink_core::{Engine, ImageFit, NativeRequestKind, ReactTree};
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
+use ink_protocol::json;
 use ink_runtime::{AppRuntime, Event};
 use std::{
     collections::HashMap,
@@ -57,7 +58,7 @@ pub(super) fn capture(project: &Project, marker: &str, args: &ExportArgs) -> Res
                 tree.apply(commit, &mut engine)?;
             }
             Ok(Event::Message(source)) => {
-                let message: Value = serde_json::from_str(&source)?;
+                let message: Value = serde_json::from_str(&json::write(&source))?;
                 match message["type"].as_str() {
                     Some("log") => {
                         let text = message["message"].as_str().unwrap_or_default();
@@ -88,18 +89,16 @@ pub(super) fn capture(project: &Project, marker: &str, args: &ExportArgs) -> Res
                             Value::String(value) => value,
                             value => serde_json::to_string(&value)?,
                         };
-                        runtime.send(
-                            json!({"type":"result", "id":message["id"], "value":value}).to_string(),
-                        )?;
+                        runtime.send(sent(json!({"type":"result", "id":message["id"], "value":value}))?)?;
                         if message["operation"] == "activate"
                             && let Some(controller) = message["controller"].as_u64()
                             && let Some(state) = fixtures["controllers"]
                                 .get(message["module"].as_str().unwrap_or_default())
                         {
                             if message["module"] == "audio" {
-                                engine.update_capture_state(controller, state);
+                                engine.update_capture_state(controller, &json::parse(&state.to_string())?);
                             }
-                            runtime.send(json!({"type":"controller", "id":message["controller"], "value":state}).to_string())?;
+                            runtime.send(sent(json!({"type":"controller", "id":message["controller"], "value":state}))?)?;
                         }
                     }
                     _ => {}
@@ -111,7 +110,7 @@ pub(super) fn capture(project: &Project, marker: &str, args: &ExportArgs) -> Res
             Err(RecvTimeoutError::Disconnected) => bail!("preview runtime disconnected"),
         }
         for event in tree.viewport_events(&mut engine)? {
-            runtime.send(event.to_string())?;
+            runtime.send(event)?;
         }
         while let Some(request) = engine.take_native_request() {
             if request.kind() == NativeRequestKind::Image {
@@ -143,8 +142,8 @@ pub(super) fn capture(project: &Project, marker: &str, args: &ExportArgs) -> Res
                     "preview image request was rejected"
                 );
             } else if request.kind() == NativeRequestKind::Action {
-                let message = tree.route_native_message(request.payload().to_owned())?;
-                runtime.send(message)?;
+                let event = request.event().context("preview action has no event")?;
+                runtime.send(tree.route_native_message(event.clone())?)?;
                 engine.complete_native_action(request.id());
             }
         }
@@ -225,6 +224,10 @@ pub(super) fn capture(project: &Project, marker: &str, args: &ExportArgs) -> Res
             ]),
         });
     }
+}
+
+fn sent(message: Value) -> Result<ink_runtime::Value> {
+    Ok(json::parse(&message.to_string())?)
 }
 
 fn decode_image(

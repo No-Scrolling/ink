@@ -148,9 +148,8 @@ pub(crate) mod embedded {
         AssetOpener, Cancellation, DatabaseConnection, Failure, MAX_SAFE_INTEGER, string,
         utf16_length,
     };
-    use ink_runtime::NativeCall;
+    use ink_runtime::{NativeCall, Value};
     use rusqlite::{Connection, OpenFlags, types::ValueRef};
-    use serde_json::Value;
     use std::{
         collections::HashMap,
         fmt::Write as _,
@@ -263,16 +262,11 @@ pub(crate) mod embedded {
             let index = index + 1;
             match value {
                 Value::Null => statement.raw_bind_parameter(index, rusqlite::types::Null),
-                Value::String(text) => statement.raw_bind_parameter(index, text),
-                Value::Number(number) => match number.as_i64() {
+                Value::String(text) => statement.raw_bind_parameter(index, text.as_str()),
+                &Value::Number(number) => match value.as_i64() {
                     Some(integer) => statement.raw_bind_parameter(index, integer),
-                    None => {
-                        let real = number
-                            .as_f64()
-                            .filter(|real| real.is_finite())
-                            .ok_or_else(|| Failure::unexpected("SQL numbers must be finite"))?;
-                        statement.raw_bind_parameter(index, real)
-                    }
+                    None if number.is_finite() => statement.raw_bind_parameter(index, number),
+                    None => return Err(Failure::unexpected("SQL numbers must be finite")),
                 },
                 _ => return Err(Failure::unexpected("Invalid SQL parameter")),
             }

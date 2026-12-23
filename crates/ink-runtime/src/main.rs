@@ -21,18 +21,19 @@ fn main() -> Result<()> {
             while input.queue_metrics().0 > 0 {
                 thread::sleep(Duration::from_millis(1));
             }
-            if input.send(line).is_err() {
+            let Ok(message) = ink_protocol::json::parse(&line) else {
+                eprintln!("not a JSON message: {line}");
+                break;
+            };
+            if input.send(message).is_err() {
                 break;
             }
         }
     });
     while let Ok(event) = events.recv() {
         match event {
-            Event::Commit(commit) => println!(
-                "{}",
-                serde_json::json!({"type":"commit","operations":commit})
-            ),
-            Event::Message(message) => println!("{message}"),
+            Event::Commit(commit) => println!(r#"{{"type":"commit","operations":{}}}"#, commit.0.len()),
+            Event::Message(message) => println!("{}", ink_protocol::json::write(&message)),
             Event::Error(message) => bail!("{message}"),
             Event::Stopped => break,
             Event::Ready => {}

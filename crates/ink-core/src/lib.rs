@@ -219,6 +219,8 @@ pub struct NativeOperation {
     operation: String,
     payload: String,
     timeout_ms: u64,
+    /// An event for the app, which needs no payload.
+    event: Option<Arc<ink_protocol::Value>>,
     // Event arguments can change while the same control is held.
     event_target: Option<(usize, &'static str)>,
 }
@@ -235,6 +237,7 @@ impl NativeOperation {
             operation: operation.into(),
             payload: payload.into(),
             timeout_ms,
+            event: None,
             event_target: None,
         }
     }
@@ -341,6 +344,11 @@ impl NativeRequest {
 
     pub fn payload(&self) -> &str {
         &self.payload
+    }
+
+    /// The message of an `ink` `event` request.
+    pub fn event(&self) -> Option<&ink_protocol::Value> {
+        self.operation.as_ref()?.event.as_deref()
     }
 
     pub const fn controller(&self) -> Option<ControllerId> {
@@ -2081,25 +2089,17 @@ impl Engine {
             return;
         }
         let request_id = self.next_request_id();
+        use ink_protocol::{Value, json};
         let payload = if key.module == "network" {
-            format!(
-                "{{\"url\":{},\"headers\":{{}}}}",
-                serde_json::to_string(&key.url).expect("a Rust string is valid JSON"),
-            )
+            json::write(&Value::object([("url", key.url.as_str().into()), ("headers", Value::object([]))]))
         } else if key.module == "barcode" {
-            let source: serde_json::Value =
-                serde_json::from_slice(key.url.as_bytes()).unwrap_or_default();
-            let size = source["size"].as_f64().unwrap_or_default();
-            serde_json::json!({
-                "source": key.url,
-                "pixelSize": (size * f64::from(self.viewport.scale)).round() as u32,
-            })
-            .to_string()
+            let size = json::parse(&key.url).unwrap_or_default()["size"].as_f64().unwrap_or_default();
+            json::write(&Value::object([
+                ("source", key.url.as_str().into()),
+                ("pixelSize", ((size * f64::from(self.viewport.scale)).round() as u32).into()),
+            ]))
         } else {
-            format!(
-                "{{\"source\":{}}}",
-                serde_json::to_string(&key.url).expect("a Rust string is valid JSON"),
-            )
+            json::write(&Value::object([("source", key.url.as_str().into())]))
         };
         let request = NativeRequest {
             id: request_id,
@@ -2260,7 +2260,7 @@ impl Engine {
         for image in crops { self.emit_image_crop(image); }
         let action = self.hit_region_at(x, y)
             .map(|region| (match region.action.clone() {
-                Action::Seek { id, left, width, duration } => react::event(id, "onSeek", vec![serde_json::json!(((x - left) / width).clamp(0.0, 1.0) * duration)]),
+                Action::Seek { id, left, width, duration } => react::event(id, "onSeek", vec![f64::from(((x - left) / width).clamp(0.0, 1.0) * duration).into()]),
                 action => action,
             }, region.preserve_input));
         let preserve_input = action.as_ref().is_some_and(|(_, preserve)| *preserve);
@@ -2812,7 +2812,7 @@ impl Engine {
         let transform = zoom.transform;
         let x = (((zoom.viewport.x + zoom.viewport.width / 2.0 - transform.translation_x) / transform.scale - zoom.content.x) / zoom.content.width).clamp(0.0, 1.0);
         let y = (((zoom.viewport.y + zoom.viewport.height / 2.0 - transform.translation_y) / transform.scale - zoom.content.y) / zoom.content.height).clamp(0.0, 1.0);
-        self.apply(react::event(image.0, "onCropChange", vec![serde_json::json!({ "zoom": transform.scale, "x": x, "y": y })]));
+        self.apply(react::event(image.0, "onCropChange", vec![ink_protocol::Value::object([("zoom", f64::from(transform.scale).into()), ("x", f64::from(x).into()), ("y", f64::from(y).into())])]));
     }
 
     #[cfg(feature = "text-input")]

@@ -20,7 +20,7 @@ fn check(app: &str) {
     loop {
         match next_event(&events, deadline) {
             Event::Message(source) => {
-                let mut message: Value = serde_json::from_str(&source).unwrap();
+                let mut message = ink_test::posted(&source);
                 match message["type"].as_str() {
                     Some("done") => break,
                     Some("check") => {
@@ -121,7 +121,7 @@ fn zod_published() {
     for file in files.as_array().unwrap() {
         let file = file.as_str().unwrap();
         let (runtime, events) = start();
-        runtime.send(serde_json::json!({ "type": "test", "file": file }).to_string()).unwrap();
+        runtime.send(ink_test::parsed(serde_json::json!({ "type": "test", "file": file }))).unwrap();
         let result = message(&events, |value| value["type"] == "file");
         ran += result["ran"].as_u64().unwrap();
         for failure in result["failed"].as_array().unwrap() {

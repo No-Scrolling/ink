@@ -1,4 +1,6 @@
 // The host functions Ink's SDK calls, as in the QuickJS runtime.
+import { write, discard } from 'node:internal/ink/values';
+
 export const check = status => {
   if (status == 0) return;
   let message;
@@ -14,24 +16,11 @@ export const string = (value, name) => {
 };
 
 export const __inkPost = message => {
-  string(message);
+  const mark = write(message);
   let status = 0;
-  Porffor.c`${status} = ink_post(porf_jv_ptr(${message}), porf_jv_type(${message}));`;
+  Porffor.c`${status} = ink_post((size_t)porf_jv_val(${mark}));`;
+  discard(mark);
   check(status);
-};
-
-// JSON.stringify escapes only unpaired surrogates, which the host cannot read.
-const replaceLoneSurrogates = json => {
-  let out = "", from = 0;
-  for (let at = json.indexOf("\\ud"); at >= 0; at = json.indexOf("\\ud", at + 3)) {
-    let slashes = 0;
-    while (json[at - slashes - 1] === "\\") slashes++;
-    // After an odd number, this backslash is itself escaped and the rest is text.
-    if (slashes % 2 !== 0) continue;
-    out += json.slice(from, at) + "\uFFFD";
-    from = at + 6;
-  }
-  return out + json.slice(from);
 };
 
 export const __inkCommit = batch => {
@@ -50,15 +39,16 @@ export const __inkCommit = batch => {
     operations[i] = { ...operation, points: true };
     paths.push(points);
   }
-  let json = JSON.stringify(operations);
-  if (json.includes("\\ud")) json = replaceLoneSurrogates(json);
+  const mark = write(operations);
   let status = 0;
   for (const points of paths) {
     const length = points.length;
     Porffor.c`${status} = ink_path(porf_jv_ptr(${points}), (u32)porf_jv_val(${length}));`;
+    if (status != 0) discard(mark);
     check(status);
   }
-  Porffor.c`${status} = ink_commit(porf_jv_ptr(${json}), porf_jv_type(${json}));`;
+  Porffor.c`${status} = ink_commit((size_t)porf_jv_val(${mark}));`;
+  discard(mark);
   check(status);
 };
 

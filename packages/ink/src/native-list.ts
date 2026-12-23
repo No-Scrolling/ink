@@ -9,7 +9,10 @@ export { fixedListRow } from "./fixed-list-row";
 type Captured = { value: unknown; prototype?: object | null; fields?: [PropertyKey, boolean, Captured][] };
 type Scope = { identity: string; values: readonly Captured[] };
 type Capture = { identity: string; values: () => readonly unknown[]; usesIndex?: boolean };
-type Plan<T> = { project: (item: T, index: number) => unknown[]; template: string; scope?: Capture };
+type Template = NativeRowNode;
+type Plan<T> = { project: (item: T, index: number) => unknown[]; template: Template; key: string; scope?: Capture };
+const templateKeys = /* @__PURE__ */ new WeakMap<Template, string>();
+let templates = 0;
 const needsReact = /* @__PURE__ */ Symbol("list needs React");
 const plans = /* @__PURE__ */ new WeakMap<Function, Plan<unknown>>();
 const keys = /* @__PURE__ */ new WeakMap<Function, string>();
@@ -58,8 +61,10 @@ export function nativeListKey<T>(extract: (item: T, index: number) => string, id
 }
 
 /** @internal Created by the Ink compiler; application List props stay unchanged. */
-export function nativeListRow<T>(render: (item: T, index: number) => ReactNode, project: Plan<T>["project"], template: string, scope?: Capture) {
-  plans.set(render, { project: project as Plan<unknown>["project"], template, scope });
+export function nativeListRow<T>(render: (item: T, index: number) => ReactNode, project: Plan<T>["project"], template: Template, scope?: Capture) {
+  let key = templateKeys.get(template);
+  if (key === undefined) templateKeys.set(template, key = `template${templates++}`);
+  plans.set(render, { project: project as Plan<unknown>["project"], template, key, scope });
   return render;
 }
 
@@ -105,7 +110,7 @@ function nativeValue(value: unknown, previous?: unknown): unknown {
 }
 
 type NativeItem = NativeListItem;
-type Records<T> = { data: ListData; keys: Set<string>; keyChanges?: { removed: string[]; added: string[] }; template: string;
+type Records<T> = { data: ListData; keys: Set<string>; keyChanges?: { removed: string[]; added: string[] }; template: Template;
   items: readonly T[]; key: string | Function; measurementKey?: string | number; scope?: Scope; dense: boolean };
 const cooperativeListSize = 512;
 const preparationBudget = 4;
@@ -441,7 +446,6 @@ export function CompiledList<T>({ plan, pagination, ...props }: ListProps<T> & {
   }
   const preparing = !request.synchronous && outcome?.status !== "ready";
   const targets = useMemo(() => {
-    type Template = { id: number; props: Record<string, unknown>; children: Template[] };
     const targets = new Map<number, Record<string, (string | number)[]>>();
     const visit = (node: Template) => {
       const events: Record<string, (string | number)[]> = {};
@@ -454,7 +458,7 @@ export function CompiledList<T>({ plan, pagination, ...props }: ListProps<T> & {
       targets.set(node.id, events);
       node.children.forEach(visit);
     };
-    visit(JSON.parse(plan.template) as Template);
+    visit(plan.template);
     return targets;
   }, [plan.template]);
   const events = useRef<{
@@ -551,11 +555,11 @@ export function CompiledList<T>({ plan, pagination, ...props }: ListProps<T> & {
 export function nativeListTemplate(build: (
   node: (type: string, props: Record<string, unknown>, children?: NativeRowNode[]) => NativeRowNode,
   field: (...path: (string | number)[]) => unknown,
-) => NativeRowNode): string {
+) => NativeRowNode): Template {
   let next = 1;
-  return JSON.stringify({ id: 0, type: "Stack", props: { gap: 0, align: "stretch" }, children: [build(
+  return { id: 0, type: "Stack", props: { gap: 0, align: "stretch" }, children: [build(
     (type, props, children = []) => ({ id: next++, type, props, children }),
     (...path) => ({ $value: 0, path: ["values", 0, ...path] }),
-  )] });
+  )] };
 }
 type NativeRowNode = { id: number; type: string; props: Record<string, unknown>; children: NativeRowNode[] };

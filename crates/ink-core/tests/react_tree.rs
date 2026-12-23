@@ -1,6 +1,11 @@
 use ink_core::{Engine, IconShape, ReactIcon, ReactTree};
 use serde_json::{Value, json};
 
+fn react_commit(operations: Value) -> ink_protocol::ReactCommit {
+    let value = ink_protocol::json::parse(&operations.to_string()).unwrap();
+    ink_protocol::ReactCommit::from_value(value).unwrap()
+}
+
 fn engine() -> Engine {
     let mut engine = Engine::new();
     engine.set_viewport(1080, 1240);
@@ -9,7 +14,7 @@ fn engine() -> Engine {
 }
 
 fn commit(tree: &mut ReactTree, engine: &mut Engine, operations: Value) {
-    tree.apply(serde_json::from_value(operations).unwrap(), engine)
+    tree.apply(react_commit(operations), engine)
         .unwrap();
 }
 
@@ -26,7 +31,7 @@ fn assert_event(engine: &mut Engine, id: usize, name: &str) {
     let request = engine.take_native_request().expect("missing React event");
     assert_eq!(request.module(), "ink");
     assert_eq!(
-        serde_json::from_str::<Value>(request.payload()).unwrap(),
+        serde_json::from_str::<Value>(&ink_protocol::json::write(request.event().unwrap())).unwrap(),
         json!({"type":"event","id":id,"name":name,"args":[]}),
     );
 }
@@ -196,10 +201,9 @@ fn a_moved_subtree_survives_its_old_parent_and_releases_descendants_on_removal()
         ]
     );
 
-    let invalid = serde_json::from_value(json!([
+    let invalid = react_commit(json!([
         {"op":"insert","id":5,"parent":3,"before":4}
-    ]))
-    .unwrap();
+    ]));
     let error = tree.apply(invalid, &mut engine).unwrap_err();
     assert_eq!(error.to_string(), "invalid React insertion point");
 
@@ -220,7 +224,7 @@ fn a_moved_subtree_survives_its_old_parent_and_releases_descendants_on_removal()
         &mut tree,
         &mut engine,
         json!([
-            {"op":"text","ids":[7],"values":["updated"]}
+            {"op":"text","changes":[7, "updated"]}
         ]),
     );
     assert_eq!(

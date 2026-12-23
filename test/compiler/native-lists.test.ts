@@ -21,7 +21,7 @@ test("emitted template binds nested content and properties to the correct projec
   expect(plan).toBeDefined();
   const row = { id: "r", name: "Ada", gap: 8, enabled: true, parts: ["/", 3, false, ["x"]] };
   const values = plan.project(row, 4);
-  const template = JSON.parse(plan.template);
+  const template = plan.template;
   expect(template.children[0].type).toBe("Stack");
   const [text, toggle, button] = template.children[0].children;
   const at = (binding: { $value: number; path: (string | number)[] }) => {
@@ -75,7 +75,7 @@ test("Row lowering preserves presentation and action semantics", async () => {
   expect(pressed).toBe(0);
   fields.onLongPress();
   expect(pressed).toBe(1);
-  const root = JSON.parse(plan.template).children[0];
+  const root = plan.template.children[0];
   expect(root.type).toBe("RowContent");
   expect(root.props.onLongPress).toEqual({ $value: 0, path: ["values", 0, "onLongPress"] });
 });

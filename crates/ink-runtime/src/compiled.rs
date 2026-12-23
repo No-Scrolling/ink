@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, ensure};
+use ink_protocol::{Points, Value};
 
 use crate::{
     Engine,
@@ -46,7 +47,7 @@ struct State {
     bridge: Rc<Bridge>,
     error: RefCell<Cow<'static, str>>,
     failure: RefCell<Option<String>>,
-    paths: RefCell<Vec<commit::Points>>,
+    paths: RefCell<Vec<Points>>,
     #[cfg(feature = "network")]
     url: RefCell<String>,
 }
@@ -128,10 +129,10 @@ impl Engine for Compiled {
         Ok(self.check(unsafe { (self.program.run_jobs)(self.instance, limit) })? == PENDING)
     }
 
-    fn receive(&mut self, message: String, bytes: Option<Vec<u8>>) -> Result<()> {
+    fn receive(&mut self, message: Vec<u8>, bytes: Option<Vec<u8>>) -> Result<()> {
         let bytes = bytes.as_deref().map(borrow);
         let bytes = bytes.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-        self.check(unsafe { (self.program.receive)(self.instance, borrow(message.as_bytes()), bytes) })?;
+        self.check(unsafe { (self.program.receive)(self.instance, borrow(&message), bytes) })?;
         Ok(())
     }
 
@@ -190,6 +191,7 @@ unsafe fn slice<'a>(bytes: Bytes) -> &'a [u8] {
     unsafe { std::slice::from_raw_parts(bytes.data, bytes.length) }
 }
 
+#[cfg(feature = "network")]
 unsafe fn text<'a>(bytes: Bytes) -> Result<&'a str, Thrown> {
     std::str::from_utf8(unsafe { slice(bytes) }).map_err(|_| Thrown::Type("string is not valid UTF-8".into()))
 }
@@ -232,22 +234,30 @@ unsafe extern "C" fn commit(context: *mut c_void, operations: Bytes) -> i32 {
     let state = unsafe { state(context) };
     let paths = state.paths.take();
     let result = state.bridge.ensure_commits_open().and_then(|()| {
-        let (commit, bytes) = commit::decode(unsafe { text(operations) }?, paths)?;
+        let (commit, bytes) = commit::decode(unsafe { slice(operations) }, paths)?;
         state.bridge.commit(commit, bytes)
     });
     status(state, result)
 }
 
-unsafe extern "C" fn post(context: *mut c_void, message: Bytes) -> i32 {
+/// The value a program wrote, unless it is too large to read.
+fn message(bytes: &[u8]) -> Result<Value, Thrown> {
+    commit::check_size(bytes.len())?;
+    ink_protocol::decode(bytes).map_err(commit::refused)
+}
+
+unsafe extern "C" fn post(context: *mut c_void, value: Bytes) -> i32 {
     let state = unsafe { state(context) };
-    let result = unsafe { text(message) }.and_then(|message| state.bridge.post(message.to_owned()));
+    let bytes = unsafe { slice(value) };
+    let result = message(bytes).and_then(|value| state.bridge.post(value, bytes.len()));
     status(state, result)
 }
 
-unsafe extern "C" fn post_bytes(context: *mut c_void, message: Bytes, bytes: Bytes) -> i32 {
+unsafe extern "C" fn post_bytes(context: *mut c_void, value: Bytes, payload: Bytes) -> i32 {
     let state = unsafe { state(context) };
-    let result = unsafe { text(message) }
-        .and_then(|message| state.bridge.post_bytes(message.to_owned(), Some(unsafe { slice(bytes) })));
+    let bytes = unsafe { slice(value) };
+    let result = message(bytes)
+        .and_then(|value| state.bridge.post_bytes(value, bytes.len(), Some(unsafe { slice(payload) })));
     status(state, result)
 }
 

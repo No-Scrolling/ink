@@ -6,9 +6,7 @@ use std::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
 use crate::ReactIcon;
-use serde_json::{Map, Value as Json, json};
 
 use super::{
     Action, Alignment, Axis, CaptureKind, ControllerId, Engine, ImageFit, ImageSource,
@@ -24,7 +22,7 @@ use super::ProgressStyle;
 use super::{StateId, StateValue, TextInputAction};
 
 pub use ink_protocol::ReactCommit;
-use ink_protocol::{HostKind, Operation};
+use ink_protocol::{HostKind, Map, Operation, Value as Json};
 #[cfg(feature = "ui-lists")]
 mod native_list;
 #[cfg(feature = "ui-lists")]
@@ -38,21 +36,23 @@ mod row;
 #[cfg(feature = "ui-lists")]
 #[derive(Clone, PartialEq)]
 struct ListProps {
-    props: Map<String, Json>,
+    props: Map,
     keys: Arc<[String]>,
     content_versions: Arc<[u64]>,
 }
 
 #[cfg(feature = "ui-lists")]
 impl ListProps {
-    fn new(mut props: Map<String, Json>, previous: Option<&Self>) -> Result<Self> {
+    fn new(mut props: Map, previous: Option<&Self>) -> Result<Self> {
         let (keys, content_versions) = if !props.contains_key("keys") && !props.contains_key("contentVersions") {
             let previous = previous.context("List requires keys and contentVersions")?;
             ensure!(props.get("revision") == previous.props.get("revision"), "List metadata revision changed without keys");
             (previous.keys.clone(), previous.content_versions.clone())
         } else {
-            let keys: Vec<String> = serde_json::from_value(props.remove("keys").context("List requires keys")?)?;
-            let content_versions: Vec<u64> = serde_json::from_value(props.remove("contentVersions").context("List requires contentVersions")?)?;
+            let keys = items(&props.remove("keys").context("List requires keys")?, |key| key.as_str().map(str::to_owned))
+                .context("List keys must be strings")?;
+            let content_versions = items(&props.remove("contentVersions").context("List requires contentVersions")?, Json::as_u64)
+                .context("invalid List content versions")?;
             ensure!(keys.len() <= 1_000_000 && keys.len() == content_versions.len(), "invalid List metadata length");
             ensure!(keys.iter().collect::<FxHashSet<_>>().len() == keys.len(), "List keys must be unique");
             (keys.into(), content_versions.into())
@@ -83,7 +83,7 @@ enum HostProps {
     #[cfg(feature = "ui-lists")]
     List(Box<ListProps>),
     CanvasPath(CanvasPathProps),
-    Other(Map<String, Json>),
+    Other(Map),
 }
 
 #[derive(Clone)]
@@ -121,7 +121,7 @@ impl PartialEq for CanvasPathProps {
 impl CanvasPathProps {
     fn new(
         points: Option<Arc<[[f32; 2]]>>,
-        props: Map<String, Json>,
+        props: Map,
         previous: Option<&Self>,
     ) -> Result<Self> {
         let points = points.or_else(|| previous.map(|path| path.points.clone()))
@@ -148,7 +148,7 @@ impl Default for HostProps {
 }
 
 impl HostProps {
-    fn new(kind: HostKind, mut props: Map<String, Json>) -> Result<Self> {
+    fn new(kind: HostKind, mut props: Map) -> Result<Self> {
         #[cfg(feature = "ui-lists")]
         if kind == HostKind::List {
             return Ok(Self::List(Box::new(ListProps::new(props, None)?)));
@@ -217,7 +217,7 @@ impl HostProps {
         Ok(props)
     }
 
-    fn object(&self) -> Option<&Map<String, Json>> {
+    fn object(&self) -> Option<&Map> {
         match self {
             Self::Other(props) => Some(props),
             #[cfg(feature = "ui-lists")]
@@ -254,6 +254,10 @@ struct Siblings {
     previous: Option<NonZeroUsize>,
     next: Option<NonZeroUsize>,
 }
+
+/// The top of usize, or of the integers an event's number holds exactly.
+#[cfg(any(feature = "ui-lists", feature = "ui-playing", feature = "ui-messages"))]
+const FIRST_NATIVE_ID: usize = if usize::BITS == 64 { ((1u64 << 53) - 1) as usize } else { usize::MAX };
 
 #[derive(Clone)]
 pub struct ReactTree {
@@ -323,7 +327,7 @@ impl Default for ReactTree {
             #[cfg(feature = "ui-lists")]
             native_events: Default::default(),
             #[cfg(any(feature = "ui-lists", feature = "ui-playing", feature = "ui-messages"))]
-            next_native_id: usize::MAX,
+            next_native_id: FIRST_NATIVE_ID,
             #[cfg(feature = "ui-playing")]
             playing_ids: Default::default(),
             #[cfg(feature = "ui-messages")]
@@ -344,9 +348,8 @@ impl ReactTree {
 
     #[cfg(any(feature = "ui-lists", feature = "ui-playing", feature = "ui-messages"))]
     pub(super) fn native_id(&mut self) -> Result<usize> {
-        // Native identifiers count down from the top of usize; JavaScript's count up from 1.
-        // 32-bit builds (browsers) keep the upper half for native nodes.
-        const FLOOR: u64 = if usize::BITS == 64 { 9_007_199_254_740_991 } else { 1 << (usize::BITS - 1) };
+        // Native identifiers count down from `FIRST_NATIVE_ID`; JavaScript's count up from 1.
+        const FLOOR: u64 = if usize::BITS == 64 { 1 << 52 } else { 1 << (usize::BITS - 1) };
         ensure!(self.next_native_id as u64 > FLOOR, "native identifiers exhausted");
         let id = self.next_native_id;
         self.next_native_id -= 1;
@@ -355,7 +358,7 @@ impl ReactTree {
 
 
     #[cfg(not(feature = "ui-lists"))]
-    pub fn route_native_message(&self, message: String) -> Result<String> { Ok(message) }
+    pub fn route_native_message(&self, message: Json) -> Result<Json> { Ok(message) }
 
     #[cfg(not(feature = "ui-lists"))]
     pub fn scroll_pending(&self, _engine: &Engine) -> bool { false }
@@ -367,7 +370,7 @@ impl ReactTree {
     pub fn refresh_native_lists(&mut self, _engine: &mut Engine) -> Result<()> { Ok(()) }
 
     #[cfg(all(feature = "perf", not(feature = "ui-lists")))]
-    fn native_list_storage_diagnostics(&self) -> Json { json!({}) }
+    fn native_list_storage_diagnostics(&self) -> Json { Json::object([]) }
 
     #[cfg(feature = "perf")]
     pub fn memory_diagnostics(&self) -> Json {
@@ -394,17 +397,17 @@ impl ReactTree {
                 HostProps::List(_) => other_property_nodes += 1,
             }
         }
-        json!({
-            "host_nodes": self.nodes.len().saturating_sub(1),
-            "native_list_storage": self.native_list_storage_diagnostics(),
-            "host_node_inline_bytes": self.nodes.len().saturating_sub(1) * size_of::<HostNode>(),
-            "raw_text_nodes": raw_text_nodes,
-            "raw_text_bytes": raw_text_bytes,
-            "text_nodes": text_nodes,
-            "inline_text_bytes": inline_text_bytes,
-            "other_property_nodes": other_property_nodes,
-            "child_id_capacity_bytes": 0,
-        })
+        Json::object([
+            ("host_nodes", self.nodes.len().saturating_sub(1).into()),
+            ("native_list_storage", self.native_list_storage_diagnostics()),
+            ("host_node_inline_bytes", (self.nodes.len().saturating_sub(1) * size_of::<HostNode>()).into()),
+            ("raw_text_nodes", raw_text_nodes.into()),
+            ("raw_text_bytes", raw_text_bytes.into()),
+            ("text_nodes", text_nodes.into()),
+            ("inline_text_bytes", inline_text_bytes.into()),
+            ("other_property_nodes", other_property_nodes.into()),
+            ("child_id_capacity_bytes", 0.into()),
+        ])
     }
 
     pub fn with_icons(bytes: &[u8]) -> Result<Self> {
@@ -768,18 +771,18 @@ impl ReactTree {
                 .or_insert_with(|| super::list::ListPagination::new(node.kind == HostKind::List))
                 .requests(&metrics.rows, start, near_end, more, older);
             if load_more {
-                let edge = json!([metrics.rows.len(), metrics.rows.last()]).to_string();
-                events.push(json!({"type":"event", "id":id, "name":"onEndReached", "args":[edge]}));
+                let args = vec![metrics.rows.len().into(), metrics.rows.last().map_or(Json::Null, Json::from)];
+                events.push(event_value(*id, "onEndReached", args));
             }
             if load_older {
-                let edge = json!([metrics.rows.len(), metrics.rows.key(0)]).to_string();
-                events.push(json!({"type":"event", "id":id, "name":"onStartReached", "args":[edge]}));
+                let args = vec![metrics.rows.len().into(), metrics.rows.key(0).map_or(Json::Null, Json::from)];
+                events.push(event_value(*id, "onStartReached", args));
             }
             if self.native_lists.contains_key(id) { continue; }
             let window = (start, end, metrics.revision);
             if self.list_windows.get(id) != Some(&window) {
                 self.list_windows.insert(*id, window);
-                events.push(json!({"type":"event", "id": id, "name":"onWindow", "args":[start, end, metrics.revision]}));
+                events.push(event_value(*id, "onWindow", vec![start.into(), end.into(), metrics.revision.into()]));
             }
         }
         Ok(events)
@@ -795,8 +798,7 @@ impl ReactTree {
             if *value != input.value {
                 input.value.clone_from(value);
                 input.event_count += 1;
-                events.push(json!({ "type": "event", "id": id, "name": "onChange",
-                    "args": [value, input.event_count] }));
+                events.push(event_value(*id, "onChange", vec![value.as_str().into(), input.event_count.into()]));
             }
         }
         events
@@ -807,7 +809,7 @@ impl ReactTree {
         let state = engine.focused_input?;
         let (id, input) = self.inputs.iter().find(|(_, input)| input.state == state)?;
         (self.nodes.get(id)?.props.get("onSubmit") == Some(&Json::Bool(true))).then(
-            || json!({ "type": "event", "id": id, "name": "onSubmit", "args": [input.value] }),
+            || event_value(*id, "onSubmit", vec![input.value.as_str().into()]),
         )
     }
 
@@ -1027,7 +1029,7 @@ impl ReactTree {
                         },
                         HostKind::CanvasRectangle if props.get("range").is_some() => {
                             let range = props.get("range").context("CanvasRange requires range")?;
-                            let spec: super::canvas::RangeSpec = serde_json::from_value(range.clone())?;
+                            let spec = super::canvas::RangeSpec::read(range)?;
                             ensure!(bounds.width > 0.0 && bounds.height > 0.0
                                 && spec.total.is_finite() && spec.total > 0.0
                                 && spec.span.is_finite() && spec.span > 0.0 && spec.span <= spec.total
@@ -1298,9 +1300,7 @@ impl ReactTree {
                     Some(_) => bail!("invalid action bar"),
                 };
                 let props = props.object().context("invalid Screen properties")?;
-                let props = ScreenProps::deserialize(serde::de::value::MapDeserializer::<_, serde_json::Error>::new(
-                    props.iter().map(|(key, value)| (key.as_str(), value)),
-                ))?;
+                let props = ScreenProps::read(props)?;
                 let mut state = None;
                 for (child_id, child) in self.child_nodes(host) {
                     if !child.hidden && child.kind == HostKind::ScreenState {
@@ -1437,8 +1437,12 @@ impl ReactTree {
                 let format = string(props, "format").context("Barcode requires a format")?;
                 let size = number(props, "size")?.context("Barcode requires a size")?;
                 ensure!(size > 0.0 && size <= 1080.0, "Invalid barcode size");
-                let source = serde_json::json!({ "value": value, "format": format, "size": size, "showValue": props.get("showValue") == Some(&Json::Bool(true)) })
-                    .to_string();
+                let source = ink_protocol::json::write(&Json::object([
+                    ("value", value.into()),
+                    ("format", format.into()),
+                    ("size", f64::from(size).into()),
+                    ("showValue", (props.get("showValue") == Some(&Json::Bool(true))).into()),
+                ]));
                 Node::image(
                     super::image_support()?,
                     ImageSource::Native("barcode".into(), source),
@@ -1550,7 +1554,8 @@ impl ReactTree {
                         *overlay = Some((source, bounds));
                     }
                     if let Some(value) = props.get("horizontalGuides") {
-                        *horizontal_guides = serde_json::from_value(value.clone()).context("Image guides require an array of numbers")?;
+                        *horizontal_guides = items(value, |guide| guide.as_f64().map(|guide| guide as f32))
+                            .context("Image guides require an array of numbers")?.into();
                         ensure!(horizontal_guides.iter().all(|position| (0.0..=1.0).contains(position)), "Image guide positions must be between 0 and 1");
                     }
                     *crop_events = props.get("onCropChange") == Some(&Json::Bool(true));
@@ -1690,25 +1695,55 @@ impl Engine {
     }
 }
 
-#[derive(Deserialize)]
 struct ScreenProps {
-    #[serde(rename = "bottomInset")]
     bottom_inset: Option<bool>,
     title: Option<String>,
-    #[serde(default)]
     wide: bool,
-    #[serde(default)]
     centered: bool,
-    #[serde(default, rename = "pinnedHeader")]
     pinned_header: bool,
-    #[serde(default, rename = "pinnedFooter")]
     pinned_footer: bool,
-    #[serde(default, rename = "scrollBar")]
     scroll_bar: Option<String>,
-    #[serde(default)]
     immersive: bool,
-    #[serde(default, rename = "overlayBars")]
     overlay_bars: bool,
+}
+
+impl ScreenProps {
+    fn read(props: &Map) -> Result<Self> {
+        let flag = |key| optional(props, key, Json::as_bool).map(Option::unwrap_or_default);
+        Ok(Self {
+            bottom_inset: optional(props, "bottomInset", Json::as_bool)?,
+            title: optional(props, "title", |value| value.as_str().map(str::to_owned))?,
+            wide: flag("wide")?,
+            centered: flag("centered")?,
+            pinned_header: flag("pinnedHeader")?,
+            pinned_footer: flag("pinnedFooter")?,
+            scroll_bar: optional(props, "scrollBar", |value| value.as_str().map(str::to_owned))?,
+            immersive: flag("immersive")?,
+            overlay_bars: flag("overlayBars")?,
+        })
+    }
+}
+
+/// An absent or null property is None, and one of another kind is an error.
+fn optional<'a, T>(props: &'a Map, key: &str, read: impl FnOnce(&'a Json) -> Option<T>) -> Result<Option<T>> {
+    match props.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(value) => read(value).map(Some).with_context(|| format!("invalid {key}")),
+    }
+}
+
+#[cfg(any(feature = "ui-lists", feature = "ui-messages"))]
+fn required<'a, T>(props: &'a Map, key: &str, read: impl FnOnce(&'a Json) -> Option<T>) -> Result<T> {
+    props.get(key).and_then(read).with_context(|| format!("invalid {key}"))
+}
+
+/// An array whose every item `read` accepts.
+fn items<T>(value: &Json, read: impl FnMut(&Json) -> Option<T>) -> Option<Vec<T>> {
+    value.as_array()?.iter().map(read).collect()
+}
+
+fn event_value(id: usize, name: &'static str, args: Vec<Json>) -> Json {
+    Json::object([("type", "event".into()), ("id", id.into()), ("name", name.into()), ("args", args.into())])
 }
 
 fn string<'a>(props: &'a HostProps, key: &str) -> Option<&'a str> {
@@ -1761,12 +1796,8 @@ pub(super) fn event(id: usize, name: &'static str, args: Vec<Json>) -> Action {
 }
 
 fn event_operation(id: usize, name: &'static str, args: Vec<Json>) -> NativeOperation {
-    let mut operation = NativeOperation::new(
-        "ink",
-        "event",
-        json!({ "type": "event", "id": id, "name": name, "args": args }).to_string(),
-        0,
-    );
+    let mut operation = NativeOperation::new("ink", "event", "", 0);
+    operation.event = Some(event_value(id, name, args).into());
     operation.event_target = Some((id, name));
     operation
 }

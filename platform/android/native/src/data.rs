@@ -80,7 +80,7 @@ mod system {
         ) -> Result<String, Failure> {
             let [value, kind, message] = self.vm.attach(|env| {
                 let operation = env.new_string(&call.operation);
-                let payload = env.new_string(call.payload.to_string());
+                let payload = env.new_string(ink_protocol::json::write(&call.payload));
                 let signal = cancellation.context::<Global>().map_or_else(JObject::default, Global::object);
                 let result = env.call_object(self.object.object(), c"execute",
                     c"(Ljava/lang/String;Ljava/lang/String;Landroid/os/CancellationSignal;)[Ljava/lang/String;",

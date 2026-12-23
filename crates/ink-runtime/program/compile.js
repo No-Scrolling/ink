@@ -32,6 +32,8 @@ const { default: render } = await import("../../../vendor/porffor/compiler/rende
 // The globals Ink provides. A module is linked only when the bundle names one of its globals.
 const modules = {
   core: ["__inkRuntime", "__inkEntry"],
+  // Imported by the other modules, and no global of its own.
+  values: [],
   host: ["__inkCommit", "__inkPost", "__inkSchedule", "__inkCancelTimer", "__inkNow", "__inkNextId",
     "__inkUrl", "__inkIsProxy", "__inkIsDenseArray", "__inkSameArrayRange", "__inkEncodeUtf8", "__inkDecodeUtf8"],
   bytes: ["__inkPostBytes"],

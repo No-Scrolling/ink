@@ -6,7 +6,7 @@ use std::{
 use ink_runtime::{AppRuntime, Event, Script};
 use anyhow::Context as _;
 use crate::java::{Env, JByteArray, JClass, JObject, JString, jboolean, jlong};
-use serde_json::json;
+use ink_protocol::{Value, json};
 
 use super::{ANDROID_LOG_ERROR, android_log};
 
@@ -114,7 +114,7 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeReceive(
     handle: jlong,
     message: JString<'_>,
 ) -> jboolean {
-    let message = env.string(message);
+    let Some(message) = super::javascript::parse(&env.string(message)) else { return false as jboolean };
     worker(handle).is_some_and(|worker| worker.runtime.send(message).is_ok()) as jboolean
 }
 
@@ -132,13 +132,14 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeNext<'local>(
             .recv_timeout(Duration::from_secs(1))
             .ok()
     });
+    let failed = |message: &str| {
+        json::write(&Value::object([("type", "worker-error".into()), ("message", message.into())]))
+    };
     let message = match event {
-        Some(Event::Commit(_)) => json!({ "type": "worker-error", "message": "workers cannot render" }).to_string(),
-        Some(Event::Message(message)) => message,
-        Some(Event::Error(message)) => {
-            json!({ "type": "worker-error", "message": message }).to_string()
-        }
-        Some(Event::Stopped) => json!({ "type": "worker-stopped" }).to_string(),
+        Some(Event::Commit(_)) => failed("workers cannot render"),
+        Some(Event::Message(message)) => json::write(&message),
+        Some(Event::Error(message)) => failed(&message),
+        Some(Event::Stopped) => json::write(&Value::object([("type", "worker-stopped".into())])),
         Some(Event::Ready) | None => String::new(),
     };
     env.new_string(message)
@@ -172,6 +173,6 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeTakeJavaScriptBytes<'
 pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeJavaScriptReceiveBytes(
     env: Env<'_>, _class: JClass<'_>, handle: jlong, message: JString<'_>, bytes: JByteArray<'_>,
 ) -> jboolean {
-    let (message, bytes) = (env.string(message), env.bytes(bytes));
+    let (Some(message), bytes) = (super::javascript::parse(&env.string(message)), env.bytes(bytes)) else { return false as jboolean };
     (worker(handle).is_some_and(|worker| worker.runtime.send_bytes(message, bytes).is_ok())) as jboolean
 }

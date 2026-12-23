@@ -352,6 +352,11 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    fn react_commit(operations: &Value) -> ReactCommit {
+        let value = ink_protocol::json::parse(&operations.to_string()).unwrap();
+        ReactCommit::from_value(value).unwrap()
+    }
+
     struct Pair {
         incremental: Engine,
         full: Engine,
@@ -374,12 +379,12 @@ mod tests {
         fn commit(&mut self, operations: Value) {
             self.trees[0]
                 .apply(
-                    serde_json::from_value(operations.clone()).unwrap(),
+                    react_commit(&operations),
                     &mut self.incremental,
                 )
                 .unwrap();
             self.trees[1]
-                .apply(serde_json::from_value(operations).unwrap(), &mut self.full)
+                .apply(react_commit(&operations), &mut self.full)
                 .unwrap();
             // The oracle always takes the original recursive production path,
             // including when React used the fixed-width text shortcut.
@@ -436,7 +441,7 @@ mod tests {
             pair.check();
         }
         let before = pair.incremental.reuse.hits;
-        pair.commit(json!([{"op":"text","ids":[3],"values":["Changed"]}]));
+        pair.commit(json!([{"op":"text","changes":[3, "Changed"]}]));
         assert!(
             pair.incremental.reuse.hits >= before + 5,
             "clean sibling ranges must survive parent reuse"
@@ -481,7 +486,7 @@ mod tests {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             let id = 10 + (seed as usize % 32);
             match step % 10 {
-                0..=3 => pair.commit(json!([{"op":"text", "ids":[id], "values":[format!("{step} changed text {}", "wrapped ".repeat(seed as usize % 11))]}])),
+                0..=3 => pair.commit(json!([{"op":"text", "changes":[id, format!("{step} changed text {}", "wrapped ".repeat(seed as usize % 11))]}])),
                 4 => pair.commit(json!([{"op":"hidden", "id":id, "value":seed & 1 == 0}])),
                 5 => pair.commit(json!([{"op":"insert", "id":id, "parent":2, "before":10 + ((id - 9) % 32)}])),
                 6 => {
@@ -524,14 +529,14 @@ mod tests {
         ));
         pair.commit(json!(initial));
         for text in ["001", "999999999999999999", "🙂", "002"] {
-            pair.commit(json!([{"op":"text", "ids":[4], "values":[text]}]));
+            pair.commit(json!([{"op":"text", "changes":[4, text]}]));
             pair.commit(
-                json!([{"op":"text", "ids":[3], "values":[format!("prefix {text}\nnext")]}]),
+                json!([{"op":"text", "changes":[3, format!("prefix {text}\nnext")]}]),
             );
         }
         pair.commit(json!([{"op":"insert", "id":4, "parent":1, "before":3}]));
         pair.commit(json!([{"op":"remove", "id":5, "parent":2}]));
-        pair.commit(json!([{"op":"text", "ids":[4], "values":["003"]}]));
+        pair.commit(json!([{"op":"text", "changes":[4, "003"]}]));
     }
 
     #[test]
@@ -551,7 +556,7 @@ mod tests {
         }
         pair.full.relayout_scene();
         pair.check();
-        pair.commit(json!([{"op":"text","ids":[3],"values":["After images"]}]));
+        pair.commit(json!([{"op":"text","changes":[3, "After images"]}]));
         pair.commit(json!([{"op":"hidden","id":5,"value":true}]));
         pair.commit(json!([{"op":"hidden","id":5,"value":false}]));
     }
@@ -571,7 +576,7 @@ mod tests {
         ));
         pair.commit(json!(initial));
         for step in 0..20 {
-            pair.commit(json!([{"op":"text", "ids":[3], "values":[format!("Neighbour {step}")]}]));
+            pair.commit(json!([{"op":"text", "changes":[3, format!("Neighbour {step}")]}]));
             pair.incremental.relayout_scene();
             pair.full.relayout_scene();
             pair.check();
@@ -605,7 +610,7 @@ mod tests {
             }
             versions[step] += 1;
             pair.commit(json!([
-                {"op":"text", "ids":[10 + step],"values":[format!("Changed {step}\nExtra height\nThird line")]},
+                {"op":"text", "changes":[10 + step, format!("Changed {step}\nExtra height\nThird line")]},
                 {"op":"update","id":2,"props":{"keys":keys,"contentVersions":versions,"revision":step+1,"start":0,"gap":8}}
             ]));
         }

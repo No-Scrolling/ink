@@ -3,14 +3,24 @@ use crate::list::{ListEdit, ListRows, ListSplice, NativeOrder, RowVersion};
 
 const MAX_ROWS: usize = 100_000;
 
-#[derive(Clone, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, PartialEq)]
 struct Template {
     id: usize,
-    #[serde(rename = "type")]
     kind: HostKind,
-    props: Map<String, Json>,
+    props: Map,
     children: Vec<Template>,
+}
+
+impl Template {
+    fn read(value: &Json) -> Result<Self> {
+        let fields = value.as_object().filter(|fields| fields.len() == 4).context("invalid native list template")?;
+        Ok(Self {
+            id: required(fields, "id", Json::as_u64)? as usize,
+            kind: required(fields, "type", |value| value.as_str().and_then(HostKind::from_name))?,
+            props: required(fields, "props", Json::as_object)?.clone(),
+            children: required(fields, "children", Json::as_array)?.iter().map(Self::read).collect::<Result<_>>()?,
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -63,7 +73,7 @@ impl NativeList {
 
     fn rebuild(
         &mut self,
-        props: &Map<String, Json>,
+        props: &Map,
         key_field: &str,
         anchor_key: Option<&str>,
     ) -> Result<Option<usize>> {
@@ -151,7 +161,7 @@ impl NativeList {
 
     fn patch(
         &mut self,
-        props: &Map<String, Json>,
+        props: &Map,
         key_field: &str,
     ) -> Result<ListEdit> {
         let revision = self.revision + 1;
@@ -289,7 +299,7 @@ fn item_key<'a>(item: &'a Json, key_field: &str) -> Result<&'a str> {
         .context("native list keys must be strings")
 }
 
-fn item_changes(props: &Map<String, Json>) -> Result<&[Json]> {
+fn item_changes(props: &Map) -> Result<&[Json]> {
     let changes = props
         .get("itemChanges")
         .map(|value| {
@@ -314,12 +324,12 @@ fn list_index(value: &Json) -> Result<usize> {
 
 fn resolve(value: &Json, item: &Json) -> Result<Json> {
     let Some(binding) = value.as_object().filter(|value| value.contains_key("$value")) else { return Ok(value.clone()); };
-    ensure!(binding.get("$value") == Some(&json!(0)), "list templates bind row fields; include derived values in the row data");
+    ensure!(binding.get("$value") == Some(&0.into()), "list templates bind row fields; include derived values in the row data");
     let mut selected = item;
     for key in binding.get("path").and_then(Json::as_array).context("invalid row binding path")? {
         selected = match key {
             Json::String(key) => selected.get(key),
-            Json::Number(index) => index.as_u64().and_then(|index| selected.get(index as usize)),
+            Json::Number(_) => key.as_u64().and_then(|index| selected.as_array()?.get(index as usize)),
             _ => None,
         }.context("row binding path does not exist")?;
     }
@@ -334,31 +344,34 @@ impl ReactTree {
             .values()
             .map(|list| list.order.len())
             .sum();
-        json!({"automatic": self.native_lists.len(), "automatic_rows": rows,
-            "flat": 0, "flat_records": 0, "flat_versions": 0})
+        Json::object([("automatic", self.native_lists.len().into()), ("automatic_rows", rows.into()),
+            ("flat", 0.into()), ("flat_records", 0.into()), ("flat_versions", 0.into())])
     }
 
-    pub fn route_native_message(&self, message: String) -> Result<String> {
+    pub fn route_native_message(&self, mut event: Json) -> Result<Json> {
         if !cfg!(feature = "ui-lists") || self.native_events.is_empty() {
-            return Ok(message);
+            return Ok(event);
         }
-        let mut event: Json = serde_json::from_str(&message)?;
         if event.get("type").and_then(Json::as_str) != Some("event") {
-            return Ok(message);
+            return Ok(event);
         }
         let Some(id) = event.get("id").and_then(Json::as_u64).map(|id| id as usize) else {
-            return Ok(message);
+            return Ok(event);
         };
         let Some(row) = self.native_events.get(&id) else {
-            return Ok(message);
+            return Ok(event);
+        };
+        let fields = event.as_object_mut().context("invalid event")?;
+        let name = fields.insert("name", "onRowEvent".into()).context("invalid event name")?;
+        fields.insert("id", row.list.unwrap_or(row.target).into());
+        if row.list.is_none() {
+            fields.insert("name", name.clone());
+        }
+        let args = match fields.get_mut("args") {
+            Some(Json::Array(args)) => args,
+            _ => bail!("invalid event arguments"),
         };
         if let Some(list) = row.list {
-            let name = event["name"].clone();
-            event["id"] = json!(list);
-            event["name"] = json!("onRowEvent");
-            let args = event["args"]
-                .as_array_mut()
-                .context("invalid event arguments")?;
             if let Some(list) = self
                 .native_lists
                 .get(&list)
@@ -369,17 +382,13 @@ impl ReactTree {
                     .get(&row.key)
                     .context("native event row is not mounted")?
                     .index;
-                args.insert(0, json!(index));
+                args.insert(0, index.into());
             }
-            args.splice(0..0, [json!(row.key), json!(row.target), name]);
+            args.splice(0..0, [row.key.as_str().into(), row.target.into(), name]);
         } else {
-            event["id"] = json!(row.target);
-            event["args"]
-                .as_array_mut()
-                .context("invalid event arguments")?
-                .insert(0, json!(row.key));
+            args.insert(0, row.key.as_str().into());
         }
-        Ok(event.to_string())
+        Ok(event)
     }
 
     fn row_operations(
@@ -416,7 +425,7 @@ impl ReactTree {
             .props
             .iter()
             .map(|(name, value)| Ok((name.clone(), resolve(value, item)?)))
-            .collect::<Result<Map<_, _>>>()?;
+            .collect::<Result<Map>>()?;
         if event_list.is_some() {
             props.retain(|_, value| !value.is_null());
         }
@@ -610,11 +619,7 @@ impl ReactTree {
                 .context("NativeList requires a key field")?;
             let template: Option<Template> = props
                 .get("template")
-                .map(|value| -> Result<Template> {
-                    Ok(serde_json::from_str(
-                        value.as_str().context("invalid native list template")?,
-                    )?)
-                })
+                .map(Template::read)
                 .transpose()?;
             let gap = props.get("gap").and_then(Json::as_f64).unwrap_or(47.0) as f32;
             ensure!(

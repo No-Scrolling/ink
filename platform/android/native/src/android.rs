@@ -495,7 +495,9 @@ impl AndroidEngine {
                     serde_json::json!({
                         "version": 1,
                         "revision": option_env!("INK_BENCHMARK_REVISION").unwrap_or("unknown"),
-                        "native": self.script.as_ref().map(|script| script.memory_diagnostics()),
+                        "native": self.script.as_ref().and_then(|script| {
+                            serde_json::from_str::<serde_json::Value>(&ink_protocol::json::write(&script.memory_diagnostics())).ok()
+                        }),
                         "renderer": {
                             "instance_buffer_capacity_bytes": memory.instance_buffer_capacity_bytes,
                             "instance_snapshot_capacity_bytes": memory.instance_snapshot_capacity_bytes,
@@ -567,6 +569,10 @@ impl AndroidEngine {
         }
         true
     }
+}
+
+fn integers<const N: usize>(fields: [(&str, i64); N]) -> String {
+    ink_protocol::json::write(&ink_protocol::Value::object(fields.map(|(name, value)| (name, value.into()))))
 }
 
 #[unsafe(no_mangle)]
@@ -726,13 +732,13 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMapPortal<'local>(
     }
     engine.sent_map_portal = Some(state);
     let value = state.map_or_else(String::new, |portal| {
-        serde_json::json!({
-            "controller": portal.controller.index() as i64,
-            "x": portal.rect.x.round() as i32,
-            "y": portal.rect.y.round() as i32,
-            "width": portal.rect.width.round().max(1.0) as i32,
-            "height": portal.rect.height.round().max(1.0) as i32,
-        }).to_string()
+        integers([
+            ("controller", portal.controller.index() as i64),
+            ("x", portal.rect.x.round() as i64),
+            ("y", portal.rect.y.round() as i64),
+            ("width", portal.rect.width.round().max(1.0) as i64),
+            ("height", portal.rect.height.round().max(1.0) as i64),
+        ])
     });
     env.new_string(value)
 }
@@ -755,17 +761,17 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeVideoPortal<'local>(
     }
     engine.sent_video_portal = Some(state);
     let value = state.map_or_else(String::new, |portal| {
-        serde_json::json!({
-            "controller": portal.controller.index() as i64,
-            "x": portal.rect.x.round() as i32,
-            "y": portal.rect.y.round() as i32,
-            "width": portal.rect.width.round().max(1.0) as i32,
-            "height": portal.rect.height.round().max(1.0) as i32,
-            "clipX": portal.clip.x.round() as i32,
-            "clipY": portal.clip.y.round() as i32,
-            "clipWidth": portal.clip.width.round().max(0.0) as i32,
-            "clipHeight": portal.clip.height.round().max(0.0) as i32,
-        }).to_string()
+        integers([
+            ("controller", portal.controller.index() as i64),
+            ("x", portal.rect.x.round() as i64),
+            ("y", portal.rect.y.round() as i64),
+            ("width", portal.rect.width.round().max(1.0) as i64),
+            ("height", portal.rect.height.round().max(1.0) as i64),
+            ("clipX", portal.clip.x.round() as i64),
+            ("clipY", portal.clip.y.round() as i64),
+            ("clipWidth", portal.clip.width.round().max(0.0) as i64),
+            ("clipHeight", portal.clip.height.round().max(0.0) as i64),
+        ])
     });
     env.new_string(value)
 }
@@ -1154,21 +1160,24 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextRequest<'local>(
             if request.module() == "ink" && request.operation() == "event" {
                 #[cfg(feature = "bridge-timing")]
                 android_log(ANDROID_LOG_INFO, &format!("ReactDispatch ns={}", benchmark_time_ns()));
-                if let Some(script) = &engine.script && let Err(error) = script.send(request.payload().to_owned()) {
+                if let Some(script) = &engine.script && let Err(error) = script.send(request.event().cloned().unwrap_or_default()) {
                     android_log(ANDROID_LOG_ERROR, &error.to_string());
                 }
                 engine.engine.complete_native_action(request.id());
                 if started.elapsed() < std::time::Duration::from_millis(4) { continue; }
                 break;
             }
-            return Some(serde_json::json!({
-                "id": request.id(), "kind": match request.kind() {
+            return Some(ink_protocol::json::write(&ink_protocol::Value::object([
+                ("id", request.id().into()),
+                ("kind", match request.kind() {
                     NativeRequestKind::Action => 1, NativeRequestKind::Cancel => 2, NativeRequestKind::Image => 3,
-                },
-                "controller": request.controller().map_or(-1, |id| id.index() as i64),
-                "module": request.module(), "operation": request.operation(),
-                "payload": request.payload(), "timeout": request.timeout_ms(),
-            }).to_string());
+                }.into()),
+                ("controller", request.controller().map_or(-1, |id| id.index() as i64).into()),
+                ("module", request.module().into()),
+                ("operation", request.operation().into()),
+                ("payload", request.payload().into()),
+                ("timeout", request.timeout_ms().into()),
+            ])));
         }
         Some("{\"yield\":true}".to_owned())
     });

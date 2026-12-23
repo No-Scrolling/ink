@@ -339,7 +339,7 @@ impl App {
             })
             .collect::<Vec<_>>();
         app.runtime
-            .send(json!({"type":"benchmark", "command":"populate", "items":items}).to_string())
+            .send(ink_test::parsed(json!({"type":"benchmark", "command":"populate", "items":items})))
             .unwrap();
         app.wait_for(|app, _| {
             app.engine.list_viewports_ready()
@@ -355,14 +355,14 @@ impl App {
         }
         loop {
             for event in self.tree.viewport_events(&mut self.engine).unwrap() {
-                self.runtime.send(event.to_string()).unwrap();
+                self.runtime.send(event).unwrap();
             }
             let message = match self.events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(Event::Commit(commit)) => {
                     self.tree.apply(commit, &mut self.engine).unwrap();
                     None
                 }
-                Ok(Event::Message(message)) => Some(serde_json::from_str::<Value>(&message).unwrap()),
+                Ok(Event::Message(message)) => Some(ink_test::posted(&message)),
                 Ok(Event::Ready) => None,
                 _ => panic!("rows fixture did not settle"),
             };
