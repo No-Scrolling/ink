@@ -25,7 +25,7 @@ use super::ProgressStyle;
 use super::{StateId, StateValue, TextInputAction};
 
 pub use ink_protocol::ReactCommit;
-use ink_protocol::{HostKind, Operation, Prop, Props, Value as Json, prop};
+use ink_protocol::{HostKind, Operation, Prop, Props, Value as Json};
 #[cfg(any(feature = "ui-lists", feature = "ui-messages"))]
 use ink_protocol::Map;
 #[cfg(feature = "ui-lists")]
@@ -93,6 +93,7 @@ enum HostProps {
 
 #[derive(Clone)]
 struct CanvasPathProps {
+    _support: support!("canvas-path"),
     points: Arc<[[f32; 2]]>,
     // Retain every field of a delta even if an invalid style prevents presenting it.
     width: Option<f32>,
@@ -130,6 +131,7 @@ impl CanvasPathProps {
         props: Props,
         previous: Option<&Self>,
     ) -> Result<Self> {
+        let support = super::included(supported!("canvas-path"))?;
         let points = points.or_else(|| previous.map(|path| path.points.clone()))
             .context("CanvasPath requires points")?;
         let width = if props.get(prop!("strokeWidth")).is_some() {
@@ -142,7 +144,7 @@ impl CanvasPathProps {
         } else {
             previous.map_or(Some(super::Colour::WHITE), |path| path.colour)
         };
-        Ok(Self { points, width, colour })
+        Ok(Self { _support: support, points, width, colour })
     }
 }
 
@@ -438,6 +440,14 @@ impl ReactTree {
     pub fn apply(&mut self, ReactCommit(operations): ReactCommit, engine: &mut Engine) -> Result<()> {
         #[cfg(feature = "ui-lists")]
         let operations = self.expand_native_lists(operations, engine)?;
+        #[cfg(feature = "leave-out")]
+        for operation in &operations {
+            if let Operation::Create { props, .. } | Operation::Update { props, .. } | Operation::CanvasPath { props, .. } = operation {
+                for (name, _) in props.iter() {
+                    ensure!(!super::leave_out::has(&format!(".{name}")), "the property {name} is not included in this build");
+                }
+            }
+        }
         let structural = operations
             .iter()
             .any(|operation| !matches!(operation, Operation::Update { .. } | Operation::Text { .. }
@@ -507,8 +517,8 @@ impl ReactTree {
                     };
                     if node.props == next && !native_list { continue; }
                     node.props = next;
-                    if dismiss_keyboard { self.pending_dismiss_keyboard.insert(id); }
-                    if scroll_to_end { self.pending_scroll_to_end.insert(id); }
+                    if dismiss_keyboard && sets!("dismissKeyboard") { self.pending_dismiss_keyboard.insert(id); }
+                    if scroll_to_end && sets!("scrollToEnd") { self.pending_scroll_to_end.insert(id); }
                     targets.insert(self.update_target(id)?);
                 }
                 Operation::Text { ids, values } => {
@@ -607,7 +617,7 @@ impl ReactTree {
             _ => None,
         };
         let mut screen = &root;
-        while let NodeKind::Tabs { value, tabs } = &*screen.kind {
+        while let NodeKind::Tabs { value, tabs, .. } = &*screen.kind {
             let Some(index) = engine.active_tab_index(value, tabs.len()) else {
                 break;
             };
@@ -1140,7 +1150,7 @@ impl ReactTree {
                             .unwrap_or_else(empty_screen),
                     ));
                 }
-                Node::tabs_with_value(active as usize, tabs)
+                Node::tabs_with_value(super::included(supported!("tabs"))?, active as usize, tabs)
             }
             HostKind::Confirmation => {
                 let title = string(props, prop!("title")).context("Confirmation requires title")?;
@@ -1172,7 +1182,7 @@ impl ReactTree {
             HostKind::Message => Node { identity: NodeIdentity(id), kind: NodeKind::Message { children: self.children(host, depth)?, outgoing: props.flag(prop!("outgoing"), false) }.into() },
             #[cfg(feature = "ui-messages")]
             HostKind::MessageQuote => Node { identity: NodeIdentity(id), kind: NodeKind::MessageQuote { children: self.children(host, depth)? }.into() },
-            HostKind::LinkPreview => Node { identity: NodeIdentity(id), kind: NodeKind::LinkPreview { children: self.children(host, depth)? }.into() },
+            HostKind::LinkPreview => Node { identity: NodeIdentity(id), kind: NodeKind::LinkPreview { support: super::included(supported!("link-preview"))?, children: self.children(host, depth)? }.into() },
             #[cfg(feature = "ui-playing")]
             HostKind::PlayingTransport => {
                 let loading = props.flag(prop!("loading"), false);
@@ -1202,6 +1212,7 @@ impl ReactTree {
                 children: self.children(host, depth)?, action: handler(id, props, prop!("onPress")),
             }.into() },
             HostKind::CaptureReadout => Node { identity: NodeIdentity(id), kind: NodeKind::CaptureReadout {
+                support: super::included(supported!("capture"))?,
                 controller: props.get(prop!("controller")).and_then(Json::as_u64).filter(|id| *id > 0 && *id <= 9_007_199_254_740_991).context("Invalid capture controller")?,
                 kind: match string(props, prop!("kind")) {
                     Some("recorder") => CaptureKind::Recording,
@@ -1211,6 +1222,7 @@ impl ReactTree {
                 },
             }.into() },
             HostKind::PitchIndicator => Node { identity: NodeIdentity(id), kind: NodeKind::PitchIndicator {
+                support: super::included(supported!("pitch"))?,
                 cents: props.get(prop!("cents")).filter(|value| !value.is_null()).map(|value| {
                     let cents = value.as_f64().context("PitchIndicator requires numeric cents")?;
                     ensure!(cents.is_finite(), "PitchIndicator requires finite cents");
@@ -1225,6 +1237,7 @@ impl ReactTree {
                 clock: props.get(prop!("clock")).and_then(Json::as_u64), speed: playback_speed(props)?,
             }.into() },
             HostKind::RowTitle => Node { identity: NodeIdentity(id), kind: NodeKind::RowTitle {
+                support: super::included(supported!("row"))?,
                 size: number(props, prop!("size"))?.unwrap_or(26.0),
                 text: string(props, prop!("text")).unwrap_or_default().to_owned(),
                 max_lines: number(props, prop!("maxLines"))?.map(|value| value.max(1.0) as u32),
@@ -1233,6 +1246,7 @@ impl ReactTree {
             HostKind::Row => Node {
                 identity: NodeIdentity(id),
                 kind: NodeKind::Row {
+                    support: super::included(supported!("row"))?,
                     children: self.children(host, depth)?,
                     has_image: props.flag(prop!("hasImage"), false),
                     selected: props.flag(prop!("selected"), false),
@@ -1494,7 +1508,7 @@ impl ReactTree {
                 let src = string(props, prop!("src")).context("Image requires a source")?;
                 let avatar = props.flag(prop!("avatar"), false)
                     .then(|| props.flag(prop!("unread"), false));
-                let fallback = match avatar { Some(_) => Some(super::ImageAsset::new(super::image_support()?, u64::MAX - 1, 256, 256, include_bytes!("avatar.rgba.zlib"))), None => None };
+                let fallback = match avatar { Some(_) => Some(super::ImageAsset::new(super::included(supported!("avatar"))?, u64::MAX - 1, 256, 256, include_bytes!("avatar.rgba.zlib"))), None => None };
                 let source = if src.is_empty() && avatar.is_some() {
                     ImageSource::Asset(fallback.clone().unwrap())
                 } else { image_source(src)? };
@@ -1609,6 +1623,7 @@ impl ReactTree {
                 Node {
                     identity: NodeIdentity(id),
                     kind: NodeKind::Toggle {
+                        support: super::included(supported!("toggle"))?,
                         subtitle: string(props, prop!("subtitle")).map(str::to_owned),
                         label: string(props, prop!("label"))
                             .context("Toggle requires a label")?
@@ -1631,6 +1646,7 @@ impl ReactTree {
                 .then(|| event(id, prop!("onPress"), vec![]));
                 if host.kind == HostKind::Field {
                     let mut field = Node::field(
+                        super::included(supported!("field"))?,
                         string(props, prop!("label")).context("Field requires a label")?,
                         label,
                         action,
@@ -1673,6 +1689,7 @@ impl Engine {
     // keep the normal layout path, including links and pressable wrappers.
     fn fixed_text_patches(&mut self, patches: &[Option<Node>]) -> Option<Vec<(usize, super::SmolStr)>> {
         let mut result = Vec::with_capacity(patches.len());
+        if !sets!("width") || !sets!("maxLines") { return None; }
         for patch in patches {
             let node = patch.as_ref()?;
             let NodeKind::Text { width: Some(width), text, font_size, align, max_lines: Some(1), style, links, strikethrough: false, line_height, scroll: false } = &*node.kind else { return None; };
@@ -1922,8 +1939,10 @@ fn host_enabled(kind: HostKind) -> bool {
         HostKind::Barcode => uses!("barcode"),
         HostKind::MediaPickerScreen => uses!("media-picker"),
         HostKind::Confirmation => uses!("footer"),
-        HostKind::Canvas | HostKind::CanvasIcon | HostKind::CanvasPath | HostKind::CanvasRectangle | HostKind::CanvasText => cfg!(feature = "ui-canvas"),
-        HostKind::Image | HostKind::Avatar => cfg!(feature = "image"),
+        HostKind::CanvasPath => cfg!(feature = "ui-canvas") && uses!("canvas-path"),
+        HostKind::Canvas | HostKind::CanvasIcon | HostKind::CanvasRectangle | HostKind::CanvasText => cfg!(feature = "ui-canvas"),
+        HostKind::Image => cfg!(feature = "image"),
+        HostKind::Avatar => cfg!(feature = "image") && uses!("avatar"),
         HostKind::TextInput => cfg!(feature = "text-input"),
         HostKind::CameraPreview => cfg!(feature = "camera"),
         HostKind::MapView => cfg!(feature = "maps"),

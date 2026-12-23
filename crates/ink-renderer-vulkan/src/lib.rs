@@ -1,13 +1,3 @@
-#[cfg(all(target_os = "android", feature = "image"))]
-mod android_image;
-#[cfg(all(target_os = "android", not(feature = "image")))]
-mod android_image {
-    use ink_error::{Result, error};
-
-    pub fn decode(_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-        Err(error!("image decoding is not included in this app"))
-    }
-}
 mod compact;
 mod glyph_atlas;
 #[cfg_attr(target_arch = "wasm32", path = "gpu/web.rs")]

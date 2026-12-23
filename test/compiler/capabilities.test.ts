@@ -402,19 +402,21 @@ test("an unknown overlay host is rejected", async () => {
 }, 60_000);
 
 const everyElement = `import { useState } from "react";
-import { Button, Confirmation, ConversationScreen, ErrorState, Field, Image, LinkPreview, Row, Screen, Tabs, Text, Toggle } from "ink";
+import { Avatar, Button, Canvas, CanvasPath, Confirmation, ConversationScreen, ErrorState, Field, Image, LinkPreview, Row, Screen, Tabs, Text, Toggle } from "ink";
 export default function Page() {
   const [page, setPage] = useState(0);
   if (page === 1) return <ConversationScreen title="Chat" messages={[]} draft="" onDraftChange={() => {}} onSend={() => {}} />;
   if (page === 2) return <Confirmation title="Delete" confirmLabel="Delete" onConfirm={() => {}}>Sure?</Confirmation>;
   if (page === 3) return <Screen><ErrorState message="Failed" onRetry={() => {}} /></Screen>;
   if (page === 4) return <Tabs>{null}</Tabs>;
-  return <Screen title="All" overlayBars immersive scrollBar="auto" onTitlePress={() => {}} actionBar={[{ label: "Act", onPress: () => {} }]}>
+  return <Screen title="All" overlay={<Text>Over</Text>} overlayBars immersive scrollBar="auto" onTitlePress={() => {}} actionBar={[{ label: "Act", onPress: () => {} }]}>
     <Text scroll strikethrough align="justify" onDoubleTap={() => {}} onSwipe={() => {}}>Words</Text>
-    <Button onPress={() => setPage(1)}>Next</Button>
+    <Button onPress={() => setPage(page + 1)}>Next</Button>
     <Field label="Name" onPress={() => {}}>Ink</Field>
     <Toggle label="On" value={false} onChange={() => {}} />
     <Row title="Row" />
+    <Avatar src="https://example.com/b.jpg" />
+    <Canvas width={4} height={4}><CanvasPath points={[[0, 0], [4, 4]]} /></Canvas>
     <LinkPreview url="https://example.com" />
     <Image src="https://example.com/a.jpg" width={4} height={3} zoomable horizontalGuides={[0.5]} />
   </Screen>;
@@ -424,15 +426,19 @@ export default function Page() {
 // A release is built without the elements it "cannot name", and fails to show them.
 test("a release leaves out an element or property only when its program cannot name it", async () => {
   await withProject(async root => {
-    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    expect(await compile(root, true, "native")).toMatchObject({ exitCode: 0 });
     expect((await manifest(root)).without).toEqual(expect.arrayContaining([
-      "action-bar", "field", "footer", "gestures", "justify", "link-preview", "marquee", "overlay-bars", "pinned-footer",
+      "action-bar", "avatar", "canvas-path", "field", "footer", "gestures", "justify", "link-preview", "marquee", "overlay-bars", "pinned-footer",
       "row", "strikethrough", "tabs", "title-action", "toggle",
+      ".letterSpacing", ".maxLines", ".onLongPress", ".leftIcon",
     ]));
     await writeFile(resolve(root, "app/index.tsx"), everyElement);
-    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    expect(await compile(root, true, "native")).toMatchObject({ exitCode: 0 });
     // Only other packages have these.
-    expect((await manifest(root)).without).toEqual(["barcode", "capture", "media-picker", "pitch"]);
+    const { without } = await manifest(root);
+    expect(without.filter(name => !name.startsWith("."))).toEqual(["barcode", "capture", "media-picker", "pitch"]);
+    expect(without).toEqual(expect.arrayContaining([".letterSpacing", ".cents"]));
+    for (const used of [".strikethrough", ".scroll", ".onAction0", ".bottomActions", ".onSwipe", ".zoomable"]) expect(without).not.toContain(used);
   });
 }, 90_000);
 
@@ -459,6 +465,36 @@ export default function Page() { return <Screen><Part Text={Text} wide={Date.now
       expect(await compile(root, true, "native")).toMatchObject({ exitCode: 0 });
       const { capabilities, without } = await manifest(root);
       expect({ source, image: capabilities.includes("image"), toggle: !without.includes("toggle") }).toEqual({ source, image, toggle });
+    }
+  });
+}, 90_000);
+
+test("a release keeps every property when an element can have one whose name is not written", async () => {
+  await withProject(async root => {
+    const page = (view: string, before = "") => `import { cloneElement, createElement, memo } from "react";
+import { Screen, Text } from "ink";
+const data = JSON.parse('{"maxLines":1}');
+${before}
+export default function Page() { return <Screen>${view}</Screen>; }
+`;
+    for (const [source, every] of [
+      [page("<Text size={18}>Written</Text>"), false],
+      [page("<Part size={18} />", "const Part = memo(function Part({ colour, ...rest }: { colour?: string; size: number }) { return <Text {...rest}>{colour}</Text>; });"), false],
+      [page("<Text {...data}>Read</Text>"), true],
+      [page("<Part {...data} />", "function Part(props: object) { return <Text {...props}>Read</Text>; }"), true],
+      [page('<Text {...{ ["max" + data.name]: 1 }}>Made</Text>'), true],
+      [page("<Text {...props}>Set</Text>", "const props: Record<string, number> = { size: 18 }; for (const name in data) props[name] = data[name];"), true],
+      [page("<Text {...props}>Set</Text>", "const props = { size: 18 }; Object.assign(props, data);"), true],
+      [page("{cloneElement(<Text>Read</Text>, data)}"), true],
+      [page("{make(Text, data)}", "const make = createElement;"), true],
+      [page("{part(data)}", "function part(props: object) { return <Text {...props}>Read</Text>; }"), true],
+    ] as const) {
+      await writeFile(resolve(root, "app/index.tsx"), source);
+      const result = await compile(root, true, "native");
+      expect({ source, output: result.exitCode ? result.output : "" }).toEqual({ source, output: "" });
+      const { without } = await manifest(root);
+      // Nothing else in these pages has it.
+      expect({ source, every: !without.includes(".letterSpacing") }).toEqual({ source, every });
     }
   });
 }, 90_000);

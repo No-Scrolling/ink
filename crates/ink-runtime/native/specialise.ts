@@ -31,6 +31,8 @@ export interface Element { type?: string; props?: Set<string>; module: string }
 export interface Specialised {
   text: string;
   elements: Element[];
+  /** The modules that make elements with properties whose names are not written in the program. */
+  unnamed: Set<string>;
   /** The modules with something left. */
   modules: Set<string>;
 }
@@ -100,7 +102,7 @@ export function specialise(text: string, sources: Sources): Specialised {
     if (next === text || round === ROUNDS) {
       const elements = pass.elements(), known = answers;
       answers = sources.answers?.(elements) ?? {};
-      if (round === ROUNDS || Object.keys(answers).every(name => name in known)) return { text, elements, modules: pass.modules() };
+      if (round === ROUNDS || Object.keys(answers).every(name => name in known)) return { text, elements, unnamed: pass.unnamed(), modules: pass.modules() };
     }
     text = next;
   }
@@ -127,6 +129,7 @@ class Pass {
   readonly #classes = new Set<Binding>();
   readonly #flow?: Flow;
   readonly #made = new Set<Binding>();
+  readonly #asked = new Set<Node | Binding>();
   readonly #origins = new Map<Binding, () => Value>();
   readonly #declared = new Map<Node, Binding>();
   readonly #holders = new Map<Func, Binding[]>();
@@ -1090,6 +1093,118 @@ class Pass {
       for (const type of this.#typesOf(node.arguments[0])) found.push({ type, props, module: this.moduleAt(node.start) });
     });
     return found;
+  }
+
+  unnamed(): Set<string> {
+    const found = new Set<string>(), makes = /^(jsxs?|createElement|cloneElement)$/;
+    for (const statement of this.body) if (this.live.has(statement)) {
+      const module = this.moduleAt(statement.start), own = this.sources.own(module);
+      visit(statement, node => {
+        if (node.type === "CallExpression") {
+          const { callee, arguments: [type, config] } = node, name = callee.type === "MemberExpression" && !callee.computed && keyText(callee.property);
+          const maker = this.#maker(callee) ?? this.#likelyMaker(callee) ?? (name === "cloneElement" ? name : undefined);
+          if (maker && maker !== "memo" && type && (type.type === "SpreadElement" || config && !this.#isNamed(config))) found.add(module);
+        } else if (own) return;
+        else if (node.type === "ObjectExpression" || node.type === "ObjectPattern") {
+          // An element that is written out, or another name for what makes them.
+          if (node.properties.some((each: Node) => each.key && !each.computed && (keyText(each.key) === "$$typeof" || node.type === "ObjectPattern" && makes.test(keyText(each.key) ?? "")))) found.add(module);
+        } else if (node.type === "MemberExpression" ? !node.computed && makes.test(keyText(node.property) ?? "") : node.type === "Identifier" && this.reads.has(node) && this.#maker(node) && this.#maker(node) !== "memo") {
+          const parent = this.parents.get(node);
+          if (parent.type !== "CallExpression" || parent.callee !== node) found.add(module);
+        }
+      });
+    }
+    return found;
+  }
+
+  /** Whether every property that an object can have is written somewhere in the program, or was given to an element. */
+  #isNamed(node: Node, depth = 0): boolean {
+    if (!node || depth > 8 || node.type === "SpreadElement") return false;
+    const value = this.evaluate(node);
+    if (isKnown(value) || shapeOf(value)) return true;
+    switch (node.type) {
+      case "Literal": case "UnaryExpression": case "BinaryExpression": case "TemplateLiteral": return true;
+      case "ParenthesizedExpression": case "ChainExpression": return this.#isNamed(node.expression, depth);
+      case "SequenceExpression": return this.#isNamed(node.expressions.at(-1), depth);
+      case "ConditionalExpression": return this.#isNamed(node.consequent, depth + 1) && this.#isNamed(node.alternate, depth + 1);
+      case "LogicalExpression": return (node.operator === "&&" || this.#isNamed(node.left, depth + 1)) && this.#isNamed(node.right, depth + 1);
+      case "ObjectExpression": return node.properties.every((each: Node) => each.type === "SpreadElement" ? this.#isNamed(each.argument, depth + 1) : !each.computed || isKnown(this.evaluate(each.key)));
+      case "MemberExpression":
+        if (node.object.type === "ThisExpression") return !node.computed && keyText(node.property) === "props";
+        return this.#isKept(node, depth);
+      case "CallExpression": {
+        const func = this.#plain(node.callee);
+        if (!func || func.async || func.generator) return false;
+        if (func.node.body.type !== "BlockStatement") return this.#isNamed(func.node.body, depth + 1);
+        const search = (each: Node): boolean => functionTypes.has(each.type) || (each.type === "ReturnStatement" ? !each.argument || this.#isNamed(each.argument, depth + 1) : children(each).every(search));
+        return search(func.node.body);
+      }
+      case "Identifier": {
+        const binding = this.reads.get(node);
+        return !!binding && this.#everGiven(binding, () => this.#keepsNames(binding) && binding.uses.every(({ node, declares, write }) => !declares && !write || this.#givesNames(node, depth)));
+      }
+      default: return false;
+    }
+  }
+
+  /** Asks something of all that a name or place is ever given, which can be what it already holds. */
+  #everGiven(key: Node | Binding, ask: () => boolean): boolean {
+    if (this.#asked.has(key)) return true;
+    this.#asked.add(key);
+    const answer = ask();
+    this.#asked.delete(key);
+    return answer;
+  }
+
+  /** Whether what a name for a whole object, or for the rest of one, is given here has only names that are written somewhere. */
+  #givesNames(node: Node, depth: number): boolean {
+    let pattern = node, parent = this.parents.get(node);
+    if (parent.type === "RestElement") {
+      pattern = this.parents.get(parent);
+      parent = this.parents.get(pattern);
+      if (pattern.type !== "ObjectPattern") return false;
+    }
+    if (parent.type === "AssignmentExpression" && parent.left === pattern) return parent.operator === "=" && this.#isNamed(parent.right, depth + 1);
+    if (parent.type === "VariableDeclarator" && parent.id === pattern) return !/^For(In|Of)Statement$/.test(this.parents.get(this.parents.get(parent)).type) && (!parent.init || this.#isNamed(parent.init, depth + 1));
+    return functionTypes.has(parent.type) && parent.params[0] === pattern && this.#isGivenNames(this.names.funcOf.get(parent)!, depth);
+  }
+
+  /** Whether that is so of all that a component keeps in one place of an array between its runs, as the React Compiler has it do. */
+  #isKept(node: Node, depth: number): boolean {
+    const binding = node.object.type === "Identifier" && node.computed && node.property.type === "Literal" ? this.reads.get(node.object) : undefined;
+    const slots = binding && this.#initial(node.object), maker = slots?.type === "CallExpression" && slots.callee.type === "Identifier" ? this.#plain(slots.callee) : undefined;
+    if (!binding || !maker || !/\/compiler-runtime\.ts$/.test(this.moduleAt(maker.node.start))) return false;
+    return binding.uses.every(({ node: use, declares }) => {
+      const place = this.parents.get(use), parent = this.parents.get(place);
+      if (declares) return true;
+      if (place.type !== "MemberExpression" || place.object !== use || place.property.type !== "Literal") return false;
+      if (place.property.value !== node.property.value || !this.#isTarget(place)) return true;
+      return parent.type === "AssignmentExpression" && parent.operator === "=" && this.#everGiven(parent, () => this.#isNamed(parent.right, depth + 1));
+    });
+  }
+
+  /** Whether nothing can give an object a property through this name for it whose own name is not written there. */
+  #keepsNames(binding: Binding): boolean {
+    return binding.uses.every(({ node, declares }) => {
+      if (declares || this.#isProps(binding)) return true;
+      const parent = this.parents.get(node);
+      switch (parent.type) {
+        case "RestElement": case "SpreadElement": case "BinaryExpression": return true;
+        case "VariableDeclarator": return parent.id.type === "ObjectPattern";
+        case "AssignmentExpression": return parent.left === node || parent.left.type === "ObjectPattern" || parent.left.type === "MemberExpression" && parent.left.object.type === "Identifier" && parent.left.property.type === "Literal";
+        case "MemberExpression": return parent.object !== node || !this.#isTarget(parent) || this.parents.get(parent).type === "AssignmentExpression" && (!parent.computed || isKnown(this.evaluate(parent.property)));
+        case "CallExpression": return parent.arguments[1] === node && !!(this.#maker(parent.callee) ?? this.#likelyMaker(parent.callee));
+        default: return false;
+      }
+    });
+  }
+
+  /** Whether the object that a function is given first has only names that are written somewhere, as the properties of elements do. */
+  #isGivenNames(func: Func, depth: number): boolean {
+    const { open, sites } = this.#usesOf(func);
+    // Only an element is made of a component that is passed on.
+    if (open && ![...this.#holders.get(func) ?? []].some(({ name }) => /^[A-Z]/.test(name)) && !/^[A-Z]/.test(func.node.id?.name ?? "")) return false;
+    return sites.every(({ call, element }) => element || call.arguments.length > 0 && this.#isNamed(call.arguments[0], depth + 1));
   }
 
   /** What makes an element by its name alone: `node` is for a row of a list that the host fills in, and packages reach React's functions through an object. */
