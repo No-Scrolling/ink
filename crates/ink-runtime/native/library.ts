@@ -1,0 +1,258 @@
+// Reads the runtime's C sources, and links the parts of them that a program uses.
+//
+// Sources are read as a list of top-level definitions. Starting from the program, each name that a
+// definition mentions brings in the one that defines it. A comment above a function says which property
+// of which object it is, and it comes in once the program or the runtime uses that property's name:
+//
+//   //: Array.prototype.at(1) *              a method with its `length` and the kinds it returns
+//   //: get Map.prototype.size(0) I          a getter
+//   //: new Map(0) MAP                       a constructor and the prototype of what it makes
+//   //: new String(1) STRING S               the same, with what calling it without `new` returns
+//   //: ARRAY_ITERATOR.next(0) O             a method of a prototype that has no constructor
+//   //= Math.PI 3.141592653589793            a constant
+//
+// A line that ends in `//? MAP` is left out until something can make an object with that prototype.
+
+import fs from "node:fs";
+import path from "node:path";
+import { T } from "./lower.ts";
+import type { Program } from "./lower.ts";
+
+interface Chunk { names: string[]; text: string; tokens: string[]; conditions: { protos: string[]; tokens: string[] }[]; prototype?: string; always: boolean; order: number }
+
+export interface Builtin {
+  code: string; id: string; holder: string; name: string; kind: "method" | "get" | "set" | "new"; length: number; proto?: string;
+  /** What a call returns, and what `new` makes. */
+  type(any: number): number;
+  made: number;
+  inline?: (args: { number: boolean; int: boolean }[], count: number) => { c: (args: string[]) => string; t: number } | undefined;
+}
+interface Constant { holder: string; name: string; value: string }
+
+const letters: Record<string, number> = {
+  U: T.undefined, N: T.null, B: T.bool, I: T.int, D: T.double | T.int, S: T.string, Y: T.symbol, G: T.bigint, A: T.array, F: T.function, O: T.object,
+};
+
+/** C for `Math` functions whose arguments are numbers. */
+const arithmetic: Record<string, (args: string[]) => string> = {
+  floor: ([x]) => `floor(${x})`, ceil: ([x]) => `ceil(${x})`, trunc: ([x]) => `trunc(${x})`, abs: ([x]) => `fabs(${x})`, sqrt: ([x]) => `sqrt(${x})`,
+  round: ([x]) => `js_round(${x})`, min: ([x, y]) => `js_min(${x}, ${y})`, max: ([x, y]) => `js_max(${x}, ${y})`, pow: ([x, y]) => `js_power(${x}, ${y})`,
+};
+
+const words = (text: string) => text.replace(/\bTEXT\((\w+)\)/g, "A_$1").replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, " ").match(/[A-Za-z_]\w*/g) ?? [];
+
+export class Library {
+  chunks = new Map<string, Chunk>();
+  always: Chunk[] = [];
+  header: string;
+  builtins: Builtin[] = [];
+  constants: Constant[] = [];
+  /** The prototypes that prototypes inherit from. */
+  parents = new Map<string, string>();
+  /** Names of globals that the program gives a value of its own. */
+  replaced = new Set<string>();
+
+  constructor(directory: string) {
+    this.header = fs.readFileSync(path.join(directory, "ink.h"), "utf8");
+    for (const file of fs.readdirSync(directory).filter(file => file.endsWith(".c")).sort()) this.#read(fs.readFileSync(path.join(directory, file), "utf8"), file);
+  }
+
+  #read(source: string, file: string) {
+    for (const [, child, parent] of source.matchAll(/\bPARENT\((\w+), (\w+)\)[,;]/g)) this.parents.set(child, parent);
+    const lines = source.split("\n");
+    let notes: string[] = [];
+    for (let at = 0; at < lines.length; at++) {
+      const line = lines[at];
+      if (line.startsWith("//:")) { notes.push(line.slice(3).trim()); continue; }
+      if (line.startsWith("//=")) { const [, name, value] = line.match(/^\/\/=\s*(\S+)\s+(.*)$/)!; const dot = name.lastIndexOf("."); this.constants.push({ holder: name.slice(0, dot), name: name.slice(dot + 1), value }); continue; }
+      if (!line.trim() || line.startsWith("//")) continue;
+      const start = at;
+      if (line.startsWith("#if")) { while (!lines[at].startsWith("#endif")) at++; }
+      else if (line.startsWith("#")) { while (lines[at].endsWith("\\")) at++; }
+      else {
+        let depth = 0;
+        for (;; at++) {
+          const bare = lines[at].replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\/\/.*$/g, "");
+          for (const character of bare) depth += "{(".includes(character) ? 1 : "})".includes(character) ? -1 : 0;
+          if (depth === 0 && /[;}]\s*$/.test(bare)) break;
+          if (at + 1 >= lines.length) throw new Error(`${file}:${start + 1} does not end`);
+        }
+      }
+      const text = lines.slice(start, at + 1).join("\n");
+      this.#add(text, notes, `${file}:${start + 1}`);
+      notes = [];
+    }
+  }
+
+  #add(text: string, notes: string[], where: string) {
+    const order = this.chunks.size + this.always.length;
+    const conditions = [...text.matchAll(/^(.*)\/\/\?\s+(.+)$/gm)].map(match => ({ protos: match[2].trim().split(" "), tokens: words(match[1]) }));
+    const code = text.replace(/\/\/.*$/gm, "");
+    const chunk: Chunk = { names: [], text, tokens: words(text.replace(/^.*\/\/\?.*$/gm, "").replace(/\/\/.*$/gm, "")), conditions, always: false, order };
+    const bare = code.replace(/__attribute__\s*\(\(.*?\)\)\)?/g, m => " ".repeat(m.length));
+    if (/^#(include|if)|^(typedef|enum|struct|_Static_assert)\b/.test(text)) {
+      if (text.startsWith("#if")) chunk.names = [...code.matchAll(/^[^\s#][^\n]*?\b(\w+)\s*\((?=[^\n]*\{$)/gm)].map(match => match[1]);
+      if (!chunk.names.length) chunk.always = true;
+    } else if (text.startsWith("#define")) chunk.names = [text.match(/^#define\s+(\w+)/)![1]];
+    else {
+      const head = bare.slice(0, /[={]/.exec(bare)?.index ?? bare.length);
+      const fn = /\b(\w+)\s*\(/.exec(head);
+      // A declaration of what is defined elsewhere.
+      if (fn && !code.includes("{")) return;
+      chunk.names = [fn ? fn[1] : head.match(/(\w+)\s*(?:\[[^\]]*\]\s*)*;?\s*$/)![1]];
+      if (fn) chunk.prototype = `${code.slice(0, code.indexOf("{")).trim()};`;
+    }
+    if (chunk.always) this.always.push(chunk);
+    for (const name of chunk.names) {
+      if (this.chunks.has(name)) throw new Error(`${where}: ${name} is defined twice`);
+      this.chunks.set(name, chunk);
+    }
+    for (const note of notes) this.#note(note, chunk.names[0], where);
+  }
+
+  #note(note: string, code: string, where: string) {
+    const match = /^(?:(get|set|new)\s+)?([\w.]+?)(?:\[Symbol\.(\w+)\])?\((\d+)\)\s*(.*)$/.exec(note);
+    if (!match) throw new Error(`${where}: cannot read "${note}"`);
+    const [, kind = "method", full, symbol, length, rest] = match;
+    const dot = full.lastIndexOf(".");
+    const holder = symbol ? full : dot < 0 ? "" : full.slice(0, dot), name = symbol ? `@${symbol}` : full.slice(dot + 1);
+    const [proto, returns] = kind === "new" ? rest.split(" ") : [undefined, rest];
+    const t = [...returns ?? ""].reduce((all, letter) => all | (letters[letter] ?? 0), 0), made = proto === "ARRAY" ? T.array : T.object;
+    const builtin: Builtin = { code, id: `B_${code}`, holder, name, kind: kind as Builtin["kind"], length: Number(length), proto, type: any => t || (kind === "new" ? made : any), made };
+    if (holder === "Math" && arithmetic[name]) {
+      const wanted = ["min", "max", "pow"].includes(name) ? 2 : 1;
+      builtin.inline = (args, count) => count === wanted ? { c: arithmetic[name], t: T.double | T.int } : undefined;
+    }
+    this.builtins.push(builtin);
+  }
+
+  #find = (holder: string, name: string, kind: string) => this.builtins.find(each => each.holder === holder && each.name === name && each.kind === kind);
+  function = (name: string) => this.#find("", name, "method") ?? this.#find("", name, "new");
+  constructor_ = (name: string) => this.#find("", name, "new");
+  global = (name: string) => this.function(name)?.id;
+  member = (holder: string, name: string) => this.#find(holder, name, "method");
+  prototypeOf = (name: string) => this.constructor_(name)?.proto;
+  constant(holder: string, name: string): number | string | undefined {
+    const found = this.constants.find(each => each.holder === holder && each.name === name);
+    if (!found) return;
+    return found.value.startsWith("@") ? `SYMBOL(SYM_${found.value.slice(1)})` : /^[-\d]/.test(found.value) ? Number(found.value) : undefined;
+  }
+
+  link(program: Program, roots: string[]): string {
+    const used = new Set<Chunk>(), atoms = program.atoms, names = new Set<string>(), protos = new Set<string>(), installed = new Map<Builtin, true>();
+    const needed = new Set<Builtin>(), symbols = new Set<string>();
+    const queue: string[][] = [];
+    const take = (tokens: string[]) => queue.push(tokens);
+    // Any text of the program can name a property.
+    for (const text of atoms.names.keys()) names.add(text);
+    const takeBuiltin = (builtin: Builtin) => { if (!needed.has(builtin)) { needed.add(builtin); take([builtin.code]); } };
+    const waiting: Chunk["conditions"] = [];
+    const drain = () => {
+      while (queue.length || resume()) if (queue.length) for (const token of queue.pop()!) {
+        if (token.startsWith("A_")) { const text = token.slice(2); if (!atoms.names.has(text) && !/^\d+_/.test(text)) atoms.add(text); if (!/^\d+_/.test(text)) names.add(text); }
+        else if (/^PROTO_\w/.test(token)) for (let proto: string | undefined = token.slice(6); proto; proto = this.parents.get(proto)) protos.add(proto);
+        else if (token.startsWith("SYM_")) { symbols.add(token.slice(4)); names.add(`@${token.slice(4)}`); }
+        else if (token.startsWith("B_")) { for (const builtin of this.builtins) if (builtin.id === token) takeBuiltin(builtin); }
+        else {
+          const chunk = this.chunks.get(token);
+          if (chunk && !used.has(chunk)) { used.add(chunk); take(chunk.tokens); waiting.push(...chunk.conditions); }
+        }
+      }
+    };
+    const { code } = program;
+    /** Takes the lines that were waiting for a kind of object. */
+    const resume = () => {
+      const ready = waiting.filter(each => each.protos.some(proto => protos.has(proto)));
+      for (const each of ready) { waiting.splice(waiting.indexOf(each), 1); take(each.tokens); }
+      return ready.length > 0;
+    };
+    take(words(code)); take(roots);
+    for (const chunk of this.always) take(chunk.tokens);
+    drain();
+    const constructors = new Map(this.builtins.filter(each => each.kind === "new").map(each => [each.name, each]));
+    /** Whether an object with properties of its own can be reached at all. */
+    const live = (holder: string): boolean => {
+      if (holder === "") return names.has("globalThis");
+      if (holder.endsWith(".prototype")) { const proto = constructors.get(holder.slice(0, -10))?.proto; if (!proto) throw new Error(`${holder} has no constructor`); return protos.has(proto); }
+      if (/^[A-Z_]+$/.test(holder) && holder !== "JSON") return protos.has(holder);
+      const constructor = constructors.get(holder);
+      return constructor ? needed.has(constructor) : names.has(holder);
+    };
+    const wanted = (each: { holder: string; name: string }) => names.has(each.name) && live(each.holder);
+    for (let again = true; again;) {
+      again = false;
+      for (const builtin of this.builtins) {
+        // A constructor also comes in through its prototype's `constructor`.
+        const reachable = wanted(builtin) || builtin.holder === "" && names.has(builtin.name) && !program.atoms.names.has(builtin.name) || builtin.kind === "new" && names.has("constructor") && protos.has(builtin.proto!) && code.includes("A_constructor");
+        if (installed.has(builtin) || !reachable) continue;
+        installed.set(builtin, true); takeBuiltin(builtin); drain(); again = true;
+      }
+    }
+
+    // Numbers for strings, symbols and built-ins
+    const strings = [...atoms.names];
+    const privates = [...new Set(code.match(/\bP_\d+_\w+/g) ?? [])];
+    const keys = ["NO_KEY", ...strings.map(([, name]) => name), ...[...symbols].map(name => `SYM_${name}`), ...privates];
+    const functions = new Map<string, Builtin>();
+    for (const builtin of needed) if (!functions.has(builtin.code) || builtin.name.length < functions.get(builtin.code)!.name.length) functions.set(builtin.code, builtin);
+    const keyOf = (name: string) => name.startsWith("@") ? `SYM_${name.slice(1)}` : atoms.names.get(name)!;
+    const keyFor = (text: string) => {
+      if (!atoms.names.has(text)) { strings.push([text, atoms.add(text)]); keys.splice(strings.length, 0, atoms.names.get(text)!); }
+      return atoms.names.get(text)!;
+    };
+    for (const builtin of functions.values()) if (!builtin.name.startsWith("@")) keyFor(builtin.name);
+    const prototypes = [...used].filter(chunk => chunk.prototype).map(chunk => chunk.prototype!);
+    const holders = new Map<string, string[]>();
+    const install = (holder: string, line: string) => { if (!holders.has(holder)) holders.set(holder, []); holders.get(holder)!.push(line); };
+    const holderOf = (holder: string) => holder === "" ? "HOLDER_GLOBAL" : holder.endsWith(".prototype") ? `PROTO_${constructors.get(holder.slice(0, -10))!.proto}`
+      : /^[A-Z_]+$/.test(holder) && holder !== "JSON" ? `PROTO_${holder}` : constructors.has(holder) ? `HOLDER_STATIC(PROTO_${constructors.get(holder)!.proto})` : `HOLDER_${holder.toUpperCase()}`;
+    const kinds = { method: "INSTALL_VALUE", new: "INSTALL_VALUE", get: "INSTALL_GET", set: "INSTALL_SET" };
+    for (const builtin of installed.keys()) install(holderOf(builtin.holder), `{ ${keyOf(builtin.name)}, ${kinds[builtin.kind]}, BUILTIN(B_${builtin.code}) }`);
+    for (const builtin of needed) if (builtin.kind === "new" && names.has("constructor")) install(`PROTO_${builtin.proto}`, `{ A_constructor, INSTALL_VALUE, BUILTIN(B_${builtin.code}) }`);
+    for (const constant of this.constants) if (wanted(constant)) {
+      const { value } = constant;
+      const line = value.startsWith("@") ? `INSTALL_CONSTANT, SYMBOL(SYM_${value.slice(1)})` : value.startsWith('"') ? `INSTALL_TEXT, ${keyFor(JSON.parse(value))}` : `INSTALL_CONSTANT, 0x${bitsOf(Number(value))}ull`;
+      install(holderOf(constant.holder), `{ ${keyOf(constant.name)}, ${line} }`);
+    }
+    const spaces = [...new Set([...holders.keys()].map(holder => /^HOLDER_(?!STATIC|GLOBAL)(\w+)$/.exec(holder)?.[1]).filter(Boolean) as string[])];
+    const chunks = [...used].sort((a, b) => a.order - b.order);
+    const isDefine = (chunk: Chunk) => chunk.text.startsWith("#define");
+    const isFunction = (chunk: Chunk) => !!chunk.prototype;
+    const present = (text: string) => text.replace(/^.*\/\/\?\s+(.+)\n/gm, (line, list) => list.trim().split(" ").some((proto: string) => protos.has(proto)) ? line : "");
+    return [
+      this.header,
+      ...chunks.filter(isDefine).map(chunk => chunk.text),
+      ...this.always.map(chunk => chunk.text),
+      `enum { ${keys.join(", ")}, ATOM_COUNT };`,
+      `enum { ${[...functions.keys()].map(code => `B_${code}`).join(", ")}${functions.size ? ", " : ""}BUILTIN_COUNT };`,
+      `enum { HOLDER_GLOBAL = PROTO_COUNT * 2, ${spaces.map(space => `HOLDER_${space}, `).join("")}HOLDER_COUNT };`,
+      `#define SITE_COUNT (RUNTIME_SITES + ${program.sites})`,
+      `#define GLOBAL_COUNT ${program.globals}`,
+      ...spaces.length ? [`#define NAMESPACES ${spaces.map(space => `{ ${atoms.names.get(this.constants.concat(this.builtins as never).find(each => each.holder.toUpperCase() === space)!.holder)}, HOLDER_${space} }`).join(", ")}`] : [],
+      ...prototypes, "static void run_program(void);",
+      `static const Builtin builtins[] = {\n${[...functions.values()].map(each => `  { ${each.code}, ${each.name.startsWith("@") ? `0` : keyOf(each.name)}, ${each.length}, ${each.length}, ${each.kind === "new" ? `F_CONSTRUCTOR | F_BUILTIN | PROTO_${each.proto} << 8` : "F_BUILTIN"} },`).join("\n")}\n};`,
+      `static const Install installs[] = {\n${[...holders].map(([holder, lines]) => `  { 0, INSTALL_HOLDER, ${holder} },\n${lines.map(line => `  ${line},`).join("\n")}`).join("\n")}\n  { 0, INSTALL_HOLDER, HOLDER_COUNT },\n};`,
+      `static const u8 atom_text[] = {\n${strings.map(([text]) => bytesOf(text)).join("\n")}\n};`,
+      `#define STRING_COUNT ${strings.length}`,
+      ...chunks.filter(chunk => !isDefine(chunk) && !isFunction(chunk)).map(chunk => present(chunk.text)),
+      ...chunks.filter(isFunction).map(chunk => present(chunk.text)),
+      code,
+    ].join("\n");
+  }
+}
+
+function bitsOf(value: number): string {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, value);
+  return view.getBigUint64(0).toString(16);
+}
+
+/** A string's length and characters: Latin-1, or UTF-16 when the length's low bit is set. */
+function bytesOf(text: string): string {
+  const wide = /[^\0-\xff]/.test(text), bytes: number[] = [];
+  let length = text.length * 2 + Number(wide);
+  for (; length > 127; length >>>= 7) bytes.push(length & 127 | 128);
+  bytes.push(length);
+  for (let at = 0; at < text.length; at++) { const unit = text.charCodeAt(at); bytes.push(unit & 255); if (wide) bytes.push(unit >> 8); }
+  return `${bytes.join(",")},`;
+}

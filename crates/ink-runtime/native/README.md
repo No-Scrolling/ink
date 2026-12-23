@@ -1,0 +1,67 @@
+# Native compiler
+
+This compiler turns an app's JavaScript into C that is small and fast. The result links into the app's library, so an app contains no JavaScript engine.
+
+```sh
+bun crates/ink-runtime/native/compile.ts app.js app.c app
+```
+
+## How it works
+
+| File | What it does |
+| --- | --- |
+| [`compile.ts`](compile.ts) | Reads the bundle and writes one C file |
+| [`scope.ts`](scope.ts) | Finds what each name refers to, where its value lives and what each closure captures |
+| [`lower.ts`](lower.ts) | Finds the types of variables, parameters and results, and writes the C of each function |
+| [`library.ts`](library.ts) | Links the parts of the runtime that the program uses |
+| [`runtime/`](runtime) | Values, memory, objects and built-in functions, in C |
+
+- A value is 64 bits: a double, or a tag and a pointer. See [`runtime/ink.h`](runtime/ink.h).
+- Objects made alike share a shape, which says where their properties are.
+- The heap does not move objects. It finds pointers on the stack by looking at every word, so C code can hold values in ordinary variables.
+- Generators and async functions run on stacks of their own, so their code is compiled like any other function.
+- Types are worked out for the whole program from what the code does. TypeScript types are not used, because nothing checks them when the app runs.
+
+## Write runtime code
+
+`library.ts` reads the C files as a list of top-level definitions and keeps those that the program reaches. This has some consequences:
+
+- Do not write prototypes. The linker adds one for each function.
+- Start each definition in the first column, and end it on a line that ends with `}` or `;`.
+- Name a property key `A_name`, a string constant `TEXT(name)` and a well-known symbol `SYM_name`. The linker makes the ones that are used. For text that is not an identifier, use `str_latin`.
+- End a line with `//? MAP` to leave it out of programs that cannot make an object with the prototype `PROTO_MAP`. Use this wherever shared code handles one kind of object.
+
+A comment above a function says which property it is. The function is linked once the program contains that property's name:
+
+```c
+//: Array.prototype.at(1) *
+static Value array_at(Function* f, Value self, u32 argc, const Value* argv) {
+```
+
+The number is the function's `length`. The letters after it are the kinds of value it can return, which the compiler relies on: `U` undefined, `N` null, `B` boolean, `I` a whole number that fits 32 bits, `D` any number, `S` string, `Y` symbol, `G` BigInt, `A` array, `F` function, `O` another object, and `*` anything. A subclass of `Array` is an `A`.
+
+| Comment | Meaning |
+| --- | --- |
+| `//: get Map.prototype.size(0) I` | A getter |
+| `//: new Map(0) MAP` | A constructor, and the prototype of what it makes |
+| `//: new String(1) STRING S` | The same, with what it returns without `new` |
+| `//: ARRAY_ITERATOR.next(0) O` | A method of a prototype without a constructor |
+| `//= Math.PI 3.141592653589793` | A constant: a number, a string in quotes, or `@iterator` for a symbol |
+
+Built-in functions follow these rules:
+
+- `argv` always has at least four values, and as many as the function's `length`. Missing ones are undefined. `argc` is how many the caller passed.
+- `self` is `this`. In a constructor it is `HOLE` when the function is called with `new`. Call `js_take_new_target()` first, and use `shape_for(target, PROTO_X)` for the new object so that classes can extend the constructor.
+- Throw with `js_type_error("…")` or `js_error(PROTO_RANGE_ERROR, "…")`. Throwing does not return.
+- Any call into the program can collect garbage, throw, or change the object that you are working on. Values in local variables are safe. Read lengths and pointers to elements again after each call.
+- Memory from `gc_alloc` is zeroed, and zero is the number `0`. Set each `Value` field that must be undefined.
+- An object with fields that hold values needs a line in `mark_kind` in [`runtime/heap.c`](runtime/heap.c).
+
+Prefer one shared function to several copies of the same steps. Size matters most for code that every app links, and speed matters most for what apps do in loops.
+
+## Test
+
+```sh
+INK_COMPILER=native bun run test conformance --engine compiled --filter built-ins/Array
+INK_COMPILER=native bun test/random/run.ts --seconds 60
+```

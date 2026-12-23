@@ -1,0 +1,316 @@
+// A heap that does not move its cells. Marking reads heap cells exactly and the stack as if every
+// word were a pointer, so compiled code keeps values in registers without telling anyone.
+
+#define HEAP_BYTES (512ull << 20)
+#define HEAP_LIMIT (128u << 20)
+#define BLOCK_BYTES 65536u
+#define BLOCKS (HEAP_BYTES / BLOCK_BYTES)
+#define SMALL_CLASSES 32
+#define CLASSES 40
+#define LARGE 8192
+
+typedef struct Block { u32 cell, count, class, next; u8 marks[512]; } Block;
+#define BLOCK_HEADER ((sizeof(Block) + 15) & ~15u)
+
+// The free cells being handed out. `full` is set once the class has none left until the next collection:
+// cells made since the last one are not marked, so its blocks must not be searched again.
+typedef struct Run { u8 *next, *end; u32 block, cell; bool full; } Run;
+
+typedef struct Heap {
+  u8* base;
+  Run runs[CLASSES];
+  u32 first[CLASSES];     // First block of each class, or 0.
+  u32 used;               // Blocks handed out so far. Block 0 stays empty, so 0 means none.
+  u32 free_list;          // Blocks without cells, linked through `free_next`.
+  size_t allocated, limit, live;
+  // For each block: 0 free, 1 small cells, 2 the start of a large cell, 3 the rest of one.
+  u8 state[BLOCKS];
+  u32 span[BLOCKS];       // Blocks of a large cell, or how far back it starts.
+  u32 free_next[BLOCKS];
+  Cell** stack;
+  size_t depth, capacity;
+} Heap;
+
+static const u16 cell_sizes[CLASSES - SMALL_CLASSES] = { 640, 768, 1024, 1360, 2048, 3264, 4320, 8128 };
+#define H (S->heap)
+
+INLINE Block* block_at(u32 index) { return (Block*)(H->base + (size_t)index * BLOCK_BYTES); }
+INLINE u32 class_of(size_t bytes) {
+  if (bytes <= 512) return bytes ? (bytes - 1) / 16 : 0;
+  u32 c = 0;
+  while (cell_sizes[c] < bytes) c++;
+  return SMALL_CLASSES + c;
+}
+
+static u32 take_blocks(u32 count) {
+  if (count == 1 && H->free_list) {
+    const u32 index = H->free_list;
+    H->free_list = H->free_next[index];
+    return index;
+  }
+  if (H->used + count > BLOCKS || (size_t)(H->used + count) * BLOCK_BYTES > HEAP_BYTES) {
+    // Large cells leave runs of free blocks between others.
+    u32 run = 0;
+    for (u32 i = 1; i < H->used; i++) {
+      run = H->state[i] ? 0 : run + 1;
+      if (run < count) continue;
+      const u32 start = i + 1 - count;
+      for (u32* link = &H->free_list; *link;) {
+        if (*link >= start && *link <= i) *link = H->free_next[*link];
+        else link = &H->free_next[*link];
+      }
+      return start;
+    }
+    out_of_memory();
+  }
+  const u32 index = H->used;
+  H->used += count;
+  return index;
+}
+
+// Finds the next free cells of a class: unmarked ones in blocks it has, or a new block.
+COLD static void next_run(u32 class) {
+  Run* run = &H->runs[class];
+  u32 index = run->full ? 0 : run->block ? run->block : H->first[class];
+  u32 cell = run->cell;
+  for (; index; index = block_at(index)->next, cell = 0) {
+    Block* block = block_at(index);
+    while (cell < block->count && block->marks[cell >> 3] >> (cell & 7) & 1) cell++;
+    if (cell == block->count) continue;
+    const u32 start = cell;
+    while (cell < block->count && !(block->marks[cell >> 3] >> (cell & 7) & 1)) cell++;
+    run->next = (u8*)block + BLOCK_HEADER + (size_t)start * block->cell;
+    run->end = (u8*)block + BLOCK_HEADER + (size_t)cell * block->cell;
+    run->block = index;
+    run->cell = cell;
+    memset(run->next, 0, run->end - run->next);
+    return;
+  }
+  index = take_blocks(1);
+  Block* block = block_at(index);
+  memset(block, 0, BLOCK_BYTES);
+  block->cell = class < SMALL_CLASSES ? (class + 1) * 16 : cell_sizes[class - SMALL_CLASSES];
+  block->count = (BLOCK_BYTES - BLOCK_HEADER) / block->cell;
+  block->class = class;
+  block->next = H->first[class];
+  H->first[class] = index;
+  H->state[index] = 1;
+  run->next = (u8*)block + BLOCK_HEADER;
+  run->end = run->next + (size_t)block->count * block->cell;
+  run->block = index;
+  run->full = true;
+}
+
+COLD static void* alloc_slow(size_t bytes) {
+  if (H->allocated >= H->limit) gc_collect();
+  if (bytes > cell_sizes[CLASSES - SMALL_CLASSES - 1]) {
+    const u32 count = (bytes + BLOCK_HEADER + BLOCK_BYTES - 1) / BLOCK_BYTES;
+    if (bytes > HEAP_LIMIT) out_of_memory();
+    const u32 index = take_blocks(count);
+    Block* block = block_at(index);
+    memset(block, 0, BLOCK_HEADER + bytes);
+    H->state[index] = 2;
+    H->span[index] = count;
+    for (u32 i = 1; i < count; i++) { H->state[index + i] = 3; H->span[index + i] = i; }
+    H->allocated += (size_t)count * BLOCK_BYTES;
+    return (u8*)block + BLOCK_HEADER;
+  }
+  const u32 class = class_of(bytes);
+  Run* run = &H->runs[class];
+  if (run->next == run->end) {
+    next_run(class);
+    H->allocated += run->end - run->next;
+  }
+  void* cell = run->next;
+  run->next += block_at(run->block)->cell;
+  return cell;
+}
+
+// Zeroed memory for a cell. Collecting happens only here.
+static void* gc_alloc(size_t bytes, enum Kind kind) {
+  Cell* cell;
+  if (likely(bytes <= 512)) {
+    Run* run = &H->runs[(bytes - 1) / 16];
+    const size_t rounded = (bytes + 15) & ~15ull;
+    if (likely(run->next != run->end)) { cell = (Cell*)run->next; run->next += rounded; }
+    else cell = alloc_slow(bytes);
+  } else cell = alloc_slow(bytes);
+  cell->kind = kind;
+  return cell;
+}
+
+// Marking
+
+static void push_cell(Cell* cell) {
+  if (H->depth == H->capacity) {
+    H->capacity = H->capacity ? H->capacity * 2 : 1024;
+    H->stack = realloc(H->stack, H->capacity * sizeof *H->stack);
+    if (!H->stack) out_of_memory();
+  }
+  H->stack[H->depth++] = cell;
+}
+
+// Constant strings are part of the program, outside the heap.
+INLINE bool in_heap(const void* p) { return (size_t)((u8*)p - H->base) < HEAP_BYTES; }
+
+static void mark_stack(uintptr_t from, uintptr_t to) {
+  for (const u64* word = (const u64*)((from + 7) & ~7ull); (uintptr_t)word < to; word++) mark_word(*word);
+}
+
+static void mark_cell(const void* p) {
+  if (!p || !in_heap(p)) return;
+  u32 index = ((u8*)p - H->base) / BLOCK_BYTES;
+  Block* block = block_at(index);
+  const u32 cell = H->state[index] == 1 ? ((u8*)p - (u8*)block - BLOCK_HEADER) / block->cell : 0;
+  if (block->marks[cell >> 3] >> (cell & 7) & 1) return;
+  block->marks[cell >> 3] |= 1 << (cell & 7);
+  push_cell((Cell*)p);
+}
+
+static void mark(Value v) {
+  if (tag(v) >= T_BIGINT) mark_cell(pointer(v));
+}
+
+// Marks the cell that a word from the stack may point at, or into.
+static void mark_word(u64 word) {
+  u8* p = pointer(word);
+  if (!in_heap(p)) return;
+  u32 index = (p - H->base) / BLOCK_BYTES;
+  if (index >= H->used) return;
+  const u8 state = H->state[index];
+  if (!state) return;
+  if (state >= 2) {
+    if (state == 3) index -= H->span[index];
+    mark_cell((u8*)block_at(index) + BLOCK_HEADER);
+    return;
+  }
+  Block* block = block_at(index);
+  const size_t offset = p - (u8*)block;
+  if (offset < BLOCK_HEADER) return;
+  const u32 cell = (offset - BLOCK_HEADER) / block->cell;
+  if (cell >= block->count) return;
+  Cell* start = (Cell*)((u8*)block + BLOCK_HEADER + (size_t)cell * block->cell);
+  if (start->kind) mark_cell(start);
+}
+
+static void mark_values(const Value* values, size_t count) { for (size_t i = 0; i < count; i++) mark(values[i]); }
+
+static void mark_children(Cell* cell) {
+  switch (cell->kind) {
+    case K_STRING: if (cell->flags & STR_SLICE) mark_cell(((Str*)cell)->slice.owner); return;
+    case K_CELL: mark(((Box*)cell)->value); return;
+    case K_VECTOR: mark_values(((Vector*)cell)->items, cell->length); return;
+    case K_SHAPE: {
+      Shape* s = (Shape*)cell;
+      mark(s->proto); mark_cell(s->props); mark_cell(s->index);
+      // Shapes that nothing uses any more are dropped from their parent before marking.
+      return;
+    }
+    case K_FREE: case K_BIGINT: case K_BYTES: case K_PROPS: return;
+    case K_COROUTINE: mark_coroutine((Coroutine*)cell); return;
+    default: break;
+  }
+  Obj* o = (Obj*)cell;
+  mark_cell(o->shape); mark_cell(o->more);
+  switch (cell->kind) {
+    case K_OBJECT: case K_ERROR: mark_values(((Plain*)o)->slots, cell->aux); return;
+    case K_ARRAY: mark_cell(((Array*)o)->items); return;
+    case K_FUNCTION: mark_values(((Function*)o)->captured, cell->length); return;
+    // Each file with kinds of its own marks what they hold.
+    default: mark_kind(o);
+  }
+}
+
+// Kinds that not every program has. A line ending in `//?` is left out of programs without them.
+static void mark_kind(Obj* o) {
+  switch (o->cell.kind) {
+    case K_BOXED: mark(((Boxed*)o)->value); return;
+    case K_GENERATOR: mark_generator(o); return;  //? GENERATOR
+    case K_PROMISE: mark_promise(o); return;  //? PROMISE
+    default: return;
+  }
+}
+
+static void trace(void) { while (H->depth) mark_children(H->stack[--H->depth]); }
+
+static bool is_marked(const void* p) {
+  if (!in_heap(p)) return true;
+  const u32 index = ((u8*)p - H->base) / BLOCK_BYTES;
+  Block* block = block_at(index);
+  const u32 cell = H->state[index] == 1 ? ((u8*)p - (u8*)block - BLOCK_HEADER) / block->cell : 0;
+  return block->marks[cell >> 3] >> (cell & 7) & 1;
+}
+
+// Drops the shapes that no object uses, but keeps the way to those that one does.
+static bool prune(Shape* shape) {
+  bool used = is_marked(shape);
+  for (Shape** link = &shape->children; *link;) {
+    if (prune(*link)) { used = true; link = &(*link)->sibling; }
+    else *link = (*link)->sibling;
+  }
+  if (used) { mark_cell(shape); trace(); }
+  return used;
+}
+
+__attribute__((noinline)) static void collect_from(uintptr_t stack) {
+  for (u32 i = 1; i < H->used; i++) if (H->state[i] == 1 || H->state[i] == 2) memset(block_at(i)->marks, 0, sizeof block_at(i)->marks);
+  mark_stacks(stack);
+  mark_program();
+  trace();
+  sweep_coroutines();
+  mark_cell(S->empty);
+  prune(S->empty);
+  trace();
+  memset(S->cache, 0, sizeof S->cache);
+
+  size_t live = 0;
+  memset(H->runs, 0, sizeof H->runs);
+  for (u32 class = 0; class < CLASSES; class++) {
+    for (u32* link = &H->first[class]; *link;) {
+      const u32 index = *link;
+      Block* block = block_at(index);
+      u32 marked = 0;
+      for (u32 i = 0; i < sizeof block->marks; i += 8) { u64 bits; memcpy(&bits, block->marks + i, 8); marked += __builtin_popcountll(bits); }
+      live += (size_t)marked * block->cell;
+      if (marked) { link = &block->next; continue; }
+      *link = block->next;
+      H->state[index] = 0;
+      H->free_next[index] = H->free_list;
+      H->free_list = index;
+    }
+  }
+  for (u32 i = 1; i < H->used; i++) {
+    if (H->state[i] != 2) continue;
+    const u32 count = H->span[i];
+    if (block_at(i)->marks[0] & 1) { live += (size_t)count * BLOCK_BYTES; i += count - 1; continue; }
+    if (count > 1) madvise(block_at(i), (size_t)count * BLOCK_BYTES, MADV_DONTNEED);
+    for (u32 j = 0; j < count; j++) { H->state[i + j] = 0; H->free_next[i + j] = H->free_list; H->free_list = i + j; }
+    i += count - 1;
+  }
+  H->live = live;
+  H->allocated = 0;
+  H->limit = live > (8u << 20) ? live : 8u << 20;
+  if (live > HEAP_LIMIT) out_of_memory();
+}
+
+__attribute__((noinline)) static void gc_collect(void) {
+  // Puts every register that a caller may be using on the stack.
+  __builtin_unwind_init();
+  collect_from((uintptr_t)__builtin_frame_address(0));
+}
+
+static Heap* heap_create(void) {
+  Heap* heap = calloc(1, sizeof(Heap));
+  if (!heap) return NULL;
+  heap->base = mmap(NULL, HEAP_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+  if (heap->base == MAP_FAILED) return NULL;
+  heap->used = 1;
+  heap->limit = 8u << 20;
+  return heap;
+}
+
+static void heap_destroy(Heap* heap) {
+  munmap(heap->base, HEAP_BYTES);
+  free(heap->stack);
+  free(heap);
+}

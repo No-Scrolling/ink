@@ -3,7 +3,7 @@
 import { parseArgs } from "node:util";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { programFlags } from "../native/program";
+import { programCompiler, programFlags } from "../native/program";
 import { Choices, program, script } from "./generate";
 
 const { values } = parseArgs({
@@ -28,7 +28,7 @@ const most = whole("programs"), seed = whole("seed"), jobs = whole("jobs"), enou
 const root = resolve(import.meta.dir, "../..");
 const output = resolve(root, "target/random");
 const work = join(output, `work-${process.pid}`);
-const runner = resolve(root, "target/ink-dev/ink-conformance");
+const runner = process.env.INK_TEST_RUNNER ?? resolve(root, "target/ink-dev/ink-conformance");
 // Programs share a build, because the parts of the engine they use take most of its time.
 const batchSize = 30;
 const flags = values.release
@@ -70,7 +70,7 @@ async function runBoth(cases: Case[]): Promise<{ expected: Result; actual: Resul
     await writeFile(file("js"), transpiler.transformSync(script(cases.map((item, index) => ({ id: `t${index}`, source: sourceOf(item, `t${index}`) })))));
     const compile = async (): Promise<Result> => {
       for (const [step, argv] of [
-        ["compiler", [process.execPath, resolve(root, "crates/ink-runtime/program/compile.js"), file("js"), file("c"), "random"]],
+        ["compiler", [process.execPath, programCompiler, file("js"), file("c"), "random"]],
         ["C compiler", ["/usr/bin/cc", ...programFlags, ...flags, "-w", "-fPIC", "-ffp-contract=off", "-shared", file("c"), "-o", file("dylib"), "-lm"]],
       ] as const) {
         const result = await spawn([...argv], 300_000);
@@ -146,9 +146,9 @@ async function shrink(item: Case) {
   return { best, ...found };
 }
 
-const cargo = Bun.spawnSync(["cargo", "build", "--quiet", "--profile", "ink-dev", "-p", "ink-test", "--bin", "ink-conformance"],
+const cargo = process.env.INK_TEST_RUNNER ? undefined : Bun.spawnSync(["cargo", "build", "--quiet", "--profile", "ink-dev", "-p", "ink-test", "--bin", "ink-conformance"],
   { cwd: root, stdout: "inherit", stderr: "inherit" });
-if (cargo.exitCode) throw new Error("Could not build the runner.");
+if (cargo?.exitCode) throw new Error("Could not build the runner.");
 await rm(work, { recursive: true, force: true });
 await mkdir(work, { recursive: true });
 
