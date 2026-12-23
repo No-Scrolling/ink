@@ -139,16 +139,19 @@ impl Font for FontArc {
     }
 
     #[inline]
+    #[cfg(feature = "extras")]
     fn codepoint_ids(&self) -> crate::CodepointIdIter<'_> {
         self.0.codepoint_ids()
     }
 
     #[inline]
+    #[cfg(feature = "extras")]
     fn glyph_raster_image2(&self, id: GlyphId, size: u16) -> Option<v2::GlyphImage<'_>> {
         self.0.glyph_raster_image2(id, size)
     }
 
     #[inline]
+    #[cfg(feature = "extras")]
     fn glyph_svg_image(&self, id: GlyphId) -> Option<crate::GlyphSvg<'_>> {
         self.0.glyph_svg_image(id)
     }

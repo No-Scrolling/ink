@@ -38,6 +38,8 @@ default = [
     "variable-fonts",
     "gvar-alloc",
 ]
+# `codepoint_ids`, `glyph_raster_image` and `glyph_svg_image`, which Ink does not call.
+extras = []
 gvar-alloc = ["owned_ttf_parser/gvar-alloc"]
 libm = [
     "dep:libm",

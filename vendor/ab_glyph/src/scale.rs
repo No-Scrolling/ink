@@ -214,6 +214,7 @@ pub trait ScaleFont<F: Font> {
     /// Returns an iterator of all distinct `(GlyphId, char)` pairs. Not ordered.
     ///
     /// Same as [`Font::codepoint_ids`].
+    #[cfg(feature = "extras")]
     fn codepoint_ids(&self) -> crate::CodepointIdIter<'_>;
 
     /// Compute glyph outline ready for drawing.
@@ -238,6 +239,7 @@ impl<F: Font, SF: ScaleFont<F>> ScaleFont<F> for &SF {
     }
 
     #[inline]
+    #[cfg(feature = "extras")]
     fn codepoint_ids(&self) -> crate::CodepointIdIter<'_> {
         (*self).codepoint_ids()
     }
@@ -270,6 +272,7 @@ impl<F: Font> ScaleFont<F> for PxScaleFont<F> {
     }
 
     #[inline]
+    #[cfg(feature = "extras")]
     fn codepoint_ids(&self) -> crate::CodepointIdIter<'_> {
         self.font.codepoint_ids()
     }
