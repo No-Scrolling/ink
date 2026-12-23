@@ -1429,77 +1429,64 @@ impl Surface {
             let (physical, family, queue, memory) = (shared.physical, shared.family, shared.queue, shared.memory);
             #[cfg(feature = "presentation-timing")]
             let (has_display_timing, pipeline_feedback) = (shared.display_timing, shared.pipeline_feedback);
-            let loader = ash::khr::surface::Instance::new(entry, &instance);
-            let android = ash::khr::android_surface::Instance::new(entry, &instance);
-            let surface = if let Some(window) = window {
-                android.create_android_surface(
-                    &vk::AndroidSurfaceCreateInfoKHR::default().window(window.cast()),
-                    None,
-                )?
-            } else {
-                vk::SurfaceKHR::null()
+            // Every handle starts null, which Vulkan ignores when destroying, and is stored as soon
+            // as it exists: dropping these after a failure releases whatever had been created.
+            let mut core = Core {
+                shared: shared.clone(),
+                device: device.clone(),
+                physical,
+                family,
+                queue,
+                memory,
+                pipeline_cache: vk::PipelineCache::null(),
+                #[cfg(feature = "presentation-timing")]
+                pipeline_feedback,
+                commands: vk::CommandPool::null(),
+                upload: vk::CommandBuffer::null(),
+                descriptors: vk::DescriptorPool::null(),
+                uniform_layout: vk::DescriptorSetLayout::null(),
+                texture_layout: vk::DescriptorSetLayout::null(),
+                pipeline_layout: vk::PipelineLayout::null(),
+                sampler: vk::Sampler::null(),
             };
-            let cleanup_surface = Cleanup(Some(|| {
-                if surface != vk::SurfaceKHR::null() {
-                    loader.destroy_surface(surface, None);
-                }
-            }));
-            if surface != vk::SurfaceKHR::null() {
-                ensure!(loader.get_physical_device_surface_support(physical, family, surface)?, "Vulkan queue cannot present to this window");
-            }
-            let commands = device.create_command_pool(
+            core.commands = device.create_command_pool(
                 &vk::CommandPoolCreateInfo::default()
                     .queue_family_index(family)
                     .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
                 None,
             )?;
-            let cleanup_commands = Cleanup(Some(|| device.destroy_command_pool(commands, None)));
             let buffers = device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(commands)
+                    .command_pool(core.commands)
                     .level(vk::CommandBufferLevel::PRIMARY)
                     .command_buffer_count(2),
             )?;
-            let uniform_layout = device.create_descriptor_set_layout(
-                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&[
-                    vk::DescriptorSetLayoutBinding::default()
-                        .binding(0)
-                        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
-                        .descriptor_count(1)
-                        .stage_flags(vk::ShaderStageFlags::VERTEX),
-                ]),
-                None,
-            )?;
-            let cleanup_uniform_layout = Cleanup(Some(|| {
-                device.destroy_descriptor_set_layout(uniform_layout, None)
-            }));
-            let texture_layout = device.create_descriptor_set_layout(
-                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&[
-                    vk::DescriptorSetLayoutBinding::default()
-                        .binding(0)
-                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
-                        .descriptor_count(1)
-                        .stage_flags(vk::ShaderStageFlags::FRAGMENT),
-                    vk::DescriptorSetLayoutBinding::default()
-                        .binding(1)
-                        .descriptor_type(vk::DescriptorType::SAMPLER)
-                        .descriptor_count(1)
-                        .stage_flags(vk::ShaderStageFlags::FRAGMENT),
-                ]),
-                None,
-            )?;
-            let cleanup_texture_layout = Cleanup(Some(|| {
-                device.destroy_descriptor_set_layout(texture_layout, None)
-            }));
-            let pipeline_layout = device.create_pipeline_layout(
+            core.upload = buffers[0];
+            let set_layout = |bindings: &[(vk::DescriptorType, vk::ShaderStageFlags)]| {
+                let bindings: Vec<_> = bindings
+                    .iter()
+                    .zip(0..)
+                    .map(|(&(kind, stage), binding)| {
+                        vk::DescriptorSetLayoutBinding::default()
+                            .binding(binding)
+                            .descriptor_type(kind)
+                            .descriptor_count(1)
+                            .stage_flags(stage)
+                    })
+                    .collect();
+                device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)
+            };
+            core.uniform_layout = set_layout(&[(vk::DescriptorType::UNIFORM_BUFFER, vk::ShaderStageFlags::VERTEX)])?;
+            core.texture_layout = set_layout(&[
+                (vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT),
+                (vk::DescriptorType::SAMPLER, vk::ShaderStageFlags::FRAGMENT),
+            ])?;
+            core.pipeline_layout = device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()
-                    .set_layouts(&[uniform_layout, texture_layout]),
+                    .set_layouts(&[core.uniform_layout, core.texture_layout]),
                 None,
             )?;
-            let cleanup_pipeline_layout = Cleanup(Some(|| {
-                device.destroy_pipeline_layout(pipeline_layout, None)
-            }));
-            let descriptors = device.create_descriptor_pool(
+            core.descriptors = device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
                     .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
                     .max_sets(4096)
@@ -1519,9 +1506,7 @@ impl Surface {
                     ]),
                 None,
             )?;
-            let cleanup_descriptors =
-                Cleanup(Some(|| device.destroy_descriptor_pool(descriptors, None)));
-            let sampler = device.create_sampler(
+            core.sampler = device.create_sampler(
                 &vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
                     .min_filter(vk::Filter::LINEAR)
@@ -1530,94 +1515,32 @@ impl Surface {
                     .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE),
                 None,
             )?;
-            let cleanup_sampler = Cleanup(Some(|| device.destroy_sampler(sampler, None)));
             // Drivers ignore incompatible cache data and start empty.
             crate::startup_marker(if pipeline_cache.is_empty() { "pipeline_cache=miss" } else { "pipeline_cache=provided" });
-            let cache = device.create_pipeline_cache(
+            core.pipeline_cache = device.create_pipeline_cache(
                 &vk::PipelineCacheCreateInfo::default().initial_data(pipeline_cache),
                 None,
             )?;
-            let cleanup_cache = Cleanup(Some(|| device.destroy_pipeline_cache(cache, None)));
-            let acquired = device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?;
-            let cleanup_acquired = Cleanup(Some(|| device.destroy_semaphore(acquired, None)));
-            let fence = device.create_fence(
-                &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
-                None,
-            )?;
-            let cleanup_fence = Cleanup(Some(|| device.destroy_fence(fence, None)));
-            let swap = ash::khr::swapchain::Device::new(&instance, &device);
-            #[cfg(feature = "presentation-timing")]
-            let display_timing = has_display_timing
-                .then(|| ash::google::display_timing::Device::new(&instance, &device));
-            let format = if window.is_some() {
-                let formats = loader.get_physical_device_surface_formats(physical, surface)?;
-                [PRESENT_FORMAT, vk::Format::B8G8R8A8_SRGB]
-                    .into_iter()
-                    .find(|format| formats.iter().any(|f| f.format == *format))
-                    .context("surface needs an sRGB format")?
-            } else {
-                PRESENT_FORMAT
-            };
-            let pass = render_pass_layout(
-                &device,
-                format,
-                if presentable {
-                    vk::ImageLayout::PRESENT_SRC_KHR
-                } else {
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL
-                },
-                false,
-            )?;
-            let cleanup_pass = Cleanup(Some(|| device.destroy_render_pass(pass, None)));
-            cleanup_pass.disarm();
-            cleanup_fence.disarm();
-            cleanup_acquired.disarm();
-            cleanup_sampler.disarm();
-            cleanup_cache.disarm();
-            cleanup_descriptors.disarm();
-            cleanup_pipeline_layout.disarm();
-            cleanup_texture_layout.disarm();
-            cleanup_uniform_layout.disarm();
-            cleanup_commands.disarm();
-            cleanup_surface.disarm();
-            let core = Arc::new(Core {
-                shared: shared.clone(),
-                device,
-                physical,
-                family,
-                queue,
-                memory,
-                pipeline_cache: cache,
-                #[cfg(feature = "presentation-timing")]
-                pipeline_feedback,
-                commands,
-                upload: buffers[0],
-                descriptors,
-                uniform_layout,
-                texture_layout,
-                pipeline_layout,
-                sampler,
-            });
             let mut s = Self {
                 #[cfg(feature = "offscreen")]
                 target: None,
-                core,
-                loader,
-                android,
-                swap,
-                surface,
+                core: Arc::new(core),
+                loader: ash::khr::surface::Instance::new(entry, &instance),
+                android: ash::khr::android_surface::Instance::new(entry, &instance),
+                swap: ash::khr::swapchain::Device::new(&instance, &device),
+                surface: vk::SurfaceKHR::null(),
                 windowless: !presentable,
                 chain: vk::SwapchainKHR::null(),
-                format,
+                format: PRESENT_FORMAT,
                 extent: vk::Extent2D::default(),
                 views: vec![],
                 frames: vec![],
-                pass,
+                pass: vk::RenderPass::null(),
                 resume_pass: None,
                 command: buffers[1],
-                acquired,
+                acquired: vk::Semaphore::null(),
                 rendered: vec![],
-                fence,
+                fence: vk::Fence::null(),
                 submitted: false,
                 uploads: None,
                 stream_uploads: Vec::new(),
@@ -1631,10 +1554,38 @@ impl Surface {
                 #[cfg(feature = "perf")]
                 upload_perf: UploadPerf::default(),
                 #[cfg(feature = "presentation-timing")]
-                display_timing,
+                display_timing: has_display_timing
+                    .then(|| ash::google::display_timing::Device::new(&instance, &device)),
                 #[cfg(feature = "presentation-timing")]
                 present_id: 0,
             };
+            if let Some(window) = window {
+                s.surface = s.android.create_android_surface(
+                    &vk::AndroidSurfaceCreateInfoKHR::default().window(window.cast()),
+                    None,
+                )?;
+                ensure!(s.loader.get_physical_device_surface_support(physical, family, s.surface)?, "Vulkan queue cannot present to this window");
+                let formats = s.loader.get_physical_device_surface_formats(physical, s.surface)?;
+                s.format = [PRESENT_FORMAT, vk::Format::B8G8R8A8_SRGB]
+                    .into_iter()
+                    .find(|format| formats.iter().any(|f| f.format == *format))
+                    .context("surface needs an sRGB format")?;
+            }
+            s.acquired = device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?;
+            s.fence = device.create_fence(
+                &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
+                None,
+            )?;
+            s.pass = render_pass_layout(
+                &device,
+                s.format,
+                if presentable {
+                    vk::ImageLayout::PRESENT_SRC_KHR
+                } else {
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL
+                },
+                false,
+            )?;
             #[cfg(feature = "perf")]
             {
                 s.timing = GpuTiming::new(s.core.clone(), family)?;
