@@ -517,8 +517,9 @@ static void js_set_prototype(Value target, Value proto) {
   flush_cache();
 }
 
+// Not by the atoms themselves: the C library may be using the register that holds the instance.
 static int by_index(const void* a, const void* b) {
-  const u32 x = ATOM(*(const Key*)a).index, y = ATOM(*(const Key*)b).index;
+  const u64 x = *(const u64*)a, y = *(const u64*)b;
   return x < y ? -1 : x > y;
 }
 
@@ -542,15 +543,15 @@ static Value js_own_keys(Value target, u32 which) {
   u32 indices = 0;
   for (u32 i = 0; i < s->cell.length; i++) indices += ATOM(s->props->items[i].key).index != NOT_INDEX;
   if (indices && which & KEYS_STRINGS) {
-    Key* sorted = malloc(indices * sizeof(Key));
+    u64* sorted = malloc(indices * sizeof(u64));
     if (!sorted) out_of_memory();
     u32 count = 0;
     for (u32 i = 0; i < s->cell.length; i++) {
       const Prop p = s->props->items[i];
-      if (ATOM(p.key).index != NOT_INDEX && !(which & KEYS_ENUMERABLE && !(p.flags & P_ENUMERABLE))) sorted[count++] = p.key;
+      if (ATOM(p.key).index != NOT_INDEX && !(which & KEYS_ENUMERABLE && !(p.flags & P_ENUMERABLE))) sorted[count++] = (u64)ATOM(p.key).index << 32 | p.key;
     }
-    qsort(sorted, count, sizeof(Key), by_index);
-    for (u32 i = 0; i < count; i++) array_push(keys, S->atoms[sorted[i]].value);
+    qsort(sorted, count, sizeof(u64), by_index);
+    for (u32 i = 0; i < count; i++) array_push(keys, S->atoms[(Key)sorted[i]].value);
     free(sorted);
   }
   for (u32 pass = KEYS_STRINGS; pass <= KEYS_SYMBOLS; pass <<= 1) {

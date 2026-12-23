@@ -185,8 +185,13 @@ export function resolve(ast: Node): Resolution {
       func.binding = binding;
     }
     func.scope = makeScope(func, outer, node.start);
-    for (const parameter of node.params) patternNames(parameter, id => declare(func.scope, id.name, "param", -1));
-    for (const parameter of node.params) visitPattern(parameter, func.scope);
+    const plain = (parameter: Node) => parameter.type === "Identifier" || parameter.type === "RestElement" && plain(parameter.argument);
+    const simple = node.params.every(plain);
+    for (const parameter of node.params) patternNames(parameter, id => declare(func.scope, id.name, "param", simple ? -1 : parameter.end));
+    // Expressions among the parameters do not see what the body declares.
+    const early = simple ? func.scope : makeScope(func, outer, node.start);
+    if (!simple) early.names = new Map(func.scope.names);
+    for (const parameter of node.params) visitPattern(parameter, early);
     if (node.body.type === "BlockStatement") {
       hoist(node.body.body, func.scope, true);
       declareBlock(node.body.body, func.scope, true);
@@ -555,7 +560,7 @@ function settle(funcs: Func[], bindings: Binding[]): number {
     if (binding.known && binding.writes > 0) { binding.known.escapes = true; binding.known = undefined; }
     if (binding.known) for (const use of binding.uses) if (!use.call && !use.write) binding.known.escapes = true;
   }
-  const lexical = (binding: Binding) => binding.kind === "let" || binding.kind === "const" || binding.kind === "class";
+  const lexical = (binding: Binding) => binding.kind === "let" || binding.kind === "const" || binding.kind === "class" || binding.kind === "param";
   for (const binding of bindings) {
     const outside = binding.uses.filter(use => use.func !== binding.func);
     const early = binding.uses.some(use => !use.write && (binding.skippable

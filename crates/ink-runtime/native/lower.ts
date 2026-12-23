@@ -682,6 +682,14 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
     return node.prefix ? after : before;
   }
 
+  /** A property that part of a pattern goes to is found before that part is read. */
+  function placeFirst(part: Node, bind: (target: Node, o: Op) => void): typeof bind {
+    const node = part?.type === "RestElement" ? part.argument : part?.type === "AssignmentPattern" ? part.left : part;
+    if (node?.type !== "MemberExpression") return bind;
+    const to = target(node);
+    return (_, o) => to.write(o);
+  }
+
   /** Takes a value apart. `bind` gets each target and its value. */
   function destructure(pattern: Node, o: Op, bind: (target: Node, o: Op) => void): void {
     switch (pattern.type) {
@@ -697,16 +705,17 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
         if (o.mutable) o = temp(o.c, o.t, o.rep);
         for (const each of pattern.properties) {
           if (each.type === "RestElement") {
-            bind(each.argument, value(`js_rest_of(${val(o)}, ${taken.length}, ${taken.length ? `(const Key[]){ ${taken.join(", ")} }` : "NULL"})`, T.object));
+            placeFirst(each.argument, bind)(each.argument, value(`js_rest_of(${val(o)}, ${taken.length}, ${taken.length ? `(const Key[]){ ${taken.join(", ")} }` : "NULL"})`, T.object));
             continue;
           }
-          let got: Op;
+          let got: Op, to: typeof bind;
           if (each.computed) {
             const key = expression(each.key);
+            to = placeFirst(each.value, bind);
             if (rest) { const atom = temp(`js_key(${val(key)})`, 0, "val").c; taken.push(atom); got = value(`js_get(${val(o)}, ${atom})`); }
             else got = element(o, key);
-          } else { const key = keyName(each.key); taken.push(key); got = property(o, key); }
-          destructure(each.value, got, bind);
+          } else { const key = keyName(each.key); taken.push(key); to = placeFirst(each.value, bind); got = property(o, key); }
+          destructure(each.value, got, to);
         }
         return;
       }
@@ -716,9 +725,10 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
         contexts.push({ kind: "iterator", labels: [], id: counter });
         let ended = false;
         for (const each of pattern.elements) {
-          if (each?.type === "RestElement") { ended = true; destructure(each.argument, value(`js_rest_items(&${it})`, T.array), bind); continue; }
+          const to = placeFirst(each, bind);
+          if (each?.type === "RestElement") { ended = true; destructure(each.argument, value(`js_rest_items(&${it})`, T.array), to); continue; }
           const got = value(`js_next(&${it})`);
-          if (each) destructure(each, got, bind);
+          if (each) destructure(each, got, to);
         }
         contexts.pop();
         if (!ended) emit(`js_close(&${it});`);
@@ -773,7 +783,7 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
   function call(node: Node): Op {
     const { callee: fn, arguments: args } = node;
     if (fn.type === "Super") return superCall(node);
-    if (node.immediate) return callDirect(node.immediate, args);
+    if (node.immediate && direct(node.immediate)) return callDirect(node.immediate, args);
     if (fn.type === "Identifier" && !spreads(args) && !node.optional) {
       const binding = names.bindingOf.get(fn);
       if (binding?.known && direct(binding.known)) return callDirect(binding.known, args, binding);
@@ -1011,16 +1021,19 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
 
   function leave(o: Op) {
     if (func.kind === "program") return emit("return;");
-    if (func.kind === "derived") {
-      const { c } = place(func.special.get("this")!);
-      o = value(within(o.t, T.undefined) ? `js_this(${c})` : `js_constructed(${val(o)}, ${c})`, OBJECT);
-    }
-    join(results, func, o.t);
+    const { kind } = func, nothing = within(o.t, T.undefined);
+    /** A derived constructor that returns nothing returns its `this`, once everything else is done. */
+    const done = (c: string) => {
+      if (kind !== "derived") return c;
+      const made = place(func.special.get("this")!).c;
+      return nothing ? `js_this(${made})` : `js_constructed(${c}, ${made})`;
+    };
+    join(results, func, kind === "derived" ? OBJECT : o.t);
     const c = as(o, returns.rep);
-    if (!contexts.some(context => context.kind !== "loop" && context.kind !== "block")) { emit(`return ${c};`); return; }
+    if (!contexts.some(context => context.kind !== "loop" && context.kind !== "block")) { emit(`return ${done(c)};`); return; }
     returns.label = "result";
     emit(`result = ${c};`);
-    unwind(-1, () => emit("return result;"));
+    unwind(-1, () => emit(`return ${done("result")};`));
   }
 
   function jump(node: Node) {
@@ -1264,7 +1277,7 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
         if (binding.storage === "cell") emit(`${(place(binding), localName(binding))} = js_cell(UNDEFINED);`);
         emit(`${place(binding).c} = ${val(o)};`);
       }
-      for (const binding of target.scope.names.values()) if (binding.kind === "param" && binding.storage === "cell") declareLocal(binding);
+      for (const binding of target.scope.names.values()) if (binding.kind === "param") declareLocal(binding);
       const known = parameters.get(target) ?? [];
       const incoming: Op[] = (node.params ?? []).map((param: Node, index: number) => {
         if (param.type === "RestElement") return value(`js_rest(argc, argv, ${index})`, T.array);
@@ -1330,8 +1343,10 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
 
   function lowerFields(target: Func) {
     const self = special(target.special.get("this")!);
-    for (const field of target.node.fields ?? []) {
-      if (field.type === "MethodDefinition") { defineMember(val(self), keyName(field.key), field.kind, closure(names.funcOf.get(field.value)!), "P_CONFIGURABLE"); continue; }
+    const fields: Node[] = target.node.fields ?? [];
+    for (const field of fields) if (field.type === "MethodDefinition") defineMember(val(self), keyName(field.key), field.kind, closure(names.funcOf.get(field.value)!), "P_CONFIGURABLE");
+    for (const field of fields) {
+      if (field.type === "MethodDefinition") continue;
       const key = field.computed ? `KEY_OF(${val(read(names.bindingOf.get(field.keyUse)!))})` : keyName(field.key);
       const o = field.value ? expression(field.value) : undefinedOp;
       emit(`js_define(${val(self)}, ${key}, ${val(o)}, P_PLAIN);`);
