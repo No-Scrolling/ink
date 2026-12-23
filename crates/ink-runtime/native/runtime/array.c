@@ -55,8 +55,11 @@ static u32 array_like_length(Value v) {
   return length;
 }
 
+// An array whose length is that of its elements, which a function's `arguments` can lose.
+INLINE bool has_length(Value v) { return is_array(v) && !(OBJ(v)->cell.flags & ARRAY_ARGUMENTS); }
+
 static Value js_length(Value v) {
-  if (likely(is_array(v))) return integer(ARR(v)->obj.cell.length);
+  if (likely(has_length(v))) return integer(ARR(v)->obj.cell.length);
   if (is_string(v)) return integer(STR(v)->cell.length);
   return js_get(v, A_length);
 }
@@ -72,7 +75,7 @@ static bool dense_array(Value v) {
 }
 
 static double length_of(Value v) {
-  if (likely(is_array(v)) && !(OBJ(v)->cell.flags & ARRAY_ARGUMENTS)) return OBJ(v)->cell.length;
+  if (likely(has_length(v))) return OBJ(v)->cell.length;
   const double length = to_integer(js_get(v, A_length));
   return length > 9007199254740991.0 ? 9007199254740991.0 : length > 0 ? length : 0;
 }
@@ -80,7 +83,7 @@ static double length_of(Value v) {
 // The key of an index, or 0 when no property anywhere has that name. An atom lasts as long as the
 // program, so looking through `{ length: n }` must not make one for each index.
 static Key index_key(Value o, double i) {
-  if (OBJ(o)->cell.kind == K_OBJECT && OBJ(o)->shape->proto == S->protos[PROTO_OBJECT]) return js_known_key(string(number_text(i)));
+  if (OBJ(o)->cell.kind == K_OBJECT && OBJ(o)->shape->proto == S->protos[PROTO_OBJECT]) return S->indexed ? js_known_key(string(number_text(i))) : 0;
   return js_key(number(i));
 }
 

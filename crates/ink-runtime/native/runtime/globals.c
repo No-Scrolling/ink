@@ -264,7 +264,6 @@ static Value object_value_of(Function* f, Value self, u32 argc, const Value* arg
 //: __inkIsProxy(1) B
 static Value host_is_proxy(Function* f, Value self, u32 argc, const Value* argv) { return boolean(is_kind(argv[0], K_PROXY)); }
 
-static bool is_plain_array(Value v) { return is_array(v) && !(OBJ(v)->cell.flags & ARRAY_ARGUMENTS); }
 // The element at an index, if the array itself holds one as data.
 static bool own_element(Value array, u32 index, Value* out) {
   const Array* a = ARR(array);
@@ -276,7 +275,7 @@ static bool own_element(Value array, u32 index, Value* out) {
 }
 //: __inkIsDenseArray(1) B
 static Value host_is_dense(Function* f, Value self, u32 argc, const Value* argv) {
-  if (!is_plain_array(argv[0])) return JS_FALSE;
+  if (!has_length(argv[0])) return JS_FALSE;
   Value item;
   for (u32 i = 0; i < ARR(argv[0])->obj.cell.length; i++) if (!own_element(argv[0], i, &item)) return JS_FALSE;
   return JS_TRUE;
@@ -309,7 +308,7 @@ static Value host_is_plain(Function* f, Value self, u32 argc, const Value* argv)
 static Value host_same_range(Function* f, Value self, u32 argc, const Value* argv) {
   const u32 earlier = to_int32(js_number(argv[1])), later = to_int32(js_number(argv[3])), count = to_int32(js_number(argv[4]));
   const Value before = argv[0], after = argv[2];
-  if ((u64)earlier + count > 0xffffffffu || (u64)later + count > 0xffffffffu || !is_plain_array(before) || !is_plain_array(after)) return JS_FALSE;
+  if ((u64)earlier + count > 0xffffffffu || (u64)later + count > 0xffffffffu || !has_length(before) || !has_length(after)) return JS_FALSE;
   for (u32 i = 0; i < count; i++) {
     Value a, b;
     if (!own_element(before, earlier + i, &a) || !own_element(after, later + i, &b) || (a != b && !js_same(a, b))) return JS_FALSE;
