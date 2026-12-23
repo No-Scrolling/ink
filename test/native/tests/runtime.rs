@@ -966,6 +966,14 @@ fn a_program_clears_the_stack_of_an_error() {
 }
 
 #[test]
+fn a_program_finds_the_global_object_without_its_name() {
+    let (_runtime, events) = spawn(source_script(
+        "__inkPost([new Function('return this')() === globalThis, Function(' return this; ')() === globalThis].join());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("true,true"));
+}
+
+#[test]
 fn a_bigint_literal_names_a_property() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost(Object.keys({ 999999999999999999n: 1, 1n() {}, 0x10n: 3 }).join());",
