@@ -602,6 +602,28 @@ export default function App() {
   });
 });
 
+// A release holds the contexts behind these only when something imports them.
+test("a release layout shows its page through Slot, and the page reads its parameters", async () => {
+  await project(async (_root, build) => {
+    const app = runtime();
+    app.evaluate(await build(`
+import { Slot, Stack, Text, useRouteParams } from "ink";
+import "ink/dynamic-routes";
+import { FileNavigator } from "ink/file-router";
+function Note() { return <Text>{"Note " + useRouteParams("/note/[id]").id}</Text>; }
+const tree = { name: "", children: [], layout: () => <Stack><Text>Header</Text><Slot /></Stack>, pages: [
+  { name: "index", path: "/", component: () => <Text>Home</Text> },
+  { name: "[id]", path: "/note/[id]", component: Note },
+] };
+export default function App() { return <FileNavigator tree={tree} initialDestination="/note/7" />; }
+`));
+    await app.settle();
+    const texts = app.batches.flat().map(op => op.props?.text).filter(Boolean);
+    expect(texts).toContain("Header");
+    expect(texts).toContain("Note 7");
+  });
+});
+
 test("useBeforeBack's proceed does not pop a page opened while saving", async () => {
   await project(async (_root, build) => {
     const app = runtime();
