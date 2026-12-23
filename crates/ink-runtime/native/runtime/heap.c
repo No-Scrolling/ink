@@ -8,6 +8,8 @@
 #define MOST_BETWEEN (64u << 20)
 // Idle time is worth using once this much has been allocated.
 #define IDLE_LIMIT (4u << 20)
+// A quiet program collects once it has been given this much, and as much as is alive.
+#define QUIET_LEAST (512u << 10)
 #define BLOCK_BYTES 65536u
 #define BLOCKS (HEAP_BYTES / BLOCK_BYTES)
 #define SMALL_CLASSES 32
@@ -355,6 +357,16 @@ __attribute__((noinline)) static void gc_collect(void) {
   __asm__ volatile("stp x19, x20, [%0]\n stp x21, x22, [%0, 16]\n stp x23, x24, [%0, 32]\n stp x25, x26, [%0, 48]\n stp x27, x28, [%0, 64]\n str x29, [%0, 80]\n"
     "stp d8, d9, [%0, 96]\n stp d10, d11, [%0, 112]\n stp d12, d13, [%0, 128]\n stp d14, d15, [%0, 144]" : : "r"(kept) : "memory");
   collect_from((uintptr_t)kept);
+}
+
+// Whether the program has been given too little since the last collection for another to be worth its work.
+static bool little_to_free(void) {
+  const size_t enough = H->live > QUIET_LEAST ? H->live : QUIET_LEAST;
+  size_t given = H->allocated;
+  if (given < enough) return true;
+  // Cells that wait to be handed out hold nothing.
+  for (u32 class = 0; class < CLASSES; class++) given -= H->runs[class].end - H->runs[class].next;
+  return given < enough;
 }
 
 static void release_free_blocks(void) {
