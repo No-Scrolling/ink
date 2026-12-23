@@ -552,9 +552,16 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         val directory = generatedJniRoot.get().dir("$variant/arm64-v8a").asFile
         val combined = directory.resolve("lib${providers.gradleProperty("inkRustLibraryName").get()}.so")
         check(combined.isFile) { "Ink Rust build did not produce ${combined.name}" }
-        combined.copyTo(directory.resolve("libink_android.so"), overwrite = true)
+        val library = directory.resolve("libink_android.so")
+        combined.copyTo(library, overwrite = true)
         // The one in the APK is stripped later.
-        if (variant == "release") combined.copyTo(layout.buildDirectory.file("outputs/symbols/libink_android.so").get().asFile, overwrite = true)
+        if (variant == "release") {
+            combined.copyTo(layout.buildDirectory.file("outputs/symbols/libink_android.so").get().asFile, overwrite = true)
+            // Stripping leaves the names of the compilers, which Android never reads.
+            val objcopy = android.ndkDirectory.resolve("toolchains/llvm/prebuilt")
+                .listFiles()!!.single { it.isDirectory }.resolve("bin/llvm-objcopy")
+            project.exec { commandLine(objcopy, "--remove-section=.comment", library) }
+        }
         combined.delete()
     }
 }
