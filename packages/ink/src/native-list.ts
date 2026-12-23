@@ -2,6 +2,8 @@ import { createElement, useLayoutEffect, useMemo, useRef, useState, type Compone
 import { ReactList, useListPaginationEvents, type ListPagination, type ListProps } from "./list";
 import type { Row } from "./image";
 import { pressHandler } from "./press";
+import { hostCodecs, nativeProps as bridgeProps, nativeValue as bridgeValue, queue, type HostCodec } from "./host";
+import { ListRows } from "./list-rows";
 import { ListData, rememberListPatch, type NativeListItem, type ListSplice } from "./list-patch";
 
 export { fixedListRow } from "./fixed-list-row";
@@ -551,8 +553,35 @@ export function CompiledList<T>({ plan, pagination, ...props }: ListProps<T> & {
       if (typeof callback === "function") callback(...args);
     },
   };
+  hostCodecs.NativeList = listCodec;
   return createElement("NativeList", nativeProps);
 }
+
+// The rows stay here, and cross as the changes to them.
+const listCodec: HostCodec = {
+  create({ id, type, props }) {
+    if (props.items instanceof ListRows) {
+      return { op: "create", id, type, props: bridgeProps({ ...props, items: props.items.toArray() }, type) };
+    }
+  },
+  update({ id }, previous, props) {
+    if (!(props.items instanceof ListRows && previous.items instanceof ListRows && previous.template === props.template)) return false;
+    const { patch, changes, indices, reordered, afterRows } = props.items.changesSince(previous.items);
+    const next = bridgeProps({ ...props, items: undefined, template: undefined }, "NativeList");
+    const metadataChanged = Object.keys({ ...previous, ...props }).some(name =>
+      name !== "items" && name !== "template" && !Object.is(bridgeValue(previous[name]), bridgeValue(props[name])));
+    if (!changes.length && !reordered && !patch?.splices && !metadataChanged) return true;
+    next.itemChanges = changes;
+    if (reordered) next.itemKeys = patch?.keys ?? afterRows!.map(item => item.key);
+    else if (indices.length) next.itemIndices = indices;
+    if (patch?.splices) {
+      for (const itemSplice of patch.splices) queue({ op: "update", id, props: { ...next, itemSplice } }, true);
+    } else {
+      queue({ op: "update", id, props: next }, true);
+    }
+    return true;
+  },
+};
 
 /** @internal Fixed native descriptions for Ink's own list components. */
 export function nativeListTemplate(build: (
