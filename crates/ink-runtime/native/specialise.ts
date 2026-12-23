@@ -1094,7 +1094,7 @@ const hasRest = (pattern: Node): boolean => pattern.properties.some((each: Node)
 /** Whether leaving a block runs what these variables hold. */
 const isUsing = (node: Node): boolean => /using$/.test(node.kind);
 /** Whether setting a property of an object or class can run code. */
-const hasSetter = (node: Node): boolean => (node.properties ?? node.body?.body ?? []).some((each: Node) => each.kind === "set" || each.computed || !each.static && each.key && keyText(each.key) === "__proto__");
+const hasSetter = (node: Node): boolean => (node.properties ?? (/^Class/.test(node.type) ? node.body.body : [])).some((each: Node) => each.kind === "set" || each.computed || !each.static && each.key && keyText(each.key) === "__proto__");
 
 function declaresVar(node: Node): boolean {
   if (functionTypes.has(node.type)) return node.type === "FunctionDeclaration";
