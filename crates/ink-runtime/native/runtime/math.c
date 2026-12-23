@@ -52,6 +52,65 @@ static Value math_expm1(Function* f, Value self, u32 argc, const Value* argv) { 
 static Value math_f16round(Function* f, Value self, u32 argc, const Value* argv) { return number(js_f16round(ARGUMENT)); }
 //: Math.floor(1) D
 static Value math_floor(Function* f, Value self, u32 argc, const Value* argv) { return number(floor(ARGUMENT)); }
+// Adds the numbers exactly, in a fixed-point number that any double fits, then rounds once. The limbs
+// count 32 bits each from 2^-1074, and are only brought into range now and then.
+#define SUM_LIMBS 70
+static void sum_carry(i64* limbs) {
+  for (u32 i = 0; i < SUM_LIMBS - 1; i++) { limbs[i + 1] += limbs[i] >> 32; limbs[i] &= 0xffffffff; }
+}
+//: Math.sumPrecise(1) D
+static Value math_sum_precise(Function* f, Value self, u32 argc, const Value* argv) {
+  i64 limbs[SUM_LIMBS] = { 0 };
+  bool nan = false, above = false, below = false, zero_is_negative = true;
+  u32 added = 0;
+  Iterator it;
+  js_iterate(&it, argv[0]);
+  for (Value v; (v = js_step(&it)) != HOLE;) {
+    if (!is_number(v)) js_type_error("Math.sumPrecise only adds numbers");
+    const double x = to_double(v);
+    const u64 bits = v;
+    if (bits != 1ull << 63) zero_is_negative = false;
+    if (isnan(x)) nan = true;
+    else if (isinf(x)) { if (x > 0) above = true; else below = true; }
+    else {
+      u32 exponent = bits >> 52 & 0x7ff;
+      u64 digits = bits & ((1ull << 52) - 1);
+      if (exponent) digits |= 1ull << 52;
+      else exponent = 1;
+      const u32 at = (exponent - 1) / 32, shift = (exponent - 1) % 32;
+      const i64 sign = bits >> 63 ? -1 : 1;
+      const u64 rest = digits >> (32 - shift);
+      limbs[at] += sign * (i64)((digits << shift) & 0xffffffff);
+      limbs[at + 1] += sign * (i64)(rest & 0xffffffff);
+      limbs[at + 2] += sign * (i64)(rest >> 32);
+      if (!(++added & 0xfffff)) sum_carry(limbs);
+    }
+  }
+  if (nan || (above && below)) return number(NAN);
+  if (above || below) return number(above ? INFINITY : -INFINITY);
+  sum_carry(limbs);
+  const bool negative = limbs[SUM_LIMBS - 1] < 0;
+  if (negative) { for (u32 i = 0; i < SUM_LIMBS; i++) limbs[i] = -limbs[i]; sum_carry(limbs); }
+  i32 top = SUM_LIMBS - 1;
+  while (top >= 0 && !limbs[top]) top--;
+  if (top < 0) return number(zero_is_negative ? -0.0 : 0.0);
+  const i32 highest = top * 32 + 63 - __builtin_clzll(limbs[top]);
+  double total;
+  if (highest < 53) total = ldexp((double)((u64)limbs[1] << 32 | limbs[0]), -1074);
+  else {
+    // 53 bits, one more to round by, and whether anything is set below that.
+    u64 digits = 0;
+    for (i32 at = highest; at > highest - 54; at--) digits = digits << 1 | (limbs[at / 32] >> at % 32 & 1);
+    bool more = false;
+    for (i32 at = highest - 54; at >= 0 && !more; at--) more = limbs[at / 32] >> at % 32 & 1;
+    const bool half = digits & 1;
+    digits >>= 1;
+    if (half && (more || digits & 1)) digits++;
+    total = ldexp((double)digits, highest - 52 - 1074);
+  }
+  return number(negative ? -total : total);
+}
+
 //: Math.fround(1) D
 static Value math_fround(Function* f, Value self, u32 argc, const Value* argv) { return number(js_fround(ARGUMENT)); }
 //: Math.hypot(2) D

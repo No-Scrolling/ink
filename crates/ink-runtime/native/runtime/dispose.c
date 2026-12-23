@@ -158,12 +158,10 @@ static Value async_stack_dispose_body(Function* f, Value self, u32 argc, const V
   js_dispose(stack->values[0], HOLE, js_await);
   return UNDEFINED;
 }
-// Runs a built-in function that waits, as an async function does: what it throws rejects its promise.
-static Value run_async(const BodyInfo* body, Value self) { return start_async(FUNCTION(js_closure(&body->info, 0)), self, 0, NULL); }
 static const BodyInfo async_stack_info = { { start_async, 0, 0, 0, F_ASYNC }, async_stack_dispose_body };
 //: AsyncDisposableStack.prototype.disposeAsync(0) O
 //: AsyncDisposableStack.prototype[Symbol.asyncDispose](0) O
-static Value async_stack_dispose(Function* f, Value self, u32 argc, const Value* argv) { return run_async(&async_stack_info, self); }
+static Value async_stack_dispose(Function* f, Value self, u32 argc, const Value* argv) { return run_async(&async_stack_info, self, argc, argv); }
 //: get AsyncDisposableStack.prototype.disposed(0) B
 static Value async_stack_disposed(Function* f, Value self, u32 argc, const Value* argv) { return boolean(iter_of(self, IT_ASYNC_DISPOSABLE)->at); }
 //: AsyncDisposableStack.prototype.use(1) *
@@ -192,4 +190,4 @@ static Value async_iterator_dispose_body(Function* f, Value self, u32 argc, cons
 }
 static const BodyInfo async_iterator_info = { { start_async, 0, 0, 0, F_ASYNC }, async_iterator_dispose_body };
 //: ASYNC_ITERATOR[Symbol.asyncDispose](0) O
-static Value async_iterator_disposer(Function* f, Value self, u32 argc, const Value* argv) { return run_async(&async_iterator_info, self); }
+static Value async_iterator_disposer(Function* f, Value self, u32 argc, const Value* argv) { return run_async(&async_iterator_info, self, argc, argv); }
