@@ -34,4 +34,4 @@ for name, character, outline in [('Latin', 'A', True), ('Thai', 'ฅ', True),
     fonts.append(builder.font)
 collection = TTCollection()
 collection.fonts = fonts
-collection.save(Path(__file__).with_name('fallback.ttc'))
+collection.save(Path(__file__).with_name('collection.ttc'))

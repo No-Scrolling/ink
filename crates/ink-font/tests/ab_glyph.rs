@@ -12,7 +12,7 @@ use ink_font::{Curve, Font, GlyphId};
 
 fn repository() -> Vec<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    vec![root.join("assets/fonts"), root.join("crates/ink-core/tests/fixtures/fonts")]
+    vec![root.join("assets/fonts"), root.join("crates/ink-font/tests/fixtures")]
 }
 
 fn fonts(mut directories: Vec<PathBuf>) -> Vec<PathBuf> {
