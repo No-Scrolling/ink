@@ -10,13 +10,112 @@ use std::{
 
 
 pub use ink_protocol::SmolStr;
-use ink_protocol::{Prop, prop};
+use ink_protocol::Prop;
 
 /// Whether the app can name an element or property of a group in `ink-compiler/src/elements.json`.
 macro_rules! uses {
     ($group:literal) => {
-        !cfg!(ink_without = $group)
+        !cfg!(ink_without = $group) && !crate::leave_out::has($group)
     };
+}
+
+/// Whether the app can give an element a property of this name.
+macro_rules! sets {
+    ($name:literal) => {
+        !cfg!(ink_without_prop = $name) && !crate::leave_out::has(concat!(".", $name))
+    };
+}
+
+/// Whether the app has a capability that is a feature of this crate, for what that sets without a property.
+macro_rules! has {
+    ($feature:literal) => {
+        cfg!(feature = $feature) && !crate::leave_out::has(concat!("+", $feature))
+    };
+}
+
+/// The property of a name in `ink-protocol/src/props.json`, which no element has if the app cannot set it.
+macro_rules! prop {
+    ($name:literal) => {
+        if sets!($name) { const { Prop::known($name) } } else { Prop::NEVER }
+    };
+}
+
+/// The type of a value that what only a group leads to must hold. An app that cannot name anything of the group has no
+/// such value, so the compiler drops the code which handles what holds one.
+macro_rules! support {
+    ($group:literal) => {
+        <() as crate::Support<{ !cfg!(ink_without = $group) }>>::Value
+    };
+}
+
+/// The value that `support!` is the type of, if the app has it.
+macro_rules! supported {
+    ($group:literal) => {
+        if uses!($group) { <() as crate::Support<{ !cfg!(ink_without = $group) }>>::VALUE } else { None }
+    };
+}
+
+pub trait Support<const USED: bool> {
+    type Value;
+    const VALUE: Option<Self::Value>;
+}
+
+fn included<S>(support: Option<S>) -> ink_error::Result<S> {
+    ink_error::Context::context(support, "native component is not included in this build")
+}
+
+impl Support<true> for () {
+    type Value = ();
+    const VALUE: Option<()> = Some(());
+}
+
+impl Support<false> for () {
+    type Value = std::convert::Infallible;
+    const VALUE: Option<Self::Value> = None;
+}
+
+/// What a test leaves out while it runs, as a release does for good, to compare the two.
+#[cfg(feature = "leave-out")]
+pub mod leave_out {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static NAMES: RefCell<std::collections::HashSet<String>> = RefCell::default();
+    }
+
+    /// Takes the names that `ink-capabilities-v1.json` lists as `without`, and behind a plus the capabilities it lacks.
+    pub fn set(names: impl IntoIterator<Item = String>) {
+        NAMES.with(|left_out| *left_out.borrow_mut() = names.into_iter().collect());
+    }
+
+    pub(crate) fn has(name: &str) -> bool {
+        NAMES.with(|left_out| left_out.borrow().contains(name))
+    }
+}
+
+#[cfg(not(feature = "leave-out"))]
+mod leave_out {
+    #[inline(always)]
+    pub(crate) const fn has(_name: &str) -> bool {
+        false
+    }
+}
+
+/// Whether the app can set anything that a long press does.
+#[inline(always)]
+fn long_presses() -> bool {
+    sets!("onLongPress") || sets!("onNextLongPress") || sets!("onPreviousLongPress")
+}
+
+#[inline(always)]
+fn horizontal_stacks() -> bool {
+    sets!("axis") || uses!("row") || has!("ui-messages")
+}
+
+/// Whether the app can draw a path, which is all that a scene has lines for.
+#[inline(always)]
+pub fn draws_lines() -> bool {
+    uses!("canvas-path")
 }
 
 mod arabic;
@@ -461,16 +560,16 @@ pub type ImageSupport = ();
 #[cfg(not(feature = "image"))]
 pub type ImageSupport = std::convert::Infallible;
 
+/// The only picture that Ink itself has is the one for an avatar without a photo.
+pub type AvatarSupport = support!("avatar");
+
 fn image_support() -> ink_error::Result<ImageSupport> {
-    #[cfg(feature = "image")]
-    return Ok(());
-    #[cfg(not(feature = "image"))]
-    ink_error::bail!("native component is not included in this build")
+    included(<() as Support<{ cfg!(feature = "image") }>>::VALUE)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageAsset {
-    pub support: ImageSupport,
+    pub support: AvatarSupport,
     pub id: u64,
     pub width: u32,
     pub height: u32,
@@ -481,6 +580,7 @@ pub struct ImageAsset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageAssetEncoding {
     RgbaZlib,
+    #[cfg(not(target_os = "android"))]
     Jpeg,
 }
 
@@ -624,7 +724,7 @@ pub enum ImageSource {
 }
 
 impl ImageAsset {
-    pub const fn new(support: ImageSupport, id: u64, width: u32, height: u32, compressed_pixels: &'static [u8]) -> Self {
+    pub const fn new(support: AvatarSupport, id: u64, width: u32, height: u32, compressed_pixels: &'static [u8]) -> Self {
         Self {
             support,
             id,
@@ -694,7 +794,7 @@ enum NodeKind {
     Message { children: Vec<Node>, outgoing: bool },
     #[cfg(feature = "ui-messages")]
     MessageQuote { children: Vec<Node> },
-    LinkPreview { children: Vec<Node> },
+    LinkPreview { support: support!("link-preview"), children: Vec<Node> },
     #[cfg(feature = "ui-messages")]
     ConversationComposer { children: Vec<Node> },
     #[cfg(any(feature = "ui-playing", feature = "video"))]
@@ -704,12 +804,13 @@ enum NodeKind {
     PlayingTransport { children: Vec<Node>, loading: bool },
     #[cfg(feature = "ui-playing")]
     PlayingLabel { text: String, size: f32 },
-    RowTitle { children: Vec<Node>, text: String, size: f32, max_lines: Option<u32> },
+    RowTitle { support: support!("row"), children: Vec<Node>, text: String, size: f32, max_lines: Option<u32> },
     #[cfg(any(feature = "ui-playing", feature = "video"))]
     PlayingProgress { position: f32, duration: f32, playing: bool, seek: bool, style: ProgressStyle, clock: Option<u64>, speed: f32 },
-    PitchIndicator { cents: Option<f32> },
-    CaptureReadout { controller: u64, kind: CaptureKind },
+    PitchIndicator { support: support!("pitch"), cents: Option<f32> },
+    CaptureReadout { support: support!("capture"), controller: u64, kind: CaptureKind },
     Row {
+        support: support!("row"),
         children: Vec<Node>,
         has_image: bool,
         selected: bool,
@@ -766,6 +867,7 @@ enum NodeKind {
         long_action: Option<Action>,
     },
     Field {
+        support: support!("field"),
         label: String,
         value: String,
         action: Option<Action>,
@@ -817,6 +919,7 @@ enum NodeKind {
         controller: ControllerId,
     },
     Toggle {
+        support: support!("toggle"),
         label: String,
         subtitle: Option<String>,
         value: bool,
@@ -825,6 +928,7 @@ enum NodeKind {
         on: Mask,
     },
     Tabs {
+        support: support!("tabs"),
         value: usize,
         tabs: Vec<Tab>,
     },
@@ -980,10 +1084,11 @@ impl Node {
         }
     }
 
-    pub fn field(label: impl Into<String>, value: String, action: Option<Action>) -> Self {
+    fn field(support: support!("field"), label: impl Into<String>, value: String, action: Option<Action>) -> Self {
         Self {
             identity: NodeIdentity(0),
             kind: NodeKind::Field {
+                support,
                 label: label.into(),
                 value,
                 action,
@@ -1055,10 +1160,10 @@ impl Node {
         }
     }
 
-    pub fn tabs_with_value(value: usize, tabs: Vec<Tab>) -> Self {
+    fn tabs_with_value(support: support!("tabs"), value: usize, tabs: Vec<Tab>) -> Self {
         Self {
             identity: NodeIdentity(0),
-            kind: NodeKind::Tabs { value, tabs }.into(),
+            kind: NodeKind::Tabs { support, value, tabs }.into(),
         }
     }
 }
@@ -1444,6 +1549,7 @@ pub(crate) struct Gestures {
 
 #[derive(Clone, Copy, Debug)]
 struct SwipeRegion {
+    _support: support!("gestures"),
     node: NodeIdentity,
     rect: Rect,
     directions: SwipeDirections,
@@ -1527,6 +1633,7 @@ enum Pointer {
 
 #[derive(Clone, Copy, Debug)]
 struct ImageZoomState {
+    _support: support!("image-zoom"),
     viewport: Rect,
     content: Rect,
     scrolling: bool,
@@ -2569,7 +2676,7 @@ impl Engine {
         };
         let region = self.hit_region_at(x, y).filter(|region| region.target == *target).cloned();
         let Some(region) = region else { return PointerOutcome::default(); };
-        let Some(action) = region.long_action else { return PointerOutcome::default(); };
+        let Some(action) = region.long_action.filter(|_| long_presses()) else { return PointerOutcome::default(); };
         self.pointers.clear();
         self.gesture_owner = Some(id);
         #[cfg(feature = "ui-canvas")]
@@ -3640,6 +3747,7 @@ impl Engine {
     }
 
     fn auto_focus(&self, node: &Node) -> Option<(NodeIdentity, StateId, TextInputAction)> {
+        if !cfg!(feature = "text-input") || !sets!("autoFocus") { return None; }
         match &*node.kind {
             #[cfg(feature = "text-input")]
             NodeKind::TextInput {
@@ -3675,7 +3783,7 @@ impl Engine {
                 children.iter().find_map(|child| self.auto_focus(child))
             },
             NodeKind::Screen(screen) => screen.children.iter().chain(&screen.overlay).find_map(|child| self.auto_focus(child)),
-            NodeKind::Tabs { value, tabs } => self
+            NodeKind::Tabs { value, tabs, .. } => self
                 .active_tab_index(value, tabs.len())
                 .and_then(|active| self.auto_focus(&tabs[active].screen)),
             #[cfg(feature = "ui-canvas")]
@@ -3730,14 +3838,7 @@ impl Engine {
         #[cfg(feature = "perf")]
         { self.perf.nodes_measured += 1; }
         match &*node.kind {
-            NodeKind::Field { .. } if !uses!("field") => MeasuredSize { width: 0.0, height: 0.0 },
-            NodeKind::Toggle { .. } if !uses!("toggle") => MeasuredSize { width: 0.0, height: 0.0 },
-            NodeKind::Tabs { .. } if !uses!("tabs") => MeasuredSize { width: 0.0, height: 0.0 },
-            NodeKind::Row { .. } if !uses!("row") => MeasuredSize { width: 0.0, height: 0.0 },
-            NodeKind::RowTitle { .. } if !uses!("row") => MeasuredSize { width: 0.0, height: 0.0 },
-            NodeKind::LinkPreview { .. } if !uses!("link-preview") => MeasuredSize { width: 0.0, height: 0.0 },
-            NodeKind::CaptureReadout { .. } if !uses!("capture") => MeasuredSize { width: 0.0, height: 0.0 },
-            NodeKind::PitchIndicator { .. } if !uses!("pitch") => MeasuredSize { width: 0.0, height: 0.0 },
+            NodeKind::Stack { axis: Axis::Horizontal, .. } if !horizontal_stacks() => MeasuredSize { width: 0.0, height: 0.0 },
             #[cfg(feature = "ui-canvas")]
             NodeKind::Canvas { width, height, .. } => {
                 let scale = self.viewport.scale.min(available.width / width).min(available.height / height);
@@ -3769,7 +3870,7 @@ impl Engine {
                 let size = children.first().map(|child| self.measure(child, Rect { width, ..available })).unwrap_or_default();
                 MeasuredSize { width: available.width, height: size.height }
             },
-            NodeKind::LinkPreview { children } => {
+            NodeKind::LinkPreview { children, .. } => {
                 let width = available.width.min(self.scaled(220.0));
                 let mut height = self.scaled(16.0);
                 for (index, child) in children.iter().enumerate() {
@@ -4075,14 +4176,7 @@ impl Engine {
             return;
         }
         match &*node.kind {
-            NodeKind::Field { .. } if !uses!("field") => {}
-            NodeKind::Toggle { .. } if !uses!("toggle") => {}
-            NodeKind::Tabs { .. } if !uses!("tabs") => {}
-            NodeKind::Row { .. } if !uses!("row") => {}
-            NodeKind::RowTitle { .. } if !uses!("row") => {}
-            NodeKind::LinkPreview { .. } if !uses!("link-preview") => {}
-            NodeKind::CaptureReadout { .. } if !uses!("capture") => {}
-            NodeKind::PitchIndicator { .. } if !uses!("pitch") => {}
+            NodeKind::Stack { axis: Axis::Horizontal, .. } if !horizontal_stacks() => {}
             #[cfg(feature = "ui-canvas")]
             NodeKind::Canvas { width, height, drawings } => self.layout_canvas(node.identity, *width, *height, drawings, rect),
             #[cfg(feature = "ui-lists")]
@@ -4185,7 +4279,7 @@ impl Engine {
                     self.layout(child, Rect { x: if *outgoing { rect.x + rect.width - width } else { rect.x }, width, ..rect });
                 }
             },
-            NodeKind::LinkPreview { children } => {
+            NodeKind::LinkPreview { children, .. } => {
                 let mut y = rect.y;
                 for (index, child) in children.iter().enumerate() {
                     let info = index + 1 == children.len();
@@ -4246,7 +4340,7 @@ impl Engine {
                     }
                 }
             },
-            NodeKind::RowTitle { children, text, size, max_lines } => {
+            NodeKind::RowTitle { children, text, size, max_lines, .. } => {
                 let inset = self.scaled(*size + 6.0);
                 let line_height = self.text_line_height(*size);
                 let lines = self.wrap_inset_text(text, self.scaled_font(*size), rect.width, *max_lines, TextStyle::default(), &[], inset);
@@ -4275,9 +4369,9 @@ impl Engine {
                         clip: self.clip, colour: self.scene.colour(Colour::WHITE), scrolling: self.scrolling,
                     });
                 }
-                if let Some(node) = gestures.swipe {
+                if let Some(node) = gestures.swipe && let Some(support) = supported!("gestures") {
                     self.swipe_regions.push(SwipeRegion {
-                        node, rect: rect.intersection(self.clip), directions: SwipeDirections::ALL, image: false,
+                        _support: support, node, rect: rect.intersection(self.clip), directions: SwipeDirections::ALL, image: false,
                     });
                 }
                 // The long press rides on a press region. Without a tap handler, a tap sends an
@@ -4303,8 +4397,8 @@ impl Engine {
                 }
                 if let Some(child) = children.first() { self.layout(child, rect); }
             }
-            NodeKind::CaptureReadout { controller, kind } => self.layout_capture(*controller, *kind, rect),
-            NodeKind::PitchIndicator { cents } => {
+            NodeKind::CaptureReadout { controller, kind, .. } => self.layout_capture(*controller, *kind, rect),
+            NodeKind::PitchIndicator { cents, .. } => {
                 let active = cents.map(|value| {
                     if value.abs() <= 5.0 { 12.0 } else { (value + 50.0) / 100.0 * 24.0 }
                 });
@@ -4381,7 +4475,7 @@ impl Engine {
                     self.push_hit_region(Rect { y: bar.y - self.scaled(15.0), height: self.scaled(36.0), ..bar }, Action::Seek { id: node.identity.0, left: rect.x, width: rect.width, duration: *duration });
                 }
             },
-            NodeKind::Row { children, has_image, selected, action, long_action } => {
+            NodeKind::Row { children, has_image, selected, action, long_action, .. } => {
                 let image_width = if *has_image { self.scaled(65.0).min(rect.width) } else { 0.0 };
                 if *has_image {
                     if let Some(image) = children.first() {
@@ -4540,7 +4634,7 @@ impl Engine {
                 }
                 let run = self.scene.text.len();
                 self.layout_text_lines(&lines, size, *line_height, *align, *style, *strikethrough, rect);
-                if node.identity.0 != 0 && *max_lines == Some(1) && links.is_empty() && !strikethrough && self.scene.text.len() == run + 1 {
+                if sets!("width") && sets!("maxLines") && node.identity.0 != 0 && *max_lines == Some(1) && links.is_empty() && !strikethrough && self.scene.text.len() == run + 1 {
                     if let Some(width) = width { let fixed = FixedTextRun {
                         run, width: *width, font_size: *font_size, align: *align, style: *style, line_height: *line_height,
                     };
@@ -4570,6 +4664,7 @@ impl Engine {
                 value,
                 action,
                 disabled,
+                ..
             } => self.layout_field(label, value, action, *disabled, rect),
             NodeKind::Icon { mask, tone, bounds, .. } => self.scene.masks.push(MaskRun {
                 mask: mask.clone(),
@@ -4583,23 +4678,29 @@ impl Engine {
                 scrolling: self.scrolling,
             }),
             NodeKind::Image { support, source, fallback, fit, zoomable, looping, preload, retain_while_loading, avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } => {
+                let (video, background) = (video.filter(|_| sets!("videoController")), background.filter(|_| sets!("background")));
+                let rotation = rotation.filter(|_| sets!("rotation"));
+                let overlay = overlay.as_ref().filter(|_| sets!("overlay"));
+                let looping = *looping && (sets!("loop") || has!("ui-messages"));
+                let retain_while_loading = *retain_while_loading && (sets!("retainWhileLoading") || has!("ui-playing"));
+                let preload = if sets!("preload") || has!("ui-playing") { preload.as_slice() } else { &[] };
                 if let Some(controller) = video && rect.intersection(self.clip).width > 0.0 {
-                    self.scene.video_portal = Some(MapPortal { controller: *controller, rect, clip: rect.intersection(self.clip) });
+                    self.scene.video_portal = Some(MapPortal { controller, rect, clip: rect.intersection(self.clip) });
                 }
                 if let Some(colour) = background {
-                    self.scene.quads.push(Quad { rect, clip: self.clip, colour: self.scene.colour(*colour), scrolling: self.scrolling });
+                    self.scene.quads.push(Quad { rect, clip: self.clip, colour: self.scene.colour(colour), scrolling: self.scrolling });
                 }
                 if let Some(action) = press { self.push_hit_region(rect, action.clone()); }
-                if let Some((next, previous)) = swipe {
+                if let Some((next, previous)) = swipe && let Some(support) = supported!("gestures") {
                     self.swipe_regions.push(SwipeRegion {
-                        node: node.identity, rect: rect.intersection(self.clip), image: true,
+                        _support: support, node: node.identity, rect: rect.intersection(self.clip), image: true,
                         directions: SwipeDirections { left: *next, right: *previous, ..SwipeDirections::default() },
                     });
                 }
                 if rotation.unwrap_or(0) == 0 { self.layout_media_placeholder(*support, source, *fit, rotation.is_some(), rect); }
-                self.layout_image(*support, node.identity, source, fallback.as_ref(), *fit, *zoomable, *retain_while_loading, *looping, *avatar, *rotation, *crop, *crop_events, rect);
+                self.layout_image(*support, node.identity, source, fallback.as_ref(), *fit, *zoomable, retain_while_loading, looping, *avatar, rotation, *crop, *crop_events, rect);
                 if uses!("image-guides") { self.layout_image_guides(horizontal_guides, rect); }
-                if *play_icon { self.layout_play_icon(rect); }
+                if *play_icon && sets!("playIcon") { self.layout_play_icon(rect); }
                 if let Some((source, bounds)) = overlay {
                     let overlay_rect = Rect { x: rect.x + bounds.x * rect.width, y: rect.y + bounds.y * rect.height,
                         width: bounds.width * rect.width, height: bounds.height * rect.height };
@@ -4612,7 +4713,7 @@ impl Engine {
                 if visible.width > 0.0 && visible.height > 0.0 {
                     for source in preload {
                         if let ImageSource::Native(module, url) = source {
-                            let key = remote_image_key(*support, module, url, rect, *fit, *looping, rotation.is_some());
+                            let key = remote_image_key(*support, module, url, rect, *fit, looping, rotation.is_some());
                             self.visible_images.insert(key.clone());
                             if self.preloaded_images.insert(key.clone()) {
                                 if let Some(RemoteImageState::Ready { image, .. }) = self.remote_images.get(&key) {
@@ -4651,6 +4752,7 @@ impl Engine {
                 action,
                 off,
                 on,
+                ..
             } => {
                 let enabled = *value;
                 self.layout_toggle(
@@ -4663,7 +4765,7 @@ impl Engine {
                     rect,
                 );
             }
-            NodeKind::Tabs { value, tabs } => self.layout_tabs(value, tabs, rect),
+            NodeKind::Tabs { value, tabs, .. } => self.layout_tabs(value, tabs, rect),
         }
     }
 
@@ -4718,6 +4820,11 @@ impl Engine {
         let overlay_bars = overlay_bars && uses!("overlay-bars");
         let media_picker = media_picker && uses!("media-picker");
         let auto_scroll_bar = auto_scroll_bar && uses!("auto-scroll-bar");
+        let left_action = left_action.filter(|_| sets!("leftIcon"));
+        let right_action = right_action.filter(|_| sets!("rightIcon"));
+        let pinned_header = pinned_header && sets!("pinnedHeader");
+        let wide = wide && sets!("wide");
+        let overlays = if uses!("screen-overlay") { overlays } else { &[] };
         let action_bar = if uses!("action-bar") { action_bar } else { &[] };
         // Immersive screens keep the header's space, so hiding it never moves the content.
         let has_header = title.is_some() || self.back_icon.is_some() || left_action.is_some() || right_action.is_some();
@@ -6099,9 +6206,10 @@ impl Engine {
         } else { image };
         if let Some(image) = image {
             let rotation = rotation.unwrap_or(0);
-            let transform = if zoomable {
+            let transform = if zoomable && let Some(support) = supported!("image-zoom") {
                 let content = image_content_rect(&image, rect, fit, rotation);
                 let zoom = self.image_zooms.entry(identity).or_insert(ImageZoomState {
+                    _support: support,
                     viewport: rect,
                     content,
                     scrolling: self.scrolling,
@@ -6233,7 +6341,8 @@ impl Engine {
         links: &[(std::ops::Range<usize>, Action)],
         first_line_inset: f32,
     ) -> WrappedLines {
-        let max_lines = max_lines.map_or(usize::MAX, |value| value as usize);
+        let max_lines = max_lines.filter(|_| sets!("maxLines") || uses!("row") || uses!("toggle") || uses!("image-zoom")
+            || has!("ui-messages") || has!("ui-playing") || has!("video")).map_or(usize::MAX, |value| value as usize);
         if max_lines == 0 {
             return Vec::new().into();
         }
@@ -6341,7 +6450,7 @@ impl Engine {
     /// The height of each line: `em` times the size when set, otherwise Ink's default. Glyphs
     /// sit in the middle, so the extra space is split evenly above and below them.
     fn line_height(&self, size: f32, em: Option<f32>) -> f32 {
-        em.map_or_else(|| self.text_line_height(size), |em| self.scaled(size * em))
+        em.filter(|_| sets!("lineHeight")).map_or_else(|| self.text_line_height(size), |em| self.scaled(size * em))
     }
 
     fn text_line_height(&self, size: f32) -> f32 {

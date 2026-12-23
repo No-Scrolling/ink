@@ -384,6 +384,7 @@ impl ImageCache {
                         asset.width,
                         asset.height,
                     ),
+                    #[cfg(not(target_os = "android"))]
                     ImageAssetEncoding::Jpeg => {
                         let (width, height, pixels) = decode_encoded_image(asset.bytes.as_ref())?;
                         (Cow::Owned(pixels), width, height)
@@ -471,11 +472,6 @@ impl ImageCache {
             }
         });
     }
-}
-
-#[cfg(target_os = "android")]
-fn decode_encoded_image(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-    crate::android_image::decode(bytes)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -953,7 +949,7 @@ impl Renderer {
                     reset_scissor(&mut pass, scene);
                 }
             }
-            if let Some(pipeline) = &self.line_pipeline {
+            if ink_core::draws_lines() && let Some(pipeline) = &self.line_pipeline {
                 if !self.prepared.line_fixed.is_empty() {
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &self.fixed_transform);
@@ -1132,7 +1128,7 @@ impl Renderer {
             self.prepared.quad_scroll = fixed_end..quads.len() as u32;
             self.prepared.quads.clone_from(&scene.quads);
         }
-        if !self.prepared.ready || viewport_changed || self.prepared.lines != scene.lines {
+        if ink_core::draws_lines() && (!self.prepared.ready || viewport_changed || self.prepared.lines != scene.lines) {
             if !scene.lines.is_empty() && self.line_pipeline.is_none() {
                 self.line_pipeline = Some(self.device.pipeline(self.config.format, gpu::PipelineKind::Line)?);
             }
@@ -1472,13 +1468,13 @@ impl Renderer {
                     continue;
                 }
                 for character in grapheme.chars() {
-                    let cached = self.glyph_atlas.character(&self.queue, character, run.style.weight, size)?;
+                    let cached = self.glyph_atlas.character(&self.queue, character, run.style.weight(), size)?;
                     let font_index = cached.font_index;
                     let id = cached.id;
-                    let tabular = run.style.tabular_numbers && character.is_ascii_digit();
+                    let tabular = run.style.tabular_numbers() && character.is_ascii_digit();
                     let glyph_advance = cached.advance;
                     let advance = if tabular {
-                        tabular_digit_width(size as f32, run.style.weight)
+                        tabular_digit_width(size as f32, run.style.weight())
                     } else {
                         glyph_advance
                     };

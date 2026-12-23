@@ -12,9 +12,10 @@ bun run test android-app --serial emulator-5554
 bun run test visual --serial emulator-5554
 bun run test conformance
 bun run test web-platform
+bun run test leave-out
 ```
 
-The default suites are `unit`, `compiler`, `sdk`, `runtime`, `scene`, `audio` and `packages`. `--profile` selects `ink-dev` (default) or `release`; `--filter` selects a Rust test-name substring or Bun test-name regular expression. A host suite selecting no tests fails. Suites that run an app compile it to machine code, as a release is. `--engine quickjs` runs them on the engine of development builds instead. Device suites are opt-in and require an explicit serial. The [conformance](conformance/README.md) and [Web Platform Tests](web-platform/README.md) suites are also opt-in. Run `bun run test --help` for available options.
+The default suites are `unit`, `compiler`, `sdk`, `runtime`, `scene`, `audio` and `packages`. `--profile` selects `ink-dev` (default) or `release`; `--filter` selects a Rust test-name substring or Bun test-name regular expression. A host suite selecting no tests fails. Suites that run an app compile it to machine code, as a release is. `--engine quickjs` runs them on the engine of development builds instead. Device suites are opt-in and require an explicit serial. The [conformance](conformance/README.md), [Web Platform Tests](web-platform/README.md) and `leave-out` suites are also opt-in. Run `bun run test --help` for available options.
 
 Android suites also work with a headless emulator. Start `emulator -avd Light_Phone_III -writable-system -no-window`, wait for boot, then run the same commands with `--serial`. ADB still supplies input and captures rendered screenshots. The test runners leave emulator startup and shutdown to the caller.
 
@@ -31,6 +32,7 @@ Android suites also work with a headless emulator. Start `emulator -avd Light_Ph
 | `android-app` | Public store, network, background and overlay SDKs through a real Android app, Rust/JNI and Kotlin, from a release APK or, with `--engine quickjs`, a development one. Uses SQLite, a local HTTP server and process restarts. See `android/app.md`. |
 | `conformance` | A slice of test262 on either engine, through Ink's compiler and `AppRuntime`. See [conformance/README.md](conformance/README.md). |
 | `random` | Random programs that must give the same output on both engines. They run on their own with `bun test/random/run.ts` and `bun test/random/components.ts`. See [random/README.md](random/README.md). |
+| `leave-out` | Many small apps with one element or property each, bundled as releases. Each runs with everything and then without what its release leaves out, and must draw and do the same. It compares scenes and events, not pixels. Bundling the apps takes about 10 minutes of processor time. |
 | `web-platform` | The Web Platform Tests for URLs and streams, bundled with `@ink/network` and run by `AppRuntime` on either engine. See [web-platform/README.md](web-platform/README.md). |
 | `visual` | Saved pixels from the real Android renderer, compared with explicitly reviewed references. Requires prior approval; see `visual/README.md`. |
 

@@ -99,7 +99,7 @@ fn children(node: &Node) -> &[Node] {
         NodeKind::Stack { children, .. }
         | NodeKind::Row { children, .. }
         | NodeKind::Pressable { children, .. }
-        | NodeKind::LinkPreview { children }
+        | NodeKind::LinkPreview { children, .. }
         | NodeKind::RowTitle { children, .. } => children,
         #[cfg(feature = "ui-messages")]
         NodeKind::Message { children, .. }

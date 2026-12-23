@@ -1,5 +1,6 @@
 {
   "field": ["Field"],
+  "canvas-path": ["CanvasPath"],
   "toggle": ["Toggle"],
   "tabs": ["Tabs"],
   "row": ["Row", "RowTitle", "RowContent"],
@@ -7,7 +8,9 @@
   "capture": ["CaptureReadout"],
   "pitch": ["PitchIndicator"],
   "barcode": ["Barcode"],
+  "avatar": ["Avatar", ".avatar"],
   "media-picker": ["MediaPickerScreen"],
+  "screen-overlay": ["ScreenOverlay"],
   "footer": ["Confirmation", ".retryLabel"],
   "pinned-footer": [".pinnedFooter"],
   "title-action": [".onTitlePress"],

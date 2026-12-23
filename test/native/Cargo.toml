@@ -18,6 +18,13 @@ ink-renderer-vulkan = { path = "../../crates/ink-renderer-vulkan", features = ["
 image.workspace = true
 miniz_oxide.workspace = true
 
+[features]
+leave-out = ["ink-core/leave-out"]
+
+[[test]]
+name = "leave_out"
+required-features = ["leave-out"]
+
 [[bin]]
 name = "ink-conformance"
 path = "../conformance/runner.rs"

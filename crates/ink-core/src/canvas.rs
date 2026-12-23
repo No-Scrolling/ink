@@ -2,7 +2,7 @@ use super::{
     Action, Colour, Engine, Line, Mask, MaskRun, NodeIdentity, Pointer, PointerOutcome,
     PlaybackProgress, PressTarget, Quad, Rect, TextAlign, TextRun, TextStyle,
 };
-use ink_protocol::{Prop, prop};
+use ink_protocol::Prop;
 use std::{sync::Arc, time::Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -233,9 +233,9 @@ impl Engine {
                         self.canvas_quad(Rect { x: area.x + area.width - half, y: area.y + half,
                             width: thickness, height: (area.height - thickness).max(0.0) }, *colour);
                     }
-                    if let Some(node) = swipe {
+                    if let Some(node) = swipe && let Some(support) = supported!("gestures") {
                         self.swipe_regions.push(super::SwipeRegion {
-                            node: *node, rect: area.intersection(self.clip),
+                            _support: support, node: *node, rect: area.intersection(self.clip),
                             directions: super::SwipeDirections::ALL, image: false,
                         });
                     }
