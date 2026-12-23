@@ -18,6 +18,12 @@ bun test/random/components.ts                    # 20,000 programs, with a new s
 bun test/random/components.ts --seed 7 --print   # print a program
 ```
 
+`members.ts` writes programs over classes of a module of Ink's own, which reach members by name, by destructuring, by string and through `super`. It checks that leaving out the members that nothing reads does not change what they show:
+
+```sh
+bun test/random/members.ts --programs 100000
+```
+
 The suites are not part of the default suites, because each run is different. Add `--programs N` to `run.ts` to run a fixed number of programs in place of `--seconds`.
 
 ## Read a failure

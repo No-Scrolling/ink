@@ -5,9 +5,13 @@
 // constant is that constant, so the conditions which ask about them have an answer now. What that leaves
 // unused goes too, and the rest is looked at again until nothing changes.
 //
+// With the names that are read elsewhere, members of Ink's own classes that nothing reads go as well,
+// and a class which nothing left could make has no instances.
+//
 // This takes for granted what React does: that nothing changes an element's `props`.
 
 import parse from "../../../vendor/porffor/compiler/parser/index.js";
+import { reads } from "./members.ts";
 import { keyText, resolve, type Binding, type Func, type Node, type Resolution } from "./scope.ts";
 
 type Primitive = string | number | boolean | null | undefined;
@@ -34,6 +38,8 @@ export interface Sources {
   own: (module: string) => boolean;
   /** Values for properties of `globalThis` that depend on which elements are left. */
   answers?: (elements: Element[]) => Record<string, boolean>;
+  /** The names read by what is not in the text. */
+  outside?: Set<string>;
 }
 
 const functionTypes = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
@@ -109,6 +115,11 @@ class Pass {
   readonly body: Node[];
   readonly top: Set<Node>;
   readonly live = new Set<Node>();
+  /** Members that nothing reads. */
+  readonly #dropped = new Set<Node>();
+  /** Own classes that only the statements left could give instances. */
+  readonly #classes = new Set<Binding>();
+  readonly #made = new Set<Binding>();
   readonly #origins = new Map<Binding, () => Value>();
   readonly #declared = new Map<Node, Binding>();
   readonly #holders = new Map<Func, Binding[]>();
@@ -186,7 +197,7 @@ class Pass {
       case "SequenceExpression": return node.expressions.every((each: Node) => this.#isPure(each));
       case "ArrayExpression": return node.elements.every((each: Node) => each?.type !== "SpreadElement" && this.#isPure(each));
       case "ObjectExpression": return node.properties.every((each: Node) => each.type === "SpreadElement" ? !!this.#spread(each.argument) && this.#isPure(each.argument) : !each.computed && this.#isPure(each.value));
-      case "ClassExpression": case "ClassDeclaration": return !node.superClass && node.body.body.every((each: Node) => !each.computed && each.type !== "StaticBlock" && (!each.static || each.type === "MethodDefinition" || this.#isPure(each.value)));
+      case "ClassExpression": case "ClassDeclaration": return (!node.superClass || this.reads.get(node.superClass)?.kind === "class") && node.body.body.every((each: Node) => (!each.computed || this.#isSymbol(each.key)) && each.type !== "StaticBlock" && (!each.static || each.type === "MethodDefinition" || this.#isPure(each.value)));
       case "MemberExpression": {
         if (this.#answered(node) !== undefined) return true;
         const object = this.evaluate(node.object);
@@ -216,37 +227,109 @@ class Pass {
 
   #isMarkedPure(node: Node): boolean { return /\/\* ?[@#]__PURE__ ?\*\/ *$/.test(this.text.slice(Math.max(0, node.start - 24), node.start)); }
 
+  #isSymbol(node: Node): boolean {
+    const global = (name: Node) => name?.type === "Identifier" && name.name === "Symbol" && !this.reads.get(name);
+    const made = this.#initial(node);
+    return node.type === "MemberExpression" ? global(node.object) : made?.type === "CallExpression" && global(made.callee);
+  }
+
+  /** The class that a statement only sets something on, and the member it defines. */
+  #setsOn(node: Node): { binding: Binding; name?: string } | undefined {
+    const member = (of: Node) => of?.type === "MemberExpression" && !of.computed && keyText(of.property) === "prototype";
+    const classOf = (of: Node) => {
+      const name = member(of) ? of.object : of, binding = name?.type === "Identifier" ? this.reads.get(name) : undefined;
+      return binding && this.#classes.has(binding) ? binding : undefined;
+    };
+    if (node.type === "AssignmentExpression") {
+      const { left, right } = node, binding = node.operator === "=" && left.type === "MemberExpression" && member(left.object) ? classOf(left.object) : undefined;
+      return binding && this.#isPure(right) && (!left.computed || this.#isSymbol(left.property)) ? { binding } : undefined;
+    }
+    if (node.type !== "CallExpression") return undefined;
+    const { callee, arguments: [target, key, ...rest] } = node, binding = classOf(target);
+    if (!binding) return undefined;
+    const object = callee.type === "MemberExpression" && callee.object.name === "Object" && !this.reads.get(callee.object) && keyText(callee.property);
+    if (object === "defineProperty") return { binding, name: typeof key?.value === "string" ? key.value : undefined };
+    if (object === "setPrototypeOf") return { binding };
+    // A function that does nothing but define a property on what it is given.
+    const body = this.#plain(callee)?.node.body.body, only = body?.length === 1 ? body[0].expression : undefined, given = only?.arguments?.[0];
+    const first = this.#plain(callee)?.node.params[0];
+    return only?.callee?.type === "MemberExpression" && only.callee.object.name === "Object" && keyText(only.callee.property) === "defineProperty"
+      && (member(given) ? given.object : given)?.name === first?.name && [key, ...rest].every(each => !each || this.#isPure(each)) ? { binding } : undefined;
+  }
+
   /** Finds the statements that do something, and what those use in turn. */
   #reach() {
-    const owned = new Map<Binding, Node[]>(), waiting: Node[] = [];
-    const take = (node: Node) => { if (!this.live.has(node)) { this.live.add(node); waiting.push(node); } };
+    const owned = new Map<Binding, Node[]>(), waiting: [Node, Binding?][] = [];
+    // The class that a statement belongs to, and the member a statement defines.
+    const selves = new Map<Node, Binding>(), defines = new Map<Node, string>();
+    const { outside } = this.sources, read = new Set(outside), later = new Map<string, (() => void)[]>();
+    const when = (name: string, run: () => void) => { if (read.has(name)) run(); else later.set(name, [...later.get(name) ?? [], run]); };
+    const note = (name: string) => {
+      if (read.has(name)) return;
+      read.add(name);
+      for (const run of later.get(name) ?? []) run();
+    };
+    const add = (node: Node) => { if (!this.live.has(node)) { this.live.add(node); waiting.push([node, selves.get(node)]); } };
+    const take = (node: Node) => { const name = defines.get(node); if (name === undefined) add(node); else when(name, () => add(node)); };
     const own = (name: string, node: Node) => {
       const binding = this.names.program.scope.names.get(name)!;
       owned.set(binding, [...owned.get(binding) ?? [], node]);
     };
     const fresh = new Set<Binding | undefined>();
     for (const node of this.body) {
+      if (node.type === "ClassDeclaration" && outside) selves.set(node, this.names.program.scope.names.get(node.id.name)!);
       if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration" && this.#isPure(node)) {
         own(node.id.name, node);
-        if (!hasSetter(node)) fresh.add(this.names.program.scope.names.get(node.id.name));
+        const binding = this.names.program.scope.names.get(node.id.name)!;
+        if (!hasSetter(node)) fresh.add(binding);
+        if (outside && node.type === "ClassDeclaration" && !binding.writes && this.sources.own(this.moduleAt(node.start))) this.#classes.add(binding);
       } else if (node.type === "VariableDeclaration") for (const declarator of node.declarations) {
         if (declarator.id.type !== "Identifier" || !this.#isPure(declarator.init) || isUsing(node)) { take(declarator); continue; }
         own(declarator.id.name, declarator);
         if (/^(Object|Array|Class|Function|ArrowFunction)Expression$/.test(declarator.init?.type) && !hasSetter(declarator.init)) fresh.add(this.#declared.get(declarator.id));
       } else if (node.type !== "ExpressionStatement") { if (node.type !== "EmptyStatement") take(node); }
-      else if (!this.#isPure(node.expression)) {
-        // What is set on an object matters as much as the object does.
-        const { type, operator, left, right } = node.expression, target = left?.type === "MemberExpression" && !left.computed && this.reads.get(left.object);
-        if (type === "AssignmentExpression" && operator === "=" && target && fresh.has(target) && !target.writes && this.#isPure(right)) own(target.name, node);
-        else take(node);
+      else {
+        const set = this.#setsOn(node.expression);
+        if (set) {
+          selves.set(node, set.binding);
+          if (set.name !== undefined) defines.set(node, set.name);
+          own(set.binding.name, node);
+        } else if (!this.#isPure(node.expression)) {
+          // What is set on an object matters as much as the object does.
+          const { type, operator, left, right } = node.expression, target = left?.type === "MemberExpression" && !left.computed && this.reads.get(left.object);
+          if (type === "AssignmentExpression" && operator === "=" && target && fresh.has(target) && !target.writes && this.#isPure(right)) own(target.name, node);
+          else take(node);
+        }
       }
     }
-    for (let node = waiting.pop(); node; node = waiting.pop()) visit(node, each => {
-      if (each.type !== "Identifier" || this.#declared.has(each)) return;
-      const binding = this.names.bindingOf.get(each);
-      if (binding) for (const owner of owned.get(binding) ?? []) take(owner);
-    });
+    for (let next = waiting.pop(); next; next = waiting.pop()) {
+      const [start, self] = next;
+      const walk = (node: Node) => {
+        if (outside) reads(node, this.parents, this.sources.own(this.moduleAt(node.start)), note);
+        if (node.type === "Identifier" && !this.#declared.has(node)) {
+          const binding = this.names.bindingOf.get(node), parent = this.parents.get(node);
+          // The name of a member or a key is not a use.
+          if (!binding) return;
+          if (binding !== self && !(parent.operator === "instanceof" && parent.right === node)) this.#made.add(binding);
+          for (const owner of owned.get(binding) ?? []) take(owner);
+        } else if (node.type === "ClassBody" && outside && this.sources.own(this.moduleAt(node.start))) {
+          for (const member of node.body) {
+            if (member.type !== "MethodDefinition" || member.computed || member.kind === "constructor") { walk(member); continue; }
+            this.#dropped.add(member);
+            when(member.key.type === "PrivateIdentifier" ? `#${member.key.name}` : keyText(member.key), () => { this.#dropped.delete(member); waiting.push([member, self]); });
+          }
+          return;
+        }
+        for (const child of children(node)) walk(child);
+      };
+      walk(start);
+    }
     for (const node of this.body) if (node.type === "VariableDeclaration" && node.declarations.some((each: Node) => this.live.has(each))) this.live.add(node);
+  }
+
+  #isNeverMade(node: Node): boolean {
+    const binding = node.type === "Identifier" ? this.reads.get(node) : undefined;
+    return !!binding && this.#classes.has(binding) && !this.#made.has(binding);
   }
 
   #isLive(node: Node): boolean {
@@ -624,7 +707,7 @@ class Pass {
         if (node.operator !== "&&" || truth(right) !== false) return undefined;
         return isKnown(right) && right.is === false && isBoolean(node.left) ? right : falsy;
       }
-      case "BinaryExpression": return this.#compute(node.operator, this.evaluate(node.left), this.evaluate(node.right));
+      case "BinaryExpression": return node.operator === "instanceof" && this.#isNeverMade(node.right) ? { is: false } : this.#compute(node.operator, this.evaluate(node.left), this.evaluate(node.right));
       case "MemberExpression": {
         const answer = this.#answered(node);
         if (answer !== undefined) return { is: answer };
@@ -757,6 +840,7 @@ class Pass {
         if (!left.length || left.every(declaresVar)) break;
         return `${this.text.slice(node.start, node.body[0].start)}${node.body.filter((each: Node) => !left.includes(each) || declaresVar(each)).map((each: Node) => this.#render(each)).join("\n")}\n}`;
       }
+      case "MethodDefinition": if (this.#dropped.has(node)) return ""; break;
       case "Property": return node.shorthand ? this.#shorthand(node) : this.#copy(node);
       case "ObjectExpression": return this.#object(node);
       case "ObjectPattern": return this.#pattern(node);

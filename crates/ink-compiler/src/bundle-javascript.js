@@ -349,33 +349,54 @@ function htmlDecoder(...args) {
 // Keeps the paths that head the code of each module, and the names of functions.
 const readable = { whitespace: false, identifiers: false, syntax: true };
 
-// The web APIs as a script, for the bundle which `networkEntry` is in.
-async function webFactory(bundle) {
+const nativeTools = async file => {
+  const sdk = process.env.INK_RELEASE_ROOT ?? resolve(await realpath(frameworkDirectory), "../../..");
+  return import(resolve(sdk, "crates/ink-runtime/native", file));
+};
+
+// The web APIs as a script, for the bundle which `networkEntry` is in. With `whole`, all that `bundle`
+// can name is left in and still a module, to find which names the web runtime reads.
+async function webFactory(bundle, whole) {
   const webDirectory = dirname(networkEntry);
   const webGlobals = resolve(webDirectory, "web-globals.ts");
   // A shared web runtime serves two bundles, so only a compiled program leaves parts of it out.
   const reached = native
     ? webEntry(ts, bundle, await Bun.file(webGlobals).text(), webDirectory)
     : undefined;
-  const web = await Bun.build({
-    entrypoints: [webGlobals],
-    files: reached === undefined ? {} : { [webGlobals]: reached },
-    target: "browser", format: "cjs", minify: true,
-    define: { "process.env.NODE_ENV": '"production"' },
-    plugins: [{ name: "ink-web-shared-native", setup(build) {
-      build.onResolve({ filter: /.*/ }, async ({ path, importer }) => {
-        const resolved = await realpath(Bun.resolveSync(path, importer ? dirname(importer) : frameworkDirectory));
-        await inspect(resolved);
-        return resolved === resolve(frameworkDirectory, "native.ts")
-          ? { path: resolved, namespace: "ink-native" } : { path: resolved };
-      });
-      build.onLoad({ filter: /.*/, namespace: "ink-native" }, () => ({
-        contents: 'export const { NativeError, callNative, callNativeBytes, onNativeMessage } = inkNative;', loader: "js",
-      }));
-    } }],
-  });
-  if (!web.success) throw new AggregateError(web.logs, "Could not build web runtime");
-  const factory = 'globalThis.__inkWebFactory = function(inkNative) { const module = {exports:{}}; const exports = module.exports;\n' + await web.outputs[0].text() + '\nreturn module.exports; };\n';
+  const build = async (source, format, minify) => {
+    const web = await Bun.build({
+      entrypoints: [webGlobals],
+      files: source === undefined ? {} : { [webGlobals]: source },
+      target: "browser", format, minify,
+      define: { "process.env.NODE_ENV": '"production"' },
+      plugins: [{ name: "ink-web-shared-native", setup(build) {
+        build.onResolve({ filter: /.*/ }, async ({ path, importer }) => {
+          const resolved = await realpath(Bun.resolveSync(path, importer ? dirname(importer) : frameworkDirectory));
+          await inspect(resolved);
+          return resolved === resolve(frameworkDirectory, "native.ts")
+            ? { path: resolved, namespace: "ink-native" } : { path: resolved };
+        });
+        build.onLoad({ filter: /.*/, namespace: "ink-native" }, () => ({
+          contents: 'export const { NativeError, callNative, callNativeBytes, onNativeMessage } = inkNative;', loader: "js",
+        }));
+      } }],
+    });
+    if (!web.success) throw new AggregateError(web.logs, "Could not build web runtime");
+    return web.outputs[0].text();
+  };
+  let code;
+  if (!native) code = await build(undefined, "cjs", true);
+  else {
+    const source = await build(reached, "esm", readable);
+    if (whole) return source;
+    // A compiled program leaves out the members that neither the app nor the runtime reads.
+    const { namesRead, runtimeNames } = await nativeTools("members.ts");
+    const { specialise } = await nativeTools("specialise.ts");
+    const outside = new Set([...namesRead(bundle), ...runtimeNames()]);
+    const { text } = specialise(source, { modules: new Set(), own: () => true, outside });
+    code = await build(text, "cjs", true);
+  }
+  const factory = 'globalThis.__inkWebFactory = function(inkNative) { const module = {exports:{}}; const exports = module.exports;\n' + code + '\nreturn module.exports; };\n';
   return factory;
 }
 
@@ -423,13 +444,17 @@ if (linking) {
 
 // A bundle to compile, without what its own calls show can never happen.
 async function specialised() {
-  const sdk = process.env.INK_RELEASE_ROOT ?? resolve(await realpath(frameworkDirectory), "../../..");
-  const { specialise } = await import(resolve(sdk, "crates/ink-runtime/native/specialise.ts"));
+  const { specialise } = await nativeTools("specialise.ts");
+  const { namesRead, runtimeNames } = await nativeTools("members.ts");
   const built = await Bun.build({ ...buildOptions(), format: "esm", minify: readable });
   if (!built.success) return built;
   const packages = new Map(Object.keys(built.metafile.inputs).map(path => [path, inspectedPackages.get(resolve(bundleDirectory, path))]));
   const own = module => /^(?:ink|@ink\/.*|ink-framework(?:-.*)?)$/.test(packages.get(module) ?? "");
-  const { text, elements, modules } = specialise(await built.outputs[0].text(), {
+  const source = await built.outputs[0].text();
+  const outside = runtimeNames();
+  if (networkEntry) for (const name of namesRead(await webFactory(source, true), true)) outside.add(name);
+  const { text, elements, modules } = specialise(source, {
+    outside,
     modules: new Set(packages.keys()),
     own,
     answers: elements => ({
