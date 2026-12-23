@@ -11,18 +11,33 @@ static Value iterator_construct(Function* f, Value self, u32 argc, const Value* 
 static Value iterator_tag(Function* f, Value self, u32 argc, const Value* argv) { return TEXT(Iterator); }
 // An iterator can have a tag of its own, though the one it inherits never changes.
 //: set Iterator.prototype[Symbol.toStringTag](1) U
-static Value iterator_set_tag(Function* f, Value self, u32 argc, const Value* argv) {
+static Value iterator_set_tag(Function* f, Value self, u32 argc, const Value* argv) { return iterator_set_own(self, SYM_toStringTag, argv[0]); }
+static Value iterator_set_own(Value self, Key key, Value v) {
   if (!is_object(self)) js_type_error("Receiver is not an object");
-  if (self == S->protos[PROTO_ITERATOR]) read_only(SYM_toStringTag);
-  js_define(self, SYM_toStringTag, argv[0], P_PLAIN);
+  if (self == S->protos[PROTO_ITERATOR]) read_only(key);
+  js_define(self, key, v, P_PLAIN);
   return UNDEFINED;
 }
+//: get Iterator.prototype.constructor(0) F
+static Value iterator_constructor(Function* f, Value self, u32 argc, const Value* argv) { return builtin_value(B_iterator_construct); }
+//: set Iterator.prototype.constructor(1) U
+static Value iterator_set_constructor(Function* f, Value self, u32 argc, const Value* argv) { return iterator_set_own(self, A_constructor, argv[0]); }
 
 // `GetIteratorDirect` for an iterator that is open. A `next` that cannot be read does not close it.
 static void direct_next(Iterator* it) {
   end_iterator(it);
   it->next = js_get(it->source, A_next);
   open_iterator(it);
+}
+
+// A step whose value nothing asks for, and whether there was one. The iterator stays open.
+static bool skip_step(Iterator* it) {
+  end_iterator(it);
+  const Value result = js_call0(it->next, it->source);
+  if (!is_object(result)) js_type_error("Iterator result is not an object");
+  if (js_truthy(js_get(result, A_done))) return false;
+  open_iterator(it);
+  return true;
 }
 
 static void iterator_open_on(Iterator* it, Value source) {
@@ -75,7 +90,8 @@ static Value iterator_find(Function* f, Value self, u32 argc, const Value* argv)
 
 // The lazy methods make a helper. `at` says how far it has got, and `values` holds these.
 enum { H_SOURCE, H_NEXT, H_CALL, H_INNER, H_INNER_NEXT, H_MODE, H_COUNT, H_VALUES };
-enum { MAKE_MAP, MAKE_FILTER, MAKE_TAKE, MAKE_DROP, MAKE_FLAT };
+// The modes after `flatMap` are in iterator-sequences.c.
+enum { MAKE_MAP, MAKE_FILTER, MAKE_TAKE, MAKE_DROP, MAKE_FLAT, MAKE_CHUNKS, MAKE_WINDOWS, MAKE_PARTIAL_WINDOWS, MAKE_CONCAT, MAKE_ZIP };
 enum { HELPER_NEW, HELPER_YIELDED, HELPER_RUNNING, HELPER_DONE };
 
 static Value make_helper(Value self, Value argument, u32 mode) {
@@ -112,6 +128,10 @@ static Value iterator_flat_map(Function* f, Value self, u32 argc, const Value* a
 static Value helper_run(Iter* h) {
   const u32 mode = to_double(h->values[H_MODE]);
   Value* const values = h->values;
+  if (mode == MAKE_CHUNKS) return chunk_run(h); //? iterator_chunks
+  if (mode == MAKE_WINDOWS || mode == MAKE_PARTIAL_WINDOWS) return window_run(h, mode == MAKE_PARTIAL_WINDOWS); //? iterator_windows
+  if (mode == MAKE_CONCAT) return concat_run(h); //? iterator_concat
+  if (mode == MAKE_ZIP) return zip_run(h); //? iterator_zip iterator_zip_keyed
   Iterator source = { .source = values[H_SOURCE], .next = values[H_NEXT] };
   open_iterator(&source);
   double count = to_double(values[H_COUNT]);
@@ -121,7 +141,7 @@ static Value helper_run(Iter* h) {
   }
   if (mode == MAKE_DROP) {
     for (; count > 0; count--) {
-      if (js_step(&source) == HOLE) return HOLE;
+      if (!skip_step(&source)) return HOLE;
     }
     values[H_COUNT] = integer(0);
   }
@@ -172,6 +192,7 @@ static Value helper_next(Function* f, Value self, u32 argc, const Value* argv) {
 }
 
 static void close_value(Value source) {
+  if (is_undefined(source)) return;
   Iterator it = { .source = source };
   open_iterator(&it);
   js_close(&it);
@@ -191,6 +212,7 @@ static Value helper_return(Function* f, Value self, u32 argc, const Value* argv)
   h->at = started ? HELPER_RUNNING : HELPER_DONE;
   Try frame;
   if (js_try(&frame)) { h->at = HELPER_DONE; js_throw(S->exception); }
+  if (to_double(h->values[H_MODE]) == MAKE_ZIP) zip_close(h->values[H_CALL], HOLE); //? iterator_zip iterator_zip_keyed
   if (!is_undefined(h->values[H_INNER])) {
     Iterator outer = { .source = h->values[H_SOURCE] };
     open_iterator(&outer);
