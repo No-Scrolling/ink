@@ -64,17 +64,17 @@ internal class InkWorker(private val context: Context, private val bundle: Strin
                         val module = event.getString("module")
                         val adapter = when (module) {
                             "permissions" -> if (operation == "status" && event.optJSONObject("payload")?.optString("permission") == "notifications") {
-                                notifications ?: createWorkerNotificationsAdapter(context).also { notifications = it }
+                                notifications ?: createWorkerNotificationsAdapter(context).also { notifications = it } ?: disabledNotifications()
                             } else null
-                            "tool-manager" -> toolManager ?: createToolManagerAdapter(context).also { toolManager = it }
-                            "background" -> background ?: createBackgroundAdapter(context).also { background = it }
-                            "notifications" -> notifications ?: createWorkerNotificationsAdapter(context).also { notifications = it }
-                            "location" -> if (operation == "current") location ?: createWorkerLocationAdapter(context).also { location = it } else null
+                            "tool-manager" -> toolManager ?: createToolManagerAdapter(context).also { toolManager = it } ?: disabledToolManager()
+                            "background" -> background ?: createBackgroundAdapter(context).also { background = it } ?: disabledBackground()
+                            "notifications" -> notifications ?: createWorkerNotificationsAdapter(context).also { notifications = it } ?: disabledNotifications()
+                            "location" -> if (operation == "current") location ?: createWorkerLocationAdapter(context).also { location = it } ?: disabledLocation() else null
                             "secure-store" -> secureStore
                             "auth" -> auth
                             "connectivity" -> if (operation == "snapshot") connectivity else null
-                            "downloads" -> downloads ?: createDownloadsAdapter(context) { _, _ -> }.also { downloads = it }
-                            "network" -> network ?: createNetworkAdapter(context, null).also { network = it }
+                            "downloads" -> downloads ?: createDownloadsAdapter(context) { _, _ -> }.also { downloads = it } ?: disabledDownloads()
+                            "network" -> network ?: createNetworkAdapter(context, null).also { network = it } ?: disabledNetwork()
                             else -> null
                         }
                         if (adapter == null || event.has("controller")) {

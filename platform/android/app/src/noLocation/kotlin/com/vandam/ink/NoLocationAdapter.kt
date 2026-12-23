@@ -1,29 +1,8 @@
 package com.vandam.ink
 
 import android.app.Activity
+import android.content.Context
 
-internal fun createLocationAdapter(activity: Activity): LocationAdapter = createWorkerLocationAdapter(activity)
+internal fun createLocationAdapter(_activity: Activity): LocationAdapter? = null
 
-internal fun createWorkerLocationAdapter(_context: android.content.Context): LocationAdapter =
-    object : LocationAdapter {
-        override fun execute(
-            requestId: Long,
-            operation: String,
-            payload: String,
-            complete: NativeResultHandler,
-        ) {
-            complete(
-                NativeResult.Failure(
-                    NativeErrorKind.UNAVAILABLE,
-                    "Location is not enabled",
-                    false,
-                ),
-            )
-        }
-
-        override fun cancel(requestId: Long) = Unit
-
-        override fun requiredPermission(payload: String): String? = null
-
-        override fun stop() = Unit
-    }
+internal fun createWorkerLocationAdapter(_context: Context): LocationAdapter? = null
