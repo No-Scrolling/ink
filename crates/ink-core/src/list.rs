@@ -1,6 +1,6 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{ops::Range, sync::Arc};
 
-use std::ops::Range;
+use rustc_hash::FxHashMap;
 
 mod sequence;
 use sequence::{Entry, Tree};
@@ -206,7 +206,7 @@ pub(super) struct ListMetrics {
 #[derive(Clone)]
 struct HeightIndex {
     width: u32,
-    measured: HashMap<Arc<str>, (u64, f32)>,
+    measured: FxHashMap<Arc<str>, (u64, f32)>,
     rows: Tree<Option<f32>>,
 }
 
@@ -214,12 +214,12 @@ impl HeightIndex {
     fn new(width: u32, len: usize) -> Self {
         Self {
             width,
-            measured: HashMap::new(),
+            measured: FxHashMap::default(),
             rows: Tree::new(&vec![None; len]),
         }
     }
 
-    fn rebuild(&mut self, order: &ListRows, current: &HashMap<&str, u64>) {
+    fn rebuild(&mut self, order: &ListRows, current: &FxHashMap<&str, u64>) {
         self.measured
             .retain(|key, (version, _)| current.get(&**key) == Some(version));
         let measured: Vec<_> = order

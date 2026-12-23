@@ -1,4 +1,6 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+
+use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Queue {
@@ -21,8 +23,8 @@ struct Ghost {
 // with large textures admitted to core instead of bypassing retention.
 pub(super) struct Merlin {
     capacity: usize,
-    entries: HashMap<u64, Entry>,
-    ghosts: HashMap<u64, Ghost>,
+    entries: FxHashMap<u64, Entry>,
+    ghosts: FxHashMap<u64, Ghost>,
     filter: VecDeque<u64>,
     staging: VecDeque<u64>,
     core: VecDeque<u64>,
@@ -37,8 +39,8 @@ impl Merlin {
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             capacity,
-            entries: HashMap::new(),
-            ghosts: HashMap::new(),
+            entries: FxHashMap::default(),
+            ghosts: FxHashMap::default(),
             filter: VecDeque::new(),
             staging: VecDeque::new(),
             core: VecDeque::new(),

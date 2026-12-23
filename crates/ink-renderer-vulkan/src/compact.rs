@@ -6,11 +6,11 @@ use crate::gpu;
 use std::time::Instant;
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
     ops::Range,
 };
 
 use ab_glyph::{Font, PxScale, ScaleFont};
+use rustc_hash::{FxHashMap, FxHashSet};
 #[cfg(any(feature = "image", not(target_os = "android")))]
 use anyhow::Context;
 use anyhow::{Result, anyhow};
@@ -307,8 +307,8 @@ struct CachedImage {
 
 #[cfg(any(feature = "image", not(target_os = "android")))]
 struct ImageCache {
-    images: HashMap<u64, CachedImage>,
-    transient: HashSet<u64>,
+    images: FxHashMap<u64, CachedImage>,
+    transient: FxHashSet<u64>,
     policy_changed: bool,
     policy: crate::merlin::Merlin,
     frame: u64,
@@ -322,8 +322,8 @@ struct ImageCache {
 impl ImageCache {
     fn new() -> Self {
         Self {
-            images: HashMap::new(),
-            transient: HashSet::new(),
+            images: FxHashMap::default(),
+            transient: FxHashSet::default(),
             policy_changed: false,
             policy: crate::merlin::Merlin::new(IMAGE_CACHE_BYTES),
             frame: 0,
@@ -442,7 +442,7 @@ impl ImageCache {
         )
     }
 
-    fn trim(&mut self, protected: &HashSet<u64>) {
+    fn trim(&mut self, protected: &FxHashSet<u64>) {
         // Rejected images remain available for their current draw, then retire when unpinned.
         for id in self.transient.extract_if(|id| !protected.contains(id)).collect::<Vec<_>>() {
             self.images.remove(&id);
@@ -1247,7 +1247,7 @@ impl Renderer {
         }
         draws.extend(scroll_draws);
         self.image_cache
-            .trim(&draws.iter().map(|draw| draw.id).chain(scene.preloaded_images.iter().map(ImageData::id)).collect::<HashSet<_>>());
+            .trim(&draws.iter().map(|draw| draw.id).chain(scene.preloaded_images.iter().map(ImageData::id)).collect::<FxHashSet<_>>());
         Ok((images, draws))
     }
 
@@ -1259,7 +1259,7 @@ impl Renderer {
             draws,
         } = geometry;
         let mut pages = [0; MAX_PAGES];
-        let mut groups = HashMap::<(bool, usize), Vec<TextInstance>>::new();
+        let mut groups = FxHashMap::<(bool, usize), Vec<TextInstance>>::default();
         for run in &runs {
             for glyphs in &run.system_glyphs {
                 groups
@@ -1364,7 +1364,7 @@ impl Renderer {
     }
 
     fn prepare_text_runs(&mut self, scene: &Scene) -> Result<Vec<PreparedTextRun>> {
-        let mut previous = HashMap::<SmolStr, Vec<PreparedTextRun>>::new();
+        let mut previous = FxHashMap::<SmolStr, Vec<PreparedTextRun>>::default();
         for prepared in std::mem::take(&mut self.prepared.text_runs) {
             previous
                 .entry(prepared.run.text.clone())
@@ -1418,7 +1418,7 @@ impl Renderer {
         let visual_text = ink_core::visual_text(&run.text);
         let mut instances = Vec::new();
         let mut pages = [0; MAX_PAGES];
-        let mut system_glyphs = HashMap::<usize, Vec<TextInstance>>::new();
+        let mut system_glyphs = FxHashMap::<usize, Vec<TextInstance>>::default();
         let clip = intersect(run.rect, run.clip);
         if clip.width > 0.0 && clip.height > 0.0 {
             let size = run.font_size.round().clamp(1.0, u16::MAX as f32) as u16;

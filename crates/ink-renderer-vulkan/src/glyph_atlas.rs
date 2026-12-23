@@ -1,4 +1,6 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
 
 use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
 use anyhow::{Result, anyhow};
@@ -34,7 +36,7 @@ struct GlyphRaster {
 
 #[derive(Default)]
 pub(crate) struct GlyphRasterCache {
-    glyphs: HashMap<(usize, GlyphId, u16), Arc<GlyphRaster>>,
+    glyphs: FxHashMap<(usize, GlyphId, u16), Arc<GlyphRaster>>,
     pub bytes: usize,
     #[cfg(feature = "perf")]
     pub rasterisations: u64,
@@ -136,10 +138,10 @@ struct Page {
 pub(crate) struct GlyphAtlas {
     pub size: u32,
     pub rasters: GlyphRasterCache,
-    pub characters: HashMap<(char, FontWeight, u16), CachedCharacter>,
+    pub characters: FxHashMap<(char, FontWeight, u16), CachedCharacter>,
     pages: Vec<Page>,
-    glyphs: HashMap<(usize, GlyphId, u16), CachedGlyph>,
-    masks: HashMap<u64, CachedMask>,
+    glyphs: FxHashMap<(usize, GlyphId, u16), CachedGlyph>,
+    masks: FxHashMap<u64, CachedMask>,
     frame: u64,
     next_generation: u64,
     stream: Option<GlyphStream>,
@@ -154,10 +156,10 @@ impl GlyphAtlas {
         Ok(Self {
             size: PAGE_SIZE,
             rasters: GlyphRasterCache::default(),
-            characters: HashMap::new(),
+            characters: FxHashMap::default(),
             pages: Vec::new(),
-            glyphs: HashMap::new(),
-            masks: HashMap::new(),
+            glyphs: FxHashMap::default(),
+            masks: FxHashMap::default(),
             frame: 0,
             next_generation: 1,
             stream: None,
