@@ -43,7 +43,8 @@ const views: Record<string, string> = {
   image: image(""), imageFit: image('fit="cover"'), imageRotation: image("rotation={90}"), imageBackground: image('background="#404040"'),
   imageCrop: image('fit="cover" zoomable crop={{ zoom: 2, x: 0.5, y: 0.5 }} onCropChange={add}'), imageGuides: image("horizontalGuides={[0.25, 0.5]}"),
   imageOverlay: image('overlay={{ src: "https://ink.invalid/b.png", x: 0, y: 0, width: 0.5, height: 0.5 }}'), imageBleed: image("bleed"),
-  imageFillWidth: image("fillWidth"), imageZoomable: image("zoomable"), imageLoop: image("loop"), imagePreload: image('preload={["https://ink.invalid/c.jpg"]}'),
+  imageFillWidth: image("fillWidth"), imageZoomable: image("zoomable"),
+  imageZoomableMissing: '<Image src="https://ink.invalid/missing.jpg" width={60} height={200} zoomable />', imageLoop: image("loop"), imagePreload: image('preload={["https://ink.invalid/c.jpg"]}'),
   imagePress: image("onPress={add}"), imagePlayIcon: image("playIcon"), imageVideo: image("videoController={7}"),
   imageSwipe: image("onSwipe={add}"), imageSwipeOneWay: image("onSwipe={add} hasNext={false}"), imageSwipeOtherWay: image("onSwipe={add} hasPrevious={false}"),
   input: input(""), inputFocus: input("autoFocus"), inputPlaceholder: '<TextInput value="" onChange={add} placeholder="Type" />',
@@ -77,6 +78,8 @@ const views: Record<string, string> = {
   playingSkip: player('previous={{ kind: "skip", seconds: 10 }} next={{ kind: "skip", seconds: 30, onLongPress: add }}'),
   playingActions: player('actions={[{ icon: settings, onPress: add }, { label: "1x", selected: true, onPress: add }]}'),
   conversation: `<ConversationScreen title="Chat" messages={messages} draft="" onDraftChange={add} onSend={add} />`,
+  playingNext: "<PlayingNext />",
+  messageImage: '<Message text="Look" timestamp={0} image={{ src: "https://ink.invalid/a.gif", width: 200, height: 100 }} />',
   message: "<Message {...messages[0]} />", messageOutgoing: '<Message text="Sent" timestamp={0} outgoing status="failed" onRetry={add} />',
   confirmation: '<Confirmation title="Delete" confirmLabel="Delete" onConfirm={add}>Sure?</Confirmation>',
   errorState: '<Screen><ErrorState message="Failed" onRetry={add} /></Screen>', loadingState: "<Screen><LoadingState /></Screen>",
@@ -107,8 +110,8 @@ await Promise.all(Array.from({ length: Math.min(8, availableParallelism()) }, as
   while (next < names.length) {
     const name = names[next++], view = views[name], directory = resolve(output, name);
     const used = [...new Set(view.match(/<[A-Z]\w+/g)?.map(tag => tag.slice(1)))], whole = screens.has(used[0]) || /Playing|Picker/.test(view);
-    const local = used.filter(tag => tag === "Assigned" || tag === "Rest");
-    const imports = new Set([...used.filter(tag => !local.includes(tag)), "Text", ...whole ? [] : ["Stack"]]);
+    const local = used.filter(tag => ["Assigned", "Rest", "PlayingNext"].includes(tag));
+    const imports = new Set([...used.filter(tag => !local.includes(tag)), "Text", ...local.includes("PlayingNext") ? ["PlayingScreen"] : [], ...whole ? [] : ["Stack"]]);
     await mkdir(resolve(directory, "app"), { recursive: true });
     await mkdir(resolve(directory, "node_modules"));
     await symlink(resolve(root, "packages/ink"), resolve(directory, "node_modules/ink"));
@@ -117,7 +120,7 @@ await Promise.all(Array.from({ length: Math.min(8, availableParallelism()) }, as
     await Bun.write(resolve(directory, "package.json"), '{ "name": "leave-out", "private": true, "dependencies": { "ink": "workspace:*", "react": "19.2.8" } }\n');
     await Bun.write(resolve(directory, "tsconfig.json"), '{ "compilerOptions": { "jsx": "react-jsx", "module": "ESNext", "moduleResolution": "bundler", "target": "ES2022", "noEmit": true, "skipLibCheck": true } }\n');
     await Bun.write(resolve(directory, "app/index.tsx"), `// @ts-nocheck
-import { cloneElement, createElement } from "react";
+import { cloneElement, createElement, useState } from "react";
 import { ${[...imports].join(", ")} } from "ink";
 import { onNativeMessage } from "ink/native";
 ${/\bsettings\b/.test(view) ? 'import { settings } from "ink/icons";\n' : ""}
@@ -129,6 +132,7 @@ function add(...values) { calls.push(values.map(value => typeof value === "objec
 onNativeMessage("test", () => { setTimeout(() => setTimeout(() => __inkPost({ type: "settled", calls: calls.splice(0) }), 0), 0); });
 ${local.includes("Assigned") ? `function Assigned() { const props = {}; for (const [name, value] of JSON.parse('[["size",18],["maxLines",1]]')) props[name] = value; return <Text {...props}>${words}</Text>; }` : ""}
 ${local.includes("Rest") ? "function Rest({ children, ...rest }) { return <Text {...rest}>{children}</Text>; }" : ""}
+${local.includes("PlayingNext") ? `function PlayingNext() { const [track, setTrack] = useState(0); return ${player("image={`https://ink.invalid/${track}.jpg`} onTitlePress={() => setTrack(track + 1)}")}; }` : ""}
 export default function App() { return ${whole ? view.replace(/^\{(.*)\}$/, "$1") : `<Stack>${view}</Stack>`}; }
 `);
     const child = Bun.spawn([compiler, "native", resolve(directory, "ink.toml")], { cwd: root, stdout: "pipe", stderr: "pipe" });

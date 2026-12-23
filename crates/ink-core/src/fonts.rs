@@ -72,7 +72,7 @@ impl TextStyle {
     #[inline]
     pub fn tabular_numbers(self) -> bool {
         self.tabular_numbers && (sets!("tabularNumbers") || uses!("row") || uses!("toggle") || uses!("capture")
-            || cfg!(any(feature = "ui-playing", feature = "video")))
+            || has!("ui-playing") || has!("video"))
     }
 
     /// The letter spacing in pixels for text laid out at `size` pixels of ascent-to-descent
