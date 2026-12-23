@@ -1,7 +1,8 @@
-"""Writes crates/ink-core/src/unicode.bin from the data inside the Unicode crates of Cargo.lock.
+"""Writes crates/ink-core/src/unicode.bin, and unicode-android.bin for Android, whose ICU has the line
+break and bidirectional classes, from the data inside the Unicode crates of Cargo.lock.
 
 Run it with `uv run python scripts/update_unicode_table.py` after updating one of them;
-test/unit/core-unicode.rs compares the result with the crates.
+test/unit/core-unicode.rs compares the results with the crates.
 """
 
 import json
@@ -102,21 +103,30 @@ emoji = spread(ranges((properties / "tables.rs").read_text(), "const EMOJI_STATU
                else 3 if name.startswith("EmojiPresentation") else 1)
 breaks, pairs = line_breaks((source_root / "tables.rs").read_text())
 
-classes, runs = {}, []
-for code in range(CODE_POINTS):
-    key = (breaks[code], direction[code], grapheme[code] | extend[code], emoji[code])
-    identifier = classes.setdefault(key, len(classes))
-    if not runs or runs[-1][1] != identifier:
-        runs.append((code, identifier))
-assert len(classes) <= 256
 
-starts = [start for start, _ in runs] + [CODE_POINTS]
-table = bytearray(pairs)
-table.append(len(classes) - 1)
-table.extend(value for key in classes for value in key)
-table.extend(len(runs).to_bytes(2, "little"))
-for start, end in zip(starts, starts[1:]):
-    table.extend(varint(end - start))
-table.extend(identifier for _, identifier in runs)
-(ROOT / "crates/ink-core/src/unicode.bin").write_bytes(table)
-print(f"{len(classes)} classes, {len(runs)} runs, {len(table)} bytes")
+
+def write(name, head, keys):
+    """The head, then the distinct keys, then which of them each run of code points has."""
+    classes, runs = {}, []
+    for code, key in enumerate(keys):
+        identifier = classes.setdefault(key, len(classes))
+        if not runs or runs[-1][1] != identifier:
+            runs.append((code, identifier))
+    assert len(classes) <= 256
+
+    starts = [start for start, _ in runs] + [CODE_POINTS]
+    table = bytearray(head)
+    table.append(len(classes) - 1)
+    table.extend(value for key in classes for value in key)
+    table.extend(len(runs).to_bytes(2, "little"))
+    for start, end in zip(starts, starts[1:]):
+        table.extend(varint(end - start))
+    table.extend(identifier for _, identifier in runs)
+    (ROOT / "crates/ink-core/src" / name).write_bytes(table)
+    print(f"{name}: {len(classes)} classes, {len(runs)} runs, {len(table)} bytes")
+
+
+graphemes = [grapheme[code] | extend[code] for code in range(CODE_POINTS)]
+write("unicode.bin", pairs, zip(graphemes, emoji, breaks, direction))
+# Android keeps the line break classes of Latin-1, so that such text needs no call to ICU.
+write("unicode-android.bin", pairs + bytes(breaks[:256]), zip(graphemes, emoji))
