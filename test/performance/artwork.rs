@@ -62,8 +62,10 @@ pub(super) fn run(samples: usize, warmup: usize) -> Vec<Value> {
 
 /// Renderer-only decoded artwork arrival, scroll transforms and cache revisits.
 pub(super) fn scroll_arrivals(samples: usize, warmup: usize) -> Value {
+    // Together these take 96 MiB, which the renderer's 64 MiB of cached images cannot hold.
+    const SIDE: u32 = 1024;
     let images = (0..24)
-        .map(|index| image(index, 512, false))
+        .map(|index| image(index, SIDE, false))
         .collect::<Vec<_>>();
     let row_path = (0..10).chain((0..10).rev()).collect::<Vec<_>>();
     let clip = Rect {
@@ -182,7 +184,7 @@ pub(super) fn scroll_arrivals(samples: usize, warmup: usize) -> Value {
     assert_eq!(
         unique.len(),
         24,
-        "trace must exceed the eight-cover cache working set"
+        "trace must exceed the cache working set"
     );
     assert!(
         revisit_misses > 0,
@@ -193,7 +195,7 @@ pub(super) fn scroll_arrivals(samples: usize, warmup: usize) -> Value {
         results,
         json!({
             "frames":samples,"warmup_frames":warmup,"minimum_sustained_frames":120,
-            "unique_images":24,"image":[512,512],"source_image_bytes":24*512*512*4,
+            "unique_images":24,"image":[SIDE,SIDE],"source_image_bytes":24*SIDE*SIDE*4,
             "maximum_images_per_scene":6,"scrolling":true,"scroll_clip":[0,64,1080,1136],
             "revisit_cache_misses_including_warmup":revisit_misses,"frames_detail":frames,
             "correctness":endpoints,
