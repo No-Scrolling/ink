@@ -290,6 +290,7 @@ macro_rules! impl_font {
                 self.0.as_face_ref().number_of_glyphs() as _
             }
 
+            #[cfg(feature = "extras")]
             fn codepoint_ids(&self) -> crate::CodepointIdIter<'_> {
                 let face_ref = self.0.as_face_ref();
 
@@ -324,6 +325,7 @@ macro_rules! impl_font {
                 crate::CodepointIdIter { inner }
             }
 
+            #[cfg(feature = "extras")]
             fn glyph_raster_image2(&self, id: GlyphId, size: u16) -> Option<v2::GlyphImage<'_>> {
                 use GlyphImageFormat::*;
 
@@ -348,6 +350,7 @@ macro_rules! impl_font {
                 })
             }
 
+            #[cfg(feature = "extras")]
             fn glyph_svg_image(&self, id: GlyphId) -> Option<GlyphSvg<'_>> {
                 let img = self.0.as_face_ref().glyph_svg_image(id.into())?;
 

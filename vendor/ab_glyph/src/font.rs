@@ -190,6 +190,7 @@ pub trait Font {
     /// # assert_eq!(map.len(), 908);
     /// # Ok(()) }
     /// ```
+    #[cfg(feature = "extras")]
     fn codepoint_ids(&self) -> crate::CodepointIdIter<'_>;
 
     /// Returns a pre-rendered image of the glyph.
@@ -204,6 +205,7 @@ pub trait Font {
         since = "0.2.22",
         note = "Deprecated in favor of `glyph_raster_image2`"
     )]
+    #[cfg(feature = "extras")]
     fn glyph_raster_image(&self, id: GlyphId, pixel_size: u16) -> Option<crate::GlyphImage<'_>> {
         self.glyph_raster_image2(id, pixel_size)
             .map(|i| crate::GlyphImage {
@@ -221,6 +223,7 @@ pub trait Font {
     /// used to select between multiple possible images (if present); the returned image will
     /// likely not match this value, requiring you to scale it to match the target resolution.
     /// To get the largest image use `u16::MAX`.
+    #[cfg(feature = "extras")]
     fn glyph_raster_image2(&self, id: GlyphId, pixel_size: u16) -> Option<v2::GlyphImage<'_>>;
 
     /// Returns raw SVG data of a range of glyphs which includes this one.
@@ -228,6 +231,7 @@ pub trait Font {
     /// Some fonts define their images as SVG rather than a raster format. SVG data here is raw and
     /// should be rendered and/or decompressed by the caller, and scaled appropriately. The SVG file
     /// might include a series of glyphs as nodes.
+    #[cfg(feature = "extras")]
     fn glyph_svg_image(&self, id: GlyphId) -> Option<GlyphSvg<'_>> {
         _ = id;
         None // Avoid breaking external Font impls.
@@ -389,16 +393,19 @@ impl<F: Font> Font for &F {
     }
 
     #[inline]
+    #[cfg(feature = "extras")]
     fn codepoint_ids(&self) -> crate::CodepointIdIter<'_> {
         (*self).codepoint_ids()
     }
 
     #[inline]
+    #[cfg(feature = "extras")]
     fn glyph_raster_image2(&self, id: GlyphId, size: u16) -> Option<v2::GlyphImage<'_>> {
         (*self).glyph_raster_image2(id, size)
     }
 
     #[inline]
+    #[cfg(feature = "extras")]
     fn glyph_svg_image(&self, id: GlyphId) -> Option<GlyphSvg<'_>> {
         (*self).glyph_svg_image(id)
     }
