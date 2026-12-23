@@ -622,13 +622,6 @@ dependencies {
         implementation("androidx.media3:media3-exoplayer-dash:1.10.1")
         implementation("androidx.media3:media3-session:1.10.1")
     }
-    if (inkUsesPhotoCapture.get() || inkUsesCodeScanner.get()) {
-        implementation("androidx.lifecycle:lifecycle-runtime:2.6.2")
-        implementation("androidx.camera:camera-core:1.5.0")
-        implementation("androidx.camera:camera-camera2:1.5.0")
-        implementation("androidx.camera:camera-lifecycle:1.5.0")
-        implementation("androidx.camera:camera-view:1.5.0")
-    }
     if (inkUsesCodeScanner.get() || inkUsesBarcodeGenerate.get()) {
         implementation("com.google.zxing:core:3.5.4")
     }

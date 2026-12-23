@@ -4,7 +4,6 @@ import android.graphics.Canvas
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import androidx.camera.core.UseCase
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -26,7 +25,7 @@ private class InkPhotoCaptureFeature(
     private var attempt: String? = null
     private var reviewPixels: NativeResult.Pixels? = null
 
-    private val camera = InkDirectPhotoCamera(
+    override val camera = InkDirectPhotoCamera(
         host.activity,
         host.facing,
         onReview = { pixels ->
@@ -67,8 +66,7 @@ private class InkPhotoCaptureFeature(
     override fun image(source: String): NativeResult.Pixels? =
         if (source == "$REVIEW_PREFIX$attempt") reviewPixels else null
 
-    override val useCases = emptyList<UseCase>()
-    override val capturePreview = FrameLayout(host.activity).apply {
+    override val view = FrameLayout(host.activity).apply {
         addView(camera.preview, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
         ))
@@ -76,9 +74,6 @@ private class InkPhotoCaptureFeature(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
         ))
     }
-    override fun openCamera(onReady: () -> Unit) = camera.open(onReady)
-    override fun releaseCamera() = camera.release()
-
     override fun start() {
         camera.preview.contentDescription = "Tap to take photo"
         camera.preview.isClickable = true
