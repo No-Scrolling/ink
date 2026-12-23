@@ -97,13 +97,13 @@ static bool date_clock(DateText* t, int least) {
   return true;
 }
 
-// `+hh`, `+hhmm` or `+hh:mm`.
-static bool date_zone(DateText* t) {
+// `+hh`, `+hhmm` or `+hh:mm`. The loose form also has `+h`.
+static bool date_zone(DateText* t, int least) {
   const char* start = t->at;
   const int sign = *t->at++ == '-' ? -1 : 1;
   double hours, minutes = 0;
   const char* digits = t->at;
-  if (date_digits(t, 2, 4, &hours)) {
+  if (date_digits(t, least, 4, &hours)) {
     const int count = t->at - digits;
     bool fine = count != 3;
     if (count == 4) { minutes = fmod(hours, 100); hours = floor(hours / 100); }
@@ -135,7 +135,7 @@ static bool date_parse_iso(DateText* t) {
     if (!date_clock(t, 2)) return false;
   }
   if (date_skip(t, 'Z')) t->local = false;
-  else if ((*t->at == '+' || *t->at == '-') && !date_zone(t)) return false;
+  else if ((*t->at == '+' || *t->at == '-') && !date_zone(t, 2)) return false;
   return !*t->at;
 }
 
@@ -165,7 +165,7 @@ static bool date_parse_loose(DateText* t) {
     double value;
     int month = 12;
     if (c == '+' || c == '-') {
-      if (!has_time || !date_zone(t)) {
+      if (!has_time || !date_zone(t, 1)) {
         t->at++;
         if (date_digits(t, 1, 9, &value)) {
           if (c == '-' && !value) return false;
