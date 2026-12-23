@@ -45,10 +45,6 @@
       ]
     },
     "compiled": {
-      "Date.parse of \"5\" is implementation-defined": [
-        "classic/coerce | date coercion",
-        "v3/coerce | date coercion"
-      ],
       "z.compile needs new Function": [
         "classic/prefault | prefault preserves transformed undefined output",
         "classic/prefault | undefined prefault preserves object keys (jitless: %s) 0",
