@@ -253,7 +253,7 @@ private class InkLocationAdapter(private val context: Context, private val allow
             .maxByOrNull { fix -> fix.location.elapsedRealtimeNanos }
     }
 
-    private fun cacheProviders(accuracy: String): List<String> = buildList {
+    private fun cacheProviders(accuracy: String): List<String> = ArrayList<String>().apply {
         add(LocationManager.FUSED_PROVIDER)
         if (accuracy == PRECISE) {
             add(LocationManager.GPS_PROVIDER)
@@ -262,10 +262,10 @@ private class InkLocationAdapter(private val context: Context, private val allow
         add(LocationManager.PASSIVE_PROVIDER)
     }
 
-    private fun freshProviders(accuracy: String): List<String> = buildList {
+    private fun freshProviders(accuracy: String): List<String> = ArrayList<String>().apply {
         if (accuracy == APPROXIMATE && providerEnabled(LocationManager.FUSED_PROVIDER)) {
             add(LocationManager.FUSED_PROVIDER)
-            return@buildList
+            return@apply
         }
         if (accuracy == PRECISE && providerEnabled(LocationManager.GPS_PROVIDER)) {
             add(LocationManager.GPS_PROVIDER)
