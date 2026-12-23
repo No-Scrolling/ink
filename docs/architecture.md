@@ -3,7 +3,7 @@ title: "How Ink works"
 description: "How Ink builds and runs apps."
 ---
 
-Ink runs React-compatible TypeScript apps on Android with Preact. Release builds compile the JavaScript to machine code, and development builds run it with QuickJS-ng. Rust handles layout, input and rendering through Vulkan.
+Ink runs React-compatible TypeScript apps on Android with its own React runtime. Release builds compile the JavaScript to machine code, and development builds run it with QuickJS-ng. Rust handles layout, input and rendering through Vulkan.
 
 ## Building an app
 
@@ -89,7 +89,7 @@ JNI symbol names must be unique across both crates. A combined library has one
 
 ## Running an app
 
-Preact runs on a dedicated JavaScript thread. It manages app state and sends UI changes to Rust. Native API calls return promises so file and network operations do not block that thread.
+The app and Ink’s React runtime run on a dedicated JavaScript thread. It manages app state and sends UI changes to Rust. Native API calls return promises so file and network operations do not block that thread.
 
 Rust schedules store and read-only SQLite requests on worker threads. A Kotlin backend calls Android's built-in SQLite synchronously on those threads, and Rust sends results directly to the JavaScript queue. Android APKs do not bundle a SQLite engine. Encryption runs as a Rust native function. These modules retain the native request timeouts, cancellation and result-size limits. Android services such as Keystore, networking, camera and location use Kotlin adapters.
 
@@ -99,7 +99,7 @@ The workspace pins `rquickjs-sys` to upstream commit `7a23f6f02f5396b41283b25a0d
 
 `Text` and `Stack` are typed host elements, so neither needs a component wrapper. JSX and `createElement` use the same path; these exports are host names, not callable component functions. Primitive Text content lives on its host node, while mixed and nested text use child nodes. The renderer resolves Text's `href` into a press handler and checks that links do not also supply `onPress`. Native Stack handles its optional press behaviour.
 
-Rust measures text, positions components, handles gestures and draws the screen. It keeps the UI tree between updates and applies Preact changes in batches.
+Rust measures text, positions components, handles gestures and draws the screen. It keeps the UI tree between updates and applies the runtime’s changes in batches.
 
 ```text
 Component state changes
@@ -115,13 +115,21 @@ Scrolling continues natively while JavaScript is busy. New content and actions t
 
 ### JavaScript compatibility
 
-Apps keep importing from `react` and using `@types/react`. The compiler aliases React imports to Preact and Ink adapters, and JSX runtimes to Ink’s native vnode factory, and React DOM imports to Preact’s compatibility modules. Ink’s own components use Preact core; its memoised rows use a class with `shouldComponentUpdate`.
+Apps keep importing from `react` and using `@types/react`. The compiler aliases `react`, the JSX runtimes, `react/compiler-runtime` and `react-dom` to Ink’s runtime in `packages/ink/src`. React’s reconciler and scheduler are absent from app bundles.
 
-The React Compiler still targets React 19. Ink supplies the compiler’s per-component memo cache through Preact hooks. React’s reconciler and scheduler are absent from app bundles. The native operation protocol is unchanged.
+The runtime reconciles elements straight into Ink’s host tree and sends the native operations. It renders, runs effects and attaches refs in React 19’s order, which `test/compiler/react-conformance.test.ts` checks against React itself. Function components, state, effects and host nodes are the core. Context, classes, `memo`, `Suspense`, `Activity` and portals are separate modules that an app links only if it uses them.
 
-Development uses Prefresh with Oxc’s refresh registrations and hook signatures. Component body edits retain state; changing the hook signature resets it. The existing development module cache and full-reload compatibility checks remain in place. Ink defers the development root update until Prefresh has replaced mounted component types.
+The React Compiler still targets React 19. Ink supplies its per-component memo cache.
 
-Preact updates run to completion on the JavaScript thread. React’s concurrent scheduling is not available: transitions run synchronously and deferred values update immediately. Ink does not provide a browser DOM, server rendering or React Server Components.
+Fast refresh uses Ink’s runtime with Oxc’s refresh registrations and hook signatures. Component body edits retain state; changing the hook signature resets it. The existing development module cache and full-reload compatibility checks remain in place. Ink defers the development root update until refresh has replaced mounted component types.
+
+Renders run to completion on the JavaScript thread. These behaviours differ from React:
+
+- There is no concurrent scheduling. Transitions render as ordinary batched updates, and `useDeferredValue` returns the new value at once.
+- A transition that suspends shows the `Suspense` fallback instead of the previous content.
+- An error that no boundary catches stops the app and leaves the last screen, instead of unmounting the tree.
+- `react-dom` provides only `createPortal`, `flushSync` and `unstable_batchedUpdates`. A portal’s container is a host node from a ref.
+- Ink has no browser DOM, server rendering or React Server Components.
 
 ### Updating the screen
 
@@ -139,7 +147,7 @@ Images with fixed bounds can finish loading without recalculating layout.
 
 Lists render rows around the visible area and measure their heights automatically. Stable keys keep the scroll position when rows change. See [Lists](/lists).
 
-The renderer reuses prepared text and image geometry. Text, icons and images share one textured pipeline. It combines adjacent draws of the same image without changing their order. A completed Preact update can replace a queued frame callback and render as soon as the GPU is ready. Active gestures, flings and scene animations stay paced by Android’s frame scheduler. Submission still goes through Android’s presentation pipeline; rendering immediately does not bypass the display’s refresh rate.
+The renderer reuses prepared text and image geometry. Text, icons and images share one textured pipeline. It combines adjacent draws of the same image without changing their order. A completed update can replace a queued frame callback and render as soon as the GPU is ready. Active gestures, flings and scene animations stay paced by Android’s frame scheduler. Submission still goes through Android’s presentation pipeline; rendering immediately does not bypass the display’s refresh rate.
 
 Input activation, haptic feedback and scene changes are separate signals. A tap that only dispatches a JavaScript callback does not redraw the old scene; the completed commit requests its frame.
 
@@ -160,7 +168,7 @@ Text and icons share a texture cache that starts at 1 MiB. When it fills, Ink cl
 | Detached audio | Playback is stopped or Android terminates it. |
 | Saved settings and queued jobs | Data is deleted or app storage is cleared. |
 
-Ink keeps hidden screens mounted and sends native visibility changes without adding layout nodes. Ink hooks and app or library calls to `useEffect`, `useLayoutEffect`, `useSyncExternalStore` and `useImperativeHandle` from `react` disconnect while hidden and reconnect when shown. State and native nodes are retained. Hidden parent prop changes are applied when shown. Layout effects run before passive effects; hiding cleans up parents before children, and showing restarts children before parents. Class lifecycles and host refs retain Preact’s behaviour; see [remaining runtime differences](preact-migration.md#remaining-differences).
+Ink keeps hidden screens mounted and sends native visibility changes without adding layout nodes. Ink hooks and app or library calls to `useEffect`, `useLayoutEffect`, `useSyncExternalStore` and `useImperativeHandle` from `react` disconnect while hidden and reconnect when shown. State and native nodes are retained. Hidden parent prop changes are applied when shown. Layout effects run before passive effects; hiding cleans up parents before children, and showing restarts children before parents. Hiding also detaches refs and calls `componentWillUnmount` on class components, and showing attaches them and calls `componentDidMount` again, as React does.
 
 Putting the app in the background does not unsubscribe its screen from resources. Native modules handle backgrounding separately; check the module’s page for its behaviour.
 
