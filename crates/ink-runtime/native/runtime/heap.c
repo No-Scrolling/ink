@@ -134,6 +134,11 @@ COLD static void* alloc_slow(size_t bytes) {
 // Zeroed memory for a cell. Collecting happens only here.
 static void* gc_alloc(size_t bytes, enum Kind kind) {
   Cell* cell;
+#ifdef COLLECT_EVERY
+  // For tests: collecting this often finds the values that marking misses.
+  static u32 count;
+  if (S->started && ++count % COLLECT_EVERY == 0) gc_collect();
+#endif
   if (likely(bytes <= 512)) {
     Run* run = &H->runs[(bytes - 1) / 16];
     const size_t rounded = (bytes + 15) & ~15ull;
@@ -312,9 +317,11 @@ __attribute__((noinline)) static void collect_from(uintptr_t stack) {
 }
 
 __attribute__((noinline)) static void gc_collect(void) {
-  // Puts every register that a caller may be using on the stack.
-  __builtin_unwind_init();
-  collect_from((uintptr_t)__builtin_frame_address(0));
+  // Every register that a caller may keep a value in.
+  u64 kept[20];
+  __asm__ volatile("stp x19, x20, [%0]\n stp x21, x22, [%0, 16]\n stp x23, x24, [%0, 32]\n stp x25, x26, [%0, 48]\n stp x27, x28, [%0, 64]\n str x29, [%0, 80]\n"
+    "stp d8, d9, [%0, 96]\n stp d10, d11, [%0, 112]\n stp d12, d13, [%0, 128]\n stp d14, d15, [%0, 144]" : : "r"(kept) : "memory");
+  collect_from((uintptr_t)kept);
 }
 
 static void release_free_blocks(void) {
