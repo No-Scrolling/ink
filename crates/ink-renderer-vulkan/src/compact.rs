@@ -1267,7 +1267,7 @@ impl Renderer {
             }
         }
         let mut groups = groups.into_iter().collect::<Vec<_>>();
-        groups.sort_by_key(|((scrolling, page), _)| (*scrolling, *page));
+        groups.sort_unstable_by_key(|(key, _)| *key);
         let mut system_instances = Vec::new();
         let mut system_draws = Vec::with_capacity(groups.len());
         for ((scrolling, page), instances) in groups {
