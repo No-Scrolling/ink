@@ -51,7 +51,7 @@ struct Entry {
 struct Pack {
     map: Option<Arc<memmap2::Mmap>>,
     file: Option<File>,
-    index: ink_protocol::SmallMap<(bool, u64), Entry>,
+    index: rustc_hash::FxHashMap<(bool, u64), Entry>,
     revision: u64,
 }
 
@@ -98,7 +98,7 @@ impl Pack {
             // The pack is only appended to, so mapped records never change underneath readers.
             match unsafe { memmap2::Mmap::map(&file) } { Ok(map) => Some(Arc::new(map)), Err(_) => return empty }
         };
-        let mut index = ink_protocol::SmallMap::new();
+        let mut index = rustc_hash::FxHashMap::default();
         if let Some(map) = &map {
             for offset in (0..whole).step_by(RECORD_BYTES) {
                 let header = &map[offset..offset + HEADER_BYTES];
