@@ -1,7 +1,9 @@
 import { lightos } from "@ink/lightos";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { location, type LocationFix } from "@ink/location";
 import { Button, Field, Screen, Stack, useAction } from "ink";
+
+const getPermission = () => lightos.getPermission("location-approximate");
 
 export default function Location() {
   const watchSession = useRef<AbortController | null>(null);
@@ -34,13 +36,14 @@ export default function Location() {
     await location.stopTracking();
     tracking.run();
   });
-  const permission = useAction(() => lightos.getPermission("location-approximate"));
+  const permission = useAction(getPermission);
   const session = useRef<AbortController | null>(null);
-  const current = () => {
+  // The effect below asks again when this changes.
+  const current = useCallback(() => {
     const controller = new AbortController();
     session.current = controller;
     return location.current({ signal: controller.signal });
-  };
+  }, []);
   const fix = useAction(current);
   const request = useAction(async () => {
     await lightos.requestPermission("location-approximate");
