@@ -21,6 +21,9 @@ declare const __inkIsProxy: (value: unknown) => boolean;
 const isProxy = typeof __inkIsProxy === "function" ? __inkIsProxy : undefined;
 declare const __inkIsDenseArray: (value: unknown) => boolean;
 const isDenseArray = typeof __inkIsDenseArray === "function" ? __inkIsDenseArray : undefined;
+/** May say no to plain data, never yes to other values. */
+declare const __inkIsPlainData: (value: unknown) => boolean;
+const isPlainData = typeof __inkIsPlainData === "function" ? __inkIsPlainData : undefined;
 declare const __inkSameArrayRange: (before: readonly unknown[], earlier: number,
   after: readonly unknown[], later: number, count: number) => boolean;
 const sameArrayRange = typeof __inkSameArrayRange === "function" ? __inkSameArrayRange : undefined;
@@ -34,7 +37,7 @@ function bareFunctionPrototype(value: unknown, owner: Function): value is object
 
 function plainData(value: unknown, cache = plainRecords, visiting = new Set<object>()): boolean {
   if (value === null || typeof value !== "object" && typeof value !== "function") return true;
-  if (cache.has(value)) return true;
+  if (isPlainData?.(value) || cache.has(value)) return true;
   if (isProxy?.(value)) return false;
   if (visiting.has(value) || visiting.size >= 64) return false;
   const prototype = Object.getPrototypeOf(value);
