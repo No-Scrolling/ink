@@ -1189,7 +1189,7 @@ class Pass {
       if (declares || this.#isProps(binding)) return true;
       const parent = this.parents.get(node);
       switch (parent.type) {
-        case "RestElement": case "SpreadElement": case "ReturnStatement": case "BinaryExpression": return true;
+        case "RestElement": case "SpreadElement": case "BinaryExpression": return true;
         case "VariableDeclarator": return parent.id.type === "ObjectPattern";
         case "AssignmentExpression": return parent.left === node || parent.left.type === "ObjectPattern" || parent.left.type === "MemberExpression" && parent.left.object.type === "Identifier" && parent.left.property.type === "Literal";
         case "MemberExpression": return parent.object !== node || !this.#isTarget(parent) || this.parents.get(parent).type === "AssignmentExpression" && (!parent.computed || isKnown(this.evaluate(parent.property)));
