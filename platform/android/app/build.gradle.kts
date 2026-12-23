@@ -119,9 +119,19 @@ val inkUsesTextureView = inkCapabilities.map { capabilities ->
     val cameraSession = ((inkCatalogue["androidCameraSources"] as Map<*, *>)["session"] as Map<*, *>)["capabilities"] as List<*>
     (cameraSession + "maps" + "video").any(capabilities::contains)
 }
-// Apps with Kotlin or Java of their own may place views over Ink and keep a SurfaceView; others render into the
-// window's own surface.
-val inkUsesWindowSurface = rootProject.findProject(":app-native") == null
+// Android draws no views in a window whose surface Ink takes. An app's own Kotlin or Java can only add one with
+// one of these names, or through a library, whose code cannot be seen here.
+val inkAppAddsViews = rootProject.findProject(":app-native")?.projectDir?.walkTopDown()
+    ?.onEnter { it.name != "build" }
+    ?.filter { it.extension in setOf("kt", "java", "kts", "gradle") }
+    ?.any { file ->
+        val names = if (file.extension in setOf("kt", "java")) {
+            "\\bandroid\\.(view|widget|webkit|opengl)\\b|\\bandroidx\\b|ContentView|[wW]indow|[fF]ragment|\\bR\\.(id|layout)\\b"
+        } else "\\bdependencies\\b"
+        Regex(names).containsMatchIn(file.readText())
+    } == true
+// Apps that place views of their own over Ink keep a SurfaceView; others render into the window's own surface.
+val inkUsesWindowSurface = !inkAppAddsViews
 val inkAuthRedirectUri = providers.gradleProperty("inkAuthRedirectUri").orElse("")
 val inkLightSdkVersion = "0.2.7"
 val inkCapabilityFingerprint = inkCapabilities.map { it.sorted().joinToString(",") }
