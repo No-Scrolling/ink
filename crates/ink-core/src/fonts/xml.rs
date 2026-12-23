@@ -117,11 +117,11 @@ fn unescape(mut text: &str, into: &mut String) -> Option<()> {
             "apos" => '\'',
             _ => {
                 let number = entity.strip_prefix('#')?;
-                let code = match number.strip_prefix('x') {
-                    Some(hex) => u32::from_str_radix(hex, 16),
-                    None => number.parse(),
+                let (digits, radix) = match number.strip_prefix('x') {
+                    Some(hex) => (hex, 16),
+                    None => (number, 10),
                 };
-                char::from_u32(code.ok()?)?
+                char::from_u32(u32::from_str_radix(digits, radix).ok()?)?
             }
         });
         text = after;

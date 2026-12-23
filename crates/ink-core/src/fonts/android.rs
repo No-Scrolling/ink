@@ -22,11 +22,11 @@ fn font_file(font: &Element, directory: &Path) -> Option<SystemFont> {
     let filename = font.text.trim();
     if filename.is_empty() { return None; }
     let index = font.attribute("index").unwrap_or("0").parse().ok()?;
-    Some(SystemFont { path: directory.join(filename), index, data: OnceLock::new(), font: OnceLock::new() })
+    Some(SystemFont::new(directory.join(filename), index))
 }
 
 fn font_weight(font: &Element) -> u16 {
-    font.attribute("weight").unwrap_or("400").parse().unwrap_or(400)
+    font.attribute("weight").and_then(|weight| weight.parse().ok()).unwrap_or(400)
 }
 
 /// The static Roboto that Android 14 and later ship for renderers without variable font support.
@@ -53,12 +53,12 @@ impl SystemFamily {
     pub(super) fn load() -> &'static Self {
         Self::first_usable(configs(), Path::new("/system/fonts"))
             .or_else(|| Self::single(FALLBACK.into()))
-            .unwrap_or_else(|| panic!("no usable system font: the default sans-serif family and {FALLBACK} cannot be opened"))
+            .expect("no usable system font")
     }
 
     /// One face that draws every weight, if it opens.
     pub(super) fn single(path: std::path::PathBuf) -> Option<&'static Self> {
-        let font = SystemFont { path, index: 0, data: OnceLock::new(), font: OnceLock::new() };
+        let font = SystemFont::new(path, 0);
         let family = &*Box::leak(Box::new(Self { fonts: vec![font], slots: [0; PRIMARY_FACES], config: None }));
         family.is_usable().then_some(family)
     }
@@ -111,8 +111,8 @@ impl SystemFamily {
 
     pub(super) fn regular_data(&'static self) -> (&'static [u8], u32) {
         let font = &self.fonts[self.slots[FontWeight::Regular.slot()]];
-        font.get().expect("the regular face was checked before use");
-        (font.data.get().and_then(Option::as_ref).map(|data| &data[..]).expect("an opened face is mapped"), font.index)
+        let (data, _) = font.open().expect("the regular face was checked before use");
+        (data, font.index)
     }
 }
 
@@ -125,21 +125,30 @@ pub(super) struct SystemFonts {
 struct SystemFont {
     path: std::path::PathBuf,
     index: u32,
-    data: OnceLock<Option<memmap2::Mmap>>,
-    font: OnceLock<Option<Font<'static>>>,
+    /// The file, once mapped, and the face in it.
+    opened: OnceLock<Option<(&'static [u8], Font<'static>)>>,
 }
 
 impl SystemFont {
-    fn get(&'static self) -> Option<&'static Font<'static>> {
-        self.font.get_or_init(|| {
-            let data = self.data.get_or_init(|| {
-                let file = std::fs::File::open(&self.path).ok()?;
-                // System fonts are read-only. The static collection owns the mapping
-                // for the font's lifetime; the OS pages in only what is used.
-                unsafe { memmap2::Mmap::map(&file).ok() }
-            }).as_ref()?;
-            Font::parse(data, self.index)
+    fn new(path: std::path::PathBuf, index: u32) -> Self {
+        Self { path, index, opened: OnceLock::new() }
+    }
+
+    fn open(&'static self) -> Option<&'static (&'static [u8], Font<'static>)> {
+        self.opened.get_or_init(|| {
+            let file = std::fs::File::open(&self.path).ok()?;
+            // SAFETY: system fonts are read-only, and the OS pages in only what is used.
+            let mapped = unsafe { memmap2::Mmap::map(&file).ok()? };
+            // A file which holds no face here stays mapped, so that the face found can borrow it.
+            let data = std::mem::ManuallyDrop::new(mapped);
+            // SAFETY: the mapping is never dropped.
+            let data: &'static [u8] = unsafe { std::slice::from_raw_parts(data.as_ptr(), data.len()) };
+            Some((data, Font::parse(data, self.index)?))
         }).as_ref()
+    }
+
+    fn get(&'static self) -> Option<&'static Font<'static>> {
+        self.open().map(|(_, font)| font)
     }
 }
 
@@ -166,29 +175,26 @@ impl SystemFonts {
     pub(super) fn from_xml(xml: &str, directory: &Path, skip_default: bool) -> Option<Self> {
         let root = xml::parse(xml).filter(|root| root.name == "familyset")?;
         let mut fonts = Vec::new();
-        let families: Vec<_> = root.children.iter().filter(|node| node.name == "family").collect();
-        for (position, family) in families.iter().enumerate() {
+        let families = || root.children.iter().filter(|node| node.name == "family");
+        for (position, family) in families().enumerate() {
             if is_ignored(family) || (position == 0 && skip_default) { continue; }
             // The first family is Android's default. Other named families are
             // alternatives (serif, monospace, etc.), not the sans-serif fallback.
             if position != 0 && family.attribute("name").is_some() { continue; }
             // Prefer non-UI metrics, as TextView does for apps targeting API 35+.
             // Keep compact-only families on devices without an elegant counterpart.
-            if family.attribute("variant") == Some("compact") && families.iter().any(|other| {
+            if family.attribute("variant") == Some("compact") && families().any(|other| {
                 other.attribute("variant") == Some("elegant")
                     && other.attribute("lang") == family.attribute("lang")
                     && !is_ignored(other)
             }) { continue; }
-            let candidates: Vec<_> = family.children.iter()
+            // The nearest weight to regular among the upright faces, preferring one which
+            // says that it is sans-serif's fallback over one which names no family.
+            let font = family.children.iter()
                 .filter(|node| node.name == "font")
                 .filter(|node| node.attribute("style").unwrap_or("normal") == "normal")
                 .filter(|node| matches!(node.attribute("fallbackFor"), None | Some("sans-serif")))
-                .collect();
-            let specific = candidates.iter().any(|node| node.attribute("fallbackFor") == Some("sans-serif"));
-            let font = candidates.into_iter()
-                .filter(|node| !specific || node.attribute("fallbackFor") == Some("sans-serif"))
-                .min_by_key(|node| node.attribute("weight").unwrap_or("400").parse::<u16>()
-                    .unwrap_or(400).abs_diff(400));
+                .min_by_key(|node| (node.attribute("fallbackFor").is_none(), font_weight(node).abs_diff(400)));
             let Some(font) = font else { continue; };
             if font.attribute("index").is_some_and(|index| index.parse::<u32>().is_err()) { return None; }
             let Some(font) = font_file(font, directory) else { continue; };
@@ -231,9 +237,9 @@ mod tests {
     #[test]
     fn configured_thai_fallback_rasterises_a_glyph_from_the_selected_collection_face() {
         let fonts = fixture(include_str!("../../tests/fixtures/fonts/fonts.xml"));
-        assert!(fonts.fonts.iter().all(|font| font.data.get().is_none()));
+        assert!(fonts.fonts.iter().all(|font| font.opened.get().is_none()));
         assert_eq!(fonts.resolve('A').unwrap().0, PRIMARY_FACES + 1);
-        assert!(fonts.fonts[2].data.get().is_none(), "later fonts stay unopened");
+        assert!(fonts.fonts[2].opened.get().is_none(), "later fonts stay unopened");
         let (index, font, glyph) = fonts.resolve('ฅ').expect("Thai must resolve through fonts.xml");
         assert_eq!(index, PRIMARY_FACES + 2, "missing files must not renumber atlas keys");
         assert_eq!(glyph, GlyphId(1));
@@ -246,7 +252,7 @@ mod tests {
         let again = fonts.resolve('ฅ').unwrap();
         assert_eq!((again.0, again.2), (index, glyph));
         assert!(std::ptr::eq(again.1, font));
-        assert!(fonts.fonts[3].data.get().is_none(), "lookup stops at the matching font");
+        assert!(fonts.fonts[3].opened.get().is_none(), "lookup stops at the matching font");
         assert_eq!(fonts.characters.read().unwrap().get(&'ฅ'), Some(&Some((PRIMARY_FACES + 2, GlyphId(1)))));
         assert!(fonts.resolve('\u{10ffff}').is_none());
         assert_eq!(fonts.characters.read().unwrap().get(&'\u{10ffff}'), Some(&None));
@@ -312,13 +318,13 @@ mod tests {
     #[test]
     fn the_first_family_supplies_each_weight_from_its_static_faces() {
         let family = family(LIGHT_PHONE_FAMILY).unwrap();
-        assert!(family.fonts.iter().all(|font| font.data.get().is_none()), "selection opens no files");
+        assert!(family.fonts.iter().all(|font| font.opened.get().is_none()), "selection opens no files");
         assert!(family.is_usable());
         let (regular_index, regular) = family.face(FontWeight::Regular);
         assert_eq!(regular_index, 0, "the regular face keeps font index zero");
         // Advances of '0' in the Public Sans files, in font units.
         assert_eq!(advance(regular, '0'), 1224.0);
-        assert!(family.fonts[1].data.get().is_none(), "the light face maps on first use");
+        assert!(family.fonts[1].opened.get().is_none(), "the light face maps on first use");
         let (light_index, light) = family.face(FontWeight::Light);
         assert_eq!(light_index, 1);
         assert_eq!(advance(light, '0'), 1206.0);
