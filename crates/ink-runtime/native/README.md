@@ -15,6 +15,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 | File | What it does |
 | --- | --- |
 | [`specialise.ts`](specialise.ts) | Leaves out of a bundle what its own calls show can never happen. `ink-compiler` runs it, and learns from it which native code the app needs |
+| [`flow.ts`](flow.ts) | Follows every value through a program, for `specialise.ts` to learn what an expression can be and which functions never run |
 | [`members.ts`](members.ts) | Finds the names that a script reads, so that `specialise.ts` can leave out the members of Ink's own classes that none of them names. A method that is only called by a name made at run time is left out |
 | [`compile.ts`](compile.ts) | Runs the steps below and writes one C file |
 | [`link.ts`](link.ts) | Joins the bundles, or the chunks that they share, and the globals in `modules/` into one script |
@@ -27,6 +28,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 | [`runtime/`](runtime) | Values, memory, objects and built-in functions, in C |
 
 - A component or function whose every use is in sight is only given what is written there. A property that no element sets is `undefined`, so what depends on it goes, and with it the native code for a picture in a row or a link in a text.
+- `flow.ts` starts from nothing, and adds what a function can be given once something that runs calls it. What it says holds only if it knows everything that can set a value, so an object that code out of sight can reach counts as holding anything.
 - A value is 64 bits: a double, or a tag and a pointer. See [`runtime/ink.h`](runtime/ink.h).
 - Objects made alike share a shape, which says where their properties are.
 - The heap does not move objects. It finds pointers on the stack by looking at every word, so C code can hold values in ordinary variables.

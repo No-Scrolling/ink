@@ -5,12 +5,16 @@
 // constant is that constant, so the conditions which ask about them have an answer now. What that leaves
 // unused goes too, and the rest is looked at again until nothing changes.
 //
+// When that finds nothing more, `flow.ts` follows every value through the program. What it shows of an
+// expression counts like what is written there, and a function that never runs loses its body.
+//
 // With the names that are read elsewhere, members of Ink's own classes that nothing reads go as well,
 // and a class which nothing left could make has no instances.
 //
 // This takes for granted what React does: that nothing changes an element's `props`.
 
 import parse from "../../../vendor/porffor/compiler/parser/index.js";
+import { Flow } from "./flow.ts";
 import { reads } from "./members.ts";
 import { keyText, resolve, type Binding, type Func, type Node, type Resolution } from "./scope.ts";
 
@@ -90,7 +94,9 @@ function spread(into: Shape, from: Shape) {
 export function specialise(text: string, sources: Sources): Specialised {
   let answers: Record<string, boolean> = {};
   for (let round = 1; ; round++) {
-    const pass = new Pass(text, sources, answers), next = pass.run();
+    let pass = new Pass(text, sources, answers), next = pass.run();
+    // Following every value takes longer, so it only looks at what the rest leaves.
+    if (next === text) { pass = new Pass(text, sources, answers, true); next = pass.run(); }
     if (next === text || round === ROUNDS) {
       const elements = pass.elements(), known = answers;
       answers = sources.answers?.(elements) ?? {};
@@ -119,6 +125,7 @@ class Pass {
   readonly #dropped = new Set<Node>();
   /** Own classes that only the statements left could give instances. */
   readonly #classes = new Set<Binding>();
+  readonly #flow?: Flow;
   readonly #made = new Set<Binding>();
   readonly #origins = new Map<Binding, () => Value>();
   readonly #declared = new Map<Node, Binding>();
@@ -132,7 +139,7 @@ class Pass {
   #added?: Set<string> | "any";
   #seen?: Set<string> | "any";
 
-  constructor(readonly text: string, readonly sources: Sources, readonly answers: Record<string, boolean>) {
+  constructor(readonly text: string, readonly sources: Sources, readonly answers: Record<string, boolean>, follow = false) {
     const tree = parse(text, { module: true });
     this.names = resolve(tree);
     this.body = tree.body;
@@ -146,7 +153,20 @@ class Pass {
     }
     for (const uses of this.names.undeclared.values()) for (const { node, write } of uses) if (!write) this.reads.set(node, undefined);
     visit(tree, node => this.#originate(node));
+    if (follow) {
+      const flow = new Flow(text, this.names, this.body, node => this.sources.own(this.moduleAt(node.start)));
+      if (flow.complete) this.#flow = flow;
+    }
     this.#reach();
+  }
+
+  /** What following every value shows of an expression. */
+  #fact(node: Node): Value {
+    const value = this.#flow?.valueOf(node);
+    if (!value || value.isEmpty) return undefined;
+    if (value.only) return value.only;
+    if (!value.canBeTrue) return falsy;
+    return !value.any && !value.kinds && !value.consts?.size ? something : undefined;
   }
 
   moduleAt(position: number): string {
@@ -202,14 +222,14 @@ class Pass {
         if (this.#answered(node) !== undefined) return true;
         const object = this.evaluate(node.object);
         // The rest of a chain does not run.
-        if (isNullish(object)) return isAbsent(this.evaluate(node)) && this.#isPure(node.object);
+        if (isNullish(object)) return this.#endsEarly(node) && this.#isPure(node.object);
         // Ink's own modules read a property only for its value.
         if (this.sources.own(this.moduleAt(node.start))) return this.#isPure(node.object) && (!node.computed || this.#isPure(node.property));
         return !node.computed && !!shapeOf(object) && this.#isPure(node.object);
       }
       case "NewExpression": return this.#isMarkedPure(node) && node.arguments.every((each: Node) => each.type !== "SpreadElement" && this.#isPure(each));
       case "CallExpression": {
-        if (isNullish(this.evaluate(node.callee))) return isAbsent(this.evaluate(node)) && this.#isPure(node.callee);
+        if (isNullish(this.evaluate(node.callee))) return this.#endsEarly(node) && this.#isPure(node.callee);
         if (!node.arguments.every((each: Node) => each.type !== "SpreadElement" && this.#isPure(each))) return false;
         if (this.#isMarkedPure(node)) return true;
         const func = this.#plain(node.callee);
@@ -661,7 +681,11 @@ class Pass {
   // What expressions are
 
   evaluate(node: Node): Value {
-    return this.#values.has(node) ? this.#values.get(node) : this.#once(node, () => this.#evaluate(node));
+    return this.#values.has(node) ? this.#values.get(node) : this.#once(node, () => {
+      const value = this.#evaluate(node);
+      // What a part of a chain is says nothing of when the chain ends before it.
+      return isKnown(value) || shapeOf(value) || isChained(node) ? value : this.#fact(node) ?? value;
+    });
   }
 
   #evaluate(node: Node): Value {
@@ -712,11 +736,11 @@ class Pass {
         const answer = this.#answered(node);
         if (answer !== undefined) return { is: answer };
         const object = this.evaluate(node.object);
-        if (isNullish(object)) return node.optional || this.#endsEarly(node.object) ? absent : undefined;
+        if (isNullish(object)) return this.#endsEarly(node) ? absent : undefined;
         return node.computed || node.property.type === "PrivateIdentifier" ? undefined : property(object, keyText(node.property));
       }
       case "CallExpression": {
-        if (isNullish(this.evaluate(node.callee))) return node.optional || this.#endsEarly(node.callee) ? absent : undefined;
+        if (isNullish(this.evaluate(node.callee))) return this.#endsEarly(node) ? absent : undefined;
         const func = this.#plain(node.callee);
         return func && this.#result(func);
       }
@@ -998,6 +1022,10 @@ class Pass {
   }
 
   #function(node: Node): string {
+    if (this.#flow && !this.#flow.runs(this.names.funcOf.get(node)!) && (node.body.type !== "BlockStatement" || node.body.body.length)) {
+      const head = this.text.slice(node.start, node.body.start);
+      return `${node.body.type === "BlockStatement" ? head : head.slice(0, head.lastIndexOf("=>") + 2)} {}`;
+    }
     const unneeded = this.#unneededOf(this.names.funcOf.get(node)!), { params } = node;
     if (!unneeded.size) return this.#copy(node);
     const kept = params.filter((_: Node, index: number) => !unneeded.has(index));
@@ -1093,6 +1121,8 @@ const hasRest = (pattern: Node): boolean => pattern.properties.some((each: Node)
 
 /** Whether leaving a block runs what these variables hold. */
 const isUsing = (node: Node): boolean => /using$/.test(node.kind);
+/** Whether there is a `?.` before the end of what is a part of a chain. */
+const isChained = (node: Node): boolean => (node.type === "MemberExpression" || node.type === "CallExpression") && (node.optional || isChained(node.object ?? node.callee));
 /** Whether setting a property of an object or class can run code. */
 const hasSetter = (node: Node): boolean => (node.properties ?? (/^Class/.test(node.type) ? node.body.body : [])).some((each: Node) => each.kind === "set" || each.computed || !each.static && each.key && keyText(each.key) === "__proto__");
 

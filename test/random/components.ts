@@ -119,7 +119,7 @@ class Generator {
       return known.length && this.rarely(2) ? this.choices.pick(known) : this.literal();
     }
     const value = () => this.value(scope, depth - 1);
-    switch (this.choices.next(20)) {
+    switch (this.choices.next(21)) {
       case 0: case 1: case 2: case 3: return this.element(scope, depth);
       case 4: case 5: case 6: return this.call(scope, depth);
       case 7: return `(${value()} ? ${value()} : ${value()})`;
@@ -134,6 +134,8 @@ class Generator {
       case 16: return `(${this.rarely(4) ? "() => " : ""}() => ${value()})`;
       case 17: return `[${this.several(2, value).join(", ")}]`;
       case 18: return `({ ${names.slice(0, this.choices.next(3)).map(name => `${name}: ${value()}`).join(", ")} })`;
+      // An object that may not be there.
+      case 19: return `(given.${this.choices.pick(names)} ? { a: ${value()} } : ${this.choices.pick(["null", "void 0", value()])})?.a${this.several(1, () => this.link(value)).join("")}`;
       default: return `log(${value()})`;
     }
   }
