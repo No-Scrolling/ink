@@ -4,7 +4,7 @@ use std::{
     ffi::{CString, c_char, c_int, c_void},
     os::fd::AsRawFd,
     ptr::NonNull,
-    sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}, },
+    sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 
