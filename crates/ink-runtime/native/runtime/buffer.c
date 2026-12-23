@@ -485,7 +485,7 @@ static Value typed_byte_offset(Function* f, Value self, u32 argc, const Value* a
 //: get TypedArray.prototype[Symbol.toStringTag](0) *
 static Value typed_tag(Function* f, Value self, u32 argc, const Value* argv) {
   if (!is_kind(self, K_TYPED)) return UNDEFINED;
-  static const char* const names[] = { "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array" };
+  static const char* const names[] = { "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array" };
   const char* name = names[((View*)OBJ(self))->type];
   return string(str_latin(name, strlen(name)));
 }

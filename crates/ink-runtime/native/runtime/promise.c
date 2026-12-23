@@ -123,6 +123,8 @@ static Value promise_of(Value v) {
 
 // Async functions
 
+//= ASYNC_FUNCTION[Symbol.toStringTag] "AsyncFunction"
+
 static void async_step(Coroutine* co, Value sent, enum Mode mode) {
   coroutine_resume(co, sent, mode);
   if (co->cell.flags) { async_generator_step(co); return; }  //? ASYNC_GENERATOR
@@ -198,6 +200,7 @@ static void mark_jobs(void) {
 
 // Promise
 
+//= Promise.prototype[Symbol.toStringTag] "Promise"
 //: new Promise(1) PROMISE
 static Value promise_construct(Function* f, Value self, u32 argc, const Value* argv) {
   if (self != HOLE) js_type_error("Promise constructor cannot be invoked without 'new'");
