@@ -89,7 +89,7 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
     if (Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 && !Object.is(value, -0)) {
       return { c: value === -2147483648 ? "(-2147483647 - 1)" : String(value), t: T.int, rep: "int", constant: value };
     }
-    const c = Number.isNaN(value) ? "NAN" : value === Infinity ? "INFINITY" : value === -Infinity ? "(-INFINITY)" : /[.e]/.test(String(value)) ? String(value) : `${value}.0`;
+    const c = Object.is(value, -0) ? "-0.0" : Number.isNaN(value) ? "NAN" : value === Infinity ? "INFINITY" : value === -Infinity ? "(-INFINITY)" : /[.e]/.test(String(value)) ? String(value) : `${value}.0`;
     return { c, t: T.double, rep: "num", constant: value };
   };
   const truth = (value: boolean): Op => ({ c: value ? "true" : "false", t: T.bool, rep: "bool", constant: value });
@@ -101,7 +101,7 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
       if (o.rep === "bool") return o.constant === undefined ? `boolean(${o.c})` : o.constant ? "JS_TRUE" : "JS_FALSE";
       return `${o.rep === "int" ? "integer" : "number"}(${o.c})`;
     }
-    if (rep === "num") return o.rep === "int" ? (o.constant === undefined ? `(double)${o.c}` : `${o.c}.0`) : o.rep === "val" ? `to_double(${o.c})` : `(double)${o.c}`;
+    if (rep === "num") return o.rep === "int" ? (o.constant === undefined ? `(double)${o.c}` : `${o.constant}.0`) : o.rep === "val" ? `to_double(${o.c})` : `(double)${o.c}`;
     if (rep === "int") return o.rep === "val" ? `(i32)to_double(${o.c})` : `(i32)${o.c}`;
     return o.rep === "val" ? `(${o.c} & 1)` : `(${o.c} != 0)`;
   }
