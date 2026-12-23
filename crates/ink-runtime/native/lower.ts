@@ -67,6 +67,8 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   const ids = new Map<Binding, number>();
   names.bindings.forEach((binding, index) => ids.set(binding, index));
   const called = new Set<Func>();
+  /** The functions that each function calls without going through a value. */
+  const calls = new Map<Func, Set<Func>>();
   const needsClosure = (func: Func) => func.escapes || func.captures.length > 0 || !!func.binding?.checked;
 
   let sites = 0;
@@ -824,6 +826,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   function callDirect(target: Func, args: Node[], binding?: Binding): Op {
     reached.add(target);
     called.add(target);
+    calls.get(func)!.add(target);
     if (binding?.checked) read(binding);
     const ops = each(args);
     const known = parameters.get(target) ?? [];
@@ -863,6 +866,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   function runFields(binding: Binding, self: Op) {
     const target = binding.known!;
     called.add(target);
+    calls.get(func)!.add(target);
     const closure = target.captures.length || target.selfUsed ? `FUNCTION(${val(read(binding))})` : "NULL";
     emit(`known_${target.id}(${closure}, ${val(self)});`);
   }
@@ -1293,6 +1297,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
 
   function lowerFunction(target: Func) {
     func = target;
+    calls.set(target, new Set());
     contexts = [];
     locals = new Map();
     volatiles = new Set();
@@ -1361,7 +1366,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       ? `static const BodyInfo info_${target.id} = { { ${entry}, ${nameKey}, ${generated} }, fn_${target.id} };`
       : `static const FunctionInfo info_${target.id} = { ${entry}, ${nameKey}, ${generated} };`;
     else if (needsClosure(target) && target.kind !== "program") info = `static const FunctionInfo info_${target.id} = { NULL, 0, 0, 0, 0 };`;
-    let head: string, text = `${target.kind === "program" ? "" : "js_enter();\n"}${returns.label ? `${cType[returns.rep]} result;\n` : ""}${written(body)}`;
+    let head: string, text = `${returns.label ? `${cType[returns.rep]} result;\n` : ""}${written(body)}`;
     if (target.kind === "program") head = "ONCE static void run_program(void)";
     else if (isDirect) {
       head = `${cold}static ${cType[returns.rep]} known_${target.id}(${["Function* self", "Value this_value", ...given].join(", ")})`;
@@ -1393,6 +1398,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     const seen = called.size;
     // Which functions can run, found from the program down.
     reached.clear();
+    calls.clear();
     const order: Func[] = [];
     const visit = (target: Func) => { order.push(target); lowerFunction(target); };
     visit(names.program);
@@ -1402,6 +1408,8 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       for (const target of [...reached]) if (!done.has(target)) { done.add(target); visit(target); again = true; }
     }
     if (!changed && seen === called.size) {
+      // Calls through a value check the stack. Functions that call each other directly must do so themselves.
+      for (const target of cycles(calls)) { const text = texts.get(target)!; text.body = `js_enter();\n${text.body}`; }
       const kept = order.map(target => texts.get(target)!);
       return {
         code: [...pieces.map(piece => `${piece.head};`), ...kept.map(text => text.prototype), ...kept.map(text => text.info).filter(Boolean), ...data, ...[...pieces, ...kept].map(text => `${text.head} {\n${text.body}\n}`)].join("\n"),
@@ -1410,6 +1418,25 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     }
     if (round > 100) throw new Error("types did not settle");
   }
+}
+
+/** The functions that can reach themselves. */
+function cycles(calls: Map<Func, Set<Func>>): Func[] {
+  const depths = new Map<Func, number>(), path: Func[] = [], found: Func[] = [];
+  const visit = (func: Func): number => {
+    const depth = path.push(func);
+    depths.set(func, depth);
+    let lowest = depth;
+    for (const target of calls.get(func)!) lowest = Math.min(lowest, depths.get(target) ?? visit(target));
+    if (lowest === depth) {
+      const members = path.splice(depth - 1);
+      if (members.length > 1 || calls.get(func)!.has(func)) found.push(...members);
+      for (const member of members) depths.set(member, Infinity);
+    }
+    return lowest;
+  };
+  for (const func of calls.keys()) if (!depths.has(func)) visit(func);
+  return found;
 }
 
 function hasBigInt(node: Node): boolean {

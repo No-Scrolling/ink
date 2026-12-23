@@ -72,6 +72,7 @@ static Key js_known_key(Value v) {
 #define ARGUMENTS(...) (Value[FEWEST_ARGUMENTS]){ __VA_ARGS__ }
 // Calls with a few arguments leave room for the fewest a function may read.
 INLINE Value call_short(Value callee, Value self, u32 argc, const Value* argv) {
+  js_enter();
   const FunctionInfo* info;
   Function* f = NULL;
   if (likely(is_kind(callee, K_FUNCTION))) { f = FUNCTION(callee); info = f->info; }
