@@ -939,6 +939,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePointer(
         .map_or(0, |mut engine| engine.pointer(action, id, x, y))
 }
 
+#[cfg(feature = "image")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchBegin(
     _env: Env<'_>,
@@ -952,6 +953,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchBegin(
         .map_or(0, |mut engine| engine.image_pinch_begin(x, y))
 }
 
+#[cfg(feature = "image")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchUpdate(
     _env: Env<'_>,
@@ -966,6 +968,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchUpdate(
         .map_or(0, |mut engine| engine.image_pinch_update(scale, x, y))
 }
 
+#[cfg(feature = "image")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchEnd(
     _env: Env<'_>,
@@ -979,6 +982,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchEnd(
     }
 }
 
+#[cfg(feature = "image")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageZoomTarget(
     _env: Env<'_>,
@@ -993,6 +997,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageZoomTarget(
         .map_or(0, |target| target as jlong)
 }
 
+#[cfg(feature = "image")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageDoubleTap(
     _env: Env<'_>,

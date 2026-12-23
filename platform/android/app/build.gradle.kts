@@ -274,7 +274,7 @@ android {
 
     defaultConfig {
         buildConfigField("boolean", "INK_TEXT_INPUT_ENABLED", inkUses("text-input").get().toString())
-        for (name in listOf("auth", "clipboard", "connectivity", "secure-store")) {
+        for (name in listOf("auth", "clipboard", "connectivity", "image", "secure-store")) {
             buildConfigField("boolean", "INK_${name.uppercase().replace('-', '_')}_ENABLED", inkUses(name).get().toString())
         }
         buildConfigField("boolean", "INK_CAMERA_ENABLED", inkUsesCameraPermission.get().toString())
@@ -449,6 +449,7 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
             "crypto" to inkUses("crypto"),
             "image" to inkUsesImage,
             "audio" to inkUses("audio-microphone"),
+            "audio-capture" to inkUses("audio-capture"),
             "background" to inkUsesBackground,
             "overlays" to inkUsesOverlays,
             "camera-photo" to inkUsesPhotoCapture,
