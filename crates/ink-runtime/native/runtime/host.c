@@ -1,5 +1,35 @@
 // The host functions that Ink's SDK calls.
 
+// Calls the first argument with those from the third on, on the stack the second gives if it is not 0.
+__attribute__((naked, noinline)) static void call_on(void) {
+  __asm__(
+    "stp x29, x30, [sp, #-32]!\n"
+    "str x19, [sp, #16]\n"
+    "mov x29, sp\n"
+    "mov x19, sp\n"
+    "cbz x1, 1f\n"
+    "mov sp, x1\n"
+    "1:\n"
+    "mov x9, x0\n"
+    "mov x0, x2\n"
+    "mov x1, x3\n"
+    "mov x2, x4\n"
+    "mov x3, x5\n"
+    "mov x4, x6\n"
+    "blr x9\n"
+    "mov sp, x19\n"
+    "ldr x19, [sp, #16]\n"
+    "ldp x29, x30, [sp], #32\n"
+    "ret\n");
+}
+static uintptr_t host_stack(void) {
+  uintptr_t sp = 0;
+  sp = thread_stack();  //? coroutine_resume
+  return sp;
+}
+// Android refuses calls from any stack but the thread's own, and a coroutine's is small for the host.
+#define HOST(name, ...) ((__typeof__(S->host->name(S->host->context, __VA_ARGS__)) (*)())call_on)((void*)S->host->name, host_stack(), S->host->context, __VA_ARGS__)
+
 static void host_check(int32_t status) {
   if (status == INK_OK) return;
   const InkBytes message = S->host->error(S->host->context);
@@ -26,7 +56,7 @@ static bool typed_bytes(Value v, enum Proto proto, InkBytes* bytes) {
 
 //: __inkPost(1) U
 static Value host_post(Function* f, Value self, u32 argc, const Value* argv) {
-  host_check(S->host->post(S->host->context, take_message(write_message(argv[0]))));
+  host_check(HOST(post, take_message(write_message(argv[0]))));
   return UNDEFINED;
 }
 //: __inkPostBytes(2) U
@@ -34,7 +64,7 @@ static Value host_post_bytes(Function* f, Value self, u32 argc, const Value* arg
   const size_t from = write_message(argv[0]);
   InkBytes bytes;
   if (!typed_bytes(argv[1], PROTO_UINT8, &bytes)) { S->out.length = from; js_type_error("Expected Uint8Array"); }
-  host_check(S->host->post_bytes(S->host->context, take_message(from), bytes));
+  host_check(HOST(post_bytes, take_message(from), bytes));
   return UNDEFINED;
 }
 
@@ -71,9 +101,9 @@ static Value host_commit(Function* f, Value self, u32 argc, const Value* argv) {
   const InkBytes message = take_message(write_message(batch));
   if (paths) for (u32 i = 0; i < paths->cell.length; i++) {
     const InkBytes points = ((InkBytes*)paths->bytes)[i];
-    host_check(S->host->path(S->host->context, (const float*)points.data, points.length / 4));
+    host_check(HOST(path, (const float*)points.data, points.length / 4));
   }
-  host_check(S->host->commit(S->host->context, message));
+  host_check(HOST(commit, message));
   return UNDEFINED;
 }
 //: __inkNow(0) D
@@ -86,12 +116,12 @@ static Value host_next_id(Function* f, Value self, u32 argc, const Value* argv) 
 }
 //: __inkSchedule(2) U
 static Value host_schedule(Function* f, Value self, u32 argc, const Value* argv) {
-  S->host->schedule(S->host->context, js_number(argv[0]), js_number(argv[1]));
+  HOST(schedule, (u32)js_number(argv[0]), (u32)js_number(argv[1]));
   return UNDEFINED;
 }
 //: __inkCancelTimer(1) U
 static Value host_cancel(Function* f, Value self, u32 argc, const Value* argv) {
-  S->host->cancel(S->host->context, js_number(argv[0]));
+  HOST(cancel, (u32)js_number(argv[0]));
   return UNDEFINED;
 }
 //: __inkUrl(3) S
@@ -100,13 +130,6 @@ static Value host_url(Function* f, Value self, u32 argc, const Value* argv) {
   InkBytes base = { NULL, 0 };
   const bool against = !is_undefined(argv[2]);
   if (against) base = host_text(host_string(argv[2]));
-  const InkBytes href = S->host->url(S->host->context, js_number(argv[0]), input, against ? &base : NULL);
-  return href.data ? string(str_utf8(href.data, href.length)) : UNDEFINED;
+  const InkBytes href = HOST(url, (u32)js_number(argv[0]), input, against ? &base : NULL);
+  return href.data ? string(str_utf8(href.data, href.length)) : JS_NULL;
 }
-//: __inkHook(2) U
-static Value host_hook(Function* f, Value self, u32 argc, const Value* argv) {
-  S->hooks[(u32)js_number(argv[0])] = argv[1];
-  return UNDEFINED;
-}
-//: __inkEntry(0) I
-static Value host_entry(Function* f, Value self, u32 argc, const Value* argv) { return integer(S->entry); }

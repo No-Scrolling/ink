@@ -1,61 +1,119 @@
-// Joins the chunks of a release whose app, worker and overlay share modules.
+// Joins what a program is made of into one script: its bundles, and the globals that Ink writes in JavaScript.
 //
-// `ink-compiler` leaves ES modules, and for each entry the modules it evaluates in order. The chunks
-// become one script here, in which a module is a segment that runs only in the entries that list it.
+// A release whose app, worker and overlay share modules comes from `ink-compiler` as ES modules, with a list
+// for each entry of the modules it evaluates in order. Each of those is a segment of the script, which runs
+// only in the entries that list it.
 
 import fs from "node:fs";
 import path from "node:path";
 import parse from "../../../vendor/porffor/compiler/parser/index.js";
-import { resolve, type Binding, type Node } from "./scope.ts";
+import { resolve, type Binding, type Node, type Resolution } from "./scope.ts";
 
 // In the order of `InkEntry` in `ink_program.h`.
-export const entryNames = ["app", "worker", "overlay"];
+const entryNames = ["app", "worker", "overlay"];
 
-export interface Segments {
+// The globals that Ink writes in JavaScript. A module is linked only when something names one.
+const globals: Record<string, string[]> = {
+  encoding: ["TextEncoder", "TextDecoder"],
+  events: ["DOMException", "Event", "CustomEvent", "EventTarget", "AbortSignal", "AbortController"],
+};
+
+export interface Script {
+  text: string;
   /** Where each segment is in the text. What is outside them runs in every entry. */
   places: { start: number; end: number }[];
   /** The segments of each entry, in the order they run. */
   entries: number[][];
+  /** A bit for each entry the program has. */
+  mask: number;
 }
 
 interface Manifest { web?: string; entries: Record<string, { file: string; order: string[] }> }
-interface Chunk { text: string; tree: Node; exports: Map<string, string>; imports: Map<string, { file: string; name: string }> }
+interface Chunk { text: string; names: Resolution; exports: Map<string, string>; imports: Map<string, { file: string; name: string }>; segment?: string }
 
-export function link(input: string): { text: string; segments: Segments } {
-  const manifest: Manifest = JSON.parse(fs.readFileSync(input, "utf8")), directory = path.dirname(input);
+/** The input is a bundle for each entry, or the manifest of a release whose entries share chunks. */
+export function link(input: string, bundles: (string | undefined)[]): Script {
+  const manifest: Manifest | undefined = input.endsWith(".json") ? JSON.parse(fs.readFileSync(input, "utf8")) : undefined;
   const chunks = new Map<string, Chunk>();
-  const read = (file: string) => {
-    if (chunks.has(file)) return;
-    const text = fs.readFileSync(path.join(directory, file), "utf8");
-    const chunk: Chunk = { text, tree: parse(text, { module: true }), exports: new Map(), imports: new Map() };
-    chunks.set(file, chunk);
-    chunk.tree.body = chunk.tree.body.filter((statement: Node) => {
-      if (statement.type === "ImportDeclaration") {
-        const from = path.join(path.dirname(file), statement.source.value);
-        read(from);
-        for (const { local, imported } of statement.specifiers) {
-          if (!imported) throw new Error(`${file} has an import that is not a list`);
-          chunk.imports.set(local.name, { file: from, name: imported.name });
-        }
-      } else if (statement.type === "ExportNamedDeclaration" && !statement.declaration && !statement.source) {
-        for (const { local, exported } of statement.specifiers) chunk.exports.set(exported.name, local.name);
-      } else if (statement.type.startsWith("Export")) throw new Error(`${file} has an export that is not a list`);
-      else return true;
-      const { start, end } = statement;
-      chunk.text = chunk.text.slice(0, start) + " ".repeat(end - start) + chunk.text.slice(end);
-      return false;
+  const orders = new Map<string, string[]>();
+  if (manifest) {
+    const directory = path.dirname(input);
+    if (manifest.web) chunks.set(manifest.web, script(fs.readFileSync(path.join(directory, manifest.web), "utf8")));
+    for (const [entry, { file, order }] of Object.entries(manifest.entries)) { readModule(directory, file, chunks); orders.set(entry, order); }
+  } else {
+    const several = bundles.filter(Boolean).length > 1;
+    entryNames.forEach((entry, index) => {
+      if (!bundles[index]) return;
+      const chunk = script(fs.readFileSync(bundles[index], "utf8"));
+      if (several) chunk.segment = entry;
+      chunks.set(entry, chunk);
+      orders.set(entry, several ? [entry] : []);
     });
-  };
-  for (const { file } of Object.values(manifest.entries)) read(file);
+  }
+  const provided = new Map<string, Chunk>();
+  for (let again = true; again;) {
+    again = false;
+    for (const [module, names] of Object.entries(globals)) {
+      const users = [...chunks.values(), ...provided.values()].filter(chunk => names.some(name => chunk.names.undeclared.has(name) && !chunk.imports.has(name)));
+      if (!users.length) continue;
+      if (!provided.has(module)) provided.set(module, { ...script(fs.readFileSync(path.join(import.meta.dirname, "modules", `${module}.js`), "utf8")), exports: new Map(names.map(name => [name, name])) });
+      for (const chunk of users) for (const name of names) if (chunk.names.undeclared.has(name)) chunk.imports.set(name, { file: module, name });
+      again = true;
+    }
+  }
+  return join(new Map([...provided, ...chunks]), orders);
+}
 
+const single = (node: Node, type: string) => node?.type === type ? node : undefined;
+
+/** A classic script. A bundle is one call of a function around everything, which is left out. */
+function script(source: string): Chunk {
+  let text = source.replace(/^#!.*/, ""), tree = parse(text, {});
+  const [statement, ...others] = tree.body.filter((node: Node) => node.type !== "EmptyStatement" && node.directive === undefined);
+  const call = single(single(statement, "ExpressionStatement")?.expression, "CallExpression"), around = single(call?.callee, "ArrowFunctionExpression");
+  if (!others.length && around && !around.async && !around.params.length && !call.arguments.length && around.body.type === "BlockStatement" && !around.body.body.some(returns)) {
+    text = text.slice(around.body.start + 1, around.body.end - 1);
+    tree = parse(text, {});
+  }
+  return { text, names: resolve(tree), exports: new Map(), imports: new Map() };
+}
+
+function returns(node: Node): boolean {
+  if (!node || typeof node !== "object" || node.type?.startsWith?.("Function") || node.type === "ArrowFunctionExpression" || node.type?.startsWith?.("Class")) return false;
+  return node.type === "ReturnStatement" || Object.values(node).some(each => Array.isArray(each) ? each.some(returns) : returns(each));
+}
+
+/** An ES module as Bun writes them, with one list of exports, and the modules it imports from. */
+function readModule(directory: string, file: string, chunks: Map<string, Chunk>) {
+  if (chunks.has(file)) return;
+  let text = fs.readFileSync(path.join(directory, file), "utf8");
+  const tree = parse(text, { module: true }), exports: Chunk["exports"] = new Map(), imports: Chunk["imports"] = new Map();
+  tree.body = tree.body.filter((statement: Node) => {
+    if (statement.type === "ImportDeclaration") {
+      const from = path.join(path.dirname(file), statement.source.value);
+      readModule(directory, from, chunks);
+      for (const { local, imported } of statement.specifiers) {
+        if (!imported) throw new Error(`${file} has an import that is not a list`);
+        imports.set(local.name, { file: from, name: imported.name });
+      }
+    } else if (statement.type === "ExportNamedDeclaration" && !statement.declaration && !statement.source) {
+      for (const { local, exported } of statement.specifiers) exports.set(exported.name, local.name);
+    } else if (statement.type.startsWith("Export")) throw new Error(`${file} has an export that is not a list`);
+    else return true;
+    text = text.slice(0, statement.start) + " ".repeat(statement.end - statement.start) + text.slice(statement.end);
+    return false;
+  });
+  chunks.set(file, { text, names: resolve(tree), exports, imports });
+}
+
+function join(chunks: Map<string, Chunk>, orders: Map<string, string[]>): Script {
   // A name stays as it is unless another chunk uses the same one.
-  const resolved = [...chunks].map(([file, chunk]) => ({ file, chunk, names: resolve(chunk.tree) }));
-  const users = new Map<string, number>();
-  for (const { names } of resolved) for (const name of new Set([...names.program.scope.names.keys(), ...names.undeclared.keys()])) users.set(name, (users.get(name) ?? 0) + 1);
-  const taken = new Set(resolved.flatMap(({ chunk }) => chunk.text.match(/[\w$]+/g) ?? []));
+  const users = new Map<string, number>(), all = [...chunks.values()];
+  for (const { names } of all) for (const name of new Set([...names.program.scope.names.keys(), ...names.undeclared.keys()])) users.set(name, (users.get(name) ?? 0) + 1);
+  const taken = new Set(all.length > 1 ? all.flatMap(({ text }) => text.match(/[\w$]+/g) ?? []) : []);
   const unique = new Map<string, Map<string, string>>();
-  for (const { file, chunk, names } of resolved) {
-    const exported = new Set(chunk.exports.values()), own = new Map<string, string>();
+  for (const [file, { names, exports }] of chunks) {
+    const exported = new Set(exports.values()), own = new Map<string, string>();
     for (const name of names.program.scope.names.keys()) {
       let free = name;
       if (exported.has(name) || users.get(name)! > 1) for (let n = 1; taken.has(free); n++) free = `${name}$${n}`;
@@ -71,9 +129,10 @@ export function link(input: string): { text: string; segments: Segments } {
     return from ? nameOf(from.file, from.name) : unique.get(file)!.get(local)!;
   };
 
-  const listed = [...new Set(["app", "overlay", "worker"].flatMap(entry => manifest.entries[entry]?.order ?? []))];
+  const listed = [...new Set(["app", "overlay", "worker"].flatMap(entry => orders.get(entry) ?? []))];
   const shared: string[] = [], pieces: { segment: string; text: string }[] = [];
-  for (const { file, chunk, names: { program, undeclared, bindingOf, scopeOf } } of resolved) {
+  for (const [file, chunk] of chunks) {
+    const { program, undeclared, bindingOf, scopeOf } = chunk.names;
     const own = unique.get(file)!, edits = new Map<number, { end: number; name: string }>(), shorthand = new Set<number>();
     const edit = (node: Node, name: string) => { if (node.type === "Identifier" && node.name !== name) edits.set(node.start, { end: node.end, name }); };
     const rename = (binding: Binding, name: string) => { for (const { node } of binding.uses) edit(node, name); };
@@ -91,7 +150,7 @@ export function link(input: string): { text: string; segments: Segments } {
       }
       for (const key in node) if (key !== "type" && typeof node[key] === "object") walk(node[key]);
     };
-    walk(chunk.tree.body);
+    if ([...own].some(([name, free]) => name !== free) || edits.size) walk(program.node.body);
     const ordered = [...edits].sort(([a], [b]) => a - b);
     const rewrite = (start: number, end: number) => {
       let text = "", at = start;
@@ -101,16 +160,20 @@ export function link(input: string): { text: string; segments: Segments } {
       }
       return text + chunk.text.slice(at, end);
     };
+    if (chunk.segment) { pieces.push({ segment: chunk.segment, text: rewrite(0, chunk.text.length) }); continue; }
     // Bun heads each module's code with its path.
-    const heads = [...chunk.text.matchAll(/^\/\/ (.+)$/gm)].filter(match => listed.includes(match[1]));
+    const heads = listed.length ? [...chunk.text.matchAll(/^\/\/ (.+)$/gm)].filter(match => listed.includes(match[1])) : [];
     shared.push(rewrite(0, heads[0]?.index ?? chunk.text.length));
     heads.forEach((head, index) => pieces.push({ segment: head[1], text: rewrite(head.index, heads[index + 1]?.index ?? chunk.text.length) }));
   }
 
   // The app has most of the segments, and in its order what comes earlier in the text needs no check.
   pieces.sort((a, b) => listed.indexOf(a.segment) - listed.indexOf(b.segment));
-  let text = `${manifest.web ? fs.readFileSync(path.join(directory, manifest.web), "utf8") : ""}\n${shared.join("\n")}\n`;
+  let text = `"use strict";${shared.join("\n;\n")}\n;\n`;
   const places = pieces.map(piece => { const start = text.length; text += `${piece.text}\n;\n`; return { start, end: text.length }; });
-  const segmentsOf = (entry: string) => (manifest.entries[entry]?.order ?? []).flatMap(segment => pieces.flatMap((piece, index) => piece.segment === segment ? [index] : []));
-  return { text, segments: { places, entries: entryNames.map(segmentsOf) } };
+  return {
+    text, places,
+    entries: entryNames.map(entry => (orders.get(entry) ?? []).flatMap(segment => pieces.flatMap((piece, index) => piece.segment === segment ? [index] : []))),
+    mask: entryNames.reduce((mask, entry, index) => orders.has(entry) ? mask | 1 << index : mask, 0),
+  };
 }

@@ -4,9 +4,9 @@
 // stop growing, and the text of the last round is kept. A type is the set of kinds a value can have, and
 // decides whether C holds it as a double, an int, a bool or a `Value`.
 
-import type { Binding, Func, Node, Resolution, Scope } from "./scope.ts";
+import { compileRegExp } from "./regexp.ts";
+import { direct, keyText, type Binding, type Func, type Node, type Resolution, type Scope } from "./scope.ts";
 import type { Builtin, Library } from "./library.ts";
-import type { Segments } from "./link.ts";
 
 export const T = { undefined: 1, null: 2, bool: 4, int: 8, double: 16, string: 32, symbol: 64, bigint: 128, array: 256, function: 512, object: 1024 };
 const NUMBER = T.int | T.double, NULLISH = T.undefined | T.null, OBJECT = T.array | T.function | T.object, EVERY = 2047;
@@ -51,7 +51,7 @@ export class Atoms {
   }
 }
 
-export function lower(ast: Node, names: Resolution, library: Library, segments?: Segments): Program {
+export function lower(ast: Node, names: Resolution, library: Library, entries?: number[][]): Program {
   const atoms = new Atoms();
   const types = new Map<Binding, number>(), results = new Map<Func, number>(), parameters = new Map<Func, number[]>();
   let changed = false;
@@ -66,9 +66,6 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
 
   const ids = new Map<Binding, number>();
   names.bindings.forEach((binding, index) => ids.set(binding, index));
-  const direct = (func: Func) => func.kind !== "program" && !func.async && !func.generator && !func.special.has("arguments") && !func.node.params.some((p: Node) => p.type === "RestElement")
-    && (func.kind === "function" || func.kind === "arrow" || func.kind === "fields") && !func.special.has("new.target");
-  for (const func of names.funcs) if (!direct(func)) func.escapes = true;
   const called = new Set<Func>();
   const needsClosure = (func: Func) => func.escapes || func.captures.length > 0 || !!func.binding?.checked;
 
@@ -274,7 +271,11 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
   }
 
   function literal(node: Node): Op {
-    if (node.regex) { return value(`js_regexp_literal(RUNTIME_SITES + ${sites++}, ${atoms.add(node.regex.pattern)}, ${atoms.add(node.regex.flags)})`, T.object); }
+    if (node.regex) {
+      const program = `regexp${data.length}`;
+      data.push(`static const u32 ${program}[] = { ${compileRegExp(node.regex.pattern, node.regex.flags).join(",")} };`);
+      return value(`js_regexp_literal(${program}, ${atoms.add(node.regex.pattern)}, ${atoms.add(node.regex.flags)})`, T.object);
+    }
     if (node.bigint !== undefined) return value(`js_bigint(${atoms.add(BigInt(node.bigint).toString())})`, T.bigint);
     if (node.value === null) return op("JS_NULL", T.null);
     if (typeof node.value === "string") return text(node.value);
@@ -301,6 +302,7 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
   }
 
   const special = (binding: Binding): Op => {
+    if (binding.func.kind === "program" && binding.storage === "local") return op("S->global", T.object);
     if (!types.has(binding)) join(types, binding, binding.name === "arguments" ? T.object : ANY);
     if (binding.name === "this" && binding.checked) {
       const { c } = place(binding);
@@ -347,7 +349,7 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
     return made;
   }
 
-  const keyName = (node: Node): string => node.type === "PrivateIdentifier" ? node.key : atoms.add(node.type === "Identifier" ? node.name : String(node.bigint ?? node.value));
+  const keyName = (node: Node): string => node.type === "PrivateIdentifier" ? node.key : atoms.add(keyText(node));
   function objectLiteral(node: Node): Op {
     const { properties } = node, scope = names.scopeOf.get(node), home = scope?.names.get("#home");
     const usesHome = !!home?.uses.length;
@@ -355,7 +357,7 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
     let plain = 0;
     if (!usesHome) for (const property of properties) {
       if (property.type === "SpreadElement" || property.computed || property.kind !== "init" || plain === 60) break;
-      const name = property.key.name ?? String(property.key.value);
+      const name = keyText(property.key);
       if (seen.has(name) || name === "__proto__" || /^\d+$/.test(name)) break;
       seen.add(name);
       plain++;
@@ -371,7 +373,7 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
     if (usesHome) { declareLocal(home!); write(home!, made); }
     for (const property of properties.slice(plain)) {
       if (property.type === "SpreadElement") { emit(`js_spread(${made.c}, ${val(expression(property.argument))});`); continue; }
-      const name = property.computed ? "" : property.key.name ?? String(property.key.value);
+      const name = property.computed ? "" : keyText(property.key);
       if (name === "__proto__" && property.kind === "init" && !property.shorthand && !property.method) { emit(`js_set_prototype(${made.c}, ${val(expression(property.value))});`); continue; }
       const key = property.computed ? temp(`js_key(${val(expression(property.key))})`, 0, "val").c : keyName(property.key);
       defineMember(made.c, key, property.kind, expression(property.value), "P_PLAIN", property.computed && isAnonymous(property.value));
@@ -626,7 +628,7 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
       const key = node.computed ? temp(`js_key(${val(expression(node.property))})`, 0, "val").c : keyName(node.property);
       return {
         read: () => value(`js_get_with(js_get_prototype(${val(home)}), ${key}, ${val(self)})`),
-        write: o => emit(`js_set(${val(self)}, ${key}, ${val(o)});`),
+        write: o => emit(`js_set_super(${val(home)}, ${key}, ${val(o)}, ${val(self)});`),
       };
     }
     if (node.property.type === "PrivateIdentifier") {
@@ -768,6 +770,12 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
   /** What a call calls, and its `this`. */
   function callee(node: Node, ...args: Node[]): { fn: Op; self: Op } {
     if (node.type === "ParenthesizedExpression") return callee(node.expression, ...args);
+    if (node.type === "ChainExpression") {
+      const self = fresh();
+      emit(`Value ${self} = UNDEFINED;`);
+      const fn = choose(give => inChain(() => { const found = callee(node.expression); emit(`${self} = ${val(found.self)};`); give(found.fn); }, () => give(undefinedOp)));
+      return { fn, self: op(self, ANY) };
+    }
     if (node.type === "MemberExpression" && !(globalNamed(node.object) && !node.computed && library.member(node.object.name, node.property.name))) {
       if (node.object.type === "Super") return { fn: target(node).read(), self: special(names.bindingOf.get(node.thisUse)!) };
       const [object, key] = node.computed ? each([node.object, node.property]) : [expression(node.object)];
@@ -785,6 +793,8 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
     const { callee: fn, arguments: args } = node;
     if (fn.type === "Super") return superCall(node);
     if (node.immediate && direct(node.immediate)) return callDirect(node.immediate, args);
+    // How a library asks for the global object without knowing its name.
+    if (fn.type === "CallExpression" && globalNamed(fn.callee) === "Function" && fn.arguments.length === 1 && fn.arguments[0].value === "return this") return op("S->global", T.object);
     if (fn.type === "Identifier" && !spreads(args) && !node.optional) {
       const binding = names.bindingOf.get(fn);
       if (binding?.known && direct(binding.known)) return callDirect(binding.known, args, binding);
@@ -944,20 +954,25 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
 
   function statements(nodes: Node[]) { for (const node of nodes) statement(node); }
 
-  function programStatements(nodes: Node[]) {
-    if (!segments) return statements(nodes);
-    const { places, entries } = segments;
-    statements(nodes.filter(node => !places.some(place => node.start >= place.start && node.start < place.end)));
-    data.push(...entries.map((list, entry) => `static const u16 segments_${entry}[] = { ${[...list.map(segment => segment + 1), 0].join(", ")} };`),
-      `static const u16* const segments_of[] = { ${entries.map((_, entry) => `segments_${entry}`).join(", ")} };`);
-    emit("for (const u16* next = segments_of[S->entry]; *next; next++) switch (*next) {");
-    places.forEach(({ start, end }, index) => {
-      emit(`case ${index + 1}: {`);
-      statements(nodes.filter(node => node.start >= start && node.start < end));
-      emit("break; }");
+  /** Calls the parts of the program, which are functions of their own if there are several. */
+  function programStatements() {
+    const { parts } = names;
+    if (parts.length < 2 && !entries) return statements(names.program.node.body);
+    const outer = locals;
+    pieces = parts.map(({ nodes }, index) => {
+      locals = new Map();
+      const body = capture(() => statements(nodes));
+      return { head: `ONCE static void run_part_${index}(void)`, body: written(body) };
     });
+    locals = outer;
+    const run = (place: number) => parts.forEach((part, index) => { if (part.place === place) emit(`run_part_${index}();`); });
+    run(-1);
+    if (!entries) return;
+    emit("switch (S->entry) {");
+    entries.forEach((places, entry) => { emit(`case ${entry}:`); places.forEach(run); emit("break;"); });
     emit("}");
   }
+  let pieces: { head: string; body: string }[] = [];
 
   function statement(node: Node, labels: string[] = []): void {
     switch (node.type) {
@@ -1270,6 +1285,12 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
   /** Whether giving a generator's parameters their values can run code. */
   const prepares = (target: Func) => target.generator && target.node.params.some((param: Node) => param.type !== "Identifier" && !(param.type === "RestElement" && param.argument.type === "Identifier"));
 
+  /** Lines of C, after the declarations of the variables they use. */
+  const written = (body: Line[]) => [
+    ...[...locals].map(([binding, type]) => `${volatiles.has(binding) ? "volatile " : ""}${type} ${localName(binding)};`),
+    ...body.map(line => typeof line === "string" ? line : line.text),
+  ].join("\n");
+
   function lowerFunction(target: Func) {
     func = target;
     contexts = [];
@@ -1288,6 +1309,7 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
         const binding = target.special.get(name);
         if (!binding) continue;
         if (name === "this" && target.kind === "derived") { join(types, binding, OBJECT); declareLocal(binding); if (binding.storage !== "cell") emit(`${place(binding).c} = HOLE;`); continue; }
+        if (target.kind === "program" && binding.storage === "local") continue;
         const o = name === "this" ? (target.kind === "program" ? op("S->global", T.object) : op("this_value", ANY)) : name === "new.target" ? value("js_take_new_target()") : value("js_arguments(argc, argv)", T.object);
         join(types, binding, o.t);
         if (binding.storage === "cell") emit(`${(place(binding), localName(binding))} = js_cell(UNDEFINED);`);
@@ -1313,7 +1335,7 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
       enter({ ...target.scope, names: new Map([...target.scope.names].filter(([, binding]) => binding.kind !== "var")) }, () => {
         if (target.kind === "constructor" && node.fieldsUse) runFields(names.bindingOf.get(node.fieldsUse)!, special(target.special.get("this")!));
         if (node.body.type === "BlockStatement") statements(node.body.body);
-        else if (target.kind === "program") programStatements(node.body);
+        else if (target.kind === "program") programStatements();
         else leave(expression(node.body));
       });
       if (node.body.type === "BlockStatement" || target.kind === "program") {
@@ -1321,10 +1343,6 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
       }
     });
 
-    const lines: string[] = [];
-    if (target.kind !== "program") lines.push("js_enter();");
-    for (const [binding, type] of locals) lines.push(`${volatiles.has(binding) ? "volatile " : ""}${type} ${localName(binding)};`);
-    if (returns.label) lines.push(`${cType[returns.rep]} result;`);
     const cold = target.once ? "ONCE " : "";
     const heads: string[] = [];
     let info = "";
@@ -1343,7 +1361,7 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
       ? `static const BodyInfo info_${target.id} = { { ${entry}, ${nameKey}, ${generated} }, fn_${target.id} };`
       : `static const FunctionInfo info_${target.id} = { ${entry}, ${nameKey}, ${generated} };`;
     else if (needsClosure(target) && target.kind !== "program") info = `static const FunctionInfo info_${target.id} = { NULL, 0, 0, 0, 0 };`;
-    let head: string, text = `${lines.join("\n")}\n${body.map(line => typeof line === "string" ? line : line.text).join("\n")}`;
+    let head: string, text = `${target.kind === "program" ? "" : "js_enter();\n"}${returns.label ? `${cType[returns.rep]} result;\n` : ""}${written(body)}`;
     if (target.kind === "program") head = "ONCE static void run_program(void)";
     else if (isDirect) {
       head = `${cold}static ${cType[returns.rep]} known_${target.id}(${["Function* self", "Value this_value", ...given].join(", ")})`;
@@ -1386,7 +1404,7 @@ export function lower(ast: Node, names: Resolution, library: Library, segments?:
     if (!changed && seen === called.size) {
       const kept = order.map(target => texts.get(target)!);
       return {
-        code: [...kept.map(text => text.prototype), ...kept.map(text => text.info).filter(Boolean), ...data, ...kept.map(text => `${text.head} {\n${text.body}\n}`)].join("\n"),
+        code: [...pieces.map(piece => `${piece.head};`), ...kept.map(text => text.prototype), ...kept.map(text => text.info).filter(Boolean), ...data, ...[...pieces, ...kept].map(text => `${text.head} {\n${text.body}\n}`)].join("\n"),
         atoms, sites, globals: names.globals,
       };
     }

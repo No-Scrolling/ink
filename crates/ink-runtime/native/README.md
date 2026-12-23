@@ -3,24 +3,35 @@
 This compiler turns an app's JavaScript into C that is small and fast. The result links into the app's library, so an app contains no JavaScript engine.
 
 ```sh
-bun crates/ink-runtime/native/compile.ts app.js app.c app
+bun crates/ink-runtime/native/compile.ts <app.js> <output.c> <name> [worker=<bundle.js>] [overlay=<bundle.js>]
 ```
+
+`<name>` is a C identifier of at most 11 characters. The first argument can also be the `program.json` that `ink-compiler` writes for an app whose worker or overlay shares modules with it. [`program/README.md`](../program/README.md) describes the calls and values between a program and the Rust runtime.
+
+The output only runs on arm64, and every file linked with it must be compiled with `-ffixed-x28`.
 
 ## How it works
 
 | File | What it does |
 | --- | --- |
-| [`compile.ts`](compile.ts) | Reads the bundle and writes one C file |
+| [`compile.ts`](compile.ts) | Runs the steps below and writes one C file |
+| [`link.ts`](link.ts) | Joins the bundles, or the chunks that they share, and the globals in `modules/` into one script |
 | [`scope.ts`](scope.ts) | Finds what each name refers to, where its value lives and what each closure captures |
 | [`lower.ts`](lower.ts) | Finds the types of variables, parameters and results, and writes the C of each function |
 | [`library.ts`](library.ts) | Links the parts of the runtime that the program uses |
+| [`regexp.ts`](regexp.ts) | Compiles each regular expression literal to a program which the app holds as constant data. Run it to remake `runtime/regexp-tables.c` |
+| [`tables.ts`](tables.ts) | Makes the Unicode tables that a program reaches |
+| [`modules/`](modules) | The globals that Ink writes in JavaScript, such as `AbortController` |
 | [`runtime/`](runtime) | Values, memory, objects and built-in functions, in C |
 
 - A value is 64 bits: a double, or a tag and a pointer. See [`runtime/ink.h`](runtime/ink.h).
 - Objects made alike share a shape, which says where their properties are.
 - The heap does not move objects. It finds pointers on the stack by looking at every word, so C code can hold values in ordinary variables.
-- Generators and async functions run on stacks of their own, so their code is compiled like any other function.
+- Generators and async functions run on stacks of their own, so their code is compiled like any other function. Calls to the host always run on the thread's own stack.
 - Types are worked out for the whole program from what the code does. TypeScript types are not used, because nothing checks them when the app runs.
+- An app cannot compile code while it runs. `new Function` and `eval` throw an error when they are given source code.
+
+To see why a program contains something, set `INK_WHY` to a function of the runtime, a property such as `.normalize` or a prototype such as `PROTO_REGEXP`. The compiler prints the chain of references that leads to it. Set `INK_TIME=1` to print how long compiling took.
 
 ## Write runtime code
 
@@ -29,7 +40,10 @@ bun crates/ink-runtime/native/compile.ts app.js app.c app
 - Do not write prototypes. The linker adds one for each function.
 - Start each definition in the first column, and end it on a line that ends with `}` or `;`.
 - Name a property key `A_name`, a string constant `TEXT(name)` and a well-known symbol `SYM_name`. The linker makes the ones that are used. For text that is not an identifier, use `str_latin`.
-- End a line with `//? MAP` to leave it out of programs that cannot make an object with the prototype `PROTO_MAP`. Use this wherever shared code handles one kind of object.
+- End a line with `//? MAP` to leave it out of programs that cannot make an object with the prototype `PROTO_MAP`. Use this wherever shared code handles one kind of object. End it with the name of a runtime function to keep it only in programs that link that function.
+- Do not give a local variable the name of a runtime function, because the linker would link that function.
+- Do not use `S` in a callback of the C library, such as `qsort`. The library may use its register.
+- Call the host with `HOST(name, …)`.
 
 A comment above a function says which property it is. The function is linked once the program contains that property's name:
 
@@ -62,6 +76,8 @@ Prefer one shared function to several copies of the same steps. Size matters mos
 ## Test
 
 ```sh
-INK_COMPILER=native bun run test conformance --engine compiled --filter built-ins/Array
-INK_COMPILER=native bun test/random/run.ts --seconds 60
+bun run test conformance --engine compiled --filter built-ins/Array
+bun test/random/run.ts --seconds 60
 ```
+
+Set `INK_COMPILER=porffor` to compile with the previous compiler in [`program/`](../program) instead.

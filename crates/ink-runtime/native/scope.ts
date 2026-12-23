@@ -59,7 +59,11 @@ export interface Func {
   selfUsed?: boolean;
 }
 
-export interface Resolution { program: Func; funcs: Func[]; bindings: Binding[]; undeclared: Map<string, Use[]>; globals: number; bindingOf: Map<Node, Binding>; scopeOf: Map<Node, Scope>; funcOf: Map<Node, Func> }
+/** Statements of the program that become one C function. A compiler takes far too long over a program in one piece. */
+export interface Part { nodes: Node[]; start: number; end: number; /** Which of the places it is in. */ place: number }
+const PART_LENGTH = 6000;
+
+export interface Resolution { program: Func; parts: Part[]; funcs: Func[]; bindings: Binding[]; undeclared: Map<string, Use[]>; globals: number; bindingOf: Map<Node, Binding>; scopeOf: Map<Node, Scope>; funcOf: Map<Node, Func> }
 
 /** Keeps what was found out about a node on it, out of sight of code that walks the tree. */
 function note<V>(node: Node, name: string, value: V): V {
@@ -67,9 +71,23 @@ function note<V>(node: Node, name: string, value: V): V {
   return value;
 }
 
+/** The property that a key which is not computed names. */
+export const keyText = (key: Node): string => key.name ?? (key.bigint === undefined ? String(key.value) : BigInt(key.bigint).toString());
+
 const functionTypes = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
 
-export function resolve(ast: Node): Resolution {
+/** A part has the statements of one of `places` or of none. */
+function divide(nodes: Node[], places: { start: number; end: number }[]): Part[] {
+  const parts: Part[] = [];
+  for (const node of nodes) {
+    const place = places.findIndex(({ start, end }) => node.start >= start && node.start < end), last = parts.at(-1);
+    if (last?.place === place && node.end - last.start < PART_LENGTH) { last.nodes.push(node); last.end = node.end; }
+    else parts.push({ nodes: [node], start: node.start, end: node.end, place });
+  }
+  return parts;
+}
+
+export function resolve(ast: Node, places: { start: number; end: number }[] = []): Resolution {
   const funcs: Func[] = [];
   const bindingOf = new Map<Node, Binding>(), scopeOf = new Map<Node, Scope>(), funcOf = new Map<Node, Func>();
   const undeclared = new Map<string, Use[]>();
@@ -281,7 +299,7 @@ export function resolve(ast: Node): Resolution {
     const isPrivate = (element: Node) => element.key?.type === "PrivateIdentifier";
     const fields = elements.filter(element => !element.static && (element.type === "PropertyDefinition" || element.type === "MethodDefinition" && isPrivate(element)));
     const named = (value: Node, element: Node) => {
-      if (anonymous(value) && !element.computed) value.inferred = (isPrivate(element) ? "#" : "") + (element.key.name ?? String(element.key.value));
+      if (anonymous(value) && !element.computed) value.inferred = (isPrivate(element) ? "#" : "") + keyText(element.key);
     };
     if (fields.length) {
       // The initialisers of fields are one method, which the constructor calls.
@@ -321,7 +339,7 @@ export function resolve(ast: Node): Resolution {
     }
   }
   function method_(element: Node, scope: Scope) {
-    const name = element.computed ? "" : (element.key.type === "PrivateIdentifier" ? "#" : "") + (element.key.name ?? String(element.key.value));
+    const name = element.computed ? "" : (element.key.type === "PrivateIdentifier" ? "#" : "") + keyText(element.key);
     const func = visitFunction(element.value, scope, element.kind === "get" ? "getter" : element.kind === "set" ? "setter" : "method", name);
     func.escapes = true;
     func.static = !!element.static;
@@ -400,7 +418,7 @@ export function resolve(ast: Node): Resolution {
         const { callee } = node;
         if (functionTypes.has(callee.type) && !callee.async && !callee.generator && !node.arguments.some((a: Node) => a.type === "SpreadElement")) {
           note(node, "immediate", visitFunction(callee, scope, callee.type === "ArrowFunctionExpression" ? "arrow" : "function", "", false, scope.func.once && scope.func.loops === 0));
-        } else if (callee.type === "Identifier") reference(callee, callee.name, scope, { call: true });
+        } else if (callee.type === "Identifier") reference(callee, callee.name, scope, { call: !node.optional && !node.arguments.some((a: Node) => a.type === "SpreadElement") });
         else visit(callee, scope);
         if (callee.type === "Super") {
           useSpecial(node, "this", scope);
@@ -429,7 +447,7 @@ export function resolve(ast: Node): Resolution {
         for (const property of node.properties) {
           if (property.type === "SpreadElement") { visit(property.argument, scope); continue; }
           if (property.computed) visit(property.key, scope);
-          const name = property.computed ? "" : property.key.name ?? String(property.key.value);
+          const name = property.computed ? "" : keyText(property.key);
           if (property.method || property.kind !== "init") {
             const func = visitFunction(property.value, scope, property.kind === "get" ? "getter" : property.kind === "set" ? "setter" : "method", name);
             func.escapes = true;
@@ -529,8 +547,9 @@ export function resolve(ast: Node): Resolution {
   }
   function outerFunction(func: Func): boolean { return func.arrow ? !!func.parent && outerFunction(func.parent) : func.kind !== "program"; }
 
-  const globals = settle(funcs, bindings);
-  return { program, funcs, bindings, undeclared, globals, bindingOf, scopeOf, funcOf };
+  const parts = divide(ast.body, places);
+  const globals = settle(funcs, bindings, parts);
+  return { program, parts, funcs, bindings, undeclared, globals, bindingOf, scopeOf, funcOf };
 }
 
 /** The function directly inside `binding`'s that contains `func`. */
@@ -540,8 +559,14 @@ function childOf(owner: Func, func: Func): Func {
   return at;
 }
 
+/** Whether a function can be called without a closure, with its arguments passed one by one. */
+export const direct = (func: Func) => func.kind !== "program" && !func.async && !func.generator && !func.special.has("arguments") && !func.node.params.some((p: Node) => p.type === "RestElement")
+  && (func.kind === "function" || func.kind === "arrow" || func.kind === "fields") && !func.special.has("new.target");
+
 /** Decides where each binding lives and what each function captures. Returns how many are globals. */
-function settle(funcs: Func[], bindings: Binding[]): number {
+function settle(funcs: Func[], bindings: Binding[], parts: Part[]): number {
+  const inOnePart = (binding: Binding) => (binding.kind === "let" || binding.kind === "const" || binding.kind === "var" && binding.certain) && !binding.checked
+    && parts.some(part => binding.uses.every(({ node }) => node.start >= part.start && node.start < part.end));
   // A hoisted function runs no earlier than the first use of its name.
   for (let changed = true; changed;) {
     changed = false;
@@ -560,6 +585,7 @@ function settle(funcs: Func[], bindings: Binding[]): number {
     if (binding.known && binding.writes > 0) { binding.known.escapes = true; binding.known = undefined; }
     if (binding.known) for (const use of binding.uses) if (!use.call && !use.write) binding.known.escapes = true;
   }
+  for (const func of funcs) if (!direct(func)) func.escapes = true;
   const lexical = (binding: Binding) => binding.kind === "let" || binding.kind === "const" || binding.kind === "class" || binding.kind === "param";
   for (const binding of bindings) {
     const outside = binding.uses.filter(use => use.func !== binding.func);
@@ -567,7 +593,8 @@ function settle(funcs: Func[], bindings: Binding[]): number {
       || (use.func === binding.func ? (use.node.start ?? Infinity) < binding.ready : childOf(binding.func, use.func).reach < binding.ready)));
     if (lexical(binding) && binding.ready >= 0) binding.checked = early;
     if (early) binding.certain = false;
-    if (!outside.length || binding.kind === "name") continue;
+    const divided = parts.length > 1 && binding.func.kind === "program" && binding.scope === binding.func.scope && binding.kind !== "special" && !inOnePart(binding);
+    if (!outside.length && !divided || binding.kind === "name") continue;
     if (binding.func.once && !binding.loop) { binding.storage = "global"; binding.global = globals++; }
     else {
       const early = outside.some(use => childOf(binding.func, use.func).made < binding.ready);
@@ -579,13 +606,15 @@ function settle(funcs: Func[], bindings: Binding[]): number {
   // Calling a known function needs its closure only when it captures something, which can depend on
   // the functions it calls in turn.
   const captured = new Map<Func, Set<Binding>>(funcs.map(func => [func, new Set()]));
+  const isIn = (func: Func | undefined, outer: Func): boolean => !!func && (func === outer || isIn(func.parent, outer));
+  const usesItself = new Set(funcs.filter(func => func.binding?.uses.some(use => !use.call && isIn(use.func, func))));
   for (let changed = true; changed;) {
     changed = false;
     for (const binding of bindings) {
       if (binding.storage === "global") continue;
       for (const use of binding.uses) {
         if (use.func === binding.func) continue;
-        if (binding.known && use.call && !binding.checked && !captured.get(binding.known)!.size) continue;
+        if (binding.known && use.call && !binding.checked && direct(binding.known) && !captured.get(binding.known)!.size && !usesItself.has(binding.known)) continue;
         for (let at = use.func; at !== binding.func; at = at.parent!) {
           // A function reaches itself through its own closure.
           if (binding.known === at && binding.storage !== "cell") break;

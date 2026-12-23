@@ -1,6 +1,10 @@
 // Generators and async functions run on stacks of their own, so the compiler treats their bodies like
 // any other function: stopping one is a call that returns later.
 
+//= GENERATOR_FUNCTION.prototype PROTO_GENERATOR
+//= GENERATOR_FUNCTION[Symbol.toStringTag] "GeneratorFunction"
+//= GENERATOR[Symbol.toStringTag] "Generator"
+
 #define STACK_BYTES (1u << 20)
 #define STACKS_AT_ONCE 64
 // Room for what the runtime and the C library do below the last check.
@@ -84,6 +88,13 @@ static void set_limit(uintptr_t limit) {
   __atomic_store_n(&S->stack_limit, limit, __ATOMIC_SEQ_CST);
   // Whoever stops the program sets a flag and then raises the limit, which this may have undone.
   if (host_stopped()) __atomic_store_n(&S->stack_limit, UINTPTR_MAX, __ATOMIC_SEQ_CST);
+}
+
+// Where the thread's own stack ends while a coroutine runs.
+static uintptr_t thread_stack(void) {
+  uintptr_t sp = 0;
+  for (Coroutine* co = S->running; co; co = co->outer) sp = co->resumer_sp;
+  return sp;
 }
 
 static void suspend(Coroutine* co) { switch_stack(&co->sp, co->resumer_sp); }

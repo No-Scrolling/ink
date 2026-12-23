@@ -53,7 +53,8 @@ static Value js_template(u32 site, u32 count, const Key* cooked, const Key* raw)
     array_push(strings, cooked[i] ? ATOM_VALUE(cooked[i]) : UNDEFINED);
     array_push(raws, ATOM_VALUE(raw[i]));
   }
-  js_define(object(strings), A_raw, object(raws), 0);
+  js_define(object(strings), A_raw, object_seal_as(object(raws), true), 0);
+  object_seal_as(object(strings), true);
   return S->sites[site] = object(strings);
 }
 
@@ -159,19 +160,36 @@ static bool js_remove(Value o, Key key) {
 
 static void js_check_object(Value v) { if (is_nullish(v)) js_type_error("Cannot destructure a value that is undefined or null"); }
 
-// Copies own enumerable properties, leaving out `count` of them.
-static void copy_properties(Value to, Value from, u32 count, const Key* without) {
-  if (is_nullish(from)) return;
-  if (!is_object(from) && !is_string(from)) return;
-  const Value keys = js_own_keys(from, KEYS_STRINGS | KEYS_SYMBOLS | KEYS_ENUMERABLE);
-  for (u32 i = 0; i < ARR(keys)->obj.cell.length; i++) {
-    const Key key = js_atom(ARR(keys)->items->items[i]);
-    bool skip = false;
-    for (u32 j = 0; j < count && !skip; j++) skip = without[j] == key;
-    if (!skip) js_define(to, key, js_get(from, key), P_PLAIN);
-  }
+// Copies own enumerable properties, leaving out those that `without` lists.
+typedef struct Copy { Value to; u32 count; const Key* without; } Copy;
+static void copy_one(Value context, Key key, Value value) {
+  const Copy* copy = pointer(context);
+  for (u32 i = 0; i < copy->count; i++) if (copy->without[i] == key) return;
+  js_define(copy->to, key, value, P_PLAIN);
 }
-static void js_spread(Value to, Value from) { copy_properties(to, from, 0, NULL); }
+static void copy_properties(Value to, Value from, u32 count, const Key* without) {
+  if (!is_object(from) && !is_string(from)) return;
+  Copy copy = { to, count, without };
+  each_own(from, KEYS_STRINGS | KEYS_SYMBOLS, (Value)(uintptr_t)&copy, copy_one);
+}
+// Spreading into an empty literal can take the whole shape, which then stays shared.
+static bool clone_into(Value to, Value from) {
+  Obj* o = OBJ(to);
+  if (o->shape != S->plain[PROTO_OBJECT] || o->cell.kind != K_OBJECT || !is_steady(from)) return false;
+  Obj* source = OBJ(from);
+  Shape* s = source->shape;
+  const u32 count = s->cell.length;
+  if (s->proto != S->protos[PROTO_OBJECT]) return false;
+  for (u32 i = 0; i < count; i++) if (s->props->items[i].flags != P_PLAIN || is_private(s->props->items[i].key)) return false;
+  if (count > o->cell.aux) {
+    Vector* more = vector_new(count - o->cell.aux);
+    o->more = more;
+  }
+  for (u32 i = 0; i < count; i++) *slot(o, i) = *slot(source, i);
+  o->shape = s;
+  return true;
+}
+static void js_spread(Value to, Value from) { if (!clone_into(to, from)) copy_properties(to, from, 0, NULL); }
 static Value js_rest_of(Value from, u32 count, const Key* without) {
   js_check_object(from);
   const Value rest = js_plain();

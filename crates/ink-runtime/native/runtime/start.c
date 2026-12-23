@@ -14,8 +14,12 @@ static void read_atoms(void) {
     if (S->atom_count > S->atom_mask) rehash_atoms((S->atom_mask + 1) * 2);
     s->atom = add_atom(string(s), str_hash(s));
   }
-  // Then symbols, whose names come from `Symbol`, and private names.
-  for (Key key = S->atom_count; key < ATOM_COUNT; key++) { add_atom(HOLE, 0); S->atoms[key].next = NOT_INDEX; }
+  // Then the well-known symbols, with their descriptions, and private names.
+  for (u32 i = 0; S->atom_count < ATOM_COUNT; i++) {
+    const Key key = add_atom(HOLE, 0);
+    if (i < SYMBOL_COUNT) S->atoms[key].value = ATOM_VALUE(symbol_descriptions[i]);
+    S->atoms[key].next = NOT_INDEX;
+  }
 }
 
 // Adds what the program uses to a built-in object.
@@ -27,7 +31,8 @@ static void install(Value target, u32 holder) {
   for (entry++; entry->kind != INSTALL_HOLDER; entry++) {
     if (entry->kind == INSTALL_GET) js_define_accessor(target, entry->name, entry->value, HOLE, P_CONFIGURABLE);
     else if (entry->kind == INSTALL_SET) js_define_accessor(target, entry->name, HOLE, entry->value, P_CONFIGURABLE);
-    else if (entry->kind == INSTALL_TEXT) js_define(target, entry->name, ATOM_VALUE(entry->value), P_WRITABLE | P_CONFIGURABLE);
+    else if (entry->kind == INSTALL_TEXT) js_define(target, entry->name, ATOM_VALUE(entry->value), is_symbol_key(entry->name) ? P_CONFIGURABLE : P_WRITABLE | P_CONFIGURABLE);
+    else if (entry->kind == INSTALL_PROTO) js_define(target, entry->name, S->protos[entry->value], P_CONFIGURABLE);
     else js_define(target, entry->name, entry->value, entry->kind == INSTALL_CONSTANT ? 0 : P_WRITABLE | P_CONFIGURABLE);
   }
 }
@@ -39,6 +44,7 @@ static const u8 parents[PROTO_COUNT] = {
   PARENT(URI_ERROR, ERROR), PARENT(EVAL_ERROR, ERROR), PARENT(AGGREGATE_ERROR, ERROR),
   PARENT(ARRAY_ITERATOR, ITERATOR), PARENT(MAP_ITERATOR, ITERATOR), PARENT(SET_ITERATOR, ITERATOR), PARENT(STRING_ITERATOR, ITERATOR),
   PARENT(REGEXP_ITERATOR, ITERATOR), PARENT(ITERATOR_HELPER, ITERATOR), PARENT(GENERATOR, ITERATOR), PARENT(ASYNC_GENERATOR, ASYNC_ITERATOR),
+  PARENT(GENERATOR_FUNCTION, FUNCTION), PARENT(ASYNC_GENERATOR_FUNCTION, FUNCTION),
   PARENT(INT8, TYPED), PARENT(UINT8, TYPED), PARENT(UINT8C, TYPED), PARENT(INT16, TYPED), PARENT(UINT16, TYPED), PARENT(INT32, TYPED),
   PARENT(UINT32, TYPED), PARENT(FLOAT32, TYPED), PARENT(FLOAT64, TYPED), PARENT(BIGINT64, TYPED), PARENT(BIGUINT64, TYPED),
 };
@@ -75,7 +81,10 @@ static Value builtin_value(u32 index) {
   if (info->flags & F_CONSTRUCTOR) {
     const enum Proto proto = info->flags >> 8;
     if (parents[proto]) for (u32 i = 0; i < BUILTIN_COUNT; i++) if (builtins[i].flags & F_CONSTRUCTOR && builtins[i].flags >> 8 == parents[proto]) js_set_prototype(*made, builtin_value(i));
-    js_define(*made, A_prototype, S->protos[proto], 0);
+    // Naming PROTO_PROXY outside a conditional line would link all of Proxy into every program.
+    bool prototype = true;
+    prototype = proto != PROTO_PROXY;  //? PROXY
+    if (prototype) js_define(*made, A_prototype, S->protos[proto], 0);
     install(*made, HOLDER_STATIC(proto));
   }
   return *made;
@@ -86,8 +95,7 @@ static void mark_program(void) {
   mark_values(S->sites, SITE_COUNT);
   mark_values(S->protos, PROTO_COUNT);
   mark_values(S->functions, BUILTIN_COUNT);
-  mark_values(S->hooks, HOOK_COUNT);
-  mark(S->global); mark(S->new_target); mark(S->exception); mark(S->rejected);
+  mark(S->global); mark(S->new_target); mark(S->exception); mark(S->rejected); mark(S->timers); mark(S->symbols);
   for (u32 i = 0; i < PROTO_COUNT; i++) mark_cell(S->plain[i]);
   for (Key key = 1; key < S->atom_count; key++) mark(S->atoms[key].value);
   mark_jobs();
@@ -156,6 +164,7 @@ __attribute__((noinline)) static int32_t enter_guarded(const Entering* entering)
   S->running = NULL;
   S->iterators = NULL;
   S->top = NULL;
+  S->turn++;  //? WEAKREF
   set_limit(S->main_top - MAIN_STACK);
   if (host_stopped()) { report((InkBytes){ (const u8*)"InternalError: interrupted", 26 }); return INK_FAILED; }
   if (js_try(&S->guard)) {
@@ -197,8 +206,7 @@ static InkInstance* program_create(const InkHost* host, uint32_t entry) {
 }
 
 static int32_t start_body(void* context) {
-  S->rejected = S->new_target = UNDEFINED;
-  for (u32 i = 0; i < HOOK_COUNT; i++) S->hooks[i] = UNDEFINED;
+  S->rejected = S->new_target = S->timers = UNDEFINED;
   read_atoms();
   make_builtins();
   S->started = true;
@@ -214,7 +222,7 @@ static int32_t receive_body(void* context) {
   const Value message = read_value(*in_bytes(1));
   Value bytes = UNDEFINED;
   if (input->bytes) bytes = typed_from_bytes(input->bytes->data, input->bytes->length);  //? UINT8
-  js_run2(is_undefined(S->hooks[HOOK_RECEIVE]) ? js_get(S->global, A___inkReceive) : S->hooks[HOOK_RECEIVE], message, bytes);
+  js_run2(js_get(S->global, A___inkReceive), message, bytes);
   return INK_DONE;
 }
 static int32_t program_receive(InkInstance* instance, InkBytes message, const InkBytes* bytes) { return enter(instance, receive_body, &(Delivery){ message, bytes }); }
@@ -224,7 +232,7 @@ static Value optional_text(const InkBytes* text) { return text ? string(str_utf8
 static int32_t resolve_body(void* context) {
   const Settlement* result = context;
   Value argv[5] = { number(result->id), optional_text(result->value), optional_text(result->kind), optional_text(result->message), result->retryable < 0 ? UNDEFINED : boolean(result->retryable) };
-  const Value resolver = is_undefined(S->hooks[HOOK_RESOLVE]) ? js_get(S->global, A___inkResolveNativeResult) : S->hooks[HOOK_RESOLVE];
+  const Value resolver = js_get(S->global, A___inkResolveNativeResult);
   if (is_callable(resolver)) { js_call(resolver, UNDEFINED, 5, argv); return INK_DONE; }
   // A program can take messages without Ink's SDK.
   static const Key names[] = { A_id, A_value, A_kind, A_message, A_retryable };
@@ -239,7 +247,7 @@ static int32_t program_resolve(InkInstance* instance, double id, const InkBytes*
 }
 
 static int32_t timer_body(void* context) {
-  if (!is_undefined(S->hooks[HOOK_FIRE_TIMER])) js_run1(S->hooks[HOOK_FIRE_TIMER], number(*(uint32_t*)context));
+  timer_fire(*(uint32_t*)context);  //? timer_start
   return INK_DONE;
 }
 static int32_t program_fire_timer(InkInstance* instance, uint32_t id) { return enter(instance, timer_body, &id); }
