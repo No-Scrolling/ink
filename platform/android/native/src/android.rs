@@ -6,9 +6,11 @@ use std::time::Instant;
 #[cfg(feature = "benchmark")]
 use ink_core::PerfTraceSection;
 use ink_core::{
-    CameraPortal, CameraPreviewKind, ControllerId, Engine, ImageUpdate, MapPortal, NativeRequestKind, primary_font_data,
+    CameraPortal, CameraPreviewKind, Engine, ImageUpdate, MapPortal, NativeRequestKind, primary_font_data,
     PointerOutcome, Rect, ResourceError, ResourceErrorKind, TextEdit,
 };
+#[cfg(feature = "audio")]
+use ink_core::ControllerId;
 #[cfg(feature = "text-input")]
 use ink_core::TextInputAction;
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
