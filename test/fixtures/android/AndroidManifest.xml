@@ -16,9 +16,7 @@
         <service android:name="com.vandam.ink.VibrationLightService" android:exported="false">
             <intent-filter><action android:name="com.thelightphone.sdk.action.BIND_SERVICE" /></intent-filter>
         </service>
-        <service android:name="com.vandam.ink.InkAudioService" android:exported="false" android:foregroundServiceType="mediaPlayback">
-            <intent-filter><action android:name="androidx.media3.session.MediaSessionService" /></intent-filter>
-        </service>
+        <service android:name="com.vandam.ink.InkAudioService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
         <provider android:name="com.vandam.ink.AudioContractProvider" android:authorities="com.vandam.ink.contracttests.audio" android:exported="false" />
     </application>
     <instrumentation android:name="com.vandam.ink.ContractInstrumentation" android:targetPackage="com.vandam.ink.contracttests" />

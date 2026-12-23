@@ -210,9 +210,7 @@ val generateInkPermissionManifest by tasks.registering {
                 appendLine("        </intent-filter></activity>")
             }
             if (inkUsesDetachedAudio.get()) {
-                appendLine("        <service android:name=\".InkAudioService\" android:exported=\"true\" android:foregroundServiceType=\"mediaPlayback\">")
-                appendLine("            <intent-filter><action android:name=\"androidx.media3.session.MediaSessionService\" /></intent-filter>")
-                appendLine("        </service>")
+                appendLine("        <service android:name=\".InkAudioService\" android:exported=\"false\" android:foregroundServiceType=\"mediaPlayback\" />")
             }
             if (inkUsesAccessibilityOverlays.get()) {
                 appendLine("        <service android:name=\"com.vandam.ink.InkAccessibilityService\" android:exported=\"true\" android:label=\"@string/app_name\" android:permission=\"android.permission.BIND_ACCESSIBILITY_SERVICE\">")
@@ -625,11 +623,6 @@ dependencies {
     }
     if (inkUsesLightSdkPush.get()) {
         implementation("org.unifiedpush.android:connector:3.3.2")
-    }
-    if (inkUsesAudioPlayback.get() || inkUsesDetachedAudio.get()) {
-        implementation("androidx.media3:media3-exoplayer:1.10.1")
-        implementation("androidx.media3:media3-exoplayer-dash:1.10.1")
-        implementation("androidx.media3:media3-session:1.10.1")
     }
     if (inkUsesCodeScanner.get() || inkUsesBarcodeGenerate.get()) {
         implementation("com.google.zxing:core:3.5.4")

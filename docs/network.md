@@ -19,8 +19,8 @@ runtime lookups can declare the capability explicitly:
 capabilities = ["web-sockets"]
 ```
 
-Downloads, authentication and LightOS push use Android URL connections. Media3
-playback keeps its existing data sources. These transports do not require OkHttp.
+Downloads, authentication and LightOS push use Android URL connections. Audio
+playback uses Android URL connections too. These transports do not require OkHttp.
 
 ### What a release includes
 

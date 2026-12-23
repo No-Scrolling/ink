@@ -1,12 +1,31 @@
 package com.vandam.ink
 
 import android.content.Context
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicLong
 
-internal const val SKIP_SILENCE_COMMAND = "ink.audio.skipSilence"
-internal const val SKIP_SILENCE_EXTRA = "ink.skipSilence"
-internal const val VOICE_BOOST_COMMAND = "ink.audio.voiceBoost"
-internal const val VOICE_BOOST_EXTRA = "ink.voiceBoost"
+/** A step over 16-bit PCM in native order. Each call returns its output, which is valid until the next call. */
+internal abstract class PcmProcessor {
+    private var buffer = ByteBuffer.allocateDirect(0)
+    protected var output: ByteBuffer = buffer
+
+    protected fun replaceOutput(size: Int): ByteBuffer {
+        if (buffer.capacity() < size) buffer = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
+        buffer.clear()
+        output = buffer
+        return buffer
+    }
+
+    /** Consumes some or all of [input]. */
+    abstract fun process(input: ByteBuffer): ByteBuffer
+
+    /** Returns what is still held, at the end of a stream. */
+    abstract fun finish(): ByteBuffer
+
+    /** Frames taken in and not yet returned. */
+    abstract val held: Int
+}
 
 internal class AudioEffects private constructor(context: Context, private val name: String) {
     private val preferences = context.getSharedPreferences("ink-audio-queues", Context.MODE_PRIVATE)

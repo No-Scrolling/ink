@@ -31,6 +31,7 @@ class ContractInstrumentation : Instrumentation() {
         ToolManagerContracts(targetContext).run(test)
         VibrationContracts(this).run(test)
         ContactsContracts(this).run(test)
+        AudioContracts(this).run(test)
         ContractTests(targetContext).run(test)
         CodeContracts(this).run(test)
         AudioPlaybackContracts(this).run(test)
