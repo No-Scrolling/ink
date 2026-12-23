@@ -15,11 +15,14 @@ const NUMBER = T.int | T.double, NULLISH = T.undefined | T.null, OBJECT = T.arra
 type Line = string | { text: string };
 type Rep = "val" | "num" | "int" | "bool";
 /** A C expression without side effects. `mutable` names a variable whose later writes would change it. */
-interface Op { c: string; t: number; rep: Rep; constant?: unknown; mutable?: Binding }
+interface Op { c: string; t: number; rep: Rep; constant?: unknown; mutable?: Binding; /** It may be the symbol of an empty memo slot instead. */ slot?: boolean }
 
 const within = (t: number, set: number) => t !== 0 && (t & ~set) === 0;
 const repOf = (t: number): Rep => within(t, T.int) ? "int" : within(t, NUMBER) ? "num" : within(t, T.bool) ? "bool" : "val";
 const cType = { val: "Value", num: "double", int: "i32", bool: "bool" };
+
+/** What `c` of React Compiler's runtime wraps its array in: one of its given length, that only this component reads and writes. */
+const MEMO_SLOTS = "__inkSlots";
 
 export class Unsupported extends Error {
   constructor(what: string, node?: Node) { super(`${what}${node?.start === undefined ? "" : ` at ${node.start}`}`); }
@@ -70,6 +73,11 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   /** The functions that each function calls without going through a value. */
   const calls = new Map<Func, Set<Func>>();
   const needsClosure = (func: Func) => func.escapes || func.captures.length > 0 || !!func.binding?.checked;
+
+  /** The variables that hold a component's memo slots, with how many there are. */
+  const memos = findMemos(ast, names);
+  /** What is written to each slot of a variable. */
+  const slotTypes = new Map<string, number>();
 
   let sites = 0;
   let out: Line[] = [];
@@ -226,7 +234,11 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     out.push(...lines);
     return op(name, t, rep);
   }
+  const not = (condition: string) => condition === "true" ? "false" : condition === "false" ? "true" : `!${condition}`;
+  /** Leaves out a branch that the types found so far rule out. Should a later round find that it can run, it is back. */
   const branch = (condition: string, yes: () => void, no?: () => void) => {
+    if (condition === "true") return yes();
+    if (condition === "false") return no?.();
     emit(`if (${condition}) {`);
     yes();
     if (no) { emit("} else {"); no(); }
@@ -470,6 +482,8 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
 
   // Operators
 
+  const known = (condition: string): Op => condition === "true" || condition === "false" ? truth(condition === "true") : temp(condition, T.bool, "bool");
+
   function unary(node: Node): Op {
     switch (node.operator) {
       case "typeof": {
@@ -480,7 +494,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
         return value(`js_typeof(${val(expression(argument))})`, T.string);
       }
       case "void": expression(node.argument); return undefinedOp;
-      case "!": return temp(`!${test(node.argument)}`, T.bool, "bool");
+      case "!": return known(not(test(node.argument)));
       case "delete": {
         const target = node.argument.type === "ChainExpression" ? node.argument.expression : node.argument;
         if (target.type !== "MemberExpression") { expression(target); return truth(true); }
@@ -515,26 +529,39 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     symbol: c => `is_symbol(${c})`, bigint: c => `is_bigint(${c})`, function: c => `is_callable(${c})`, object: c => `js_is_plain(${c})`,
   };
 
+  /** The types that give each result of `typeof`, and those that may. */
+  const kindOf: Record<string, [number, number]> = {
+    undefined: [T.undefined, T.undefined], number: [NUMBER, NUMBER], string: [T.string, T.string], boolean: [T.bool, T.bool],
+    symbol: [T.symbol, T.symbol], bigint: [T.bigint, T.bigint], function: [T.function, OBJECT], object: [T.null | T.array, T.null | OBJECT],
+  };
+
   function equality(node: Node): Op {
     const { operator } = node, negated = operator[0] === "!", strict = operator.length === 3;
-    const give = (c: string) => temp(negated ? `!${c}` : c, T.bool, "bool");
+    const give = (c: string) => known(negated ? not(c) : c);
     for (const [side, other] of [[node.left, node.right], [node.right, node.left]]) {
       if (side.type === "UnaryExpression" && side.operator === "typeof" && other.type === "Literal" && Object.hasOwn(kinds, other.value)) {
+        const name = globalNamed(side.argument);
+        if (name && (name === MEMO_SLOTS || library.global(name))) return give(String(other.value === "function"));
         const o = mayBeMissing(side.argument) ? value(`js_global_or_undefined(${atoms.add(side.argument.name)})`) : expression(side.argument);
-        return give(kinds[other.value](val(o)));
+        const [always, maybe] = kindOf[other.value];
+        return give(within(o.t, always) ? "true" : o.t && !(o.t & maybe) ? "false" : kinds[other.value](val(o)));
       }
     }
-    const [a, b] = each([node.left, node.right]);
+    const [a, b] = each([node.left, node.right]).map(o => o.slot ? { ...o, t: o.t | T.symbol } : o);
+    const shared = a.t & b.t || a.t & NUMBER && b.t & NUMBER;
+    if (strict && a.t && b.t && !shared) return give("false");
     if (within(a.t, NUMBER) && within(b.t, NUMBER)) {
       const rep = a.rep === "int" && b.rep === "int" ? "int" : "num";
       return give(`(${as(a, rep)} == ${as(b, rep)})`);
     }
     for (const [x, y] of [[a, b], [b, a]]) {
-      if (within(x.t, NULLISH) && (x.t === T.undefined || x.t === T.null)) return give(strict ? `(${val(y)} == ${val(x)})` : `is_nullish(${val(y)})`);
+      if (within(x.t, NULLISH) && (x.t === T.undefined || x.t === T.null)) return give(strict ? `(${val(y)} == ${val(x)})` : nullish(y));
       // Only equal bits can be the same boolean, symbol or object.
       if (strict && within(x.t, T.bool | T.symbol | OBJECT | NULLISH)) return give(`(${val(x)} == ${val(y)})`);
     }
     if (within(a.t, T.string) && within(b.t, T.string)) return give(`str_equal(STR(${a.c}), STR(${b.c}))`);
+    // What a component remembers is most often the very same value, and a NaN that stays one has not changed either.
+    if (strict && (a.slot || b.slot)) return give(`js_unchanged(${val(a)}, ${val(b)})`);
     return give(`${strict ? "js_strict_equal" : "js_equal"}(${val(a)}, ${val(b)})`);
   }
 
@@ -605,8 +632,9 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   /** A C condition for whether an expression is truthy. */
   function test(node: Node): string {
     if (node.type === "LogicalExpression" && node.operator !== "??") {
-      const name = fresh("c");
       const first = test(node.left);
+      if (first === "true" || first === "false") return (first === "true") === (node.operator === "&&") ? test(node.right) : first;
+      const name = fresh("c");
       const second = capture(() => emit(`${name} = ${test(node.right)};`));
       emit(`bool ${name} = ${first};`);
       emit(`if (${node.operator === "&&" ? name : `!${name}`}) {`);
@@ -614,7 +642,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       emit("}");
       return name;
     }
-    if (node.type === "UnaryExpression" && node.operator === "!") return `!${test(node.argument)}`;
+    if (node.type === "UnaryExpression" && node.operator === "!") return not(test(node.argument));
     const o = expression(node);
     const c = truthy(o);
     return o.mutable ? temp(c, T.bool, "bool").c : c;
@@ -625,7 +653,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   function logical(node: Node): Op {
     return choose(give => {
       const a = keep(expression(node.left), node.right);
-      const condition = node.operator === "??" ? `!${nullish(a)}` : node.operator === "||" ? truthy(a) : `!${truthy(a)}`;
+      const condition = node.operator === "??" ? not(nullish(a)) : node.operator === "||" ? truthy(a) : not(truthy(a));
       // What is kept has passed the test.
       const kept = node.operator === "??" ? a.t & ~NULLISH : node.operator === "||" ? a.t & ~NULLISH : a.t & ~(OBJECT | T.symbol);
       branch(condition, () => { if (kept || !a.t) give({ ...a, t: kept }); }, () => give(expression(node.right)));
@@ -646,6 +674,14 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       return { read: () => value(`js_global(${key})`), write: o => emit(`js_set_global(${key}, ${val(o)});`) };
     }
     if (node.type !== "MemberExpression") throw new Unsupported(node.type, node);
+    const memo = names.bindingOf.get(node.object);
+    if (memo && memos.has(memo)) {
+      const slot = `${localName(memo)}[${node.property.value}]`;
+      return {
+        read: () => ({ ...value(slot, slotTypes.get(slot) ?? 0), slot: true }),
+        write: o => { join(slotTypes, slot, o.t); emit(`${slot} = ${val(o)};`); },
+      };
+    }
     if (node.object.type === "Super") {
       const self = special(names.bindingOf.get(node.thisUse)!), home = read(names.bindingOf.get(node.homeUse)!);
       const name = node.computed ? val(keptFor(expression(node.property))) : "";
@@ -682,7 +718,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     if (operator === "??=" || operator === "||=" || operator === "&&=") {
       return choose(give => {
         const old = keep(to.read(), right);
-        const settled = operator === "??=" ? `!${nullish(old)}` : operator === "||=" ? truthy(old) : `!${truthy(old)}`;
+        const settled = operator === "??=" ? not(nullish(old)) : operator === "||=" ? truthy(old) : not(truthy(old));
         branch(settled, () => give(old), () => { const o = expression(right); to.write(o); give(o); });
       });
     }
@@ -839,6 +875,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
         return value(`js_invoke(${val(object)}, ${key}, ${ops.length}, ${list(ops)})`);
       }
     }
+    if (globalNamed(fn) === MEMO_SLOTS) return expression(args[0]);
     if (fn.type === "Identifier" && globalNamed(fn) && !node.optional) {
       const known = library.function(fn.name);
       if (known) return builtinCall(known, args);
@@ -872,6 +909,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     return t === 0 || within(t, T.undefined) ? (emit(`${c};`), t ? undefinedOp : op("UNDEFINED", 0)) : temp(c, t, rep);
   }
   function builtinCall(known: Builtin, args: Node[]): Op {
+    if (known.code === "symbol_for" && typeof args[0]?.value === "string") return op(`SYMBOL(FOR_${atoms.add(args[0].value)})`, T.symbol);
     if (spreads(args)) return value(`js_call_list(BUILTIN(${known.id}), UNDEFINED, ${spreadArray(args).c})`, known.type(ANY));
     const ops = each(args);
     const inline = known.inline?.(ops.map(o => ({ number: within(o.t, NUMBER), int: within(o.t, T.int) })), ops.length);
@@ -925,9 +963,10 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
 
   let chains: { label: string; used: boolean }[] = [];
   function leaveChain(o: Op) {
-    const chain = chains.at(-1)!;
+    const chain = chains.at(-1)!, condition = nullish(o);
+    if (condition === "false") return;
     chain.used = true;
-    emit(`if (${nullish(o)}) goto ${chain.label};`);
+    emit(`if (${condition}) goto ${chain.label};`);
   }
   function inChain(body: () => void, otherwise: () => void) {
     const label = fresh("chain"), chain = { label, used: false };
@@ -1055,6 +1094,11 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
         if (!init) { if (node.kind !== "var" && binding.uses.length) write(binding, undefinedOp); continue; }
         const target = binding.known;
         if (target && names.funcOf.get(init) === target && !needsClosure(target)) { reached.add(target); continue; }
+        if (memos.has(binding)) {
+          locals.set(binding, "Value*");
+          emit(`${localName(binding)} = js_slots(${val(expression(init))}, ${memos.get(binding)});`);
+          continue;
+        }
         const o = expression(init);
         if (binding.uses.length) write(binding, o);
       } else destructure(id, expression(init), (each, o) => bindName(each, o));
@@ -1457,6 +1501,33 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     }
     if (round > 100) throw new Error("types did not settle");
   }
+}
+
+/**
+ * Finds `const $ = c(8)`, where `c` gives a component its memo slots and `$` is only ever used as `$[3]`.
+ * Such slots can be read and written where they are, like variables.
+ */
+function findMemos(ast: Node, names: Resolution): Map<Binding, number> {
+  const makers = new Set<Func>(), indexes = new Map<Node, number>(), made = new Map<Binding, { maker: Func; count: number }>();
+  const visit = (node: Node, func: Func, parent?: Node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) { for (const item of node) visit(item, func, parent); return; }
+    func = names.funcOf.get(node) ?? func;
+    const isIndex = (key: Node) => key.type === "Literal" && Number.isInteger(key.value) && key.value >= 0;
+    if (node.type === "CallExpression" && node.callee.name === MEMO_SLOTS && !names.bindingOf.has(node.callee)) makers.add(func);
+    else if (node.type === "VariableDeclarator" && node.id.type === "Identifier" && node.init?.type === "CallExpression") {
+      const { callee, arguments: args } = node.init, binding = names.bindingOf.get(node.id)!, maker = names.bindingOf.get(callee)?.known;
+      if (maker && args.length === 1 && isIndex(args[0])) made.set(binding, { maker, count: args[0].value });
+    } else if (node.type === "MemberExpression" && node.computed && !node.optional && node.object.type === "Identifier" && isIndex(node.property)) {
+      // What calls or deletes a property needs the object it is on.
+      const plain = !(["ParenthesizedExpression", "ChainExpression", "UnaryExpression"].includes(parent.type) || parent.callee === node || parent.tag === node);
+      if (plain) indexes.set(node.object, node.property.value);
+    }
+    for (const key in node) if (key !== "type" && typeof node[key] === "object") visit(node[key], func, node);
+  };
+  visit(ast, names.program);
+  return new Map([...made].filter(([binding, { maker, count }]) => makers.has(maker) && binding.storage === "local" && !binding.writes && !binding.checked
+    && binding.uses.every(use => use.func === binding.func && (use.declares || indexes.has(use.node) && indexes.get(use.node)! < count))).map(([binding, { count }]) => [binding, count]));
 }
 
 /** The functions that can reach themselves. */

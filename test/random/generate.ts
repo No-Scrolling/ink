@@ -323,6 +323,8 @@ class Generator {
         ...[1, 2].map(() => () => { const of = this.choices.pick([number, string, bigint]); return `(${inner(of)} ${this.choices.pick(["===", "!==", "<", "<=", ">", ">="])} ${inner(of)})`; }),
         () => `(${inner(any)} ${this.choices.pick(["==", "!=", "===", "<", ">="])} ${inner(any)})`,
         () => `!${inner(this.choices.pick([boolean, number, string, any]))}`,
+        () => `(typeof ${inner(this.type(1))} ${this.choices.pick(["===", "!==", "=="])} ${this.choices.pick(["\"object\"", "\"function\"", "\"undefined\"", "\"string\"", "\"number\""])})`,
+        () => `(${inner(this.type(1))} ${this.choices.pick(["===", "!==", "==", "!="])} ${this.choices.pick(["null", "undefined"])})`,
         () => `(${inner(boolean)} ${this.choices.pick(["&&", "||"])} ${inner(boolean)})`,
         () => `${inner(string)}.${this.choices.pick(["includes", "startsWith", "endsWith"])}(${inner(string)})`,
         () => `${this.choices.pick(patterns)}.test(${inner(string)})`,
@@ -422,7 +424,7 @@ class Generator {
       () => this.condition(depth), () => this.condition(depth),
       () => this.loop(depth), () => this.loop(depth), () => this.loop(depth),
       () => this.choice(depth), () => this.attempt(depth), () => this.exit(),
-      () => this.functionDeclaration(depth), () => this.closures(), () => this.generator(depth), () => this.classDeclaration(depth),
+      () => this.functionDeclaration(depth), () => this.closures(), () => this.component(), () => this.generator(depth), () => this.classDeclaration(depth),
       ...(this.body.async ? [() => this.waiting(depth), () => this.waiting(depth)] : []),
       () => this.within("{", "}", [], () => this.block(1 + this.choices.next(3), depth - 1)),
     ];
@@ -652,6 +654,48 @@ class Generator {
     this.line(`for (const each of ${list}) log(each());`);
   }
 
+  /**
+   * What React Compiler makes of a component: it does its work again only when what it read has changed.
+   * It reads nothing that may be NaN, which the compiled engine takes for unchanged.
+   */
+  private component() {
+    const id = this.fresh("f"), store = this.fresh("v"), slots = this.fresh("s");
+    const parameters = Array.from({ length: 1 + this.choices.next(2) }, () => ({ name: this.fresh("p"), type: this.choices.pick([string, boolean, bigint, date, array(number)]), mutable: false }));
+    const results = Array.from({ length: 1 + this.choices.next(3) }, () => ({ name: this.fresh("r"), type: this.type(1), mutable: false }));
+    const type = `[${results.map(result => name(result.type)).join(", ")}]`;
+    let count = 0;
+    const lines = this.lines;
+    this.lines = [];
+    this.indent++;
+    this.scoped([noThis, ...parameters], () => {
+      this.line("tick();");
+      for (const result of results) {
+        const read = this.choices.chance(4) ? [] : this.visible().filter(({ name, type }) => /^[pr]/.test(name) && !["number", "any", "optional"].includes(type.kind) && this.choices.chance(2));
+        const first = count, last = count += Math.max(read.length, 1);
+        const changed = read.map(({ name }, index) => `${slots}[${first + index}] !== ${name}`).join(" || ") || `${slots}[${first}] === Symbol.for("empty")`;
+        this.line(`let ${result.name}: ${name(result.type)};`);
+        this.within(`if (${changed}) {`, "}", [], () => {
+          this.line(`${result.name} = ${this.expression(result.type, 2)};`);
+          read.forEach(({ name }, index) => this.line(`${slots}[${first + index}] = ${name};`));
+          this.line(`${slots}[${read.length ? last : first}] = ${result.name};`);
+        });
+        this.lines[this.lines.length - 1] += ` else ${result.name} = ${slots}[${read.length ? last : first}];`;
+        if (read.length) count++;
+        this.declare(result);
+      }
+      this.line(`return [${results.map(result => result.name).join(", ")}];`);
+    });
+    this.indent--;
+    const body = this.lines;
+    this.lines = lines;
+    this.line(`const ${store}: Store = {};`);
+    this.line(`function ${id}(${parameters.map(({ name: id, type }) => `${id}: ${name(type)}`).join(", ")}): ${type} {`);
+    this.line(`  const ${slots} = remember(${store}, ${count});`);
+    this.lines.push(...body);
+    this.line("}");
+    for (let calls = 2 + this.choices.next(3); calls > 0; calls--) this.line(`log(${id}(${parameters.map(({ type }) => this.expression(type, 1)).join(", ")}));`);
+  }
+
   /** A closure made before the bindings it reads, one destructured and written afterwards. */
   private early(index: string) {
     const [read, value, other, made] = [this.fresh("f"), this.fresh("v"), this.fresh("v"), this.fresh("C")];
@@ -767,6 +811,12 @@ ${programs.map(program => program.source).join("\n")}
 }
 
 const prelude = `declare function __inkPost(text: string): void;
+declare function __inkSlots(slots: any[]): any[];
+interface Store { slots?: any[] }
+function remember(store: Store, size: number): any[] {
+  const slots = store.slots ??= Array.from({ length: size }, () => Symbol.for("empty"));
+  return typeof __inkSlots === "function" ? __inkSlots(slots) : slots;
+}
 let fuel = 0;
 function tick(): void { if (--fuel < 0) throw new Error("fuel"); }
 function fits(size: number): void { if (size > 500) throw new Error("size"); }

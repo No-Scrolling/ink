@@ -142,7 +142,7 @@ export class Library {
 
   link(program: Program, roots: string[]): string {
     const used = new Set<Chunk>(), atoms = program.atoms, names = new Set<string>(), protos = new Set<string>(), installed = new Map<Builtin, true>();
-    const needed = new Set<Builtin>(), symbols = new Set<string>();
+    const needed = new Set<Builtin>(), symbols = new Set<string>(), shared = new Set<string>();
     const queue: { tokens: string[]; from: string }[] = [];
     const take = (tokens: string[], from: string) => queue.push({ tokens, from });
     /** What first brought in each definition, prototype and property name. */
@@ -175,6 +175,9 @@ export class Library {
         symbols.add(token.slice(4));
         names.add(`@${token.slice(4)}`);
         because(`.@${token.slice(4)}`, from);
+      } else if (token.startsWith("FOR_")) {
+        shared.add(token.slice(4));
+        because(token, from);
       } else if (token.startsWith("INSTANCE_OF_")) {
         waiting.push({ needs: [token.slice(12)], tokens: ["js_inherits"], from });
       } else if (token.startsWith("B_")) {
@@ -228,10 +231,10 @@ export class Library {
     }
 
     // Numbers for strings, symbols and built-ins
-    const descriptions = [...symbols].map(name => atoms.add(`Symbol.${name}`));
+    const descriptions = [...[...symbols].map(name => atoms.add(`Symbol.${name}`)), ...shared];
     const strings = [...atoms.names];
     const privates = [...new Set(code.match(/\bP_\d+_\w+/g) ?? [])];
-    const keys = ["NO_KEY", ...strings.map(([, name]) => name), ...[...symbols].map(name => `SYM_${name}`), ...privates];
+    const keys = ["NO_KEY", ...strings.map(([, name]) => name), ...[...symbols].map(name => `SYM_${name}`), ...[...shared].map(name => `FOR_${name}`), ...privates];
     const functions = new Map<string, Builtin>();
     for (const builtin of needed) if (!functions.has(builtin.code) || builtin.name.length < functions.get(builtin.code)!.name.length) functions.set(builtin.code, builtin);
     const keyOf = (name: string) => name.startsWith("@") ? `SYM_${name.slice(1)}` : atoms.names.get(name)!;
@@ -278,6 +281,7 @@ export class Library {
       `#define STRING_COUNT ${strings.length}`,
       `static const u16 symbol_descriptions[] = { ${descriptions.map(name => `${name}, `).join("")}0 };`,
       `#define SYMBOL_COUNT ${descriptions.length}`,
+      `#define NAMED_SYMBOLS ${shared.size}`,
       ...chunks.filter(chunk => !isDefine(chunk) && !isFunction(chunk)).map(chunk => present(chunk.text)),
       ...chunks.filter(isFunction).map(chunk => present(chunk.text)),
       code,

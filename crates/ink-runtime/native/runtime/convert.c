@@ -327,6 +327,8 @@ static bool js_strict_equal(Value a, Value b) {
   if (is_bigint(a) && is_bigint(b)) return bigint_compare(a, b) == 0;  //? BIGINT
   return false;
 }
+// `===`, except that a NaN which stays the same one counts as equal.
+INLINE bool js_unchanged(Value a, Value b) { return a == b || js_strict_equal(a, b); }
 
 // Object.is, and with `zeroes` SameValueZero, which Map, Set and includes use.
 static bool same_value(Value a, Value b, bool zeroes) {

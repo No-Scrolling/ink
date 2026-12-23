@@ -20,11 +20,14 @@ static Value symbol_make(Function* f, Value self, u32 argc, const Value* argv) {
 //= Symbol.unscopables @unscopables
 //= Symbol.prototype.@toStringTag "Symbol"
 
-// `Symbol.for` keeps those it made in a list of names and symbols.
+// The compiler numbers the symbols that `Symbol.for` gives for the names it can read, after the well-known
+// ones. The others are kept in a list of names and symbols.
+#define FIRST_NAMED_SYMBOL (1 + STRING_COUNT + SYMBOL_COUNT - NAMED_SYMBOLS)
 
 //: Symbol.for(1) Y
 static Value symbol_for(Function* f, Value self, u32 argc, const Value* argv) {
   const Str* name = js_string(argv[0]);
+  for (Key key = FIRST_NAMED_SYMBOL; key < FIRST_NAMED_SYMBOL + NAMED_SYMBOLS; key++) if (str_equal(STR(ATOM_VALUE(key)), name)) return SYMBOL(key);
   for (Value at = S->symbols; is_object(at); at = ((Vector*)pointer(at))->items[2]) {
     const Vector* entry = pointer(at);
     if (str_equal(STR(entry->items[0]), name)) return entry->items[1];
@@ -40,6 +43,7 @@ static Value symbol_for(Function* f, Value self, u32 argc, const Value* argv) {
 //: Symbol.keyFor(1) SU
 static Value symbol_key_for(Function* f, Value self, u32 argc, const Value* argv) {
   if (!is_symbol(argv[0])) js_type_error("Not a symbol");
+  if ((Key)argv[0] - FIRST_NAMED_SYMBOL < NAMED_SYMBOLS) return ATOM_VALUE((Key)argv[0]);
   for (Value at = S->symbols; is_object(at); at = ((Vector*)pointer(at))->items[2]) {
     const Vector* entry = pointer(at);
     if (entry->items[1] == argv[0]) return entry->items[0];
