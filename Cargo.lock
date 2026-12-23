@@ -1008,7 +1008,6 @@ dependencies = [
  "arabic_reshaper",
  "ink-protocol",
  "memmap2",
- "rustc-hash 2.1.3",
  "serde_json",
  "unicode-bidi",
  "unicode-linebreak",
@@ -1033,6 +1032,7 @@ dependencies = [
 name = "ink-protocol"
 version = "0.1.0"
 dependencies = [
+ "rustc-hash 2.1.3",
  "smol_str",
 ]
 
@@ -1046,10 +1046,10 @@ dependencies = [
  "bytemuck",
  "image",
  "ink-core",
+ "ink-protocol",
  "libloading",
  "miniz_oxide 0.8.9",
  "naga",
- "rustc-hash 2.1.3",
 ]
 
 [[package]]

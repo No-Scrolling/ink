@@ -1,7 +1,7 @@
 use std::{path::Path, sync::{OnceLock, RwLock}};
 
 use ab_glyph::{Font, FontArc, FontRef, GlyphId};
-use rustc_hash::FxHashMap;
+use ink_protocol::hash_map::FxHashMap;
 
 use super::{FontWeight, PRIMARY_FACES, xml::{self, Element}};
 

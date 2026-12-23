@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use rustc_hash::FxHashMap;
+use ink_protocol::hash_map::FxHashMap;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Queue {

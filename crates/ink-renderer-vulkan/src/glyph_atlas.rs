@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use ink_protocol::hash_map::FxHashMap;
 
 use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
 use anyhow::{Result, anyhow};

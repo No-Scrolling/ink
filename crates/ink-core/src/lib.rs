@@ -2,7 +2,7 @@
 #![cfg_attr(not(feature = "image"), allow(unreachable_code, unused_variables, unused_mut))]
 use std::time::{Duration, Instant};
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, VecDeque},
     fmt,
     hash::{Hash, Hasher},
     sync::Arc,
@@ -1709,7 +1709,7 @@ pub struct Engine {
     #[cfg(feature = "text-input")]
     native_editor_lines: Option<(StateId, String, usize)>,
     scene: Scene,
-    fixed_text_runs: rustc_hash::FxHashMap<NodeIdentity, FixedTextRun>,
+    fixed_text_runs: ink_protocol::hash_map::FxHashMap<NodeIdentity, FixedTextRun>,
     #[cfg(feature = "ui-lists")]
     react_list_positions: ink_protocol::SmallMap<usize, f32>,
     #[cfg(feature = "ui-lists")]
@@ -1766,7 +1766,7 @@ pub struct Engine {
     back_icon: Option<Mask>,
     navigation_handler: Option<(Mask, NativeOperation)>,
     font: &'static ab_glyph::FontArc,
-    wrapped_text: HashMap<TextWrapKey, (WrappedLines, bool), ahash::RandomState>,
+    wrapped_text: ink_protocol::hash_map::HashMap<TextWrapKey, (WrappedLines, bool), ahash::RandomState>,
     #[cfg(feature = "perf")]
     perf: CorePerfMetrics,
     #[cfg(feature = "perf")]
@@ -1820,7 +1820,7 @@ impl Engine {
             #[cfg(feature = "text-input")]
             native_editor_lines: None,
             scene: Scene::default(),
-            fixed_text_runs: rustc_hash::FxHashMap::default(),
+            fixed_text_runs: ink_protocol::hash_map::FxHashMap::default(),
             #[cfg(feature = "ui-lists")]
             react_list_positions: Default::default(),
             #[cfg(feature = "ui-lists")]
@@ -1881,7 +1881,7 @@ impl Engine {
             back_icon: None,
             navigation_handler: None,
             font: primary_font(FontWeight::Regular).1,
-            wrapped_text: HashMap::default(),
+            wrapped_text: Default::default(),
             #[cfg(feature = "perf")]
             perf: CorePerfMetrics::default(),
             #[cfg(feature = "perf")]
@@ -6194,16 +6194,12 @@ impl Engine {
             style,
             links: links.iter().map(|(range, _)| range.clone()).collect(),
         };
-        let entry = match self.wrapped_text.entry(key) {
-            std::collections::hash_map::Entry::Occupied(mut entry) => {
-                let (lines, used) = entry.get_mut();
-                *used = true;
-                return lines.clone();
-            }
-            std::collections::hash_map::Entry::Vacant(entry) => entry,
-        };
+        if let Some((lines, used)) = self.wrapped_text.get_mut(&key) {
+            *used = true;
+            return lines.clone();
+        }
         let lines = Self::wrap_lines(text, font_size, available_width, max_lines, style, links, first_line_inset);
-        entry.insert((lines.clone(), true));
+        self.wrapped_text.insert(key, (lines.clone(), true));
         lines
     }
 

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 mod binary;
+pub mod hash_map;
 pub mod json;
 mod small_map;
 mod value;

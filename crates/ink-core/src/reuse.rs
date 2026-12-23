@@ -1,6 +1,6 @@
 //! Reuse layout and primitive ranges for subtrees without external side effects.
 use super::*;
-use rustc_hash::FxHashMap;
+use ink_protocol::hash_map::FxHashMap;
 use std::ops::Range;
 
 #[derive(Default)]

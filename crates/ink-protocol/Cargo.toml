@@ -10,4 +10,5 @@ rust-version.workspace = true
 json-numbers = []
 
 [dependencies]
+rustc-hash = "2.1.3"
 smol_str = "0.3.6"
