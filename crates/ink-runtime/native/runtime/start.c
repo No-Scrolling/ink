@@ -210,7 +210,8 @@ static int32_t program_start(InkInstance* instance) { return enter(instance, sta
 typedef struct Delivery { InkBytes message; const InkBytes* bytes; } Delivery;
 static int32_t receive_body(void* context) {
   const Delivery* input = context;
-  const Value message = string(str_utf8(input->message.data, input->message.length));
+  S->in = input->message;
+  const Value message = read_value(*in_bytes(1));
   Value bytes = UNDEFINED;
   if (input->bytes) bytes = typed_from_bytes(input->bytes->data, input->bytes->length);  //? UINT8
   js_run2(is_undefined(S->hooks[HOOK_RECEIVE]) ? js_get(S->global, A___inkReceive) : S->hooks[HOOK_RECEIVE], message, bytes);
@@ -224,7 +225,13 @@ static int32_t resolve_body(void* context) {
   const Settlement* result = context;
   Value argv[5] = { number(result->id), optional_text(result->value), optional_text(result->kind), optional_text(result->message), result->retryable < 0 ? UNDEFINED : boolean(result->retryable) };
   const Value resolver = is_undefined(S->hooks[HOOK_RESOLVE]) ? js_get(S->global, A___inkResolveNativeResult) : S->hooks[HOOK_RESOLVE];
-  if (is_callable(resolver)) js_call(resolver, UNDEFINED, 5, argv);
+  if (is_callable(resolver)) { js_call(resolver, UNDEFINED, 5, argv); return INK_DONE; }
+  // A program can take messages without Ink's SDK.
+  static const Key names[] = { A_id, A_value, A_kind, A_message, A_retryable };
+  const Value message = js_plain();
+  js_define(message, A_type, TEXT(result), P_PLAIN);
+  for (u32 i = 0; i < 5; i++) if (!is_undefined(argv[i])) js_define(message, names[i], argv[i], P_PLAIN);
+  js_run2(js_get(S->global, A___inkReceive), message, UNDEFINED);
   return INK_DONE;
 }
 static int32_t program_resolve(InkInstance* instance, double id, const InkBytes* value, const InkBytes* kind, const InkBytes* message, int32_t retryable) {
@@ -253,11 +260,39 @@ static int32_t jobs_body(void* context) {
 static int32_t program_run_jobs(InkInstance* instance, uint32_t limit) { return enter(instance, jobs_body, &limit); }
 
 static int32_t collect_body(void* context) {
-  if (S->started) gc_collect();
+  if (!S->started) return INK_DONE;
+  gc_collect();
+  release_free_blocks();
+  release_free_stacks();
   return INK_DONE;
 }
 static void program_collect(InkInstance* instance) { enter(instance, collect_body, NULL); }
-static int64_t program_idle(InkInstance* instance) { return -1; }
+#define QUIET_MS 1000
+// Collects while nothing else is waiting: at once after a lot of work, or once the program has been quiet
+// for a while, and then unused memory goes back to the system too.
+static int32_t idle_body(void* context) {
+  int64_t* wait = context;
+  if (!S->started || !H->allocated) return INK_DONE;
+  const double now = S->host->now(S->host->context);
+  if (H->allocated != H->seen) {
+    if (H->allocated > IDLE_LIMIT) gc_collect();
+    H->seen = H->allocated;
+    H->quiet_since = now;
+  }
+  const double left = QUIET_MS - (now - H->quiet_since);
+  if (left > 0) { *wait = left < 1 ? 1 : left; return INK_DONE; }
+  // One large message would otherwise keep its space for good.
+  if (S->out.capacity > 65536) { free(S->out.data); memset(&S->out, 0, sizeof S->out); }
+  gc_collect();
+  release_free_blocks();
+  release_free_stacks();
+  return INK_DONE;
+}
+static int64_t program_idle(InkInstance* instance) {
+  int64_t wait = -1;
+  enter(instance, idle_body, &wait);
+  return wait;
+}
 
 static void program_interrupt(InkInstance* instance) { __atomic_store_n(&((Instance*)instance)->stack_limit, UINTPTR_MAX, __ATOMIC_SEQ_CST); }
 
@@ -265,5 +300,6 @@ static void program_stop(InkInstance* stopped) {
   Instance* instance = (Instance*)stopped;
   heap_destroy(instance->heap);
   free(instance->atoms); free(instance->atom_table); free(instance->jobs.items); free(instance->sites); free(instance->functions);
+  free(instance->out.data);
   free(instance);
 }

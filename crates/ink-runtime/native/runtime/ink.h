@@ -166,6 +166,8 @@ typedef struct Instance {
   Value rejected;               // An array of promises rejected with nothing to handle that, or undefined.
   Value hooks[HOOK_COUNT];
   const InkHost* host;
+  struct Out { u8* data; size_t length, capacity; } out;  // Messages being written.
+  InkBytes in;                  // What is left of the one being read.
   u32 entry;
   bool failed, started;
   Try guard;                    // Where a call from the host resumes after `die`.
