@@ -41,24 +41,26 @@ static Value take_points(Value operation, InkBytes* points) {
   js_define(copy, A_points, JS_TRUE, P_PLAIN);
   return copy;
 }
-//: __inkCommit(1) U
-static Value host_commit(Function* f, Value self, u32 argc, const Value* argv) {
-  if (!is_array(argv[0])) js_type_error("Expected an array of React operations");
-  const Value batch = argv[0];
+// The batch without its points, which are left in `*paths`.
+static Value take_paths(Value batch, Bytes** paths) {
   const u32 count = ARR(batch)->obj.cell.length;
-  const Value sent = object(array_new(count));
-  Bytes* paths = NULL;
-  u32 found = 0;
+  Array* sent = array_new(count);
+  *paths = gc_alloc(sizeof(Bytes) + count * sizeof(InkBytes), K_BYTES);
   for (u32 i = 0; i < count; i++) {
     InkBytes points = { NULL, 0 };
-    array_push(ARR(sent), take_points(js_elem(batch, number(i)), &points));
-    if (!points.data) continue;
-    if (!paths) paths = gc_alloc(sizeof(Bytes) + count * sizeof(InkBytes), K_BYTES);
-    ((InkBytes*)paths->bytes)[found++] = points;
+    array_push(sent, take_points(js_elem(batch, number(i)), &points));
+    if (points.data) ((InkBytes*)(*paths)->bytes)[(*paths)->cell.length++] = points;
   }
-  const size_t from = write_message(sent);
-  const InkBytes message = take_message(from);
-  for (u32 i = 0; i < found; i++) {
+  return object(sent);
+}
+//: __inkCommit(1) U
+static Value host_commit(Function* f, Value self, u32 argc, const Value* argv) {
+  Value batch = argv[0];
+  if (!is_array(batch)) js_type_error("Expected an array of React operations");
+  Bytes* paths = NULL;
+  batch = take_paths(batch, &paths);  //? FLOAT32
+  const InkBytes message = take_message(write_message(batch));
+  if (paths) for (u32 i = 0; i < paths->cell.length; i++) {
     const InkBytes points = ((InkBytes*)paths->bytes)[i];
     host_check(S->host->path(S->host->context, (const float*)points.data, points.length / 4));
   }
