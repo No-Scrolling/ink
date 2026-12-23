@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { IconAsset } from "./assets";
 import { createElement, useRef } from "./react";
+import { hostCodecs, queue, type HostCodec } from "./host";
 
 import type { GestureProps } from "./press";
 
@@ -122,6 +123,25 @@ function snapshotPath(points: PathPoints, previous: PathSnapshot | undefined): P
   return { xs, ys, geometry };
 }
 
+// A path's points are binary, and an update says only what changed.
+const pathCodec: HostCodec = {
+  create(instance) {
+    const { points, stroke, strokeWidth } = instance.props;
+    if (points instanceof Float32Array) return { op: "canvaspath", id: instance.id, create: true, points, props: { stroke, strokeWidth } };
+  },
+  update(instance, previous, props) {
+    if (!(props.points instanceof Float32Array)) return false;
+    const points = props.points === previous.points ? undefined : props.points;
+    const style: Record<string, unknown> = {};
+    if (!Object.is(previous.stroke, props.stroke)) style.stroke = props.stroke === undefined ? "#ffffff" : props.stroke;
+    if (!Object.is(previous.strokeWidth, props.strokeWidth)) style.strokeWidth = props.strokeWidth === undefined ? 1 : props.strokeWidth;
+    if (points || Object.keys(style).length) {
+      queue({ op: "canvaspath", id: instance.id, points, props: style }, true);
+    }
+    return true;
+  },
+};
+
 /** A line through points in canvas units, with round ends and joins. Paths draw above the canvas's rectangles and text. */
 export function CanvasPath({ points, ...props }: {
   points: PathPoints;
@@ -131,6 +151,7 @@ export function CanvasPath({ points, ...props }: {
   const cache = useRef<PathSnapshot | undefined>(undefined);
   const snapshot = snapshotPath(points, cache.current);
   cache.current = snapshot;
+  hostCodecs.CanvasPath = pathCodec;
   return createElement("CanvasPath", { ...props, points: snapshot.geometry });
 }
 

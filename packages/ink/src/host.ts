@@ -1,10 +1,18 @@
 import { pressHandler } from "./press";
 import type { Destination } from "./navigation";
-import { ListRows } from "./list-rows";
 
 declare const __inkCommit: (operations: Operation[]) => void;
 
 type Props = Record<string, unknown>;
+/**
+ * How an element which crosses the bridge in its own way is created and updated; `false` and no operation
+ * leave it to the general one. Its component installs this, so a program without the component carries none.
+ */
+export type HostCodec = {
+  create(instance: HostNode): Extract<Operation, { props: Props }> | undefined;
+  update(instance: HostNode, previous: Props, props: Props): boolean;
+};
+export const hostCodecs: Record<string, HostCodec | undefined> = {};
 export class HostNode {
   id: number;
   props: Props = {};
@@ -75,7 +83,7 @@ function allocateHostId() {
   return nextId++;
 }
 
-function queue(operation: Operation, preserveTextBatch = false) {
+export function queue(operation: Operation, preserveTextBatch = false) {
   if (!preserveTextBatch) textChanges = undefined;
   operations.push(operation);
 }
@@ -98,17 +106,17 @@ function hostProps(type: string, props: Props): Props {
   return { ...rest, onPress: pressHandler({ href: href as Destination | undefined, url: url as string | undefined, onPress: onPress as (() => void) | undefined }) };
 }
 
-function nativeValue(value: unknown): unknown {
+export function nativeValue(value: unknown): unknown {
   return typeof value === "function" ? true : value;
 }
 
-function nativeProps(props: Props, type: string): Props {
+export function nativeProps(props: Props, type: string): Props {
   const result: Props = {};
   for (const name of Object.keys(props)) {
     if (name === "children" || name === "ref") continue;
     const value = props[name];
     if (value === undefined) continue;
-    result[name] = value instanceof ListRows ? value.toArray() : nativeValue(value);
+    result[name] = nativeValue(value);
   }
   const text = textContent(type, props);
   if (text !== null) result.text = text;
@@ -119,12 +127,8 @@ function publish(instance: Instance) {
   if (instance.mounted) return;
   instance.mounted = true;
   mounted.set(instance.id, instance);
-  if (instance.type === "CanvasPath" && instance.props.points instanceof Float32Array) {
-    const { points, stroke, strokeWidth } = instance.props;
-    queue({ op: "canvaspath", id: instance.id, create: true, points, props: { stroke, strokeWidth } });
-  } else {
-    queue({ op: "create", id: instance.id, type: instance.type, props: nativeProps(instance.props, instance.type) });
-  }
+  queue(hostCodecs[instance.type]?.create(instance)
+    ?? { op: "create", id: instance.id, type: instance.type, props: nativeProps(instance.props, instance.type) });
   if (instance.hidden) queue({ op: "hidden", id: instance.id, value: true });
   for (let child = instance.firstChild; child; child = child.nextSibling) {
     publish(child);
@@ -138,23 +142,6 @@ function forget(instance: Instance) {
   for (let child = instance.firstChild; child; child = child.nextSibling) forget(child);
 }
 
-function updateCompiledList(id: number, previous: Props, props: Props) {
-  const rows = props.items as ListRows;
-  const { patch, changes, indices, reordered, afterRows } = rows.changesSince(previous.items as ListRows);
-  const next = nativeProps({ ...props, items: undefined, template: undefined }, "NativeList");
-  const metadataChanged = Object.keys({ ...previous, ...props }).some(name =>
-    name !== "items" && name !== "template" && !Object.is(nativeValue(previous[name]), nativeValue(props[name])));
-  if (!changes.length && !reordered && !patch?.splices && !metadataChanged) return;
-  next.itemChanges = changes;
-  if (reordered) next.itemKeys = patch?.keys ?? afterRows!.map(item => item.key);
-  else if (indices.length) next.itemIndices = indices;
-  if (patch?.splices) {
-    for (const itemSplice of patch.splices) queue({ op: "update", id, props: { ...next, itemSplice } }, true);
-  } else {
-    queue({ op: "update", id, props: next }, true);
-  }
-}
-
 export function update(instance: Instance, type: string, props: Props) {
   const previous = instance.props;
   if (previous === props) return;
@@ -162,20 +149,7 @@ export function update(instance: Instance, type: string, props: Props) {
   if (isText) props = hostProps(type, props);
   instance.props = props;
   if (!instance.mounted) return;
-  if (type === "CanvasPath" && props.points instanceof Float32Array) {
-    const points = props.points === previous.points ? undefined : props.points;
-    const style: Props = {};
-    if (!Object.is(previous.stroke, props.stroke)) style.stroke = props.stroke === undefined ? "#ffffff" : props.stroke;
-    if (!Object.is(previous.strokeWidth, props.strokeWidth)) style.strokeWidth = props.strokeWidth === undefined ? 1 : props.strokeWidth;
-    if (points || Object.keys(style).length) {
-      queue({ op: "canvaspath", id: instance.id, points, props: style }, true);
-    }
-    return;
-  }
-  if (type === "NativeList" && props.items instanceof ListRows && previous.items instanceof ListRows && previous.template === props.template) {
-    updateCompiledList(instance.id, previous, props);
-    return;
-  }
+  if (hostCodecs[type]?.update(instance, previous, props)) return;
   if (isText) {
     if (previous.size !== props.size || previous.width !== props.width
       || previous.align !== props.align || previous.maxLines !== props.maxLines
@@ -220,7 +194,7 @@ export function update(instance: Instance, type: string, props: Props) {
     }
     if (previousCount === nextCount) return;
   }
-  const next = nativeProps(props, type);
+  const next = hostCodecs[type]?.create(instance)?.props ?? nativeProps(props, type);
   if (type === "List" && nativeValue(previous.revision) === next.revision
     && nativeValue(previous.keys) === next.keys && nativeValue(previous.contentVersions) === next.contentVersions) {
     delete next.keys;
