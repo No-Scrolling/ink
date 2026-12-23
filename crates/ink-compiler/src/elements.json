@@ -1,0 +1,21 @@
+{
+  "button": ["Button"],
+  "field": ["Field"],
+  "toggle": ["Toggle"],
+  "tabs": ["Tabs"],
+  "row": ["Row", "RowTitle", "RowContent"],
+  "link-preview": ["LinkPreview", "MessageContent"],
+  "capture": ["CaptureReadout"],
+  "pitch": ["PitchIndicator"],
+  "barcode": ["Barcode"],
+  "media-picker": ["MediaPickerScreen"],
+  "footer": ["Confirmation", ".retryLabel"],
+  "pinned-footer": [".pinnedFooter"],
+  "title-action": [".onTitlePress"],
+  "overlay-bars": [".overlayBars", ".immersive"],
+  "auto-scroll-bar": [".scrollBar"],
+  "marquee": [".scroll", "PlayingScreen", "PlayingLabel"],
+  "strikethrough": [".strikethrough"],
+  "justify": ["=justify"],
+  "gestures": [".onDoubleTap", ".onSwipe"]
+}

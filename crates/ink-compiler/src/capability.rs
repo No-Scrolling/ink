@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -79,16 +79,20 @@ impl Capability {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Capabilities(BTreeSet<Capability>);
+pub struct Capabilities {
+    set: BTreeSet<Capability>,
+    /// The groups of `elements.json` which the program cannot name.
+    without: Vec<String>,
+}
 
 impl Capabilities {
     pub(crate) fn insert(&mut self, capability: Capability) {
-        self.0.insert(capability);
+        self.set.insert(capability);
     }
 
     pub(crate) fn resolve_dependencies(&mut self) -> Result<()> {
         loop {
-            let before = self.0.len();
+            let before = self.set.len();
             for capability in self.iter().collect::<Vec<_>>() {
                 for dependency in catalogue()[capability.name()]["dependencies"]
                     .as_array()
@@ -97,29 +101,37 @@ impl Capabilities {
                     self.insert(serde_json::from_value(dependency.clone())?);
                 }
             }
-            if self.0.len() == before {
+            if self.set.len() == before {
                 return Ok(());
             }
         }
     }
 
+    pub(crate) fn leave_out(&mut self, used: &[String]) -> Result<()> {
+        let groups: BTreeMap<String, serde::de::IgnoredAny> = serde_json::from_str(include_str!("elements.json"))?;
+        self.without = groups.into_keys().filter(|group| !used.contains(group)).collect();
+        Ok(())
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = Capability> + '_ {
-        self.0.iter().copied()
+        self.set.iter().copied()
     }
 
     pub(crate) fn encode(&self) -> Result<Vec<u8>> {
         serde_json::to_vec(&Manifest {
             version: MANIFEST_VERSION,
             capabilities: self.iter().collect(),
+            without: &self.without,
         })
         .context("could not encode Ink capabilities")
     }
 }
 
 #[derive(Serialize)]
-struct Manifest {
+struct Manifest<'a> {
     version: u32,
     capabilities: Vec<Capability>,
+    without: &'a [String],
 }
 
 fn catalogue() -> &'static serde_json::Value {

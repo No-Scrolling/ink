@@ -5,6 +5,7 @@ import { parseEnv } from "node:util";
 import { compileDataViews } from "./data-views.js";
 import { compileNativeLists } from "./native-lists.js";
 import { webEntry } from "./web-usage.js";
+import elementGroups from "./elements.json";
 const [root, entry, output, profile = "release", routing, target] = Bun.argv.slice(2);
 const development = profile === "development";
 // Links the entries of a release, which already have a bundle each, into what one program compiles.
@@ -257,6 +258,7 @@ function htmlDecoder(...args) {
                 }
               } else if (!path.startsWith(frameworkDirectory + "/") && !path.includes("/.ink/")) {
                 // Dynamic host descriptions need every optional family.
+                requirements.add("every-element");
                 for (const feature of ["ui-canvas", "ui-lists", "ui-playing", "ui-messages"]) requirements.add(feature);
                 requirements.add("image"); requirements.add("network"); requirements.add("text-input");
               }
@@ -517,14 +519,36 @@ if (development) {
   if (!usedIcons.success) throw new AggregateError(usedIcons.logs, "Could not determine application icons");
   bundledCode = await usedIcons.outputs[0].text();
 }
+// The groups of elements and properties the program can name: an element by a string which is not
+// only compared with, a `.property` by a key or string it can set, and a `=value` by its string.
+const elements = new Set();
+const named = new Map();
+for (const [group, names] of Object.entries(elementGroups)) {
+  for (const name of names) named.set(name, [...named.get(name) ?? [], group]);
+}
+function use(name) {
+  for (const group of named.get(name) ?? []) elements.add(group);
+}
+if (capabilities.delete("every-element") || development) Object.keys(elementGroups).forEach(group => elements.add(group));
+const comparisons = new Set([ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken]);
 // Read references after tree-shaking, including those passed through props or collections.
-function collectIcons(node) {
+function collect(node) {
+  if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && ts.isObjectLiteralExpression(node.parent)) {
+    if (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) use("." + node.name.text);
+  } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(node.left)) {
+    use("." + node.left.name.text);
+  }
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
     const reference = node.text;
+    if (!ts.isCaseClause(node.parent) && !(ts.isBinaryExpression(node.parent) && comparisons.has(node.parent.operatorToken.kind))) {
+      use(reference);
+      use("." + reference);
+      use("=" + reference);
+    }
     const match = /^(outlined|filled):([a-z0-9_]+)$/.exec(reference);
     if (match) icons.set(reference, { name: match[2], filled: match[1] === "filled", svg: svgIcons.get(match[2]) });
   }
-  ts.forEachChild(node, collectIcons);
+  ts.forEachChild(node, collect);
 }
-collectIcons(ts.createSourceFile(output, bundledCode, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS));
-await Bun.write(`${output}.metadata.json`, JSON.stringify({ devRuntimeHash, refreshCompatibilityHash: development ? new Bun.CryptoHasher("sha256").update(JSON.stringify([...persistentModules].sort())).digest("hex") : undefined, inputs: [...inputs].sort(), capabilities: [...capabilities].sort(), assets: [...assets].map(([name,path])=>({name,path})), icons: [...icons.values()] }));
+collect(ts.createSourceFile(output, bundledCode, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
+await Bun.write(`${output}.metadata.json`, JSON.stringify({ devRuntimeHash, refreshCompatibilityHash: development ? new Bun.CryptoHasher("sha256").update(JSON.stringify([...persistentModules].sort())).digest("hex") : undefined, inputs: [...inputs].sort(), capabilities: [...capabilities].sort(), elements: [...elements].sort(), assets: [...assets].map(([name,path])=>({name,path})), icons: [...icons.values()] }));

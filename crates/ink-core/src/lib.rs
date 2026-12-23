@@ -12,6 +12,13 @@ use ab_glyph::{Font, PxScale, ScaleFont};
 
 pub use ink_protocol::SmolStr;
 
+/// Whether the app can name an element or property of a group in `ink-compiler/src/elements.json`.
+macro_rules! uses {
+    ($group:literal) => {
+        !cfg!(ink_without = $group)
+    };
+}
+
 mod arabic;
 mod bidi;
 mod fonts;
@@ -2623,6 +2630,7 @@ impl Engine {
 
     /// Handles a tap on a region with a double-tap action. Returns `None` for ordinary taps.
     fn double_tap(&mut self, x: f32, y: f32) -> Option<PointerOutcome> {
+        if !uses!("gestures") { return None; }
         let region = self.hit_region_at(x, y)?;
         let Some(double_action) = region.double_action.clone() else {
             self.last_tap = None;
@@ -3175,7 +3183,7 @@ impl Engine {
 
     pub fn has_scene_animations(&self) -> bool {
         if self.scene.scroll_bar_alpha > 0.0 && self.auto_scroll_bar { return true; }
-        if self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return true; }
+        if uses!("marquee") && self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return true; }
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
         if self.playback_progress.values().any(PlaybackProgress::animating) { return true; }
         self.image_animations.keys().any(|key| visible_image(&self.scene, image_id(key)))
@@ -3189,7 +3197,7 @@ impl Engine {
             Duration::from_secs_f32(SCROLL_BAR_HOLD).saturating_sub(elapsed)
         });
         if scroll_bar == Some(Duration::ZERO) { return scroll_bar; }
-        if self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return Some(Duration::ZERO); }
+        if uses!("marquee") && self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return Some(Duration::ZERO); }
         if self.image_animations.keys().any(|key| visible_image(&self.scene, image_id(key)))
         {
             return Some(Duration::ZERO);
@@ -3278,7 +3286,7 @@ impl Engine {
             }
             !animation.finished()
         });
-        for marquee in self.marquees.values() {
+        for marquee in self.marquees.values().filter(|_| uses!("marquee")) {
             if !marquee.visible || !marquee_on_screen(&self.scene, marquee) { continue; }
             let cycle = 1.25 + marquee.distance / marquee.speed;
             let elapsed = marquee.started.elapsed().as_secs_f32() % cycle;
@@ -3735,6 +3743,15 @@ impl Engine {
         #[cfg(feature = "perf")]
         { self.perf.nodes_measured += 1; }
         match &*node.kind {
+            NodeKind::Button { .. } if !uses!("button") => MeasuredSize { width: 0.0, height: 0.0 },
+            NodeKind::Field { .. } if !uses!("field") => MeasuredSize { width: 0.0, height: 0.0 },
+            NodeKind::Toggle { .. } if !uses!("toggle") => MeasuredSize { width: 0.0, height: 0.0 },
+            NodeKind::Tabs { .. } if !uses!("tabs") => MeasuredSize { width: 0.0, height: 0.0 },
+            NodeKind::Row { .. } if !uses!("row") => MeasuredSize { width: 0.0, height: 0.0 },
+            NodeKind::RowTitle { .. } if !uses!("row") => MeasuredSize { width: 0.0, height: 0.0 },
+            NodeKind::LinkPreview { .. } if !uses!("link-preview") => MeasuredSize { width: 0.0, height: 0.0 },
+            NodeKind::CaptureReadout { .. } if !uses!("capture") => MeasuredSize { width: 0.0, height: 0.0 },
+            NodeKind::PitchIndicator { .. } if !uses!("pitch") => MeasuredSize { width: 0.0, height: 0.0 },
             #[cfg(feature = "ui-canvas")]
             NodeKind::Canvas { width, height, .. } => {
                 let scale = self.viewport.scale.min(available.width / width).min(available.height / height);
@@ -3895,7 +3912,7 @@ impl Engine {
                 let line_height = self.line_height(size, *line_height);
                 MeasuredSize {
                     width: fixed_width.unwrap_or_else(|| {
-                        if *align == TextAlign::Justify && lines.iter().any(|line| line.wrapped) {
+                        if uses!("justify") && *align == TextAlign::Justify && lines.iter().any(|line| line.wrapped) {
                             available.width
                         } else {
                             lines.iter().map(|line| line.width).fold(0.0, f32::max)
@@ -4071,6 +4088,15 @@ impl Engine {
             return;
         }
         match &*node.kind {
+            NodeKind::Button { .. } if !uses!("button") => {}
+            NodeKind::Field { .. } if !uses!("field") => {}
+            NodeKind::Toggle { .. } if !uses!("toggle") => {}
+            NodeKind::Tabs { .. } if !uses!("tabs") => {}
+            NodeKind::Row { .. } if !uses!("row") => {}
+            NodeKind::RowTitle { .. } if !uses!("row") => {}
+            NodeKind::LinkPreview { .. } if !uses!("link-preview") => {}
+            NodeKind::CaptureReadout { .. } if !uses!("capture") => {}
+            NodeKind::PitchIndicator { .. } if !uses!("pitch") => {}
             #[cfg(feature = "ui-canvas")]
             NodeKind::Canvas { width, height, drawings } => self.layout_canvas(node.identity, *width, *height, drawings, rect),
             #[cfg(feature = "ui-lists")]
@@ -4488,7 +4514,7 @@ impl Engine {
             } => {
                 let size = font_size.unwrap_or(DEFAULT_TEXT_SIZE);
                 let font = self.scaled_font(size);
-                if *scroll {
+                if *scroll && uses!("marquee") {
                     let line = Rect { height: self.line_height(size, *line_height).min(rect.height), ..rect };
                     self.layout_marquee(node.identity, text, font, *style, *align, line);
                     // Scrolling text has no inline link positions; a press anywhere takes the first.
@@ -4699,6 +4725,13 @@ impl Engine {
         rect: Rect,
     ) {
         let bar_regions_start = self.hit_regions.len();
+        let footer = footer.filter(|_| uses!("footer"));
+        let pinned_footer = pinned_footer && uses!("pinned-footer");
+        let title_action = title_action.filter(|_| uses!("title-action"));
+        let immersive = immersive && uses!("overlay-bars");
+        let overlay_bars = overlay_bars && uses!("overlay-bars");
+        let media_picker = media_picker && uses!("media-picker");
+        let auto_scroll_bar = auto_scroll_bar && uses!("auto-scroll-bar");
         // Immersive screens keep the header's space, so hiding it never moves the content.
         let has_header = title.is_some() || self.back_icon.is_some() || left_action.is_some() || right_action.is_some();
         let back_icon = if immersive { None } else { self.back_icon.clone() };
@@ -5433,7 +5466,7 @@ impl Engine {
     fn layout_text_lines(&mut self, lines: &[WrappedLine], size: f32, line_height_em: Option<f32>, align: TextAlign, style: TextStyle, strikethrough: bool, rect: Rect) {
         let font_size = self.scaled_font(size);
         let line_height = self.line_height(size, line_height_em);
-        let midline = strikethrough.then(|| {
+        let midline = (strikethrough && uses!("strikethrough")).then(|| {
             let scaled = self.font.as_scaled(PxScale::from(font_size));
             let bounds = scaled.outline_glyph(scaled.scaled_glyph('x'))
                 .expect("Public Sans has an x glyph").px_bounds();
@@ -5457,7 +5490,7 @@ impl Engine {
                 clip: self.clip,
                 font_size,
                 colour: self.scene.colour(Colour::WHITE),
-                align: if align == TextAlign::Justify && !line.wrapped {
+                align: if uses!("justify") && align == TextAlign::Justify && !line.wrapped {
                     TextAlign::Start
                 } else {
                     align
@@ -5465,7 +5498,7 @@ impl Engine {
                 scrolling: self.scrolling,
             });
             if let Some(midline) = midline {
-                let width = if align == TextAlign::Justify && line.wrapped && line.text.chars().any(char::is_whitespace) {
+                let width = if uses!("justify") && align == TextAlign::Justify && line.wrapped && line.text.chars().any(char::is_whitespace) {
                     line_rect.width
                 } else { line.width.min(line_rect.width) };
                 let inset = match align {
