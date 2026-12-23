@@ -1,0 +1,1 @@
+{ "name": "packages-dayjs", "private": true, "dependencies": { "ink": "workspace:*" } }

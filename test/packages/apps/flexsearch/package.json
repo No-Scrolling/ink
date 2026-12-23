@@ -1,0 +1,1 @@
+{ "name": "packages-flexsearch", "private": true, "dependencies": { "ink": "workspace:*" } }

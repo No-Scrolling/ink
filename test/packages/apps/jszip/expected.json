@@ -1,0 +1,5 @@
+{
+  "read": "hi",
+  "roundTrip": [["a.txt", "d/", "d/b.bin"], 1200, "AQL/", true],
+  "damaged": "refused"
+}
