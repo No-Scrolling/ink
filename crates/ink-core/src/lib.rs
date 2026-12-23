@@ -3743,7 +3743,6 @@ impl Engine {
         #[cfg(feature = "perf")]
         { self.perf.nodes_measured += 1; }
         match &*node.kind {
-            NodeKind::Button { .. } if !uses!("button") => MeasuredSize { width: 0.0, height: 0.0 },
             NodeKind::Field { .. } if !uses!("field") => MeasuredSize { width: 0.0, height: 0.0 },
             NodeKind::Toggle { .. } if !uses!("toggle") => MeasuredSize { width: 0.0, height: 0.0 },
             NodeKind::Tabs { .. } if !uses!("tabs") => MeasuredSize { width: 0.0, height: 0.0 },
@@ -4088,7 +4087,6 @@ impl Engine {
             return;
         }
         match &*node.kind {
-            NodeKind::Button { .. } if !uses!("button") => {}
             NodeKind::Field { .. } if !uses!("field") => {}
             NodeKind::Toggle { .. } if !uses!("toggle") => {}
             NodeKind::Tabs { .. } if !uses!("tabs") => {}

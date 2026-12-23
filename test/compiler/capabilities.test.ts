@@ -41,14 +41,14 @@ async function compile(root: string, splitWeb = true) {
 }
 
 async function manifest(root: string) {
-  return JSON.parse(await readFile(resolve(root, ".ink/android/assets/ink-capabilities-v1.json"), "utf8")) as { version: number; capabilities: string[] };
+  return JSON.parse(await readFile(resolve(root, ".ink/android/assets/ink-capabilities-v1.json"), "utf8")) as { version: number; capabilities: string[]; without: string[] };
 }
 
 test("explicit recording and detached-playback capabilities include their transitive requirements once", async () => {
   await withProject(async root => {
     await writeFile(resolve(root, "ink.toml"), 'name = "Compiler contract"\npackage = "dev.ink.compilercontract"\ncapabilities = ["audio-recording", "audio-detached", "audio-recording"]\n');
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: [
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: [
       "audio", "audio-capture", "audio-detached", "audio-playback", "audio-recording", "external", "files", "microphone-permission", "network",
     ] });
   });
@@ -63,10 +63,10 @@ test("surviving package code keeps its declared native requirement and discarded
     await writeFile(resolve(dependency, "ink-native.json"), '{"version":1,"modules":{"index.ts":["crypto"]}}\n');
     await writeFile(resolve(root, "app/index.tsx"), 'import { label } from "contract-native";\nimport { Screen, Text } from "ink";\nexport default function Page() { return <Screen><Text>{label()}</Text></Screen>; }\n');
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["crypto", "external"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["crypto", "external"] });
     await writeFile(resolve(root, "app/index.tsx"), 'import { label } from "contract-native";\n' + plainPage);
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["external"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external"] });
   });
 }, 60_000);
 
@@ -91,10 +91,10 @@ import { Button, Screen } from "ink";
 export default function Page() { return <Screen><Button onPress={() => vibrate(200)}>Vibrate</Button></Screen>; }
 `);
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["external", "vibration"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external", "vibration"] });
     await writeFile(resolve(root, "app/index.tsx"), plainPage);
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["external"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external"] });
   });
 }, 60_000);
 
@@ -106,10 +106,10 @@ import { Button, Screen } from "ink";
 export default function Page() { return <Screen><Button onPress={() => contacts.list()}>Contacts</Button></Screen>; }
 `);
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["contacts", "external"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["contacts", "external"] });
     await writeFile(resolve(root, "app/index.tsx"), plainPage);
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["external"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external"] });
   });
 }, 60_000);
 
@@ -117,7 +117,7 @@ test("media location is an explicit opt-in for media changes", async () => {
   await withProject(async root => {
     await writeFile(resolve(root, "ink.toml"), 'name = "Compiler contract"\npackage = "dev.ink.compilercontract"\ncapabilities = ["media-location"]\n');
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["external", "files", "image", "media-library", "media-library-manage", "media-location"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external", "files", "image", "media-library", "media-library-manage", "media-location"] });
   });
 }, 60_000);
 
@@ -194,13 +194,13 @@ test("changing split-web mode removes the old optional asset while retaining the
     expect(await Bun.file(asset).exists()).toBe(true);
     // Reintroducing tr46's tables grows this runtime beyond 350 kB.
     expect(Bun.file(asset).size).toBeLessThan(160_000);
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["external", "network"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external", "network"] });
     expect(await compile(root, false)).toMatchObject({ exitCode: 0 });
     expect(await Bun.file(asset).exists()).toBe(false);
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["external", "network"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external", "network"] });
     await writeFile(resolve(root, "app/index.tsx"), plainPage);
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["external"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external"] });
   });
 }, 60_000);
 
@@ -213,7 +213,7 @@ test.each([
   await withProject(async root => {
     await writeFile(resolve(root, "app/index.tsx"), `import "@ink/network";\nconsole.log(${expression});\n${plainPage}`);
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["external", "network", "web-sockets"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external", "network", "web-sockets"] });
   });
 }, 60_000);
 
@@ -221,7 +221,7 @@ test("explicit WebSocket capabilities support dynamically supplied native code",
   await withProject(async root => {
     await writeFile(resolve(root, "ink.toml"), 'name = "Compiler contract"\npackage = "dev.ink.compilercontract"\ncapabilities = ["web-sockets"]\n');
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toEqual({ version: 1, capabilities: ["external", "network", "web-sockets"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external", "network", "web-sockets"] });
   });
 }, 60_000);
 
@@ -332,3 +332,37 @@ test("an unknown overlay host is rejected", async () => {
     expect(result.output).toContain("unknown variant `keyguard`");
   });
 }, 60_000);
+
+const everyElement = `import { useState } from "react";
+import { Button, Confirmation, ConversationScreen, ErrorState, Field, LinkPreview, Row, Screen, Tabs, Text, Toggle } from "ink";
+export default function Page() {
+  const [page, setPage] = useState(0);
+  if (page === 1) return <ConversationScreen title="Chat" messages={[]} draft="" onDraftChange={() => {}} onSend={() => {}} />;
+  if (page === 2) return <Confirmation title="Delete" confirmLabel="Delete" onConfirm={() => {}}>Sure?</Confirmation>;
+  if (page === 3) return <Screen><ErrorState message="Failed" onRetry={() => {}} /></Screen>;
+  if (page === 4) return <Tabs>{null}</Tabs>;
+  return <Screen title="All" overlayBars immersive scrollBar="auto" onTitlePress={() => {}}>
+    <Text scroll strikethrough align="justify" onDoubleTap={() => {}} onSwipe={() => {}}>Words</Text>
+    <Button onPress={() => setPage(1)}>Next</Button>
+    <Field label="Name" onPress={() => {}}>Ink</Field>
+    <Toggle label="On" value={false} onChange={() => {}} />
+    <Row title="Row" />
+    <LinkPreview url="https://example.com" />
+  </Screen>;
+}
+`;
+
+// A release is built without the elements it "cannot name", and fails to show them.
+test("a release leaves out an element or property only when its program cannot name it", async () => {
+  await withProject(async root => {
+    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    expect((await manifest(root)).without).toEqual(expect.arrayContaining([
+      "field", "footer", "gestures", "justify", "link-preview", "marquee", "overlay-bars", "pinned-footer",
+      "row", "strikethrough", "tabs", "title-action", "toggle",
+    ]));
+    await writeFile(resolve(root, "app/index.tsx"), everyElement);
+    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    // Only other packages have these.
+    expect((await manifest(root)).without).toEqual(["barcode", "capture", "media-picker", "pitch"]);
+  });
+}, 90_000);
