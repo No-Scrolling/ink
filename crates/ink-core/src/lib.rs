@@ -649,11 +649,18 @@ pub enum CameraPreviewKind {
     Scanner,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Node {
     identity: NodeIdentity,
     /// Shared, so that keeping a subtree to compare with the next layout copies nothing.
     kind: std::sync::Arc<NodeKind>,
+}
+
+impl PartialEq for Node {
+    fn eq(&self, other: &Self) -> bool {
+        // What an update left alone is the very same content.
+        self.identity == other.identity && (std::sync::Arc::ptr_eq(&self.kind, &other.kind) || self.kind == other.kind)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
