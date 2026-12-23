@@ -175,7 +175,7 @@ static Value error_get_stack(Function* f, Value self, u32 argc, const Value* arg
 }
 //: set Error.prototype.stack(1) U
 static Value error_set_stack(Function* f, Value self, u32 argc, const Value* argv) {
-  if (!is_object(self) || self == S->protos[PROTO_ERROR] || !is_string(argv[0])) js_type_error("Cannot set the stack of this value");
+  if (!is_object(self) || self == S->protos[PROTO_ERROR]) js_type_error("Cannot set the stack of this value");
   js_define(self, A_stack, argv[0], P_PLAIN);
   return UNDEFINED;
 }
