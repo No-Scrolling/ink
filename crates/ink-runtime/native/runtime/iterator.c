@@ -4,7 +4,25 @@ enum { SITE_RESULT, RUNTIME_SITES };
 // The `index` of an iterator whose results are promises.
 #define ITERATES_ASYNC 0xffffffffu
 
-// The iteration protocol, with a short way through arrays that have the usual iterator.
+// The iteration protocol, with a short way through arrays that have the usual iterator, and through
+// built-in iterators, which then make no result object for each step.
+
+static Iter* iter_new(u32 type, u32 count, enum Proto proto) {
+  Iter* it = (Iter*)object_alloc(sizeof(Iter) + count * 8, K_ITERATOR, proto);
+  it->obj.cell.length = count;
+  it->type = type;
+  for (u32 i = 0; i < count; i++) it->values[i] = UNDEFINED;
+  return it;
+}
+
+static Iter* iter_of(Value v, u32 type) {
+  if (!is_kind(v, K_ITERATOR) || ((Iter*)OBJ(v))->type != type) js_type_error("next method called on incompatible receiver");
+  return (Iter*)OBJ(v);
+}
+
+static bool is_native(const Iterator* it, Code next, u32 type) {
+  return is_kind(it->next, K_FUNCTION) && FUNCTION(it->next)->info->code == next && is_kind(it->source, K_ITERATOR) && ((Iter*)OBJ(it->source))->type == type;
+}
 
 static bool plain_iterable(Value v) {
   const Value method = get_slow(v, SYM_iterator, v, true);
@@ -47,6 +65,15 @@ static Value js_step(Iterator* it) {
   }
   // A step that throws has ended the iteration, so nothing closes it.
   end_iterator(it);
+  Value own = 0;
+  bool direct = false;
+  if (is_native(it, array_iterator_next, IT_ARRAY)) { own = array_iterator_step((Iter*)OBJ(it->source)); direct = true; }  //? ARRAY_ITERATOR
+  if (is_native(it, map_iterator_next, IT_MAP)) { own = table_iterator_step((Iter*)OBJ(it->source)); direct = true; }  //? MAP_ITERATOR
+  if (is_native(it, set_iterator_next, IT_SET)) { own = table_iterator_step((Iter*)OBJ(it->source)); direct = true; }  //? SET_ITERATOR
+  if (direct) {
+    if (own != HOLE) open_iterator(it);
+    return own;
+  }
   const Value result = js_call0(it->next, it->source);
   if (!is_object(result)) js_type_error("Iterator result is not an object");
   if (js_truthy(js_get(result, A_done))) return HOLE;
