@@ -100,8 +100,13 @@ export function textContent(type: string, props: Props): string | null {
   return typeof value === "string" ? value : typeof value === "number" || typeof value === "bigint" ? String(value) : null;
 }
 
+declare global {
+  /** False in a release whose texts are all without links. */
+  var __INK_TEXT_LINKS__: boolean | undefined;
+}
+
 function hostProps(type: string, props: Props): Props {
-  if (type !== "Text" || props.href === undefined && props.url === undefined) return props;
+  if (globalThis.__INK_TEXT_LINKS__ === false || type !== "Text" || props.href === undefined && props.url === undefined) return props;
   const { href, url, onPress, ...rest } = props;
   return { ...rest, onPress: pressHandler({ href: href as Destination | undefined, url: url as string | undefined, onPress: onPress as (() => void) | undefined }) };
 }
