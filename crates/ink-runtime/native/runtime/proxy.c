@@ -235,7 +235,7 @@ static const FunctionInfo revoke_info = { proxy_revoke, 0, 0, 0, 0 };
 
 //: Proxy.revocable(2) O
 static Value proxy_revocable(Function* f, Value self, u32 argc, const Value* argv) {
-  const Value proxy = proxy_new(argv[0], argv[1]), revoke = js_closure(&revoke_info, 1), result = js_plain();
+  const Value proxy = proxy_new(argv[0], argv[1]), revoke = closure_new(&revoke_info, 1), result = js_plain();
   FUNCTION(revoke)->captured[0] = proxy;
   js_define(result, A_proxy, proxy, P_PLAIN);
   js_define(result, A_revoke, revoke, P_PLAIN);

@@ -1,5 +1,5 @@
 // Strings.
-#define EMPTY_STRING ATOM_VALUE(EMPTY)
+#define EMPTY_STRING TEXT_OF(EMPTY)
 
 static Str* str_alloc(u32 length, bool wide) {
   if (length > 0x1fffffff) js_error(PROTO_RANGE_ERROR, "Invalid string length");

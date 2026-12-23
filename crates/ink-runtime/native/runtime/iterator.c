@@ -1,5 +1,4 @@
 // Sites of the runtime's own literals come before the program's.
-enum { SITE_RESULT, RUNTIME_SITES };
 
 // The `index` of an iterator whose results are promises.
 #define ITERATES_ASYNC 0xffffffffu
@@ -117,8 +116,8 @@ static void js_append_all(Value array, Value iterable) {
 }
 
 static Value iterator_result(Value value, bool done) {
-  static const Key keys[] = { A_value, A_done };
-  const Value result = js_object(SITE_RESULT, keys, 2);
+  static const u16 keys[] = { A_value, A_done };
+  const Value result = object_of(SITE_RESULT, keys, 2);
   SLOT(result, 0) = value;
   SLOT(result, 1) = boolean(done);
   return result;

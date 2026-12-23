@@ -42,7 +42,7 @@ test.skipIf(!existsSync(suite))("both regular expression compilers give the same
     const compiler = readFileSync(`${native}/regexp-compile.c`, "utf8").replace(/^#define RE_LAST .*$/m, "$&\nstatic ReSet re_class_set(RePattern*);\nstatic void re_term(RePattern*, u32);");
     await writeFile(`${output}/regexp-compile.c`, compiler);
     await writeFile(`${output}/harness.c`, readFileSync(resolve(import.meta.dir, "native-regexp.c"), "utf8"));
-    const built = Bun.spawnSync(["clang", "-w", "-O1", ...process.arch === "arm64" ? ["-ffixed-x28"] : [], `-I${output}`, `-I${native}`, `-I${native}/../../program`, "-o", `${output}/harness`, `${output}/harness.c`], { stderr: "pipe" });
+    const built = Bun.spawnSync(["clang", "-w", "-O1", ...process.arch === "arm64" ? ["-ffixed-x27", "-ffixed-x28"] : [], `-I${output}`, `-I${native}`, `-I${native}/../../program`, "-o", `${output}/harness`, `${output}/harness.c`], { stderr: "pipe" });
     expect(built.stderr.toString()).toBe("");
 
     const list = patterns();

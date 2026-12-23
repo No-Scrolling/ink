@@ -48,7 +48,7 @@ static bool next_request(Coroutine* co) {
       if (js_try(&frame) == 0) {
         const Value promise = promise_of(r->sent);
         Value both[2];
-        for (int i = 0; i < 2; i++) { both[i] = js_closure(&returned_info, 2); FUNCTION(both[i])->captured[0] = object(co); FUNCTION(both[i])->captured[1] = boolean(i); }
+        for (int i = 0; i < 2; i++) { both[i] = closure_new(&returned_info, 2); FUNCTION(both[i])->captured[0] = object(co); FUNCTION(both[i])->captured[1] = boolean(i); }
         co->cell.flags |= CO_RETURNING;
         promise_react(promise, UNDEFINED, UNDEFINED, UNDEFINED, both[0], both[1]);
         js_leave(&frame);
@@ -199,10 +199,10 @@ static Value from_sync(Value self, enum Mode mode, u32 argc, const Value* argv) 
   if (closes) open_iterator(&it);
   const Value waited = promise_of(v);
   if (closes) end_iterator(&it);
-  const Value unwrap = js_closure(&unwrap_info, 1);
+  const Value unwrap = closure_new(&unwrap_info, 1);
   FUNCTION(unwrap)->captured[0] = boolean(done);
   Value close = UNDEFINED;
-  if (closes) { close = js_closure(&close_info, 1); FUNCTION(close)->captured[0] = source; }
+  if (closes) { close = closure_new(&close_info, 1); FUNCTION(close)->captured[0] = source; }
   promise_react(waited, promise, UNDEFINED, UNDEFINED, unwrap, close);
   js_leave(&frame);
   return promise;
