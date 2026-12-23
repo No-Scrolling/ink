@@ -12,9 +12,7 @@ export const programFlags = ["-fno-strict-float-cast-overflow", ...process.arch 
 // The flags Android releases use, for measurements. See crates/ink-cli/src/app-build.rs.
 const releaseFlags = ["-Os", "-mllvm", "-inline-threshold=10", "-mno-outline", "-fvisibility=hidden", "-fno-asynchronous-unwind-tables", "-fno-ident"];
 
-// INK_COMPILER=porffor selects the previous compiler, in `crates/ink-runtime/program`.
-export const nativeCompiler = process.env.INK_COMPILER !== "porffor";
-export const programCompiler = resolve(import.meta.dir, "../..", `crates/ink-runtime/${nativeCompiler ? "native/compile.ts" : "program/compile.js"}`);
+export const programCompiler = resolve(import.meta.dir, "../../crates/ink-runtime/native/compile.ts");
 
 export async function compileProgram(bundle: string, library: string, options: string[] = []) {
   const root = resolve(import.meta.dir, "../..");

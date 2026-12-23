@@ -8,7 +8,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import parse from "../../../vendor/porffor/compiler/parser/index.js";
+import { parse } from "./parse.ts";
 import { keyText, type Node } from "./scope.ts";
 
 /** Whether an object literal is, or is part of, an argument of a call which cannot be `Object.keys` and its like. */
@@ -49,7 +49,7 @@ export function namesRead(text: string, own = false): Set<string> {
     reads(node, parents, own, name => names.add(name));
     for (const key in node) for (const child of [node[key]].flat()) if (key !== "type" && typeof child?.type === "string") { parents.set(child, node); walk(child); }
   };
-  walk(parse(text, { module: true }));
+  walk(parse(text, "module"));
   return names;
 }
 

@@ -21,7 +21,7 @@ The runner uses five jobs. To change that, add `--jobs N` to `bun test/conforman
 ## What the suite checks
 
 - [`slice.ts`](slice.ts) lists what is in the slice, and gives a reason for every exclusion.
-- [`expected/`](expected) lists the tests that fail, under a `#` line that gives the reason. `native.txt` is for Ink's compiler, `compiled.txt` for the previous one (`INK_COMPILER=porffor`) and `quickjs.txt` for QuickJS.
+- [`expected/`](expected) lists the tests that fail on each engine, under a `#` line that gives the reason.
 - A run fails when a test that is not listed fails, or when a listed test passes. The lists only change on purpose.
 
 Each test runs in its own process, so a crash or a hang fails only that test. Both engines run tests as strict code, which is how they run apps.

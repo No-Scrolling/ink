@@ -6,7 +6,7 @@ import { mkdir, readFile, rm, writeFile, appendFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { excluded, load, select, type Test } from "./load";
-import { nativeCompiler, programCompiler, programFlags } from "../native/program";
+import { programCompiler, programFlags } from "../native/program";
 
 const { values } = parseArgs({
   options: {
@@ -19,9 +19,6 @@ const { values } = parseArgs({
 });
 const engine = values.engine!;
 if (engine !== "quickjs" && engine !== "compiled") throw new Error("Engine must be quickjs or compiled.");
-
-// The two compilers have their own outcomes.
-const label = engine === "compiled" && nativeCompiler ? "native" : engine;
 
 const root = resolve(import.meta.dir, "../..");
 const output = resolve(root, "target/conformance");
@@ -66,7 +63,7 @@ function judge(test: Test, kind: string, text: string): Outcome {
 // Outcomes of earlier runs, keyed by what was run: the runner, the C compiler and its flags,
 // and the script, or for a compiled test the C it compiles to.
 const cache = new Map<string, Outcome>();
-const cacheFile = join(output, `${label}.cache`);
+const cacheFile = join(output, `${engine}.cache`);
 let tools: string;
 
 async function openCache() {
@@ -221,10 +218,10 @@ if (engine === "compiled" && !values.release) {
   }
 }
 await rm(work, { recursive: true, force: true });
-await writeFile(join(output, `${label}-failures.json`), JSON.stringify(Object.fromEntries(failures), null, 1) + "\n");
+await writeFile(join(output, `${engine}-failures.json`), JSON.stringify(Object.fromEntries(failures), null, 1) + "\n");
 
 // The expected failures: a `#` line names the reason for the tests under it.
-const expectedFile = resolve(import.meta.dir, "expected", `${label}.txt`);
+const expectedFile = resolve(import.meta.dir, "expected", `${engine}.txt`);
 const groups: { reason: string; paths: string[] }[] = [];
 if (existsSync(expectedFile)) {
   for (const line of (await readFile(expectedFile, "utf8")).split("\n")) {
@@ -252,12 +249,12 @@ if (values.update) {
     .map(group => `# ${group.reason}\n${group.paths.join("\n")}\n`).join("\n"));
 } else {
   for (const path of unexpectedFailures) console.log(`FAIL ${path}\n    ${failures.get(path)}`);
-  for (const path of unexpectedPasses) console.log(`PASSES, but listed in expected/${label}.txt: ${path}`);
-  for (const path of stale) console.log(`NOT IN THE SLICE, but listed in expected/${label}.txt: ${path}`);
+  for (const path of unexpectedPasses) console.log(`PASSES, but listed in expected/${engine}.txt: ${path}`);
+  for (const path of stale) console.log(`NOT IN THE SLICE, but listed in expected/${engine}.txt: ${path}`);
 }
 for (const difference of differences) console.log(`DIFFERS WHEN OPTIMISED ${difference}`);
 
 const unexpected = (values.update ? 0 : unexpectedFailures.length + unexpectedPasses.length + stale.length) + differences.length;
-console.log(`\n${tests.length - failures.size} of ${tests.length} tests pass on ${label} (${failures.size} fail) in ${Math.round((Date.now() - started) / 1000)} s`);
+console.log(`\n${tests.length - failures.size} of ${tests.length} tests pass on ${engine} (${failures.size} fail) in ${Math.round((Date.now() - started) / 1000)} s`);
 console.log(`${tests.length - unexpected} pass\n${unexpected} fail`);
 process.exitCode = unexpected ? 1 : 0;
