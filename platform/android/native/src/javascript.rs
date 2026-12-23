@@ -44,7 +44,8 @@ struct JavaScriptMessage<'a> {
     payload: Option<&'a RawValue>,
 }
 
-/// A call for the platform: its envelope without the payload, and the payload's JSON text.
+/// A call for the platform: its envelope without the payload, and the payload as adapters read it,
+/// which is text itself or the JSON of anything else.
 struct PlatformCall {
     envelope: String,
     payload: String,
@@ -61,7 +62,7 @@ impl PlatformCall {
         let end = start + text.len();
         Self {
             envelope: format!("{}null{}", &message[..start], &message[end..]),
-            payload: text.to_owned(),
+            payload: serde_json::from_str(text).unwrap_or_else(|_| text.to_owned()),
         }
     }
 }
