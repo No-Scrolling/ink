@@ -48,6 +48,19 @@ Before distributing an update, increase `version_code` in `ink.toml`. Use `versi
 
 `ink info` shows configuration and built APKs without compiling. Its cached JavaScript size and capabilities describe the last successful compilation; run `ink check` to refresh them.
 
+## Read a crash report
+
+To keep releases small, their native library contains no symbols and no messages for internal errors. Ink saves the symbols of each release in `dist/symbols/<app-name>-<version>/`. Keep this folder for as long as people use the release, because another build does not match its crash reports.
+
+Save the report from the phone, then pass it to `ndk-stack` from the Android NDK. It replaces the addresses with the names of functions and their lines:
+
+```sh
+adb logcat -d -b crash > crash.txt
+$ANDROID_HOME/ndk/<version>/ndk-stack -sym dist/symbols/<app-name>-<version> -dump crash.txt
+```
+
+A report shows where the library stopped and the function that called it, but not the calls before that. Errors in JavaScript still appear in the log with their message.
+
 ## Release through GitHub Actions
 
 New apps created with `ink create` include **Prepare Release** and **Release** workflows. Add them to an existing app with:

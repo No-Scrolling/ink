@@ -31,7 +31,8 @@ function owner(file: string, section: string): string {
   const symbol = section.replace(/^\.(?:text|rodata|data\.rel\.ro|data|bss|tdata|tbss)\.?/, "").replace(/^(?:unlikely|hot|cnst\d+|str[\d.]+)\.?/, "");
   const program = file.match(/(?:^|[-(/])(app|worker|overlay|programs?)(?:-[\da-f]+)?\.o/)?.[1];
   if (program) {
-    const part = symbol === "porf_thk" ? "porf_thk"
+    const part = /^(fn|known|run|info)_/.test(symbol) ? "compiled code"
+      : symbol === "porf_thk" ? "porf_thk"
       : symbol.startsWith("p_builtins") ? "builtins"
       : symbol.startsWith("p_main") ? "bundle"
       : /^p_\w*?_/.test(symbol) ? "Ink globals"
@@ -71,7 +72,7 @@ function attribute(library: Uint8Array, linkMap: string) {
   let seen = 0;
   for (const line of linkMap.split("\n")) {
     const match = line.match(/^\s*([\da-f]+)\s+[\da-f]+\s+([\da-f]+)\s+\d+ {9}(\S.*):\((.*)\)$/);
-    if (!match) continue;
+    if (!match || match[4]!.startsWith(".debug")) continue;
     const address = parseInt(match[1]!, 16), size = parseInt(match[2]!, 16);
     const section = size ? loaded.find(section => section.address <= address && address < section.address + section.size) : undefined;
     if (!section) continue;

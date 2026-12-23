@@ -324,12 +324,8 @@ pub fn copy_build(
     } else {
         ""
     };
-    let file_name = format!(
-        "{}-{}{suffix}.apk",
-        slug(project.name()),
-        project.version()
-    );
-    let output_path = output_directory.join(file_name);
+    let name = format!("{}-{}{suffix}", slug(project.name()), project.version());
+    let output_path = output_directory.join(format!("{name}.apk"));
     fs::copy(&artifact.apk, &output_path).with_context(|| {
         format!(
             "could not copy {} to {}",
@@ -337,6 +333,15 @@ pub fn copy_build(
             output_path.display()
         )
     })?;
+    if profile == Profile::Release {
+        let symbols = output_directory.join("symbols").join(name);
+        fs::create_dir_all(&symbols)?;
+        fs::copy(
+            project.root().join(".ink/build/android/outputs/symbols/libink_android.so"),
+            symbols.join("libink_android.so"),
+        )
+        .context("could not keep the release's symbols")?;
+    }
     Ok(output_path)
 }
 

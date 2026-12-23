@@ -1,4 +1,4 @@
-import { deepStrictEqual, equal, match } from "node:assert/strict";
+import { deepStrictEqual, equal, match, ok } from "node:assert/strict";
 import { appendFile, cp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -123,6 +123,12 @@ async function releaseFixture() {
   return { app, keystore, password };
 }
 
+/** What a library's linker wrote to tell it from every other. */
+function buildId(library: Buffer) {
+  const at = library.indexOf("\x03\0\0\0GNU\0");
+  ok(at > 0, "the library has a build ID");
+  return library.subarray(at + 8, at + 8 + library.readUInt32LE(at - 4)).toString("hex");
+}
 async function observe(expectedPhase: number): Promise<Record<string, unknown>> {
   await adb(["shell", "am", "start", "-W", "-S", "-n", `${packageName}/com.vandam.ink.MainActivity`], `launch-${expectedPhase}`);
   const deadline = Date.now() + 150_000;
@@ -167,7 +173,7 @@ try {
   if (!toolchain.JAVA_HOME && process.platform === "darwin") {
     toolchain.JAVA_HOME = (await command(["/usr/libexec/java_home", "-v", "17"], "java-home")).trim();
   }
-  let apk: string, previous: string | undefined;
+  let apk: string, previous: string | undefined, symbols: string | undefined;
   if (compiled) {
     const { app, keystore, password } = await releaseFixture();
     // The install which the release updates, as a release made before apps were compiled: it runs
@@ -177,6 +183,7 @@ try {
     await command([resolve(toolchain.ANDROID_HOME, "build-tools", (await readdir(resolve(toolchain.ANDROID_HOME, "build-tools"))).sort().at(-1)!, "apksigner"),
       "sign", "--ks", keystore, "--ks-pass", `pass:${password}`, previous], "sign-previous", 30_000, { ...process.env, ...toolchain });
     apk = await build(app, [], "build", { INK_KEYSTORE_PASSWORD: password });
+    symbols = resolve(app, "dist/symbols", (await readdir(resolve(app, "dist/symbols")))[0]!, "libink_android.so");
   } else apk = await build(fixture, ["--debug"], "build");
   const entries = await command([resolve(toolchain.JAVA_HOME, "bin/jar"), "tf", apk], "apk-entries");
   contract("app Rust and Ink are packaged as one shared library", () => {
@@ -185,6 +192,14 @@ try {
   if (compiled) contract("the release ships no JavaScript", () => {
     deepStrictEqual(entries.split("\n").filter(name => name.endsWith(".js")), []);
   });
+  if (symbols) {
+    const packaged = await Bun.$`unzip -p ${apk} lib/arm64-v8a/libink_android.so`.quiet().then(result => result.stdout);
+    const kept = Buffer.from(await Bun.file(symbols).bytes());
+    contract("the release keeps the symbols which match its library", () => {
+      ok(packaged.indexOf(".symtab") < 0 && kept.indexOf(".symtab") > 0);
+      equal(buildId(packaged), buildId(kept));
+    });
+  }
   await adb(["reverse", `tcp:${devicePort}`, `tcp:${server.port}`], "reverse"); reversed = true;
   await adb(["install", previous ?? apk], "install"); installed = true;
   await adb(["shell", "appops", "set", packageName, "SYSTEM_ALERT_WINDOW", "allow"], "allow-overlays");

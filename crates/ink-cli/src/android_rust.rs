@@ -86,7 +86,13 @@ cc = "1.2"
     if let Some(app_profiles) = app_root.as_ref().and_then(|root| root.get("profile")) {
         // Release builds use ink-release, whose own settings would otherwise beat the app's.
         if let (Some(release), Some(ink_release)) = (app_profiles.get("release"), profiles.get_mut("ink-release")) {
-            merge(ink_release, release);
+            let mut release = release.clone();
+            if let Some(release) = release.as_table_mut() {
+                // The build keeps the symbols and strips the packaged library itself.
+                release.remove("strip");
+                release.remove("debug");
+            }
+            merge(ink_release, &release);
         }
         merge(&mut profiles, app_profiles);
     }
@@ -538,11 +544,13 @@ mod tests {
         let app = App::new("profile", "[\"rlib\"]");
         let manifest = app.0.join("android/rust/Cargo.toml");
         let mut source = fs::read_to_string(&manifest).unwrap();
-        source.push_str("[profile.release]\nopt-level = 3\n");
+        source.push_str("[profile.release]\nopt-level = 3\nstrip = true\n");
         fs::write(&manifest, source).unwrap();
         let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
         let build = prepare(&app.0, &sdk).unwrap();
         let combined: Table = toml::from_str(&fs::read_to_string(build.manifest).unwrap()).unwrap();
         assert_eq!(combined["profile"]["ink-release"]["opt-level"].as_integer(), Some(3));
+        // Crash reports need the symbols, which the packaged library never has.
+        assert_eq!(combined["profile"]["ink-release"]["strip"].as_str(), Some("none"));
     }
 }
