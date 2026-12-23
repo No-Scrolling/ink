@@ -15,6 +15,9 @@ type Template = NativeRowNode;
 type Plan<T> = { project: (item: T, index: number) => unknown[]; template: Template; key: string; scope?: Capture };
 const templateKeys = /* @__PURE__ */ new WeakMap<Template, string>();
 let templates = 0;
+// Whether any row has a scope. The compiler leaves out what only those use from a program without one:
+// rows that later renders keep, long lists prepared in steps, and splices.
+let scoped = false;
 const needsReact = /* @__PURE__ */ Symbol("list needs React");
 const plans = /* @__PURE__ */ new WeakMap<Function, Plan<unknown>>();
 const keys = /* @__PURE__ */ new WeakMap<Function, string>();
@@ -69,6 +72,7 @@ export function nativeListKey<T>(extract: (item: T, index: number) => string, id
 export function nativeListRow<T>(render: (item: T, index: number) => ReactNode, project: Plan<T>["project"], template: Template, scope?: Capture) {
   let key = templateKeys.get(template);
   if (key === undefined) templateKeys.set(template, key = `template${templates++}`);
+  if (scope) scoped = true;
   plans.set(render, { project: project as Plan<unknown>["project"], template, key, scope });
   return render;
 }
@@ -295,14 +299,14 @@ function sameScopeValues(before: readonly Captured[], after: readonly Captured[]
 }
 
 function captureScope<T>(plan: Plan<T>, items: readonly T[]): Scope | undefined {
-  if (!plan.scope) return;
+  if (!scoped || !plan.scope) return;
   const captured = items.length ? plan.scope.values() : [];
   // Captures can mutate between slices; validate each fresh snapshot without the row cache.
   return { identity: plan.scope.identity, values: captured.map(value => captureValue(value, new WeakMap())) };
 }
 
 function sameScope(before?: Scope, after?: Scope): boolean {
-  return !!before && !!after && before.identity === after.identity && sameScopeValues(before.values, after.values);
+  return scoped && !!before && !!after && before.identity === after.identity && sameScopeValues(before.values, after.values);
 }
 
 function capturesMatch<T>(request: Request<T>, latestPlan: Plan<T> | null): boolean {
@@ -438,10 +442,11 @@ export function CompiledList<T>({ plan, pagination, ...props }: ListProps<T> & {
     const synchronous = advancePreparation(preparation, cooperative);
     return { items, key: keyIdentity, plan, measurementKey, scope, preparation, synchronous, eventPositions: new Map() };
   }, [items, keyExtractor, plan, measurementKey]);
-  const outcome = prepared?.request === request && prepared.generation === generation.current ? prepared : undefined;
+  const waits = scoped && !request.synchronous;
+  const outcome = waits && prepared?.request === request && prepared.generation === generation.current ? prepared : undefined;
   let records = outcome?.status === "ready" ? outcome.value
-    : request.synchronous ? request.synchronous.value : committed.current;
-  if (outcome?.status === "ready" && !request.synchronous) {
+    : waits ? committed.current : request.synchronous!.value;
+  if (outcome?.status === "ready") {
     try {
       if (!capturesMatch(request, committedPlan.current)) records = null;
     } catch (error) {
@@ -449,7 +454,7 @@ export function CompiledList<T>({ plan, pagination, ...props }: ListProps<T> & {
       records = null;
     }
   }
-  const preparing = !request.synchronous && outcome?.status !== "ready";
+  const preparing = waits && outcome?.status !== "ready";
   const targets = useMemo(() => {
     const targets = new Map<number, Record<string, (string | number)[]>>();
     const visit = (node: Template) => {
@@ -471,7 +476,7 @@ export function CompiledList<T>({ plan, pagination, ...props }: ListProps<T> & {
     targets: typeof targets; positions: Map<string, number | undefined>;
   } | null>(null);
   useLayoutEffect(() => {
-    if (records && records !== committed.current && records.keyChanges) {
+    if (scoped && records && records !== committed.current && records.keyChanges) {
       for (const key of records.keyChanges.removed) records.keys.delete(key);
       for (const key of records.keyChanges.added) records.keys.add(key);
     }
@@ -486,6 +491,7 @@ export function CompiledList<T>({ plan, pagination, ...props }: ListProps<T> & {
     };
   });
   useLayoutEffect(() => {
+    if (!scoped) return;
     const currentGeneration = ++generation.current;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const current = () => generation.current === currentGeneration && committedRequest.current === request;
@@ -570,12 +576,13 @@ const listCodec: HostCodec = {
     const next = bridgeProps({ ...props, items: undefined, template: undefined }, "NativeList");
     const metadataChanged = Object.keys({ ...previous, ...props }).some(name =>
       name !== "items" && name !== "template" && !Object.is(bridgeValue(previous[name]), bridgeValue(props[name])));
-    if (!changes.length && !reordered && !patch?.splices && !metadataChanged) return true;
+    const splices = scoped ? patch?.splices : undefined;
+    if (!changes.length && !reordered && !splices && !metadataChanged) return true;
     next.itemChanges = changes;
     if (reordered) next.itemKeys = patch?.keys ?? afterRows!.map(item => item.key);
     else if (indices.length) next.itemIndices = indices;
-    if (patch?.splices) {
-      for (const itemSplice of patch.splices) queue({ op: "update", id, props: { ...next, itemSplice } }, true);
+    if (splices) {
+      for (const itemSplice of splices) queue({ op: "update", id, props: { ...next, itemSplice } }, true);
     } else {
       queue({ op: "update", id, props: next }, true);
     }

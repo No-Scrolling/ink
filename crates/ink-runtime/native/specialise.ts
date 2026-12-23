@@ -14,8 +14,8 @@ type Primitive = string | number | boolean | null | undefined;
 /** A property of an object. `maybe` tells that some of the objects it stands for do not have it. */
 interface Property { value: Value; maybe: boolean }
 type Shape = Map<string, Property>;
-/** What is known of a value: the primitive it always is, that it is an object, or that and its only properties. */
-type Value = { is: Primitive } | { shape?: Shape } | undefined;
+/** What is known of a value: the primitive it always is, that it is an object, that and its only properties, or that it counts as false. */
+type Value = { is: Primitive } | { shape?: Shape } | { falsy: true } | undefined;
 
 /** An element that a module makes of a type which is not a component, with the properties it can be given. What is not known is absent. */
 export interface Element { type?: string; props?: Set<string>; module: string }
@@ -40,19 +40,22 @@ const functionTypes = new Set(["FunctionDeclaration", "FunctionExpression", "Arr
 const inherited = new Set(Object.getOwnPropertyNames(Object.prototype));
 const absent: Value = { is: undefined };
 const something: Value = {};
+const falsy: Value = { falsy: true };
 /** A longer text is better kept once. */
 const TEXT_LIMIT = 40;
 const ROUNDS = 20;
 
 const isKnown = (value: Value): value is { is: Primitive } => !!value && "is" in value;
 const shapeOf = (value: Value): Shape | undefined => value && "shape" in value ? value.shape : undefined;
-const truth = (value: Value) => isKnown(value) ? !!value.is : value ? true : undefined;
+const truth = (value: Value) => isKnown(value) ? !!value.is : value ? value !== falsy : undefined;
 const isAbsent = (value: Value) => isKnown(value) && value.is === undefined;
 const isNullish = (value: Value) => isKnown(value) && value.is == null;
 
 function either(a: Value, b: Value): Value {
   if (!a || !b) return undefined;
-  if (isKnown(a) || isKnown(b)) return isKnown(a) && isKnown(b) && Object.is(a.is, b.is) ? a : undefined;
+  if (isKnown(a) && isKnown(b) && Object.is(a.is, b.is)) return a;
+  if (!truth(a) || !truth(b)) return truth(a) === truth(b) ? falsy : undefined;
+  if (isKnown(a) || isKnown(b)) return undefined;
   const left = shapeOf(a), right = shapeOf(b);
   if (!left || !right) return something;
   const shape: Shape = new Map();
@@ -180,6 +183,7 @@ class Pass {
       case "LogicalExpression": return this.#isPure(node.left) && (this.#takesLeft(node) === true || this.#isPure(node.right));
       case "BinaryExpression": return this.#isPure(node.left) && this.#isPure(node.right) && (/^[!=]==$/.test(node.operator) || isKnown(this.evaluate(node)));
       case "TemplateLiteral": return node.expressions.length === 0;
+      case "SequenceExpression": return node.expressions.every((each: Node) => this.#isPure(each));
       case "ArrayExpression": return node.elements.every((each: Node) => each?.type !== "SpreadElement" && this.#isPure(each));
       case "ObjectExpression": return node.properties.every((each: Node) => each.type === "SpreadElement" ? !!this.#spread(each.argument) && this.#isPure(each.argument) : !each.computed && this.#isPure(each.value));
       case "ClassExpression": case "ClassDeclaration": return !node.superClass && node.body.body.every((each: Node) => !each.computed && each.type !== "StaticBlock" && (!each.static || each.type === "MethodDefinition" || this.#isPure(each.value)));
@@ -188,6 +192,8 @@ class Pass {
         const object = this.evaluate(node.object);
         // The rest of a chain does not run.
         if (isNullish(object)) return isAbsent(this.evaluate(node)) && this.#isPure(node.object);
+        // Ink's own modules read a property only for its value.
+        if (this.sources.own(this.moduleAt(node.start))) return this.#isPure(node.object) && (!node.computed || this.#isPure(node.property));
         return !node.computed && !!shapeOf(object) && this.#isPure(node.object);
       }
       case "NewExpression": return this.#isMarkedPure(node) && node.arguments.every((each: Node) => each.type !== "SpreadElement" && this.#isPure(each));
@@ -197,10 +203,10 @@ class Pass {
         if (this.#isMarkedPure(node)) return true;
         const func = this.#plain(node.callee);
         if (!func || func.async || func.generator || this.#busy.has(node) || !func.node.params.every((each: Node) => each.type === "Identifier")) return false;
-        const { body } = func.node, result = body.type !== "BlockStatement" ? body : body.body.length === 1 && body.body[0].type === "ReturnStatement" ? body.body[0].argument : undefined;
-        if (!result) return body.body?.length === 0;
+        const { body } = func.node, only = body.type !== "BlockStatement" ? { argument: body } : body.body.length === 1 && body.body[0].type === "ReturnStatement" ? body.body[0] : undefined;
+        if (!only?.argument) return !!only || body.body.length === 0;
         this.#busy.add(node);
-        const pure = this.#isPure(result);
+        const pure = this.#isPure(only.argument);
         this.#busy.delete(node);
         return pure;
       }
@@ -261,7 +267,8 @@ class Pass {
         if (binding) this.#origins.set(binding, this.#origins.has(binding) ? () => undefined : value);
       } else if (pattern.type === "AssignmentPattern") declare(pattern.left, () => {
         const given = value();
-        return isAbsent(given) ? this.evaluate(pattern.right) : given;
+        // It can be missing when all that is known is that it counts as false.
+        return isAbsent(given) ? this.evaluate(pattern.right) : given === falsy ? undefined : given;
       });
       else if (pattern.type === "ObjectPattern") {
         const taken = new Set<string>();
@@ -288,7 +295,8 @@ class Pass {
   #valueOf(binding: Binding): Value {
     if (this.#values.has(binding)) return this.#values.get(binding);
     // It can be read before it has its value.
-    if (binding.writes || binding.checked || binding.kind === "var" && !binding.certain) return undefined;
+    if (binding.checked || binding.kind === "var" && !binding.certain) return undefined;
+    if (binding.writes) return this.#once(binding, () => this.#alwaysWritten(binding));
     if (binding.known || binding.kind === "class") return something;
     const origin = this.#origins.get(binding);
     if (!origin) return undefined;
@@ -296,6 +304,23 @@ class Pass {
       const value = origin();
       return shapeOf(value) && !this.#isOnlyRead(binding) ? something : value;
     });
+  }
+
+  /** The constant that everything which sets a name gives it. */
+  #alwaysWritten(binding: Binding): Value {
+    let value: Value;
+    for (const { node, declares, write } of binding.uses) {
+      if (!declares && !write) continue;
+      const parent = this.parents.get(node);
+      let given: Node;
+      if (declares && parent.type === "VariableDeclarator" && parent.id === node && this.parents.get(parent).type === "VariableDeclaration" && !/^For(In|Of)Statement$/.test(this.parents.get(this.parents.get(parent)).type)) given = parent.init;
+      else if (write && parent.type === "AssignmentExpression" && parent.operator === "=" && parent.left === node) given = parent.right;
+      else return undefined;
+      const next = given ? this.evaluate(given) : absent;
+      if (!isKnown(next) || value && !Object.is((value as { is: Primitive }).is, next.is)) return undefined;
+      value = next;
+    }
+    return value;
   }
 
   #once(key: Node | Binding, work: () => Value): Value {
@@ -592,7 +617,10 @@ class Pass {
       }
       case "LogicalExpression": {
         const left = this.#takesLeft(node);
-        return left === undefined ? undefined : this.evaluate(left ? node.left : node.right);
+        if (left !== undefined) return this.evaluate(left ? node.left : node.right);
+        const right = this.evaluate(node.right);
+        if (node.operator !== "&&" || truth(right) !== false) return undefined;
+        return isKnown(right) && right.is === false && isBoolean(node.left) ? right : falsy;
       }
       case "BinaryExpression": return this.#compute(node.operator, this.evaluate(node.left), this.evaluate(node.right));
       case "MemberExpression": {
@@ -627,12 +655,12 @@ class Pass {
   /** Whether `&&`, `||` or `??` gives its left side. */
   #takesLeft({ operator, left }: Node): boolean | undefined {
     const value = this.evaluate(left), truthy = truth(value);
-    if (operator === "??") return value && !isNullish(value);
+    if (operator === "??") return value === falsy ? undefined : value && !isNullish(value);
     return truthy === undefined ? undefined : operator === "&&" ? !truthy : truthy;
   }
 
   #compute(operator: string, left: Value, right: Value): Value {
-    if (!left || !right) return undefined;
+    if (!left || !right || left === falsy || right === falsy) return undefined;
     const equal = /^([!=])=(=?)$/.exec(operator);
     if (equal) {
       const same = this.#isSame(left, right, !!equal[2]);
@@ -721,6 +749,7 @@ class Pass {
     if (answer !== undefined) return answer;
     switch (node.type) {
       case "BlockStatement": {
+        if (!node.body.length && this.#isStatement(node)) return "";
         const end = node.body.findIndex((each: Node) => this.#ends(each));
         const left = end < 0 ? [] : node.body.slice(end + 1);
         if (!left.length || left.every(declaresVar)) break;
@@ -733,11 +762,16 @@ class Pass {
       case "FunctionDeclaration": if (!this.top.has(node) && this.#isUnused(this.names.funcOf.get(node)!.binding, node) && this.#isStatement(node)) return ""; return this.#function(node);
       case "FunctionExpression": case "ArrowFunctionExpression": return this.#function(node);
       case "CallExpression": return this.#call(node);
-      case "ExpressionStatement": return !this.top.has(node) && this.#isStatement(node) && !node.directive && this.#isPure(node.expression) ? "" : this.#copy(node);
+      case "ExpressionStatement": {
+        if (this.top.has(node) || !this.#isStatement(node) || node.directive) break;
+        return this.#effects(node.expression).map(each => `${each};`).join(" ");
+      }
+      case "TryStatement": if (node.block.body.length) break; return node.finalizer ? this.#render(node.finalizer) : "{}";
       case "IfStatement": {
         const taken = this.#remaining(node);
-        if (!taken || !this.#isPure(node.test) || [node.consequent, node.alternate].some(branch => branch && branch !== taken[0] && declaresVar(branch))) break;
-        return taken.length ? this.#render(taken[0]) : "{}";
+        if (!taken || [node.consequent, node.alternate].some(branch => branch && branch !== taken[0] && declaresVar(branch))) break;
+        const left = [...this.#effects(node.test).map(each => `${each};`), ...taken.map(each => this.#render(each))];
+        return left.length === 1 && taken.length ? left[0] : left.length || !this.#isStatement(node) ? `{ ${left.join(" ")} }` : "";
       }
       case "ConditionalExpression": {
         const test = truth(this.evaluate(node.test));
@@ -746,6 +780,7 @@ class Pass {
       }
       case "LogicalExpression": {
         const left = this.#takesLeft(node), right = truth(this.evaluate(node.right));
+        if (truth(this.evaluate(node)) === false && this.#isTest(node) && this.#isPure(node)) return "(!1)";
         if (left === undefined && node.operator !== "??" && right === (node.operator === "&&") && this.#isPure(node.right) && (this.#isTest(node) || isBoolean(node.left))) {
           if (this.#isTest(node) || typeof (this.evaluate(node.right) as { is?: Primitive }).is === "boolean") return this.#instead(node, node.left);
         }
@@ -754,6 +789,20 @@ class Pass {
       }
     }
     return this.#copy(node);
+  }
+
+  /** What is left of an expression whose value nothing uses. */
+  #effects(node: Node): string[] {
+    if (this.#isPure(node)) return [];
+    switch (node.type) {
+      case "ParenthesizedExpression": return this.#effects(node.expression);
+      case "SequenceExpression": return node.expressions.flatMap((each: Node) => this.#effects(each));
+      case "UnaryExpression": if (/^(!|void|typeof)$/.test(node.operator)) return this.#effects(node.argument); break;
+      case "LogicalExpression": if (this.#isPure(node.right)) return this.#effects(node.left); break;
+      case "AssignmentExpression": if (node.operator === "=" && node.left.type === "Identifier" && this.#isUnread(node.left)) return this.#effects(node.right); break;
+    }
+    const text = this.#render(node);
+    return [/^(\{|(async +)?function\b|class\b|let\b)/.test(text) ? `(${text})` : text];
   }
 
   /** Whether it only matters if an expression is true. */
@@ -802,6 +851,16 @@ class Pass {
   #shorthand(node: Node): string {
     const text = this.#render(node.value), name = keyText(node.key);
     return text === name || node.value.type === "AssignmentPattern" ? text : `${name}: ${text}`;
+  }
+
+  /** Whether what a name is set to makes no difference. */
+  #isUnread(node: Node): boolean {
+    const binding = this.names.bindingOf.get(node);
+    if (!binding || binding.scope === this.names.program.scope || binding.kind === "const") return false;
+    return binding.uses.every(({ node, declares, write }) => {
+      const parent = this.parents.get(node);
+      return declares ? parent.type === "VariableDeclarator" : write ? parent.type === "AssignmentExpression" && parent.operator === "=" : this.#answer(node) !== undefined;
+    });
   }
 
   /** Whether a statement can be left out where it is. */
@@ -915,7 +974,7 @@ class Pass {
       if (maker !== "jsx" && maker !== "createElement") return;
       const type = this.evaluate(node.arguments[0]);
       // An object is a component or one of React's own types.
-      if (type && !isKnown(type)) return;
+      if (type && !isKnown(type) && type !== falsy) return;
       const shape = shapeOf(this.#propsOf({ call: node, element: maker }));
       const props = shape && new Set([...shape].filter(([, { value }]) => !isAbsent(value)).map(([name]) => name));
       found.push({ type: isKnown(type) ? String(type.is) : undefined, props, module: this.moduleAt(node.start) });
