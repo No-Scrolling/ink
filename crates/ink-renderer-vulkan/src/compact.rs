@@ -1472,13 +1472,13 @@ impl Renderer {
                     continue;
                 }
                 for character in grapheme.chars() {
-                    let cached = self.glyph_atlas.character(&self.queue, character, run.style.weight, size)?;
+                    let cached = self.glyph_atlas.character(&self.queue, character, run.style.weight(), size)?;
                     let font_index = cached.font_index;
                     let id = cached.id;
-                    let tabular = run.style.tabular_numbers && character.is_ascii_digit();
+                    let tabular = run.style.tabular_numbers() && character.is_ascii_digit();
                     let glyph_advance = cached.advance;
                     let advance = if tabular {
-                        tabular_digit_width(size as f32, run.style.weight)
+                        tabular_digit_width(size as f32, run.style.weight())
                     } else {
                         glyph_advance
                     };
