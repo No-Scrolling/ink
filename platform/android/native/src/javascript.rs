@@ -228,6 +228,8 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
     activity: JObject<'_>,
     bundle: JString<'_>,
 ) -> jboolean {
+    #[cfg(feature = "network")]
+    super::idna::install(env);
     let bundle = env.string(bundle);
     let result = (|| {
         let assets = super::assets::BundleAssets::new(env, assets)?;

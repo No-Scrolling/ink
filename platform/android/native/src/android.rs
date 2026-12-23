@@ -17,6 +17,9 @@ use ndk::native_window::NativeWindow;
 
 #[path = "assets.rs"]
 mod assets;
+#[cfg(feature = "network")]
+#[path = "idna.rs"]
+mod idna;
 #[cfg(any(feature = "store", feature = "crypto"))]
 #[path = "data.rs"]
 mod data;

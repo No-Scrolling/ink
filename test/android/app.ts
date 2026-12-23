@@ -230,6 +230,10 @@ try {
   phase = 2;
   await adb(["shell", "am", "force-stop", packageName], "stop-between-phases");
   const reopened = await observe(2);
+  // UTS #46 as the URL Standard applies it: nontransitional, hyphens and lengths allowed, bidi and joiners checked.
+  contract("domain names beyond ASCII follow the URL Standard", () => deepStrictEqual(first.hosts, [
+    "xn--mnchen-3ya.de", "xn--fa-hia.de", "xn--zca.de", "lookout.net", "-x.xn--zca", `${"a".repeat(64)}.xn--zca`, "a..xn--zca.",
+    null, null, null]));
   contract("app Rust JNI exports load from the combined Ink library", () => equal(first.rustPackaging, "31415"));
   contract("native adapters receive text as it is and other payloads as JSON", () =>
     deepStrictEqual(first.nativePayloads, ["", 'a "quoted"\nline', '{"text":"é"}', "null"]));
