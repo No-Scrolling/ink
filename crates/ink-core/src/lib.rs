@@ -1767,7 +1767,7 @@ impl PlaybackProgress {
             && (self.looping || self.current() < self.duration)
     }
 
-    /// Time until the bar's shaded edge, the elapsed label or the loop point next changes.
+    /// Time until the bar's last whole pixel, the elapsed label or the loop point next changes.
     fn next_change(&self, left: f32) -> Duration {
         let current = self.current();
         let mut media = self.duration - current;
@@ -1776,17 +1776,13 @@ impl PlaybackProgress {
         }
         if self.width > 0.0 {
             let right = left + self.width * (current / self.duration).clamp(0.0, 1.0);
-            let next = ((right * PROGRESS_EDGE_STEPS).floor() + 1.0) / PROGRESS_EDGE_STEPS;
-            media = media.min((next - right) * self.duration / self.width);
+            media = media.min((right.floor() + 1.0 - right) * self.duration / self.width);
         }
         // Land just past the boundary so the frame sees the change.
         Duration::from_secs_f32(media.max(0.0) / self.speed) + Duration::from_millis(1)
     }
 }
 
-/// Shading steps for the progress bar's partially covered pixel.
-#[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
-const PROGRESS_EDGE_STEPS: f32 = 4.0;
 /// Clock corrections larger than this, in seconds, are seeks that should draw at once.
 #[cfg(any(feature = "ui-playing", feature = "video"))]
 const PLAYBACK_CLOCK_JUMP: f32 = 0.25;
@@ -3407,17 +3403,10 @@ impl Engine {
                 progress.width * (current / progress.duration).clamp(0.0, 1.0)
             } else { 0.0 };
             let quad = &mut self.scene.quads[progress.quad];
-            let right = quad.rect.x + width;
-            let solid_width = (right.floor() - quad.rect.x).max(0.0);
-            changed |= quad.rect.width != solid_width;
-            quad.rect.width = solid_width;
-            // Shade the partially covered pixel so slow progress doesn't jump pixel by pixel.
-            // Quarter steps look the same while letting idle frames wait for the next step.
-            let edge = &mut self.scene.quads[progress.quad + 1];
-            let alpha = ((right.fract() * PROGRESS_EDGE_STEPS).floor() / PROGRESS_EDGE_STEPS).min(width);
-            changed |= edge.rect.x != right.floor() || edge.colour.alpha != alpha;
-            edge.rect.x = right.floor();
-            edge.colour.alpha = alpha;
+            // Whole pixels, as each shade of a partly covered one would take a frame of its own.
+            let whole = ((quad.rect.x + width).floor() - quad.rect.x).max(0.0);
+            changed |= quad.rect.width != whole;
+            quad.rect.width = whole;
         }
         if changed { self.scene.revision = self.scene.revision.wrapping_add(1); }
         changed || images_changed
@@ -4433,10 +4422,6 @@ impl Engine {
                     self.scene.quads.push(Quad { rect: Rect { y: bar.y + (bar.height - height) / 2.0, width, height, ..bar }, clip: self.clip, colour: self.scene.colour(Colour::WHITE), scrolling: self.scrolling });
                 }
                 let quad = self.scene.quads.len() - 1;
-                let mut edge = self.scene.quads[quad].clone();
-                edge.rect.width = 1.0;
-                edge.colour.alpha = 0.0;
-                self.scene.quads.push(edge);
                 let progress = self.playback_progress.entry(node.identity).or_insert_with(|| PlaybackProgress {
                     position: *position, duration: *duration, playing: *playing, looping: false, clock: *clock, speed,
                     started: Instant::now(), quad, width: rect.width, visible: true,
