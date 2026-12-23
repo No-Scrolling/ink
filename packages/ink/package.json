@@ -15,6 +15,7 @@
     "./assets": "./src/assets.ts",
     "./icons": "./src/icons.ts",
     "./file-router": "./src/file-router.tsx",
+    "./dynamic-routes": "./src/dynamic-routes.ts",
     "./runtime-types": "./runtime.d.ts",
     "./tsconfig": "./tsconfig.app.json",
     "./internal/react": "./src/react.ts",
@@ -27,6 +28,7 @@
     "react": "19.2.8"
   },
   "sideEffects": [
-    "./src/native.ts"
+    "./src/native.ts",
+    "./src/dynamic-routes.ts"
   ]
 }

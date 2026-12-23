@@ -3,8 +3,8 @@ import type { IconAsset } from "./assets";
 import type { ReactElement, ReactNode } from "react";
 import type {} from "react/jsx-runtime";
 import type {} from "react/jsx-dev-runtime";
-import { createElement, useMemo, useState } from "./react";
-import { ScrollToEndContext } from "./scroll";
+import { createElement } from "./react";
+import { scrolling } from "./scroll";
 import type { Destination } from "./navigation";
 import { pressHandler, type GestureProps, type PressProps } from "./press";
 export { useSnapshot, type Snapshot, type SnapshotSource } from "./snapshot";
@@ -12,7 +12,10 @@ export { resource, type ResourceSnapshot, type ResourceSource } from "./resource
 export { useAction, type Action } from "./action";
 export { NativeError } from "./native";
 export { app } from "./app";
-export { Tabs, Slot, navigate, replace, back, useBeforeBack, useRouteParams, type Destination } from "./navigation";
+export { navigate, replace, back, useBeforeBack, type Destination } from "./navigation";
+export { Tabs } from "./tabs";
+export { Slot } from "./layout";
+export { useRouteParams } from "./route-params";
 
 export type ActionBarItem = { icon?: IconAsset; label?: string; onPress: () => void; disabled?: boolean } | null;
 
@@ -51,13 +54,13 @@ export function Screen({ header, children, overlay, leftAction, rightAction, act
   /** An icon after the title, such as a chevron for `onTitlePress`. */
   titleIcon?: IconAsset;
 }) {
-  const [scrollToEnd, setScrollToEnd] = useState(0);
-  const requestEnd = useMemo(() => () => setScrollToEnd(value => value + 1), []);
-  return createElement(ScrollToEndContext.Provider, { value: requestEnd }, createElement("Screen", { ...props, ...actionBarProps(actionBar), scrollToEnd, pinnedHeader: header != null, leftIcon: leftAction?.icon, onLeftPress: leftAction?.onPress, rightIcon: rightAction?.icon, onRightPress: rightAction?.onPress },
+  const scroll = scrolling.useScreen?.();
+  const screen = createElement("Screen", { ...props, ...actionBarProps(actionBar), scrollToEnd: scroll ? scroll.requests : 0, pinnedHeader: header != null, leftIcon: leftAction?.icon, onLeftPress: leftAction?.onPress, rightIcon: rightAction?.icon, onRightPress: rightAction?.onPress },
     header != null && createElement(Stack, { gap: 47 }, header),
     children,
     overlay != null && createElement("ScreenOverlay", null, overlay),
-  ));
+  );
+  return scroll ? scroll.provide(screen) : screen;
 }
 
 export type StackProps = {

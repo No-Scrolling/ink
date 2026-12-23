@@ -1,9 +1,21 @@
-import { createElement, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "./react";
+import { createElement, Fragment, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "./react";
 
 import { useAction } from "./action";
 import { Button, Stack, Text } from "./index";
 import { CompiledList, nativeListPlan } from "./native-list";
-import { ScrollToEndContext } from "./scroll";
+import { scrolling } from "./scroll";
+
+// A PURE call, so that a screen holds scroll state only in a program with a List.
+function createScrollContext() {
+  const context = createContext<(() => void) | undefined>(undefined);
+  scrolling.useScreen = () => {
+    const [requests, setRequests] = useState(0);
+    const requestEnd = useMemo(() => () => setRequests(value => value + 1), []);
+    return { requests, provide: (screen: ReactElement) => createElement(context.Provider, { value: requestEnd }, screen) };
+  };
+  return context;
+}
+const ScrollToEndContext = /* @__PURE__ */ createScrollContext();
 
 function ListLoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return createElement(Stack, { gap: 24 },
