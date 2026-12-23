@@ -1,5 +1,5 @@
 /** Fast refresh. Oxc emits React Refresh's registrations and hook signatures. */
-import { EFFECT, MEMO, flush, invalidate, mountedRoots, setSameType, unmountHooks, type Fiber } from "./fiber/core";
+import { EFFECT, MEMO, REFERENCE, flush, invalidate, mountedRoots, setSameType, unmountHooks, type Fiber } from "./fiber/core";
 
 type Family = { current: any };
 type Signature = { key: string; forceReset: boolean; hooks: (() => unknown[]) | undefined };
@@ -8,6 +8,10 @@ const families = new Map<string, Family>();
 const familyOf = new WeakMap<object, Family>();
 const signatures = new WeakMap<object, Signature>();
 let pending = false;
+
+/** The slots of React Compiler, which `compiler-runtime.ts` keeps in refs. */
+const memoSlots = new WeakSet<unknown[]>();
+(globalThis as unknown as Record<string, unknown>).__inkSlots = (slots: unknown[]) => { memoSlots.add(slots); return slots; };
 
 const component = (type: unknown): type is object => typeof type === "function" || typeof type === "object" && type !== null;
 
@@ -45,7 +49,10 @@ function refresh(fiber: Fiber) {
       // State and refs stay. Memos hold what the old code computed, and effects run again.
       for (const hook of fiber.hooks) {
         if (hook.type === MEMO) hook.deps = undefined;
-        else if (hook.type === EFFECT) {
+        else if (hook.type === REFERENCE) {
+          const ref = hook.value as { current: unknown };
+          if (memoSlots.has(ref.current as unknown[])) ref.current = undefined;
+        } else if (hook.type === EFFECT) {
           hook.deps = undefined;
           hook.pending = true;
         }

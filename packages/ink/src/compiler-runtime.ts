@@ -1,6 +1,6 @@
 import { useRef } from "./fiber/core";
 
-/** Tells Ink's compiler that only this component has the array and that its length stays, so that slots can be used like variables. */
+/** Tells Ink's compiler that only this component has the array and that its length stays, so that slots can be used like variables. In development, tells fast refresh which arrays to discard. */
 declare const __inkSlots: ((slots: unknown[]) => unknown[]) | undefined;
 
 function makeSlots(size: number): unknown[] {
