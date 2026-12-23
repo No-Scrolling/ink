@@ -867,6 +867,29 @@ fn sets_and_maps_keep_a_negative_zero_key_as_zero() {
 }
 
 #[test]
+fn a_loop_binds_its_declarations_before_closures_read_them() {
+    let report = posted(
+        r#"
+        const seen = [];
+        for (const key in { a: 1 }) {
+            const early = () => later;
+            class Own {
+                static made = 0;
+                #secret() { return key; }
+                constructor() { Own.made++; }
+                read() { return this.#secret() + new Other().name; }
+            }
+            class Other { name = "b"; }
+            let later = 2;
+            seen.push(new Own().read(), Own.made, early());
+        }
+        __inkPost(JSON.stringify(seen));
+    "#,
+    );
+    assert_eq!(report, json!(["ab", 1, 2]));
+}
+
+#[test]
 fn bytecode_runs_like_its_source_and_keeps_stack_positions() {
     let source = "const total = [1, 2, 3].reduce((sum, value) => sum + value, 0);\n__inkPost(JSON.stringify({ total, strict: (function () { return this; })() === undefined }));\nfunction fail() {\n  throw new Error('from line four');\n}\nPromise.resolve().then(fail);\n";
     let bytecode = ink_runtime::compile(source, "app.js").unwrap();

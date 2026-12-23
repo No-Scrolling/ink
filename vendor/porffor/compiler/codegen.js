@@ -3346,6 +3346,19 @@ const generatePatternAssign = (scope, pattern, init, defaultValue) => {
   }
 };
 
+const newBox = (scope, kind, id, global) =>
+  generateVarDstr(scope, kind, id, { type: 'ObjectExpression', properties: [] }, undefined, global);
+
+// a box read before its declaration exists on entry, so earlier closures snapshot the same one
+const preBox = (scope, body) => {
+  for (const x of body) {
+    if (x.type === 'ClassDeclaration' && x._preBoxed) newBox(scope, 'let', x.id, scope.topLevel);
+    if (x.type === 'VariableDeclaration') for (const { id } of x.declarations) {
+      if (id._preBoxed) newBox(scope, x.kind, id, x._global ?? (scope.topLevel || x._bare));
+    }
+  }
+};
+
 const generateVar = (scope, decl) => {
   const topLevel = scope.topLevel;
   const global = decl._global ?? (topLevel || decl._bare);
@@ -3354,7 +3367,7 @@ const generateVar = (scope, decl) => {
     const m = mark(scope);
     if (x.id._boxed) {
       // the box exists before the initializer runs, closures in it snapshot the box too
-      generateVarDstr(scope, decl.kind, x.id, { type: 'ObjectExpression', properties: [] }, undefined, global);
+      if (!x.id._preBoxed) newBox(scope, decl.kind, x.id, global);
       if (x.init) {
         if (isFuncType(x.init.type)) setDefaultFuncName(x.init, x.id.name);
         genStmt(scope, { type: 'AssignmentExpression', operator: '=', left: memberNode(x.id, { type: 'Identifier', name: 'v' }), right: x.init });
@@ -4594,6 +4607,7 @@ const generateForIn = (scope, decl) => {
 };
 
 const generateSwitch = (scope, decl) => {
+  preBox(scope, decl.cases.flatMap(x => x.consequent));
   // fast path: switch (Porffor.type(x)) over type literals -> a typeSwitch
   if (decl.discriminant.type === 'CallExpression' && decl.discriminant.callee.type === 'Identifier' && decl.discriminant.callee.name === '__Porffor_type') {
     const cases = [];
@@ -5767,7 +5781,7 @@ const generateClass = (scope, decl) => {
   const classDecorators = decl.decorators.length > 0 ? evalDecorators(decl.decorators) : null;
   // the binding holds the decorated class, boxed in loops
   if (classDecorators && !expr && decl._variable.scope.type === 'Program') allocVar(scope, name, true);
-  if (decl._boxed) generateVarDstr(scope, 'let', decl.id, { type: 'ObjectExpression', properties: [] }, undefined, scope.topLevel);
+  if (decl._boxed && !decl._preBoxed) newBox(scope, 'let', decl.id, scope.topLevel);
 
   // before the class so loops snapshot them, decorations are filled in later
   for (const x of privates) writeBinding(scope, x.map, builtinCall(scope, '__Porffor_private_new', []), TYPES.symbol);
@@ -5782,6 +5796,8 @@ const generateClass = (scope, decl) => {
   };
   const bindsClass = decl._writes && !classDecorators && !expr && !decl._boxed;
   if (bindsClass && decl._inLoop) bindClass(classRoot);
+  const fillBox = value => genStmt(scope, { type: 'AssignmentExpression', operator: '=', left: memberNode(decl.id, identNode('v')), right: named(value) });
+  if (decl._boxed) fillBox(classRoot);
 
   const classProto = reuse(scope, generate(scope, getObjProp(rootIdent, 'prototype')));
   // static elements already see the class binding
@@ -5837,9 +5853,15 @@ const generateClass = (scope, decl) => {
     if (x.kind === 'method') privateMethods[x.key.name] = fn;
       else (privateMethods[x.key.name] ??= { type: 'ArrayExpression', elements: [ DEFAULT_VALUE, DEFAULT_VALUE ] }).elements[x.kind === 'get' ? 0 : 1] = fn;
   }
+  const closures = [ [ classRoot, func ] ];
   for (const name in privateMethods) {
-    const x = decl._privates[name];
-    const value = privateValues[name] = reuseNamed(scope, generate(scope, privateMethods[name]));
+    const x = decl._privates[name], method = privateMethods[name];
+    let value;
+    if (isFuncType(method.type)) {
+      const [ methodFunc, out ] = generateFunc(scope, method);
+      closures.push([ value = reuseNamed(scope, out), methodFunc ]);
+    } else value = reuseNamed(scope, generate(scope, method));
+    privateValues[name] = value;
     if (x.static) exprStmt(scope, builtinCall(scope, '__Porffor_private_add', [ generate(scope, identNode(x.map.name)), classRoot, value ]));
       else writeBinding(scope, x.fn, value);
   }
@@ -5938,7 +5960,7 @@ const generateClass = (scope, decl) => {
     // computed keys are evaluated once
     let keyNode = () => !storage && generate(func, key);
     if (computed) {
-      const keyGlobal = `#class_computed_prop${scope.start ?? scope.index}` + uniqId(scope);
+      const keyGlobal = `#class_computed_prop_${func.index}_${body.indexOf(x)}`;
       allocVar(scope, keyGlobal, true);
       assign(scope, Global(keyGlobal, T.jsval), k);
       keyNode = () => Global(keyGlobal, T.jsval);
@@ -5948,6 +5970,16 @@ const generateClass = (scope, decl) => {
 
   for (const group of decorations) for (const x of group) x();
   for (const x of defines) x();
+  // in a loop these snapshot private methods and the home object, some before those existed
+  const late = [ decl._home, ...privates.map(x => x.fn) ].map(x => x?.name);
+  for (const [ record, closure ] of closures) for (const [ i, name ] of getClosureSnapshotCaptureNames(closure).entries()) {
+    if (!late.includes(name)) continue;
+    const value = reuse(scope, generate(scope, { type: 'Identifier', name, _closureFunc: closure.closureCaptures?.[name]?.func }));
+    const env = reuse(scope, Load('u32', JvPtr(record), 4));
+    stmt(scope, Store('f64', env, 8 + i * 16, JvNum(value)));
+    stmt(scope, Store('u8', env, 16 + i * 16, JvType(value)));
+    stmt(scope, GcBarrier(env, Const(T.i32, TYPES.__porffor_closureenv), 1));
+  }
   if (instanceExtra) instanceDecorations[0] = named(instanceExtra);
   if (decl._decorations) {
     const list = reuse(scope, generate(scope, identNode(decl._decorations.name)));
@@ -5961,7 +5993,7 @@ const generateClass = (scope, decl) => {
   if (classDecorators) {
     classValue = reuseNamed(scope, builtinCall(scope, '__Porffor_decorate', [ classDecorators, makeString(scope, 'class'), classRoot,
       name.startsWith('#') ? valUndefined() : makeString(scope, name.split('#')[0]), valBool(false), valUndefined(), metadata, classExtra ]));
-    if (decl._boxed) genStmt(scope, { type: 'AssignmentExpression', operator: '=', left: memberNode(decl.id, identNode('v')), right: named(classValue) });
+    if (decl._boxed) fillBox(classValue);
       else if (!expr) bindClass(classValue);
   }
   // C[Symbol.metadata] is only configurable
@@ -5978,12 +6010,16 @@ const generateClass = (scope, decl) => {
   scope.overrideThis = outerThis;
 
   // the constructor must be invoked via `new`; field initialisers run after super() in a
-  // subclass (at the marker generateCall left), else at the top of the body
-  const guard = collect(func, () => emitIf(func, Un('!', T.i32, JvTruthy(Local('#newtarget', T.jsval))),
-    () => internalThrow(func, 'TypeError', `Class constructor ${unhackName(name)} requires 'new'`)));
-  const inits = fieldInits.flatMap(x => collect(func, x));
-  if (!spliceClassFieldInits(func.body, inits)) func.body.unshift(...inits);
-  func.body.unshift(...guard);
+  // subclass (at the marker generateCall left), else at the top of the body. A class
+  // generated again, as for-in does with its body, has its constructor already
+  if (!func.classFinished) {
+    func.classFinished = true;
+    const guard = collect(func, () => emitIf(func, Un('!', T.i32, JvTruthy(Local('#newtarget', T.jsval))),
+      () => internalThrow(func, 'TypeError', `Class constructor ${unhackName(name)} requires 'new'`)));
+    const inits = fieldInits.flatMap(x => collect(func, x));
+    if (!spliceClassFieldInits(func.body, inits)) func.body.unshift(...inits);
+    func.body.unshift(...guard);
+  }
 
   return expr ? classValue : valUndefined();
 };
@@ -6868,6 +6904,7 @@ const generateBlock = (scope, decl) => {
       names.splice(i, 0, names.splice(j, 1)[0]);
     }
   }
+  preBox(scope, decl.body);
   for (let i = 0; i < decl.body.length; i++) {
     if (!isEmptyNode(decl.body[i])) genStmt(scope, decl.body[i]);
     if (scope.hoistedGenerates && decl.body[i + 1]?.type !== 'FunctionDeclaration') {
