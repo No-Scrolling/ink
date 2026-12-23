@@ -947,6 +947,14 @@ fn a_method_is_found_by_a_name_put_together_as_the_program_runs() {
 }
 
 #[test]
+fn importing_what_is_not_in_the_bundle_rejects() {
+    let (_runtime, events) = spawn(source_script(
+        "import('worker_' + 'threads').then(() => __inkPost('found'), () => __inkPost('rejected'));",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("rejected"));
+}
+
+#[test]
 fn a_bigint_literal_names_a_property() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost(Object.keys({ 999999999999999999n: 1, 1n() {}, 0x10n: 3 }).join());",

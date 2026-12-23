@@ -41,6 +41,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 - The program names its functions, object literals and strings by number, and tables in the output say what each one is. A number is one instruction, where an address takes two.
 - Calls that read a property go through a register, `js_read` in [`runtime/ink.h`](runtime/ink.h). They are the commonest calls, and this makes them the same instruction, which compresses well.
 - A built-in member is linked if its name is in the program, or fits text that the program joins. A name that comes from elsewhere, such as from a file, finds only members that something else names.
+- `import()` of a module that is not in the bundle gives a promise that rejects.
 - An app cannot compile code while it runs. `new Function` and `eval` throw an error when they are given source code.
 
 To see why a program contains something, set `INK_WHY` to a function of the runtime, a property such as `.normalize` or a prototype such as `PROTO_REGEXP`. The compiler prints the chain of references that leads to it. Set `INK_TIME=1` to print how long compiling took.

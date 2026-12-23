@@ -495,7 +495,8 @@ async function specialised() {
     const needs = type !== undefined ? capabilitiesOf(type, packages.get(module), props) : makersOfAny.has(resolve(bundleDirectory, module)) ? everyElement : [];
     for (const name of needs) capabilities.add(name);
   }
-  const result = await Bun.build({ entrypoints: [entry], files: { [entry]: text }, target: "browser", format: "iife", minify: true });
+  // What the text still imports is what the first build could not find.
+  const result = await Bun.build({ entrypoints: [entry], files: { [entry]: text }, target: "browser", format: "iife", minify: true, external: ["*"] });
   for (const { inputs } of Object.values(built.metafile.outputs)) {
     for (const path of Object.keys(inputs)) if (!modules.has(path)) delete inputs[path];
   }
