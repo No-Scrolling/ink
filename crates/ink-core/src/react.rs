@@ -275,7 +275,7 @@ pub struct ReactTree {
     #[cfg(feature = "ui-lists")]
     list_pagination: ink_protocol::SmallMap<usize, super::list::ListPagination>,
     #[cfg(feature = "ui-lists")]
-    native_events: ink_protocol::SmallMap<usize, RowEvent>,
+    native_events: rustc_hash::FxHashMap<usize, RowEvent>,
     #[cfg(any(feature = "ui-lists", feature = "ui-playing", feature = "ui-messages"))]
     next_native_id: usize,
     #[cfg(feature = "ui-playing")]
