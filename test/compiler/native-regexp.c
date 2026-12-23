@@ -3,7 +3,6 @@
 #include <setjmp.h>
 #include "ink.h"
 
-typedef struct Builder { int unused; } Builder;
 static jmp_buf rejected;
 static void* gc_alloc(size_t bytes, enum Kind kind) { return calloc(1, bytes); }
 static void die(const char* message) { puts(message); exit(1); }
