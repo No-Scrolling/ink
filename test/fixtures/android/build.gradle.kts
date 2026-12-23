@@ -13,6 +13,7 @@ android {
         versionCode = 1
         versionName = "1"
         buildConfigField("boolean", "INK_CLEARTEXT_NETWORK_ENABLED", "false")
+        buildConfigField("boolean", "INK_IMAGE_ENABLED", "true")
         buildConfigField("boolean", "INK_LIGHT_SDK_ENABLED", "true")
         for (name in listOf("QR", "AZTEC", "DATA_MATRIX", "PDF417", "CODABAR", "CODE_39", "CODE_93", "CODE_128", "EAN_8", "EAN_13", "ITF", "UPC_A", "UPC_E")) {
             buildConfigField("boolean", "INK_CODE_$name", "true")
