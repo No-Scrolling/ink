@@ -434,10 +434,15 @@ private class InkCameraAdapter(
             private set
 
         fun open() {
-            val selected = if (recipe.kind == PHOTO) {
-                createPhotoCaptureFeature(this, photoDirectory)
-            } else {
-                createCodeScannerFeature(this, recipe.config)
+            val selected = try {
+                if (recipe.kind == PHOTO) {
+                    createPhotoCaptureFeature(this, photoDirectory)
+                } else {
+                    createCodeScannerFeature(this, recipe.config)
+                }
+            } catch (error: IllegalStateException) {
+                fail("unavailable", error.message ?: "Camera is unavailable", false)
+                return
             }
             if (selected == null) {
                 fail("unavailable", "This camera capability is not packaged", false)

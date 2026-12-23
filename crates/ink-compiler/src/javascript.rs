@@ -38,6 +38,7 @@ struct Metadata {
     assets: Vec<Asset>,
     capabilities: Vec<Capability>,
     elements: Vec<String>,
+    formats: Vec<String>,
     icons: Vec<IconUse>,
 }
 
@@ -81,6 +82,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     write_if_changed(&builder, include_bytes!("bundle-javascript.js"))?;
     write_if_changed(&project.work_path().join("data-views.js"), include_bytes!("data-views.js"))?;
     write_if_changed(&project.work_path().join("native-lists.js"), include_bytes!("native-lists.js"))?;
+    write_if_changed(&project.work_path().join("code-formats.js"), include_bytes!("code-formats.js"))?;
     write_if_changed(&project.work_path().join("elements.json"), include_bytes!("elements.json"))?;
     write_if_changed(&project.work_path().join("web-usage.js"), include_bytes!("web-usage.js"))?;
     write_if_changed(&project.work_path().join("file-routes.js"), include_bytes!("file-routes.js"))?;
@@ -122,6 +124,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         uses.assets.extend(worker.assets);
         uses.capabilities.extend(worker.capabilities);
         uses.elements.extend(worker.elements);
+        uses.formats.extend(worker.formats);
         uses.icons.extend(worker.icons);
         Some(fs::read(output)?)
     } else {
@@ -149,6 +152,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         uses.assets.extend(overlay.assets);
         uses.capabilities.extend(overlay.capabilities);
         uses.elements.extend(overlay.elements);
+        uses.formats.extend(overlay.formats);
         uses.icons.extend(overlay.icons);
         Some(fs::read(output)?)
     } else {
@@ -211,6 +215,9 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
 
     capabilities.resolve_dependencies()?;
     capabilities.leave_out(&uses.elements)?;
+    // Code which declares a capability itself can ask for any format.
+    let declared = |capability| project.config.capabilities.contains(&capability);
+    capabilities.formats(uses.formats, declared(Capability::BarcodeGenerate) || declared(Capability::CodeScanner));
     if capabilities.iter().any(|capability| capability == Capability::LightSdkToolManager) && project.config.tool_manager.is_none() {
         anyhow::bail!("Tool Manager support requires a [tool_manager] manifest in ink.toml");
     }

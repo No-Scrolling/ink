@@ -83,6 +83,8 @@ pub struct Capabilities {
     set: BTreeSet<Capability>,
     /// The groups of `elements.json` which the program cannot name.
     without: Vec<String>,
+    /// The barcode formats the program can ask for, or `None` for all of them.
+    formats: Option<BTreeSet<String>>,
 }
 
 impl Capabilities {
@@ -113,6 +115,10 @@ impl Capabilities {
         Ok(())
     }
 
+    pub(crate) fn formats(&mut self, used: Vec<String>, all: bool) {
+        self.formats = (!all).then(|| used.into_iter().collect());
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = Capability> + '_ {
         self.set.iter().copied()
     }
@@ -122,6 +128,7 @@ impl Capabilities {
             version: MANIFEST_VERSION,
             capabilities: self.iter().collect(),
             without: &self.without,
+            formats: self.formats.as_ref(),
         })
         .context("could not encode Ink capabilities")
     }
@@ -132,6 +139,7 @@ struct Manifest<'a> {
     version: u32,
     capabilities: Vec<Capability>,
     without: &'a [String],
+    formats: Option<&'a BTreeSet<String>>,
 }
 
 fn catalogue() -> &'static serde_json::Value {
