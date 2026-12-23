@@ -175,8 +175,8 @@ static bool js_has_private(Value o, Key key) {
 // Gives an object made by a class one of its fields.
 static void js_add_field(Value target, Key key, Value value) {
   Obj* o = OBJ(target);
-  const CacheEntry* c = cached(o, key);
-  if (likely(c && c->absent)) { add_property(o, key, value, P_PLAIN); return; }
+  CacheEntry* c = cached(o, key);
+  if (likely(c && c->absent)) { add_absent(o, c, value); return; }
   if (is_private(key)) { add_private(target, key, value, P_WRITABLE); return; }
   if (is_closed(o) && !js_has_own(target, key)) js_type_error("Cannot define property, object is not extensible");
   js_define(target, key, value, P_PLAIN);

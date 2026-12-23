@@ -135,8 +135,9 @@ typedef struct Try { struct Try* up; Iterator* iterators; u64 registers[20]; } T
 
 #define CACHE_SIZE 512
 // Where looking for a property from an object of some shape ends: in the object itself if `holder` is NULL,
-// and in an object with an undefined value for this if there is no such property.
-typedef struct CacheEntry { Shape* shape; Key key; u16 slot; bool writable, absent; Obj* holder; } CacheEntry;
+// and in an object with an undefined value for this if there is no such property. `next` is then the shape of
+// objects that have been given one.
+typedef struct CacheEntry { Shape* shape; Key key; u16 slot; bool writable, absent; Obj* holder; Shape* next; } CacheEntry;
 // Added to the key of an accessor, so that only those who can call it find it.
 #define ACCESSOR_KEY 0x80000000u
 typedef struct Atom { Value value; u32 index, next; } Atom;

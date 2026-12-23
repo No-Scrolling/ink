@@ -62,7 +62,10 @@ static Value js_take_new_target(void) {
 
 static Value class_called(Function* f, Value self, u32 argc, const Value* argv) { js_type_error("Class constructor cannot be invoked without 'new'"); }
 
-static Value js_create_this(Value new_target) { return object(object_new(shape_for(new_target, PROTO_OBJECT), 4)); }
+static Value js_create_this(Value new_target) {
+  Shape* shape = shape_for(new_target, PROTO_OBJECT);
+  return object(object_new(shape, room_for(shape)));
+}
 
 static bool is_constructor(Value v) {
   if (is_kind(v, K_PROXY)) return is_constructor(((Proxy*)OBJ(v))->target);  //? PROXY
