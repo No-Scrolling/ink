@@ -441,6 +441,14 @@ android {
     }
 }
 
+// People download releases as plain files, so theirs are compressed. Android unpacks them when it installs the app.
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+        variant.packaging.dex.useLegacyPackaging.set(true)
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)

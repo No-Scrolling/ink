@@ -29,7 +29,7 @@ Icons load directly in Rust from APK assets.
 
 ### Native release builds
 
-Android releases use the `ink-release` Cargo profile, which optimises for size except where Ink draws and rasterises text, and rebuild Rust's standard library to match. Native libraries remain uncompressed in the APK so Android can map them directly.
+Android releases use the `ink-release` Cargo profile, which optimises for size except where Ink draws and rasterises text, and rebuild Rust's standard library to match. Release APKs compress native libraries and `classes.dex`, because people download the APK as it is. Android unpacks them when it installs the app, so launches read them uncompressed. Development APKs keep native libraries uncompressed, so repeated installs do not unpack them.
 
 Gradle uses its configured Android NDK and the app's minimum Android API level for native compilation. Missing native symbols fail at link time instead of producing an APK that fails to load.
 
