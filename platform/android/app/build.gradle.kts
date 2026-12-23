@@ -113,11 +113,14 @@ val inkLightServerPackage = providers.gradleProperty("inkLightServerPackage").or
 val inkUsesDownloads = inkUses("downloads")
 val inkUsesMaps = inkUses("maps")
 val inkUsesFiles = inkUses("files")
+// Maps, videos and the camera are shown in a TextureView, which stays blank without hardware acceleration.
+val inkUsesTextureView = inkCapabilities.map { capabilities ->
+    val cameraSession = ((inkCatalogue["androidCameraSources"] as Map<*, *>)["session"] as Map<*, *>)["capabilities"] as List<*>
+    (cameraSession + "maps" + "video").any(capabilities::contains)
+}
 // Apps that place Android views over Ink keep a SurfaceView; others render into the window's own surface.
 val inkUsesWindowSurface = inkCapabilities.map { capabilities ->
-    val cameraSession = ((inkCatalogue["androidCameraSources"] as Map<*, *>)["session"] as Map<*, *>)["capabilities"] as List<*>
-    listOf("maps", "text-input", "video").none(capabilities::contains) && cameraSession.none(capabilities::contains) &&
-        rootProject.findProject(":app-native") == null
+    !inkUsesTextureView.get() && "text-input" !in capabilities && rootProject.findProject(":app-native") == null
 }
 val inkAuthRedirectUri = providers.gradleProperty("inkAuthRedirectUri").orElse("")
 val inkLightSdkVersion = "0.2.7"
@@ -307,7 +310,7 @@ android {
         versionCode = inkVersionCode.get().toInt()
         versionName = inkVersionName.get()
         resValue("string", "app_name", inkAppName.get())
-        manifestPlaceholders["inkMapsHardwareAcceleration"] = inkUsesMaps.get()
+        manifestPlaceholders["inkHardwareAcceleration"] = inkUsesTextureView.get()
         manifestPlaceholders["inkLightSdkVersion"] = inkLightSdkVersion
         manifestPlaceholders["inkLightServerPackage"] = inkLightServerPackage.get()
         buildConfigField(
