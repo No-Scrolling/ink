@@ -264,5 +264,10 @@ fn install(ctx: &Ctx<'_>, bridge: Rc<Bridge>) -> rquickjs::Result<()> {
     global.set("__inkNow", Function::new(ctx.clone(), move || bridge.now())?)?;
     evaluate::<()>(ctx, include_str!("../host.js"), "ink/host.js")?;
     evaluate::<()>(ctx, include_str!("../events.js"), "ink/events.js")?;
+    evaluate::<()>(
+        ctx,
+        concat!("(() => {", include_str!("../../native/modules/clone.js"), "globalThis.structuredClone = structuredClone; })()"),
+        "ink/clone.js",
+    )?;
     data_views::install(ctx)
 }

@@ -1,0 +1,1 @@
+{ "name": "packages-immutable", "private": true, "dependencies": { "ink": "workspace:*" } }

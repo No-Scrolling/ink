@@ -1,0 +1,26 @@
+import { expect, test } from "bun:test";
+import { specialise } from "../../crates/ink-runtime/native/specialise";
+
+/** What a bundle returns once it is specialised, as releases are. */
+const run = (source: string) => new Function(`${specialise(source, { modules: new Set(), own: () => false }).text}\nreturn result;`)();
+
+test("a function that is bound again and again keeps its answers", () => {
+  // As the classes of io-ts bind their methods, and the wrappers of fp-ts replace themselves.
+  expect(run(`// app.js
+    function add(a, b) { return this.base + a + b; }
+    let call = add.bind({ base: 100 });
+    for (let i = 0; i < 3; i++) call = call.bind(null, ...(i ? [] : [20]));
+    class Codec { constructor(base) { this.base = base; this.decode = this.decode.bind(this); this.decode = this.decode.bind(this); } decode(value) { return this.base + value; } }
+    var result = [call(3), new Codec(5).decode(6)];
+  `)).toEqual([123, 11]);
+});
+
+test("functions that all call each other are specialised in reasonable time", () => {
+  // Each function can return what any other one does, as in a recursive descent, and there are 12! orders to follow them in.
+  const names = Array.from({ length: 12 }, (_, index) => `f${index}`);
+  const functions = names.map((name, index) => `function ${name}(n) { ${names.map((each, other) => `if (n === ${other}) return ${each}(n - 1);`).join(" ")} return { made: ${index} }; }`);
+  const started = performance.now();
+  // f0(3) calls f3(2), then f2(1), f1(0) and f0(-1).
+  expect(run(`// app.js\n${functions.join("\n")}\nvar result = f0(3);`)).toEqual({ made: 0 });
+  expect(performance.now() - started).toBeLessThan(20_000);
+}, 60_000);

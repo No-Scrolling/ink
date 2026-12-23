@@ -150,6 +150,13 @@ static Value js_await(Value v) {
 
 // Jobs
 
+// `import()` of what the bundler did not find.
+static Value js_import(Value name) {
+  const Value promise = promise_new();
+  promise_reject(promise, error_new(PROTO_TYPE_ERROR, str_concat(str_latin("Cannot find module ", 19), js_string(name))));
+  return promise;
+}
+
 static void settle_target(Reaction* r, bool reject, Value v) {
   if (is_undefined(r->target)) return;
   if (is_kind(r->target, K_PROMISE) && is_undefined(r->resolve)) { if (reject) promise_reject(r->target, v); else promise_resolve(r->target, v); }

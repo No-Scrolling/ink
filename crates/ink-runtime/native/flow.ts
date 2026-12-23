@@ -601,6 +601,8 @@ export class Flow {
     return owner.kind === "program" ? ANY : this.#read(this.#at(this.#selves, owner));
   }
 
+  /** Bound functions that are being called, and what with. */
+  readonly #bound = new Map<Thing, Arguments>();
   /** Calls whatever a value can be. */
   #call(callee: Value, self: Value, args: Arguments, node: Node | undefined, make = "call"): Value {
     const into = new Value();
@@ -618,8 +620,13 @@ export class Flow {
         into.take(UNDEFINED);
       }
       else if (each.inside.has("bound")) {
-        const target = this.#read(this.#inside(each, "bound"));
+        const target = this.#read(this.#inside(each, "bound")), before = this.#bound.get(each);
+        // A function that is bound again and again is its own target.
+        if (before === args) continue;
+        if (before) { this.#escape(target); this.#escape(this.#read(this.#inside(each, "self"))); this.#escapeAll(args); into.take(ANY); continue; }
+        this.#bound.set(each, args);
         into.take(this.#call(target, this.#read(this.#inside(each, "self")), args, node, make));
+        this.#bound.delete(each);
       } else if (each.escaped) { this.#escape(self); this.#escapeAll(args); into.take(ANY); }
     }
     return into;

@@ -1,0 +1,6 @@
+{
+  "query": { "data": { "greet": "hi Ada", "friends": [{ "id": "1", "tall": 1.5 }, null] } },
+  "unknownField": [true, 1, "Cannot query field \"zz\" on type \"Query\".", [{ "line": 2, "column": 3 }]],
+  "thrown": { "errors": [{ "message": "boom", "locations": [{ "line": 1, "column": 3 }], "path": ["greet"] }], "data": null },
+  "print": "query A($x: Int = 3, $y: [Int!]!) {\n  a(b: { c: [1, 2.5e3, $x] }, s: \"q\") @include(if: true) {\n    ... on B {\n      z\n    }\n  }\n}"
+}
