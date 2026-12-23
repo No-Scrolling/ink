@@ -3,6 +3,7 @@
 //! table from those crates' data, so the results are theirs.
 use std::sync::OnceLock;
 
+#[cfg(not(target_os = "android"))]
 use unicode_bidi::{BidiClass, BidiDataSource};
 
 const DATA: &[u8] = include_bytes!("unicode.bin");
@@ -86,18 +87,27 @@ fn properties(character: char) -> Properties {
     table().properties(character)
 }
 
+#[cfg(not(target_os = "android"))]
 const BIDI_CLASSES: [BidiClass; 23] = {
     use BidiClass::*;
     [L, R, AL, EN, ES, ET, AN, CS, NSM, BN, B, S, WS, ON, LRE, LRO, RLE, RLO, PDF, LRI, RLI, FSI, PDI]
 };
 
+/// Whether the bidirectional class is R or AL, the second and third of `BIDI_CLASSES`.
+pub(crate) fn is_rtl(character: char) -> bool {
+    matches!(properties(character)[1], 1 | 2)
+}
+
+#[cfg(not(target_os = "android"))]
 pub(crate) fn bidi_class(character: char) -> BidiClass {
     BIDI_CLASSES[usize::from(properties(character)[1])]
 }
 
 /// The data `unicode-bidi` runs its algorithm on.
+#[cfg(not(target_os = "android"))]
 pub(crate) struct Bidi;
 
+#[cfg(not(target_os = "android"))]
 impl BidiDataSource for Bidi {
     fn bidi_class(&self, character: char) -> BidiClass {
         bidi_class(character)

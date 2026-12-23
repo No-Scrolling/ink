@@ -325,20 +325,13 @@ pub fn visual_styled_text_width(text: &str, size: f32, style: TextStyle) -> f32 
 }
 
 pub(crate) fn has_rtl(text: &str) -> bool {
-    !text.is_ascii() && text.chars().any(|character| matches!(
-        unicode::bidi_class(character), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
-    ))
+    !text.is_ascii() && text.chars().any(unicode::is_rtl)
 }
 
 pub fn visual_text(text: &str) -> std::borrow::Cow<'_, str> {
     if !has_rtl(text) { return std::borrow::Cow::Borrowed(text); }
     let shaped = crate::arabic::reshape(text);
-    let bidi = unicode_bidi::BidiInfo::new_with_data_source(&unicode::Bidi, &shaped, None);
-    let mut visual = String::with_capacity(shaped.len());
-    for paragraph in &bidi.paragraphs {
-        visual.push_str(&bidi.reorder_line(paragraph, paragraph.range.clone()));
-    }
-    std::borrow::Cow::Owned(visual)
+    std::borrow::Cow::Owned(crate::bidi::reorder(&shaped))
 }
 
 pub(crate) struct TextWidth {
