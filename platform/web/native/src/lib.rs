@@ -263,7 +263,20 @@ pub extern "C" fn ink_commit(batch: *const u8, length: usize) -> bool {
 /// Lay the scene out for a canvas of `width` × `height` device pixels.
 #[unsafe(no_mangle)]
 pub extern "C" fn ink_set_viewport(width: u32, height: u32) -> bool {
-    with_host(|host| Ok(host.engine.set_viewport(width, height)))
+    with_host(|host| {
+        // Resizing the canvas emptied it, even if it is back at its size of before.
+        host.renderer.invalidate();
+        Ok(host.engine.set_viewport(width, height))
+    })
+}
+
+/// Draw the next frame even if it looks like the one on the page.
+#[unsafe(no_mangle)]
+pub extern "C" fn ink_redraw() {
+    with_host(|host| {
+        host.renderer.invalidate();
+        Ok(())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -366,7 +379,7 @@ pub extern "C" fn ink_render() -> i32 {
             return Ok(0);
         }
         Ok(match host.renderer.render(engine.scene())? {
-            RenderOutcome::Presented => 1,
+            RenderOutcome::Presented | RenderOutcome::Unchanged => 1,
             RenderOutcome::Deferred => 2,
             RenderOutcome::NeedsSystemGlyph(request) => {
                 let record = GlyphRecord { id: request.id, grapheme: &request.grapheme, size: request.pixel_size };

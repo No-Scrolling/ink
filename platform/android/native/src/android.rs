@@ -433,7 +433,8 @@ impl AndroidEngine {
         let mut presented = false;
         let mut deferred = false;
         match surface.renderer.render(self.engine.scene()) {
-            Ok(RenderOutcome::Presented) => {
+            // Whoever waits for this scene has it on the screen, also when nothing had to be drawn.
+            Ok(RenderOutcome::Presented | RenderOutcome::Unchanged) => {
                 presented = true;
                 #[cfg(feature = "bridge-timing")]
                 android_log(ANDROID_LOG_INFO, &format!("InkImageFrame {}", serde_json::json!({
@@ -1356,6 +1357,10 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCall(
         20 => engine.audio.set_enabled(ControllerId::new((argument >> 1) as usize), argument & 1 != 0),
         #[cfg(feature = "audio")]
         21 => engine.audio.observe(ControllerId::new((argument >> 1) as usize), argument & 1 != 0),
+        22 => {
+            if let Some(surface) = &mut engine.surface { surface.renderer.invalidate(); }
+            false
+        }
         _ => false,
     }) as jlong
 }

@@ -828,6 +828,12 @@ impl Device {
         }
     }
 
+    /// Whether textures wait for pixels that no frame has shown.
+    pub fn take_texture_changes(&self) -> bool {
+        // The next frame drawn takes them.
+        !self.1.lock().unwrap().commands.is_empty()
+    }
+
     fn prepare_uploads(
         &self,
         reusable: &mut UploadStaging,
@@ -1614,6 +1620,10 @@ impl Surface {
     pub fn resize(&mut self, w: u32, h: u32) {
         self.requested = [w, h];
         self.dirty = true;
+    }
+    /// Whether the next frame needs a new swapchain, and so has to be drawn.
+    pub fn outdated(&self) -> bool {
+        self.dirty
     }
     unsafe fn clear_chain(&mut self) {
         unsafe {

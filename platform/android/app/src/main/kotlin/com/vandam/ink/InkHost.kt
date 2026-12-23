@@ -110,18 +110,21 @@ internal class InkHost(
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (handle == 0L || !surfaceAttached) return
         InkNative.nativeResize(handle, width, height)
+        InkNative.nativeRedraw(handle)
         if (scale > 0f) InkNative.nativeSetViewportScale(handle, scale)
         view.requestFrame()
         callbacks.changed()
     }
 
     override fun surfaceRedrawNeeded(holder: SurfaceHolder) {
+        InkNative.nativeRedraw(handle)
         view.presentNow()
     }
 
     // Present inside the window's draw instead of on a later vsync. A window surface must queue a
     // new buffer for every draw request, or the window manager waits a second for its sync.
     override fun surfaceRedrawNeededAsync(holder: SurfaceHolder, drawingFinished: Runnable) {
+        InkNative.nativeRedraw(handle)
         if (view.presentNow(force = holdDraw) || !holdDraw || handle == 0L) {
             drawingFinished.run()
             if (windowSurface) completeWindowSync()
@@ -136,7 +139,9 @@ internal class InkHost(
     // The window's sync can start waiting after the buffer for its draw was queued. Another frame
     // of the same content on the next vsync completes it instead of the one-second timeout.
     private fun completeWindowSync() {
-        if (handle != 0L && surfaceAttached) view.requestFrame()
+        if (handle == 0L || !surfaceAttached) return
+        InkNative.nativeRedraw(handle)
+        view.requestFrame()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {

@@ -172,7 +172,7 @@ pub(super) fn capture(project: &Project, marker: &str, args: &ExportArgs) -> Res
             }
         }
         match renderer.render(engine.scene())? {
-            RenderOutcome::Presented => {}
+            RenderOutcome::Presented | RenderOutcome::Unchanged => {}
             RenderOutcome::NeedsSystemGlyph(request) => {
                 let path = fixtures["glyphs"][&request.grapheme][request.pixel_size.to_string()]
                     .as_str()

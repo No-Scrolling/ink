@@ -213,6 +213,7 @@ async function start() {
   globalThis.ink = {
     capture() {
       const frame = gpu.capture();
+      call("ink_redraw");
       requestFrame();
       return frame;
     },
