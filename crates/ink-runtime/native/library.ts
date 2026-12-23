@@ -257,7 +257,7 @@ export class Library {
       : /^[A-Z_]+$/.test(holder) && holder !== "JSON" ? `PROTO_${holder}` : constructors.has(holder) ? `HOLDER_STATIC(PROTO_${constructors.get(holder)!.proto})` : `HOLDER_${holder.toUpperCase()}`;
     const kinds = { method: "INSTALL_VALUE", new: "INSTALL_VALUE", get: "INSTALL_GET", set: "INSTALL_SET" };
     for (const builtin of installed.keys()) install(holderOf(builtin.holder), `{ ${keyOf(builtin.name)}, ${kinds[builtin.kind]}, BUILTIN(B_${builtin.code}) }`);
-    for (const builtin of needed) if (builtin.kind === "new" && names.has("constructor")) install(`PROTO_${builtin.proto}`, `{ A_constructor, INSTALL_VALUE, BUILTIN(B_${builtin.code}) }`);
+    for (const builtin of needed) if (builtin.kind === "new" && names.has("constructor") && !this.#find(`${builtin.name}.prototype`, "constructor", "get")) install(`PROTO_${builtin.proto}`, `{ A_constructor, INSTALL_VALUE, BUILTIN(B_${builtin.code}) }`);
     for (const constant of this.constants) if (wanted(constant)) {
       const { value } = constant;
       const line = value === "undefined" ? "INSTALL_CONSTANT, UNDEFINED" : value.startsWith("PROTO_") ? `INSTALL_PROTO, ${value}` : value.startsWith("@") ? `INSTALL_CONSTANT, SYMBOL(SYM_${value.slice(1)})` : value.startsWith('"') ? `INSTALL_TEXT, ${keyFor(JSON.parse(value))}` : `INSTALL_CONSTANT, 0x${bitsOf(Number(value))}ull`;
