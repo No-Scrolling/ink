@@ -41,7 +41,7 @@ test("emitted template binds nested content and properties to the correct projec
   expect(at(text.props.size)).toBe(20);
   expect(at(text.props.text)).toBe("5: Ada!/3x");
   expect(at(toggle.props.checked)).toBe(true);
-  expect(button.children[0].type).toBe("RawText");
+  expect(button.children[0].type).toBe("#text");
   expect(at(button.children[0].props.text)).toBe("Open Ada");
   expect(events).toEqual([]);
   invoke(toggle.props.onChange, false);

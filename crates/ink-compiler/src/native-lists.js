@@ -186,7 +186,7 @@ export function compileNativeLists(ts, path, contents) {
         }
         const content = bind(`${prefix}Text([${parts.join(",")}])`);
         if (kind === "Text") result.props.text = content;
-        else result.children.push({ id: next++, type: "RawText", props: { text: content }, children: [] });
+        else result.children.push({ id: next++, type: "#text", props: { text: content }, children: [] });
       } else {
         for (const child of children) {
           if (ts.isJsxText(child) && !child.text.trim()) continue;
