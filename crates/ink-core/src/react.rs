@@ -1802,43 +1802,55 @@ fn event_operation(id: usize, name: &'static str, args: Vec<Json>) -> NativeOper
     operation
 }
 
-/// Whether anything beneath the node, or the node itself, was replaced.
-fn replace_nodes(node: &mut Node, ids: &[usize], patches: &mut [Option<Node>], reuse: &mut super::reuse::Reuse) -> bool {
-    if ids.is_empty() { return false; }
-    if let Ok(index) = ids.binary_search(&node.identity.0) {
-        let Some(replacement) = patches[index].take() else { return false };
-        *node = replacement;
-        return true;
+/// Whether the node or one beneath it is to be replaced.
+fn holds_any(node: &Node, ids: &[usize]) -> bool {
+    let holds = |child: &Node| holds_any(child, ids);
+    ids.binary_search(&node.identity.0).is_ok() || match &*node.kind {
+        #[cfg(feature = "ui-messages")]
+        NodeKind::ConversationComposer { children, .. }
+        | NodeKind::Message { children, .. }
+        | NodeKind::MessageQuote { children, .. } => children.iter().any(holds),
+        #[cfg(feature = "ui-playing")]
+        NodeKind::PlayingTransport { children, .. } => children.iter().any(holds),
+        #[cfg(any(feature = "ui-playing", feature = "video"))]
+        NodeKind::PlayingLayout { children, .. } => children.iter().any(holds),
+        NodeKind::Pressable { children, .. }
+        | NodeKind::RowTitle { children, .. }
+        | NodeKind::Row { children, .. }
+        | NodeKind::Stack { children, .. } => children.iter().any(holds),
+        #[cfg(feature = "ui-lists")]
+        NodeKind::MediaGridRow { children }
+        | NodeKind::ReactList { children, .. } => children.iter().any(holds),
+        NodeKind::Screen(screen) => screen.children.iter().chain(&screen.overlay).any(holds),
+        NodeKind::Tabs { tabs, .. } => tabs.iter().any(|tab| holds(&tab.screen)),
+        _ => false,
     }
-    let held = reuse.unshare(node);
-    let mut changed = false;
-    let mut visit = |child: &mut Node| changed |= replace_nodes(child, ids, patches, reuse);
+}
+
+fn replace_nodes(node: &mut Node, ids: &[usize], patches: &mut [Option<Node>], reuse: &mut super::reuse::Reuse) {
+    if !holds_any(node, ids) { return; }
+    if let Ok(index) = ids.binary_search(&node.identity.0) {
+        if let Some(replacement) = patches[index].take() { *node = replacement; }
+        return;
+    }
+    reuse.forget(node);
+    let mut visit = |child: &mut Node| replace_nodes(child, ids, patches, reuse);
     match std::sync::Arc::get_mut(&mut node.kind).expect("only the layout cache shares a node") {
         #[cfg(feature = "ui-messages")]
         NodeKind::ConversationComposer { children, .. }
         | NodeKind::Message { children, .. }
-        | NodeKind::MessageQuote { children, .. } => {
-            children.iter_mut().for_each(visit);
-        },
+        | NodeKind::MessageQuote { children, .. } => children.iter_mut().for_each(visit),
         #[cfg(feature = "ui-playing")]
-        NodeKind::PlayingTransport { children, .. } => {
-            children.iter_mut().for_each(visit);
-        },
+        NodeKind::PlayingTransport { children, .. } => children.iter_mut().for_each(visit),
         #[cfg(any(feature = "ui-playing", feature = "video"))]
-        NodeKind::PlayingLayout { children, .. } => {
-            children.iter_mut().for_each(visit);
-        },
+        NodeKind::PlayingLayout { children, .. } => children.iter_mut().for_each(visit),
         NodeKind::Pressable { children, .. }
         | NodeKind::RowTitle { children, .. }
         | NodeKind::Row { children, .. }
-        | NodeKind::Stack { children, .. } => {
-            children.iter_mut().for_each(visit);
-        },
+        | NodeKind::Stack { children, .. } => children.iter_mut().for_each(visit),
         #[cfg(feature = "ui-lists")]
         NodeKind::MediaGridRow { children }
-        | NodeKind::ReactList { children, .. } => {
-            children.iter_mut().for_each(visit);
-        },
+        | NodeKind::ReactList { children, .. } => children.iter_mut().for_each(visit),
         NodeKind::Screen(screen) => {
             screen.children.iter_mut().chain(&mut screen.overlay).for_each(visit);
         }
@@ -1847,8 +1859,6 @@ fn replace_nodes(node: &mut Node, ids: &[usize], patches: &mut [Option<Node>], r
         }
         _ => {}
     }
-    if !changed && let Some(entry) = held { reuse.share(node, entry); }
-    changed
 }
 
 fn icon_reference(reference: &str) -> (&str, bool) {
