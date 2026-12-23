@@ -377,6 +377,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            vcsInfo.include = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -512,14 +513,16 @@ tasks.configureEach {
         "mergeReleaseJniLibFolders" -> dependsOn(cargoBuildRelease)
         "optimizeReleaseResources" -> {
             val optimise = this as OptimizeResourcesTask
-            inputs.property("inkCompactResourceEntries", true)
+            inputs.property("inkCompactResourceEntries", rootProject.findProject(":app-native") == null)
             doLast {
                 val aapt2 = optimise.aapt2.binaryDirectory.singleFile.resolve("aapt2")
                 // Shrinking converts the table back to binary, so compact its final output.
                 outputs.files.asFileTree.matching { include("**/*.ap_") }.forEach { resource ->
                     val compact = temporaryDir.resolve(resource.name)
                     project.exec {
-                        commandLine(aapt2, "optimize", "--enable-compact-entries", "-o", compact, resource)
+                        // Nothing in Ink looks a resource up by name, but an app's own Kotlin may.
+                        val names = if (rootProject.findProject(":app-native") == null) listOf("--collapse-resource-names") else emptyList()
+                        commandLine(listOf(aapt2, "optimize", "--enable-compact-entries") + names + listOf("-o", compact, resource))
                     }
                     compact.copyTo(resource, overwrite = true)
                 }
