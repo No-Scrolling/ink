@@ -9,17 +9,12 @@ use std::{
 };
 
 use ab_glyph::{Font, PxScale, ScaleFont};
-use unicode_linebreak::linebreaks;
-use unicode_properties::emoji::{
-    EmojiStatus, UnicodeEmoji, is_emoji_presentation_selector, is_regional_indicator,
-    is_text_presentation_selector, is_zwj,
-};
-use unicode_segmentation::UnicodeSegmentation;
 
 pub use ink_protocol::SmolStr;
 
 mod arabic;
 mod fonts;
+mod unicode;
 #[cfg(feature = "ui-canvas")]
 mod canvas;
 mod capture;
@@ -5531,7 +5526,7 @@ impl Engine {
         let mut lines = Vec::new();
         let mut offset = 0;
         for paragraph in value.split('\n') {
-            let breakpoints = linebreaks(paragraph).map(|(index, _)| index).collect::<Vec<_>>();
+            let breakpoints = unicode::line_breaks(paragraph).collect::<Vec<_>>();
             let mut start = 0;
             if paragraph.is_empty() { lines.push((offset, offset)); }
             while start < paragraph.len() {
@@ -6306,7 +6301,7 @@ impl Engine {
     ) -> (usize, f32) {
         let mut best = (start, 0.0);
         let mut measure = fonts::TextWidth::new(font_size, style);
-        for (offset, grapheme) in text[start..].grapheme_indices(true) {
+        for (offset, grapheme) in fonts::text_grapheme_indices(&text[start..]) {
             let end = start + offset + grapheme.len();
             let width = if rtl {
                 styled_text_width(&text[start..end], font_size, style)
@@ -6341,7 +6336,7 @@ impl Engine {
     fn text_cursor_for_offset(&self, text: &str, font_size: f32, offset: f32) -> usize {
         let mut previous = None;
         let mut width = 0.0;
-        for (index, grapheme) in text.grapheme_indices(true) {
+        for (index, grapheme) in fonts::text_grapheme_indices(text) {
             let start = width;
             if is_emoji_grapheme(grapheme) {
                 width += font_size;
@@ -6381,7 +6376,7 @@ impl Engine {
         line.push('…');
         while styled_text_width(&line, font_size, style) > available_width {
             let prefix = &line[..line.len() - '…'.len_utf8()];
-            let Some((index, _)) = prefix.grapheme_indices(true).next_back() else {
+            let Some((index, _)) = fonts::text_grapheme_indices(prefix).last() else {
                 return String::new();
             };
             line.replace_range(index..prefix.len(), "");
@@ -6465,7 +6460,7 @@ fn text_cursor_boundary(text: &str, cursor: usize) -> usize {
     if cursor == text.len() {
         return cursor;
     }
-    text.grapheme_indices(true)
+    fonts::text_grapheme_indices(text)
         .map(|(index, _)| index)
         .take_while(|index| *index <= cursor)
         .last()
@@ -6473,7 +6468,8 @@ fn text_cursor_boundary(text: &str, cursor: usize) -> usize {
 }
 
 pub fn is_emoji_grapheme(grapheme: &str) -> bool {
-    if grapheme.is_ascii() || grapheme.chars().any(is_text_presentation_selector) {
+    // The selector that asks for text presentation.
+    if grapheme.is_ascii() || grapheme.contains('\u{FE0E}') {
         return false;
     }
 
@@ -6482,16 +6478,12 @@ pub fn is_emoji_grapheme(grapheme: &str) -> bool {
     let mut has_sequence_marker = false;
     let mut regional_indicators = 0;
     for character in grapheme.chars() {
-        has_emoji |= character.is_emoji_char();
-        has_emoji_presentation |= matches!(
-            character.emoji_status(),
-            EmojiStatus::EmojiPresentation
-                | EmojiStatus::EmojiPresentationAndModifierBase
-                | EmojiStatus::EmojiPresentationAndEmojiComponent
-                | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
-        );
-        has_sequence_marker |= is_emoji_presentation_selector(character) || is_zwj(character);
-        regional_indicators += usize::from(is_regional_indicator(character));
+        let (emoji, presentation) = unicode::emoji(character);
+        has_emoji |= emoji;
+        has_emoji_presentation |= presentation;
+        // The emoji presentation selector and the zero width joiner.
+        has_sequence_marker |= matches!(character, '\u{FE0F}' | '\u{200D}');
+        regional_indicators += usize::from(matches!(character, '\u{1F1E6}'..='\u{1F1FF}'));
     }
 
     has_emoji_presentation || (has_emoji && (has_sequence_marker || regional_indicators >= 2))
@@ -6558,7 +6550,7 @@ fn text_breakpoints(
     let mut boundaries = boundaries.into_iter().peekable();
     let mut protected = protected.into_iter().peekable();
     let mut protected_end = 0;
-    let mut natural = linebreaks(paragraph).map(|(index, _)| index).peekable();
+    let mut natural = unicode::line_breaks(paragraph).peekable();
     std::iter::from_fn(move || loop {
         let Some(&index) = natural.peek() else {
             return boundaries.next();

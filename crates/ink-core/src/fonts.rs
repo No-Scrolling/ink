@@ -3,9 +3,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
-use unicode_segmentation::UnicodeSegmentation;
 
-use crate::is_emoji_grapheme;
+use crate::{is_emoji_grapheme, unicode};
 
 #[cfg(any(target_os = "android", test))]
 mod android;
@@ -197,31 +196,33 @@ pub fn primary_raster_scale() -> f32 {
     primary().raster_scale
 }
 
+/// The extended grapheme clusters of the text, as UAX #29 divides it.
 pub fn text_graphemes(text: &str) -> impl Iterator<Item = &str> {
-    enum Graphemes<'a> {
-        Ascii(&'a str),
-        Unicode(unicode_segmentation::Graphemes<'a>),
-    }
+    let ascii = text.is_ascii();
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() { return None; }
+        // CRLF is the only multi-byte grapheme entirely within ASCII.
+        let length = if !ascii {
+            unicode::grapheme_length(rest)
+        } else if rest.starts_with("\r\n") {
+            2
+        } else {
+            1
+        };
+        let (grapheme, after) = rest.split_at(length);
+        rest = after;
+        Some(grapheme)
+    })
+}
 
-    impl<'a> Iterator for Graphemes<'a> {
-        type Item = &'a str;
-
-        fn next(&mut self) -> Option<Self::Item> {
-            match self {
-                Self::Ascii(text) => {
-                    if text.is_empty() { return None; }
-                    // CRLF is the only multi-byte grapheme entirely within ASCII.
-                    let length = if text.starts_with("\r\n") { 2 } else { 1 };
-                    let (grapheme, rest) = text.split_at(length);
-                    *text = rest;
-                    Some(grapheme)
-                }
-                Self::Unicode(text) => text.next(),
-            }
-        }
-    }
-
-    if text.is_ascii() { Graphemes::Ascii(text) } else { Graphemes::Unicode(text.graphemes(true)) }
+/// Each grapheme cluster with the byte offset it starts at.
+pub(crate) fn text_grapheme_indices(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text_graphemes(text).scan(0, |end, grapheme| {
+        let start = *end;
+        *end += grapheme.len();
+        Some((start, grapheme))
+    })
 }
 
 pub fn font_for_character(character: char, weight: FontWeight) -> (usize, &'static FontArc) {
@@ -325,14 +326,14 @@ pub fn visual_styled_text_width(text: &str, size: f32, style: TextStyle) -> f32 
 
 pub(crate) fn has_rtl(text: &str) -> bool {
     !text.is_ascii() && text.chars().any(|character| matches!(
-        unicode_bidi::bidi_class(character), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
+        unicode::bidi_class(character), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
     ))
 }
 
 pub fn visual_text(text: &str) -> std::borrow::Cow<'_, str> {
     if !has_rtl(text) { return std::borrow::Cow::Borrowed(text); }
     let shaped = crate::arabic::reshape(text);
-    let bidi = unicode_bidi::BidiInfo::new(&shaped, None);
+    let bidi = unicode_bidi::BidiInfo::new_with_data_source(&unicode::Bidi, &shaped, None);
     let mut visual = String::with_capacity(shaped.len());
     for paragraph in &bidi.paragraphs {
         visual.push_str(&bidi.reorder_line(paragraph, paragraph.range.clone()));
