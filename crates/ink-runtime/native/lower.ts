@@ -576,7 +576,13 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     if (operator === "in" && node.left.type === "PrivateIdentifier") return temp(`js_has_private(${val(expression(node.right))}, ${node.left.key})`, T.bool, "bool");
     if (operator === "instanceof") {
       const name = globalNamed(node.right), proto = name && library.prototypeOf(name);
-      if (proto) return temp(`js_inherits(${val(expression(node.left))}, PROTO_${proto})`, T.bool, "bool");
+      if (proto) return temp(`INSTANCE_OF_${proto}(${val(expression(node.left))})`, T.bool, "bool");
+    }
+    const { right } = node;
+    if (operator === "<" && right.type === "MemberExpression" && !right.computed && !right.optional && right.property.name === "length" && right.object.type !== "Super") {
+      const [a, o] = each([node.left, right.object]);
+      if (within(a.t, NUMBER)) return temp(`js_below_length(${as(a, "num")}, ${val(o)})`, T.bool, "bool");
+      return temp(`js_lt(${val(a)}, js_length(${val(o)}))`, T.bool, "bool");
     }
     const [a, b] = each([node.left, node.right]);
     switch (operator) {
@@ -585,6 +591,9 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
           const rep = a.rep === "int" && b.rep === "int" ? "int" : "num";
           return temp(`${as(a, rep)} ${operator} ${as(b, rep)}`, T.bool, "bool");
         }
+        // Only one side can have code to run, so a number can go first.
+        if (within(a.t, NUMBER)) return temp(`${{ "<": "js_below", ">": "js_above", "<=": "js_at_most", ">=": "js_at_least" }[operator as "<"]}(${as(a, "num")}, ${val(b)})`, T.bool, "bool");
+        if (within(b.t, NUMBER)) return temp(`${{ "<": "js_above", ">": "js_below", "<=": "js_at_least", ">=": "js_at_most" }[operator as "<"]}(${as(b, "num")}, ${val(a)})`, T.bool, "bool");
         return temp(`${{ "<": "js_lt", ">": "js_gt", "<=": "js_le", ">=": "js_ge" }[operator as "<"]}(${val(a)}, ${val(b)})`, T.bool, "bool");
       }
       case "in": return temp(`js_has(${val(b)}, js_key(${val(a)}))`, T.bool, "bool");
