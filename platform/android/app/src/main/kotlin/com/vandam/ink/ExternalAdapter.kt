@@ -12,7 +12,7 @@ import java.security.SecureRandom
 import org.json.JSONObject
 
 internal class ExternalAdapter(private val activity: Activity) : NativeAdapter, AutoCloseable {
-    private data class Pending(val id: Long, val complete: NativeResultHandler, val redirect: String? = null, val state: String? = null, val verifier: String? = null, var left: Boolean = false)
+    private class Pending(val id: Long, val complete: NativeResultHandler, val redirect: String? = null, val state: String? = null, val verifier: String? = null, var left: Boolean = false)
     private var pending: Pending? = null
     private var lightAppearance = true
     private val handler = Handler(Looper.getMainLooper())

@@ -30,7 +30,7 @@ internal class PermissionsAdapter(
 
     override fun execute(id: Long, operation: String, payload: String, complete: NativeResultHandler) {
         val requestPayload = runCatching { JSONObject(payload) }.getOrNull()
-        val permission = requestPayload?.optString("permission")?.let(::permission)
+        val permission = requestPayload?.optString("permission")?.let { permission(it) }
         if (permission == null || operation !in setOf("status", "request")) {
             complete(NativeResult.Failure(NativeErrorKind.PROTOCOL, "Invalid permission request", false))
             return

@@ -441,13 +441,13 @@ internal class InkHost(
                         val pointerId = event.getPointerId(pointerIndex)
                         val start = touchStarts[pointerId] ?: continue
                         if (movedBeyond(event.getX(pointerIndex), event.getY(pointerIndex), start.first, start.second, touchSlop)) {
-                            longPresses.remove(pointerId)?.let(::removeCallbacks)
+                            longPresses.remove(pointerId)?.let { removeCallbacks(it) }
                             resetImageTap()
                         }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                    longPresses.remove(id)?.let(::removeCallbacks)
+                    longPresses.remove(id)?.let { removeCallbacks(it) }
                     touchStarts.remove(id)
                     if (action == MotionEvent.ACTION_UP) {
                         if (BuildConfig.INK_IMAGE_ENABLED && imageTapTarget != 0L) {
@@ -528,7 +528,7 @@ internal class InkHost(
         }
 
         private fun cancelLongPresses() {
-            longPresses.values.forEach(::removeCallbacks)
+            longPresses.values.forEach { removeCallbacks(it) }
             longPresses.clear()
             touchStarts.clear()
         }
@@ -565,7 +565,7 @@ internal class InkHost(
 
         fun requestFrame() {
             if (Looper.myLooper() != Looper.getMainLooper()) {
-                post(::requestFrame)
+                post { requestFrame() }
                 return
             }
             renderPending = true

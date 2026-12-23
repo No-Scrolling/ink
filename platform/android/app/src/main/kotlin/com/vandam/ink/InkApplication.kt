@@ -22,7 +22,7 @@ class InkApplication : Application() {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
             InkNative.nativePrewarm(cache)
         }, "Ink prewarm").start()
-        Handler(Looper.getMainLooper()).postDelayed(InkNative::nativeDiscardPrewarm, PREWARM_LIFETIME_MS)
+        Handler(Looper.getMainLooper()).postDelayed({ InkNative.nativeDiscardPrewarm() }, PREWARM_LIFETIME_MS)
     }
 
     internal companion object {
