@@ -7,6 +7,10 @@ static Value object_construct(Function* f, Value self, u32 argc, const Value* ar
   return is_nullish(argv[0]) ? js_plain() : js_object_of(argv[0]);
 }
 
+//= undefined undefined
+//= NaN NaN
+//= Infinity Infinity
+
 //: Object.keys(1) A
 static Value object_keys(Function* f, Value self, u32 argc, const Value* argv) { return js_own_keys(js_object_of(argv[0]), KEYS_STRINGS | KEYS_ENUMERABLE); }
 //: Object.getOwnPropertyNames(1) A
@@ -18,7 +22,7 @@ static void list_value(Value list, Key key, Value value) { array_push(ARR(list),
 static void list_entry(Value list, Key key, Value value) { array_push(ARR(list), js_array(2, (Value[]){ key_value(key), value })); }
 static Value object_list(Value from, Visit visit) {
   const Value source = js_object_of(from), list = js_array(0, NULL);
-  each_own(source, KEYS_STRINGS, list, visit);
+  each_own(source, KEYS_STRINGS, NULL, list, visit);
   return list;
 }
 //: Object.values(1) A
@@ -30,7 +34,7 @@ static void assign_one(Value to, Key key, Value value) { js_set(to, key, value);
 //: Object.assign(2) AFO
 static Value object_assign(Function* f, Value self, u32 argc, const Value* argv) {
   const Value to = js_object_of(argv[0]);
-  for (u32 i = 1; i < argc; i++) if (!is_nullish(argv[i])) each_own(js_object_of(argv[i]), KEYS_STRINGS | KEYS_SYMBOLS, to, assign_one);
+  for (u32 i = 1; i < argc; i++) if (!is_nullish(argv[i])) each_own(js_object_of(argv[i]), KEYS_STRINGS | KEYS_SYMBOLS, NULL, to, assign_one);
   return to;
 }
 

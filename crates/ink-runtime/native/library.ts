@@ -67,7 +67,7 @@ export class Library {
     for (let at = 0; at < lines.length; at++) {
       const line = lines[at];
       if (line.startsWith("//:")) { notes.push(line.slice(3).trim()); continue; }
-      if (line.startsWith("//=")) { const [, name, value] = line.match(/^\/\/=\s*(\S+)\s+(.*)$/)!; const symbol = name.match(/^(.*)\[Symbol\.(\w+)\]$/), dot = name.lastIndexOf("."); this.constants.push(symbol ? { holder: symbol[1], name: `@${symbol[2]}`, value } : { holder: name.slice(0, dot), name: name.slice(dot + 1), value }); continue; }
+      if (line.startsWith("//=")) { const [, name, value] = line.match(/^\/\/=\s*(\S+)\s+(.*)$/)!; const symbol = name.match(/^(.*)\[Symbol\.(\w+)\]$/), dot = name.lastIndexOf("."); this.constants.push(symbol ? { holder: symbol[1], name: `@${symbol[2]}`, value } : { holder: name.slice(0, Math.max(dot, 0)), name: name.slice(dot + 1), value }); continue; }
       if (!line.trim() || line.startsWith("//")) continue;
       const start = at;
       if (line.startsWith("#if")) { while (!lines[at].startsWith("#endif")) at++; }
@@ -149,10 +149,17 @@ export class Library {
     /** What first brought in each definition, prototype and property name. */
     const reasons = new Map<string, string>();
     const because = (what: string, from: string) => { if (!reasons.has(what)) reasons.set(what, from); };
+    // Properties of the global object are only those that the app itself names.
+    const usesGlobal = program.code.includes("S->global"), written = new Set(atoms.names.keys());
     // Only these, and generators, give a program an iterator to call the methods of `Iterator` on.
     const iterates = ["Iterator", "iterator", "values", "keys", "entries", "matchAll"].some(name => atoms.names.has(name));
     // Any text of the program can name a property.
     for (const text of atoms.names.keys()) { names.add(text); because(`.${text}`, "the app"); }
+    // So can the end of a path such as "%String.prototype.indexOf%", which a program takes apart itself.
+    for (const text of [...atoms.names.keys()]) {
+      const member = /^%?[A-Z]\w*(?:\.prototype)?\.(\w+)%?$/.exec(text)?.[1];
+      if (member) { atoms.add(member); names.add(member); because(`.${member}`, "the app"); }
+    }
     const takeBuiltin = (builtin: Builtin, from: string) => { if (!needed.has(builtin)) { needed.add(builtin); because(builtin.code, from); take([builtin.code], from); } };
     const here = (name: string) => protos.has(name) || used.has(this.chunks.get(name)!);
     const waiting: { needs: string[]; tokens: string[]; from: string }[] = [];
@@ -198,13 +205,13 @@ export class Library {
     /** Whether an object with properties of its own can be reached at all. */
     const live = (holder: string): boolean => {
       if (holder === "Iterator.prototype" && !iterates && !protos.has("GENERATOR") && !needed.has(constructors.get("Iterator")!)) return false;
-      if (holder === "") return names.has("globalThis");
+      if (holder === "") return usesGlobal;
       if (holder.endsWith(".prototype")) { const proto = constructors.get(holder.slice(0, -10))?.proto; if (!proto) throw new Error(`${holder} has no constructor`); return protos.has(proto); }
       if (/^[A-Z_]+$/.test(holder) && holder !== "JSON") return protos.has(holder);
       const constructor = constructors.get(holder);
       return constructor ? needed.has(constructor) : names.has(holder);
     };
-    const wanted = (each: { holder: string; name: string }) => names.has(each.name) && live(each.holder);
+    const wanted = (each: { holder: string; name: string }) => (each.holder === "" ? written : names).has(each.name) && live(each.holder);
     for (let again = true; again;) {
       again = false;
       for (const builtin of this.builtins) {
@@ -244,7 +251,7 @@ export class Library {
     for (const builtin of needed) if (builtin.kind === "new" && names.has("constructor")) install(`PROTO_${builtin.proto}`, `{ A_constructor, INSTALL_VALUE, BUILTIN(B_${builtin.code}) }`);
     for (const constant of this.constants) if (wanted(constant)) {
       const { value } = constant;
-      const line = value.startsWith("PROTO_") ? `INSTALL_PROTO, ${value}` : value.startsWith("@") ? `INSTALL_CONSTANT, SYMBOL(SYM_${value.slice(1)})` : value.startsWith('"') ? `INSTALL_TEXT, ${keyFor(JSON.parse(value))}` : `INSTALL_CONSTANT, 0x${bitsOf(Number(value))}ull`;
+      const line = value === "undefined" ? "INSTALL_CONSTANT, UNDEFINED" : value.startsWith("PROTO_") ? `INSTALL_PROTO, ${value}` : value.startsWith("@") ? `INSTALL_CONSTANT, SYMBOL(SYM_${value.slice(1)})` : value.startsWith('"') ? `INSTALL_TEXT, ${keyFor(JSON.parse(value))}` : `INSTALL_CONSTANT, 0x${bitsOf(Number(value))}ull`;
       install(holderOf(constant.holder), `{ ${keyOf(constant.name)}, ${line} }`);
     }
     const spaces = [...new Set([...holders.keys()].map(holder => /^HOLDER_(?!STATIC|GLOBAL)(\w+)$/.exec(holder)?.[1]).filter(Boolean) as string[])];

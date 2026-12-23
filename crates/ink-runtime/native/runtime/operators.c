@@ -87,10 +87,13 @@ static Value js_run3(Value f, Value a, Value b, Value c) { return call_short(f, 
 
 static Value js_call_list(Value f, Value self, Value list) { return js_call(f, self, ARR(list)->obj.cell.length, ARR(list)->items->items); }
 
-INLINE Value find_method(Value target, Key key) {
+INLINE Value read_method(Value target, Key key) {
   const CacheEntry* c;
   if (likely(is_object(target) && (c = cached(OBJ(target), key)) && c->key == key && !c->absent)) return *cached_slot(OBJ(target), c);
-  const Value method = get_slow(target, key, target, true);
+  return get_slow(target, key, target, true);
+}
+INLINE Value find_method(Value target, Key key) {
+  const Value method = read_method(target, key);
   if (unlikely(!is_callable(method))) not_callable(method, key);
   return method;
 }
@@ -99,6 +102,16 @@ static Value js_invoke1(Value o, Key key, Value a) { return call_short(find_meth
 static Value js_invoke2(Value o, Key key, Value a, Value b) { return call_short(find_method(o, key), o, 2, ARGUMENTS(a, b, UNDEFINED, UNDEFINED)); }
 static Value js_invoke3(Value o, Key key, Value a, Value b, Value c) { return call_short(find_method(o, key), o, 3, ARGUMENTS(a, b, c, UNDEFINED)); }
 static Value js_invoke(Value o, Key key, u32 argc, const Value* argv) { return js_call(find_method(o, key), o, argc, argv); }
+
+// A method that is read before its arguments, which could replace it. If there is none, this is a symbol that
+// names it for the error, which comes after the arguments.
+static Value js_method(Value o, Key key) {
+  const Value method = read_method(o, key);
+  return is_callable(method) ? method : SYMBOL(key);
+}
+static Value js_apply1(Value f, Value self, Value a) { return call_short(f, self, 1, ARGUMENTS(a, UNDEFINED, UNDEFINED, UNDEFINED)); }
+static Value js_apply2(Value f, Value self, Value a, Value b) { return call_short(f, self, 2, ARGUMENTS(a, b, UNDEFINED, UNDEFINED)); }
+static Value js_apply3(Value f, Value self, Value a, Value b, Value c) { return call_short(f, self, 3, ARGUMENTS(a, b, c, UNDEFINED)); }
 
 // Built-in functions that the compiler knows are being called.
 static Value js_builtin0(Code code) { return code(NULL, UNDEFINED, 0, ARGUMENTS(UNDEFINED, UNDEFINED, UNDEFINED, UNDEFINED)); }
@@ -154,6 +167,37 @@ static void js_set_private(Value o, Key key, Value value) {
   *slot(OBJ(o), shape_find(OBJ(o)->shape, key)) = value;
 }
 
+static bool js_has_private(Value o, Key key) {
+  Found found;
+  if (!is_object(o)) js_type_error("Cannot use 'in' operator to search for a private member in a primitive");
+  return own_property(OBJ(o), key, &found);
+}
+// Gives an object made by a class one of its fields.
+static void js_add_field(Value target, Key key, Value value) {
+  Obj* o = OBJ(target);
+  const CacheEntry* c = cached(o, key);
+  if (likely(c && c->absent)) { add_property(o, key, value, P_PLAIN); return; }
+  if (is_private(key)) { add_private(target, key, value, P_WRITABLE); return; }
+  if (is_closed(o) && !js_has_own(target, key)) js_type_error("Cannot define property, object is not extensible");
+  js_define(target, key, value, P_PLAIN);
+}
+static void add_private(Value target, Key key, Value value, u32 flags) {
+  Found found;
+  if (own_property(OBJ(target), key, &found)) js_type_error("Cannot initialize a private member twice on the same object");
+  if (is_closed(OBJ(target))) js_type_error("Cannot define private member, object is not extensible");
+  add_property(OBJ(target), key, value, flags);
+}
+static void js_add_method(Value target, Key key, Value method) { add_private(target, key, method, 0); }
+static void js_add_accessor(Value target, Key key, Value getter, Value setter) { add_private(target, key, object(accessor_pair(getter, setter)), P_ACCESSOR); }
+static void js_check_static(Key key) { if (key == A_prototype) js_type_error("Classes may not have a static member named 'prototype'"); }
+
+// The key of a property that is read and then written, which turns into a name only once.
+static Value js_name_once(Value target, Value key) {
+  if (likely(!is_object(key))) return key;
+  if (is_nullish(target)) nullish_error(target, 0, "Cannot read properties of");
+  return key_value(js_key(key));
+}
+
 static bool js_remove(Value o, Key key) {
   if (!js_delete(o, key)) js_type_error("Cannot delete property");
   return true;
@@ -162,16 +206,10 @@ static bool js_remove(Value o, Key key) {
 static void js_check_object(Value v) { if (is_nullish(v)) js_type_error("Cannot destructure a value that is undefined or null"); }
 
 // Copies own enumerable properties, leaving out those that `without` lists.
-typedef struct Copy { Value to; u32 count; const Key* without; } Copy;
-static void copy_one(Value context, Key key, Value value) {
-  const Copy* copy = pointer(context);
-  for (u32 i = 0; i < copy->count; i++) if (copy->without[i] == key) return;
-  js_define(copy->to, key, value, P_PLAIN);
-}
-static void copy_properties(Value to, Value from, u32 count, const Key* without) {
-  if (!is_object(from) && !is_string(from)) return;
-  Copy copy = { to, count, without };
-  each_own(from, KEYS_STRINGS | KEYS_SYMBOLS, (Value)(uintptr_t)&copy, copy_one);
+static void copy_one(Value to, Key key, Value value) { js_define(to, key, value, P_PLAIN); }
+static void copy_properties(Value to, Value from, const Without* without) {
+  if (is_string(from)) from = js_object_of(from);
+  if (is_object(from)) each_own(from, KEYS_STRINGS | KEYS_SYMBOLS, without, to, copy_one);
 }
 // Spreading into an empty literal can take the whole shape, which then stays shared.
 static bool clone_into(Value to, Value from) {
@@ -190,11 +228,11 @@ static bool clone_into(Value to, Value from) {
   o->shape = s;
   return true;
 }
-static void js_spread(Value to, Value from) { if (!clone_into(to, from)) copy_properties(to, from, 0, NULL); }
+static void js_spread(Value to, Value from) { if (!clone_into(to, from)) copy_properties(to, from, NULL); }
 static Value js_rest_of(Value from, u32 count, const Key* without) {
   js_check_object(from);
   const Value rest = js_plain();
-  copy_properties(rest, from, count, without);
+  copy_properties(rest, from, &(Without){ count, without });
   return rest;
 }
 
@@ -209,7 +247,10 @@ static Value function_name(Key key) {
 }
 // Names a function after a computed key.
 static void js_name(Value f, Key key, int accessor) {
-  if (!is_kind(f, K_FUNCTION) || shape_find(OBJ(f)->shape, A_name) >= 0) return;
+  if (!is_kind(f, K_FUNCTION)) return;
+  // A class can have a member called `name`.
+  const i32 own = shape_find(OBJ(f)->shape, A_name);
+  if (own >= 0 && *slot(OBJ(f), own) != EMPTY_STRING) return;
   Value name = function_name(key);
   if (accessor) name = string(str_concat(str_latin(accessor == 1 ? "get " : "set ", 4), STR(name)));
   js_define(f, A_name, name, P_CONFIGURABLE);

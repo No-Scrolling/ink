@@ -115,8 +115,7 @@ static void promise_react(Value promise, Value target, Value resolve, Value reje
 
 // A promise for a value: itself if it is a plain promise.
 static Value promise_of(Value v) {
-  if (is_kind(v, K_PROMISE) && js_get(v, A_constructor) == S->statics[PROTO_PROMISE]) return v;
-  if (is_kind(v, K_PROMISE) && OBJ(v)->shape == S->plain[PROTO_PROMISE]) return v;
+  if (is_kind(v, K_PROMISE) && OBJ(v)->shape->proto == S->protos[PROTO_PROMISE] && shape_find(OBJ(v)->shape, A_constructor) < 0) return v;
   const Value promise = promise_new();
   promise_resolve(promise, v);
   return promise;

@@ -203,6 +203,9 @@ static void sweep_coroutines(void) {
 
 typedef struct Generator { Obj obj; Coroutine* co; } Generator;
 
+// Stands in a generator's `promise` when what it gives out is another iterator's whole result.
+#define PASSING JS_TRUE
+
 static Value generator_new(Function* f, Value self, u32 argc, const Value* argv, enum Proto usual, u8 flags) {
   Coroutine* co = coroutine_new(f, self, argc, argv);
   co->cell.flags = flags;
@@ -232,6 +235,7 @@ static Value generator_resume(Value self, Value sent, enum Mode mode) {
   }
   coroutine_resume(co, sent, mode);
   if (co->state == CO_FAILED) js_throw(co->sent);
+  if (co->promise == PASSING) { co->promise = UNDEFINED; return co->sent; }
   return iterator_result(co->sent, co->state == CO_DONE);
 }
 //: GENERATOR.next(1) O
@@ -270,7 +274,8 @@ static Value js_yield_all(Value iterable) {
       js_throw(RETURNING);
     }
     Coroutine* co = S->running;
-    co->sent = js_get(result, A_value);
+    co->sent = result;
+    co->promise = PASSING;
     co->state = CO_SUSPENDED;
     suspend(co);
     sent = co->sent;
