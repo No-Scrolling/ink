@@ -1,5 +1,3 @@
-#[cfg(feature = "ui-lists")]
-use std::collections::HashSet;
 use std::{
     num::NonZeroUsize,
     sync::{Arc, OnceLock},
@@ -56,7 +54,7 @@ impl ListProps {
             let keys: Vec<String> = serde_json::from_value(props.remove("keys").context("List requires keys")?)?;
             let content_versions: Vec<u64> = serde_json::from_value(props.remove("contentVersions").context("List requires contentVersions")?)?;
             ensure!(keys.len() <= 1_000_000 && keys.len() == content_versions.len(), "invalid List metadata length");
-            ensure!(keys.iter().collect::<HashSet<_>>().len() == keys.len(), "List keys must be unique");
+            ensure!(keys.iter().collect::<FxHashSet<_>>().len() == keys.len(), "List keys must be unique");
             (keys.into(), content_versions.into())
         };
         Ok(Self { props, keys, content_versions })

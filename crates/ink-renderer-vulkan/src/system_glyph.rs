@@ -1,5 +1,7 @@
 use crate::gpu;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use anyhow::{Result, anyhow, ensure};
 use ink_core::{Scene, is_emoji_grapheme};
@@ -45,7 +47,7 @@ struct AtlasPage {
 
 pub(crate) struct SystemGlyphAtlas {
     pages: Vec<AtlasPage>,
-    glyphs: HashMap<SystemGlyphKey, SystemGlyphEntry>,
+    glyphs: FxHashMap<SystemGlyphKey, SystemGlyphEntry>,
     next_request_id: u64,
     revision: Option<u64>,
     remaining: VecDeque<SystemGlyphKey>,
@@ -65,7 +67,7 @@ impl SystemGlyphAtlas {
     pub fn new() -> Self {
         Self {
             pages: Vec::new(),
-            glyphs: HashMap::new(),
+            glyphs: FxHashMap::default(),
             next_request_id: 1,
             revision: None,
             remaining: VecDeque::new(),
@@ -85,7 +87,7 @@ impl SystemGlyphAtlas {
         self.revision = Some(scene.revision);
         self.pending = None;
         self.remaining.clear();
-        let mut needed = HashSet::new();
+        let mut needed = FxHashSet::default();
         for run in &scene.text {
             let pixel_size = run.font_size.round().clamp(1.0, u16::MAX as f32) as u16;
             for grapheme in run
