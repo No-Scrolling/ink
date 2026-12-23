@@ -24,7 +24,7 @@ struct Table {
 }
 
 impl Table {
-    #[inline]
+    #[inline(always)]
     fn find(&self, hash: u32, mut equals: impl FnMut(usize) -> bool) -> Option<usize> {
         let mask = self.slots.len().checked_sub(1)?;
         let mut at = hash as usize & mask;
@@ -40,7 +40,7 @@ impl Table {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn entry(&self, slot: usize) -> usize {
         self.slots[slot].entry as usize - 1
     }
@@ -153,12 +153,12 @@ impl<K: Hash + Eq, V, S: BuildHasher> HashMap<K, V, S> {
         self.entries.is_empty()
     }
 
-    #[inline]
+    #[inline(always)]
     fn hash<Q: Hash + ?Sized>(&self, key: &Q) -> u32 {
         self.hasher.hash_one(key) as u32
     }
 
-    #[inline]
+    #[inline(always)]
     fn slot<Q: Hash + Eq + ?Sized>(&self, hash: u32, key: &Q) -> Option<usize>
     where
         K: Borrow<Q>,

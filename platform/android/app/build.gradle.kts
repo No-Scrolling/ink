@@ -582,6 +582,8 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
                 "-Cllvm-args=-enable-post-misched=false",
                 // Small functions which run often say themselves that they are worth copying into their callers.
                 "-Cllvm-args=-inline-threshold=10",
+                // Rust's library says so of nearly all of its own, so of these only the smallest are copied.
+                "-Cllvm-args=-inlinehint-threshold=60",
                 // Cargo rebuilds everything when its flags change, and does not know about the wrapper.
                 "--cfg=light_phone_${lightPhone.hashCode().toUInt()}",
             ).joinToString(" "),
