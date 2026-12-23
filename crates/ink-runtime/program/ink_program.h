@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define INK_PROGRAM_ABI 5
+#define INK_PROGRAM_ABI 6
 
 // Borrowed for one call. Text is UTF-8 without a terminator, and messages are values in the binary
 // form `README.md` describes.
@@ -22,11 +22,8 @@ enum { INK_OK = 0, INK_ERROR = 1, INK_TYPE_ERROR = 2, INK_RANGE_ERROR = 3 };
 enum { INK_DONE = 0, INK_PENDING = 1, INK_FAILED = -1 };
 
 // Implemented in Rust. No host call runs JavaScript or unwinds, so a program may
-// throw with longjmp as soon as one returns.
-typedef struct InkHost {
-  void *context;
-  // Becomes 1 when the runtime is stopped, from any thread. Read it atomically.
-  const uint8_t *stopped;
+// throw with longjmp as soon as one returns. Each takes the host's `context`.
+typedef struct InkHostCalls {
   InkBytes (*error)(void *context);
   void (*fail)(void *context, InkBytes message);
   // Queues the coordinates of the next canvas path in the following commit.
@@ -43,6 +40,15 @@ typedef struct InkHost {
   // component of the URL `base`. Null data means the URL or its base is invalid. The result
   // lives until the next host call.
   InkBytes (*url)(void *context, uint32_t operation, InkBytes input, const InkBytes *base);
+} InkHostCalls;
+
+typedef struct InkHost {
+  void *context;
+  // Becomes 1 when the runtime is stopped, from any thread. Read it atomically.
+  const uint8_t *stopped;
+  // Null for a program compiled with INK_LINKED, which is in the same library as its host. It calls
+  // `ink_host_<name>`, so that the linker leaves out what no program calls.
+  const InkHostCalls *calls;
 } InkHost;
 
 // The bundles a program may hold. An instance evaluates one of them.

@@ -12,7 +12,8 @@ static int32_t post(void *context, InkBytes message) { fwrite(message.data, 1, m
 static double now(void *context) { return 0; }
 
 int main(void) {
-  const InkHost host = { .stopped = &stopped, .error = error, .fail = fail, .post = post, .now = now };
+  const InkHostCalls calls = { .error = error, .fail = fail, .post = post, .now = now };
+  const InkHost host = { .stopped = &stopped, .calls = &calls };
   InkInstance *instance = ink_program_test.create(&host, INK_APP);
   if (ink_program_test.start(instance) == INK_FAILED) return 1;
   for (int32_t state = INK_PENDING; state != INK_DONE;) if ((state = ink_program_test.run_jobs(instance, 1000)) == INK_FAILED) return 1;

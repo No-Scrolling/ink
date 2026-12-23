@@ -232,6 +232,13 @@ register uintptr_t js_reader __asm__("x27");
 static __thread Instance* S;
 #define js_read(v, key) js_get(v, key)
 #endif
+// A function of the host. A linked program names it, and the linker leaves out the ones that no program names.
+#ifdef INK_LINKED
+#define HOST_CALL(name) ({ extern __attribute__((visibility("hidden"))) __typeof__(*S->host->calls->name) ink_host_##name; ink_host_##name; })
+#else
+#define HOST_CALL(name) S->host->calls->name
+#endif
+
 #define G(index) (S->globals[index])
 
 #define OBJ(v) ((Obj*)pointer(v))

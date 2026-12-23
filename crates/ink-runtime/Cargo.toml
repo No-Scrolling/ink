@@ -10,6 +10,8 @@ default = ["network", "quickjs"]
 network = ["dep:idna"]
 # Runs JavaScript source, for development builds. Compiled apps do not need it.
 quickjs = ["dep:rquickjs", "ink-protocol/json-numbers"]
+# The program is in the same library as the runtime, and was compiled with INK_LINKED.
+linked = []
 
 [dependencies]
 ink-protocol = { path = "../ink-protocol" }

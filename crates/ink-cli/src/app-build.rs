@@ -1,5 +1,5 @@
 // Release builds link the app's program, compiled to C, into the native library.
-use std::{env, path::PathBuf, process::Command};
+use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
     // `scripts/app-size.ts` reads this to say where the library's bytes come from.
@@ -24,6 +24,7 @@ fn main() {
         println!("cargo:rustc-link-arg=--ld-path={}", linker.display());
         println!("cargo:rustc-link-arg=-Wl,--bp-compression-sort=both,--icf=all");
     }
+    hide_unused();
     let program = PathBuf::from("../../program/app.c");
     println!("cargo:rerun-if-changed={}", program.display());
     let mut build = cc::Build::new();
@@ -36,6 +37,7 @@ fn main() {
         .opt_level_str("s")
         .flags([
             "-w",
+            "-DINK_LINKED",
             "-fvisibility=hidden",
             "-fno-unwind-tables",
             "-fno-asynchronous-unwind-tables",
@@ -59,6 +61,22 @@ fn main() {
     println!("cargo:rustc-link-lib=icu");
     // Named before Rust's own copies of these functions, which are larger and slower.
     println!("cargo:rustc-link-lib=m");
+}
+
+/// Rust exports every function that C or Kotlin could call, and the linker keeps what is exported.
+/// Hidden, the ones that nothing calls go.
+fn hide_unused() {
+    // Only the program calls these, from inside the library.
+    let host = ["error", "fail", "path", "commit", "post", "post_bytes", "next_id", "schedule", "cancel", "now", "url"];
+    let mut hidden: Vec<_> = host.iter().map(|name| format!("ink_host_{name}")).collect();
+    // Those whose Kotlin declarations R8 removed.
+    println!("cargo:rerun-if-env-changed=INK_REMOVED_NATIVE");
+    let removed = env::var("INK_REMOVED_NATIVE").unwrap_or_default();
+    hidden.extend(removed.split_whitespace().map(str::to_owned));
+    let script = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("hidden.map");
+    fs::write(&script, format!("{{ local: {}; }};\n", hidden.join("; "))).unwrap();
+    // Some are in features that the app does without.
+    println!("cargo:rustc-link-arg=-Wl,--undefined-version,--version-script={}", script.display());
 }
 
 /// The linker which comes with `rustc`, unless whoever packaged it left that out.
