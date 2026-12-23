@@ -103,10 +103,11 @@ impl AttachedSurface {
 struct DetachedRenderer(Renderer);
 unsafe impl Send for DetachedRenderer {}
 
-/// The worker exclusively owns Vulkan objects until the channel transfers them.
-/// Dropping the receiver cancels delivery without joining a driver call on the UI thread.
+/// The worker exclusively owns Vulkan objects until it ends and is joined.
+/// Dropping the handle cancels delivery without joining a driver call on the UI thread.
 struct RendererPreparation {
-    result: std::sync::mpsc::Receiver<anyhow::Result<PreparedRenderer>>,
+    // Absent when the thread could not start. A channel here would add 4 KB of code to every app.
+    worker: Option<std::thread::JoinHandle<anyhow::Result<PreparedRenderer>>>,
     window_bound: bool,
 }
 
@@ -117,11 +118,11 @@ enum PreparedRenderer {
 
 impl RendererPreparation {
     fn start(cache: Option<std::path::PathBuf>, window: Option<(NativeWindow, u32, u32)>) -> Self {
-        let (sender, result) = std::sync::mpsc::channel();
         let window_bound = window.is_some();
-        if let Err(error) = std::thread::Builder::new().name("Ink Vulkan".into()).spawn(move || {
+        let worker = std::thread::Builder::new().name("Ink Vulkan".into()).spawn(move || {
             let _span = ink_renderer_vulkan::StartupSpan::new("renderer_prepare");
-            let prepared = (|| -> anyhow::Result<PreparedRenderer> {
+            // An unjoined worker drops its resources as it ends, after any driver operation.
+            (|| -> anyhow::Result<PreparedRenderer> {
                 let saved = cache.as_ref().and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
                 let prepared = if let Some((window, width, height)) = window {
                     let renderer = unsafe { Renderer::with_pipeline_cache(window.ptr().as_ptr().cast(), width, height, &saved)? };
@@ -137,13 +138,10 @@ impl RendererPreparation {
                     save_pipeline_cache(path, saved, renderer.pipeline_cache_data().unwrap_or_default());
                 }
                 Ok(prepared)
-            })();
-            // Failed delivery drops resources here, after any driver operation ends.
-            let _ = sender.send(prepared);
-        }) {
-            android_log(ANDROID_LOG_ERROR, &format!("could not start Vulkan worker: {error}"));
-        }
-        Self { result, window_bound }
+            })()
+        });
+        let worker = worker.map_err(|error| android_log(ANDROID_LOG_ERROR, &format!("could not start Vulkan worker: {error}"))).ok();
+        Self { worker, window_bound }
     }
 }
 
@@ -211,12 +209,12 @@ impl AndroidEngine {
     fn attach(&mut self, env: &Env<'_>, surface: &JObject<'_>, width: u32, height: u32) -> bool {
         self.engine.set_viewport(width, height);
         if let Some(pending) = &self.preparing_renderer {
-            let prepared = match pending.result.try_recv() {
-                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("Vulkan worker stopped")),
-                Ok(result) => result,
-            };
-            self.preparing_renderer = None;
+            if pending.worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
+                return false;
+            }
+            let prepared = self.preparing_renderer.take().and_then(|pending| pending.worker)
+                .and_then(|worker| worker.join().ok())
+                .unwrap_or_else(|| Err(anyhow::anyhow!("Vulkan worker stopped")));
             match prepared {
                 Ok(PreparedRenderer::Detached(renderer)) => self.idle_renderer = Some(renderer),
                 Ok(PreparedRenderer::Attached(mut surface)) => {
