@@ -3,23 +3,11 @@ package com.vandam.ink
 import android.os.Handler
 import android.net.Uri
 import android.util.Base64
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okio.ByteString
-import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 
 internal class InkWebSockets(private val handler: Handler) {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build()
     private val sockets = mutableMapOf<String, Socket>()
     private val pending = mutableMapOf<Long, Socket>()
 
@@ -30,13 +18,13 @@ internal class InkWebSockets(private val handler: Handler) {
                 require(sockets.size < 8) { "Too many open WebSockets" }
                 val url = data.getString("url")
                 require(url.startsWith("wss://") || (BuildConfig.DEBUG || BuildConfig.INK_CLEARTEXT_NETWORK_ENABLED) && url.startsWith("ws://") && Uri.parse(url).host in setOf("localhost", "127.0.0.1", "::1")) { "WebSockets require WSS" }
-                val request = Request.Builder().url(url)
                 val protocols = data.getJSONArray("protocols")
-                if (protocols.length() > 0) request.header("Sec-WebSocket-Protocol", (0 until protocols.length()).joinToString(", ") { protocols.getString(it) })
                 val key = UUID.randomUUID().toString()
                 val socket = Socket(key)
+                val connection = WebSocketClient(url, emptyList(), List(protocols.length(), protocols::getString), 20_000, null, socket)
+                socket.connection = connection
                 sockets[key] = socket
-                socket.connection = client.newWebSocket(request.build(), socket)
+                connection.start()
                 complete(NativeResult.Success(key))
                 return
             }
@@ -62,7 +50,7 @@ internal class InkWebSockets(private val handler: Handler) {
                     require(bytes.size <= 256 * 1024) { "WebSocket message exceeds 256 KiB" }
                     val connection = requireNotNull(socket.connection)
                     require(connection.queueSize() + bytes.size <= 512 * 1024) { "WebSocket send queue is full" }
-                    val accepted = if (data.getBoolean("text")) connection.send(bytes.toString(Charsets.UTF_8)) else connection.send(bytes.toByteString())
+                    val accepted = if (data.getBoolean("text")) connection.send(bytes.toString(Charsets.UTF_8)) else connection.send(bytes)
                     require(accepted) { "WebSocket is closing" }
                     complete(NativeResult.Success(connection.queueSize().toString()))
                 }
@@ -80,16 +68,11 @@ internal class InkWebSockets(private val handler: Handler) {
         sockets.values.toList().forEach(Socket::dispose)
         sockets.clear()
         pending.clear()
-        client.dispatcher.cancelAll()
-        client.connectionPool.evictAll()
     }
-    @Synchronized fun stop() {
-        reset()
-        client.dispatcher.executorService.shutdown()
-    }
+    fun stop() = reset()
     private data class SocketEvent(val value: JSONObject, val bytes: ByteArray?)
-    private inner class Socket(val key: String) : WebSocketListener() {
-        var connection: WebSocket? = null
+    private inner class Socket(val key: String) : WebSocketEvents {
+        var connection: WebSocketClient? = null
         val events = ArrayDeque<SocketEvent>()
         var binaryReader = false
         var reader: NativeResultHandler? = null
@@ -147,31 +130,14 @@ internal class InkWebSockets(private val handler: Handler) {
             handler.removeCallbacks(closeTimeout)
             deliver()
         }
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            synchronized(this@InkWebSockets) { emit(JSONObject().put("type", "open").put("protocol", response.header("Sec-WebSocket-Protocol") ?: "")) }
+        override fun opened(protocol: String) = synchronized(this@InkWebSockets) { emit(JSONObject().put("type", "open").put("protocol", protocol)) }
+        override fun message(text: String) = synchronized(this@InkWebSockets) { emit(JSONObject().put("type", "message").put("text", text)) }
+        override fun message(bytes: ByteArray) = synchronized(this@InkWebSockets) { emit(JSONObject().put("type", "message"), bytes) }
+        override fun closed(code: Int, reason: String) = synchronized(this@InkWebSockets) {
+            emit(JSONObject().put("type", "close").put("code", code).put("reason", reason).put("wasClean", true))
+            terminal = true
+            handler.removeCallbacks(closeTimeout)
         }
-        override fun onMessage(webSocket: WebSocket, text: String) {
-            synchronized(this@InkWebSockets) {
-                if (text.toByteArray().size > 256 * 1024) fail("WebSocket message exceeds 256 KiB")
-                else emit(JSONObject().put("type", "message").put("text", text))
-            }
-        }
-        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            synchronized(this@InkWebSockets) {
-                if (bytes.size > 256 * 1024) fail("WebSocket message exceeds 256 KiB")
-                else emit(JSONObject().put("type", "message"), bytes.toByteArray())
-            }
-        }
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            synchronized(this@InkWebSockets) {
-                emit(JSONObject().put("type", "close").put("code", code).put("reason", reason).put("wasClean", true))
-                terminal = true
-                handler.removeCallbacks(closeTimeout)
-            }
-        }
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            synchronized(this@InkWebSockets) { fail(t.message ?: "WebSocket connection failed") }
-        }
+        override fun failed(cause: Throwable) = synchronized(this@InkWebSockets) { fail(cause.message ?: "WebSocket connection failed") }
     }
 }

@@ -34,6 +34,7 @@ class ContractInstrumentation : Instrumentation() {
         AudioContracts(this).run(test)
         ContractTests(targetContext).run(test)
         CodeContracts(this).run(test)
+        WebSocketContracts().run(test)
         AudioPlaybackContracts(this).run(test)
         finish(Activity.RESULT_OK, Bundle().apply {
             putString("ink.summary", JSONObject().put("passed", passed).put("failures", JSONArray(failures)).toString())

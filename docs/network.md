@@ -7,20 +7,18 @@ Use `@ink/network` for `fetch`, response streams, `Blob`, `File`, `FormData` and
 
 Import it in each module that uses these APIs.
 
-Android uses the system `HttpEngine` for fetch, uploads and remote images.
-WebSockets retain OkHttp because `HttpEngine` has no WebSocket API. Ink includes
-the WebSocket transport when surviving app or dependency code refers to
-`WebSocket`. Access through a dynamic `globalThis` lookup also retains it.
-Apps that only use Ink's HTTP APIs omit OkHttp and Okio. MapLibre retains its
-own transitive OkHttp dependency for maps. Native code or code that supplies its own
-runtime lookups can declare the capability explicitly:
+Android uses the system `HttpEngine` for fetch, uploads and remote images. `HttpEngine`
+has no WebSocket API, so Ink has its own small client. Ink includes it when surviving
+app or dependency code refers to `WebSocket`. Access through a dynamic `globalThis`
+lookup also retains it. Native code or code that supplies its own runtime lookups can
+declare the capability explicitly:
 
 ```toml
 capabilities = ["web-sockets"]
 ```
 
 Downloads, authentication and LightOS push use Android URL connections. Audio
-playback uses Android URL connections too. These transports do not require OkHttp.
+playback uses Android URL connections too. Maps bring their own transport, OkHttp.
 
 ### What a release includes
 
@@ -164,7 +162,9 @@ There is no browser origin sandbox. npm HTTP clients must work without browser o
 
 ## WebSocket connections
 
-`WebSocket` supports WSS, subprotocols, text and binary messages, `binaryType`, and open, message, error and close events. Idle sockets wait for native events without polling.
+`WebSocket` supports WSS, subprotocols, text and binary messages, `binaryType`, and open, message, error and close events. Messages are compressed when the server supports it. Idle sockets wait for native events without polling.
+
+Closing a socket before it opens sends an error event, then a close event with code `1006`, as in browsers.
 
 Unencrypted `ws://` is restricted to loopback hosts (`localhost`, `127.0.0.1`, `::1`) and requires a debug build or the `network-cleartext` capability. Remote sockets require WSS.
 

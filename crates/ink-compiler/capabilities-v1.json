@@ -425,7 +425,7 @@
       "permissions": []
     },
     "web-sockets": {
-      "cost": "OkHttp WebSocket transport",
+      "cost": "WebSocket client",
       "dependencies": [
         "network"
       ],

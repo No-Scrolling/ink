@@ -41,7 +41,7 @@ kotlin {
             "../../../platform/android/app/src/noBackground/kotlin", "../../../platform/android/app/src/lightSdkToolManager/kotlin",
             "../../../platform/android/app/src/vibration/kotlin", "../../../platform/android/app/src/lightSdk/kotlin",
             "../../../platform/android/app/src/noLightSdkRingtone/kotlin", "../../../platform/android/app/src/contacts/kotlin",
-            "../../../platform/android/app/src/noWebSockets/kotlin", "../../../platform/android/app/src/overlays/kotlin",
+            "../../../platform/android/app/src/webSockets/kotlin", "../../../platform/android/app/src/overlays/kotlin",
             "../../../platform/android/app/src/barcode/kotlin", "../../../platform/android/app/src/codeScanner/kotlin",
             "../../../platform/android/app/src/files/kotlin"))
         include(
@@ -63,7 +63,7 @@ kotlin {
             "**/ContactsContracts.kt", "**/ContactsAdapter.kt", "**/InkContactsAdapter.kt",
             "**/CodeContracts.kt", "**/InkCodeDecoder.kt", "**/InkBarcodeAdapter.kt", "**/BarcodeAdapter.kt",
             "**/OverlayWindowContracts.kt", "**/OverlayWindowOptions.kt",
-            "**/OfflineImageContracts.kt", "**/InkOfflineImages.kt", "**/InkNetworkAdapter.kt", "**/NetworkAdapter.kt", "**/InkWebSockets.kt",
+            "**/OfflineImageContracts.kt", "**/InkOfflineImages.kt", "**/InkNetworkAdapter.kt", "**/NetworkAdapter.kt", "**/InkWebSockets.kt", "**/WebSocketClient.kt", "**/WebSocketContracts.kt",
         )
     }
 }
