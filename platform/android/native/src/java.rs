@@ -177,6 +177,7 @@ impl<'local> Env<'local> {
     }
 
     /// Where a direct buffer's bytes are and how many it holds.
+    #[cfg(feature = "camera-photo")]
     pub fn buffer(self, buffer: JByteBuffer<'_>) -> Option<(*const u8, usize)> {
         if buffer.is_null() {
             return None;
@@ -186,6 +187,7 @@ impl<'local> Env<'local> {
         (!address.is_null()).then_some((address.cast_const().cast(), usize::try_from(capacity).ok()?))
     }
 
+    #[cfg(feature = "camera-photo")]
     pub fn throw(self, class: &CStr, message: &CStr) {
         if let Some(class) = self.created(jni!(self, FindClass, class.as_ptr())) {
             jni!(self, ThrowNew, class.0, message.as_ptr());
