@@ -180,6 +180,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   }
 
   function read(binding: Binding): Op {
+    if (binding.constant) return expression(binding.constant);
     if (isSelf(binding)) return selfValue();
     const { c, rep } = place(binding);
     const t = typeOf(binding);
@@ -559,6 +560,9 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     symbol: [T.symbol, T.symbol], bigint: [T.bigint, T.bigint], function: [T.function, OBJECT], object: [T.null | T.array, T.null | OBJECT],
   };
 
+  /** Whether only the same bits are strictly equal to this: a boolean, symbol or object, or a number other than zero and NaN. */
+  const isExact = (o: Op): boolean => within(o.t, T.bool | T.symbol | OBJECT | NULLISH) || typeof o.constant === "number" && !!o.constant;
+
   function equality(node: Node): Op {
     const { operator } = node, negated = operator[0] === "!", strict = operator.length === 3;
     const give = (c: string) => known(negated ? not(c) : c);
@@ -580,8 +584,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     }
     for (const [x, y] of [[a, b], [b, a]]) {
       if (within(x.t, NULLISH) && (x.t === T.undefined || x.t === T.null)) return give(strict ? `(${val(y)} == ${val(x)})` : nullish(y));
-      // Only equal bits can be the same boolean, symbol or object.
-      if (strict && within(x.t, T.bool | T.symbol | OBJECT | NULLISH)) return give(`(${val(x)} == ${val(y)})`);
+      if (strict && isExact(x)) return give(`(${val(x)} == ${val(y)})`);
     }
     if (within(a.t, T.string) && within(b.t, T.string)) return give(`str_equal(STR(${a.c}), STR(${b.c}))`);
     // What a component remembers is most often the very same value, and a NaN that stays one has not changed either.
@@ -1134,6 +1137,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       }
       if (id.type === "Identifier") {
         const binding = names.bindingOf.get(id)!;
+        if (binding.constant) continue;
         if (!init) { if (node.kind !== "var" && binding.uses.length) write(binding, undefinedOp); continue; }
         const target = binding.known;
         if (target && names.funcOf.get(init) === target && !needsClosure(target)) { reached.add(target); continue; }
@@ -1319,7 +1323,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
           const o = expression(each.test);
           let condition: string;
           if (within(on.t, NUMBER) && within(o.t, NUMBER)) condition = `${as(on, "num")} == ${as(o, "num")}`;
-          else if (within(o.t, NULLISH | T.bool | T.symbol | OBJECT)) condition = `${val(on)} == ${val(o)}`;
+          else if (isExact(o)) condition = `${val(on)} == ${val(o)}`;
           else condition = `js_strict_equal(${val(on)}, ${val(o)})`;
           emit(`if (${condition}) goto case${id}_${index};`);
         });

@@ -24,6 +24,8 @@ export interface Binding {
   certain: boolean;
   /** Some use must check that it has a value. */
   checked: boolean;
+  /** The literal it always holds, which stands for it wherever it is read. */
+  constant?: Node;
   global?: number;
 }
 
@@ -400,6 +402,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
           visitPattern(declarator.id, scope);
           // Closures share a `var`, which each turn of a loop writes again.
           if (node.kind === "var" && declarator.init && scope.func.loops) patternNames(declarator.id, id => { lookup(scope, id.name)!.writes++; });
+          if (declarator.id.type === "Identifier" && isConstant(declarator.init)) lookup(scope, declarator.id.name)!.constant = declarator.init;
           if (declarator.id.type === "Identifier" && functionTypes.has(declarator.init?.type)) {
             const binding = lookup(scope, declarator.id.name)!, func = funcOf.get(declarator.init)!;
             binding.known = func;
@@ -572,6 +575,12 @@ function childOf(owner: Func, func: Func): Func {
 export const direct = (func: Func) => func.kind !== "program" && !func.async && !func.generator && !func.special.has("arguments") && !func.node.params.some((p: Node) => p.type === "RestElement")
   && (func.kind === "function" || func.kind === "arrow" || func.kind === "fields") && !func.special.has("new.target");
 
+/** Whether an initialiser is a number, a string, a boolean or null, written out. */
+function isConstant(node: Node): boolean {
+  if (node?.type === "UnaryExpression") return node.operator === "-" && node.argument.type === "Literal" && typeof node.argument.value === "number";
+  return node?.type === "Literal" && !node.regex && node.bigint === undefined;
+}
+
 /** Decides where each binding lives and what each function captures. Returns how many are globals. */
 function settle(funcs: Func[], bindings: Binding[], parts: Part[]): number {
   const inOnePart = (binding: Binding) => (binding.kind === "let" || binding.kind === "const" || binding.kind === "var" && binding.certain) && !binding.checked
@@ -602,6 +611,8 @@ function settle(funcs: Func[], bindings: Binding[], parts: Part[]): number {
       || (use.func === binding.func ? (use.node.start ?? Infinity) < binding.ready : childOf(binding.func, use.func).reach < binding.ready)));
     if (lexical(binding) && binding.ready >= 0) binding.checked = early;
     if (early) binding.certain = false;
+    if (binding.writes > 0 || !(binding.kind === "var" ? binding.certain : lexical(binding) && !binding.checked)) binding.constant = undefined;
+    if (binding.constant) continue;
     const divided = parts.length > 1 && binding.func.kind === "program" && binding.scope === binding.func.scope && binding.kind !== "special" && !inOnePart(binding);
     if (!outside.length && !divided || binding.kind === "name") continue;
     if (binding.func.once && !binding.loop) { binding.storage = "global"; binding.global = globals++; }
@@ -620,7 +631,7 @@ function settle(funcs: Func[], bindings: Binding[], parts: Part[]): number {
   for (let changed = true; changed;) {
     changed = false;
     for (const binding of bindings) {
-      if (binding.storage === "global") continue;
+      if (binding.storage === "global" || binding.constant) continue;
       for (const use of binding.uses) {
         if (use.func === binding.func) continue;
         if (binding.known && use.call && !binding.checked && direct(binding.known) && !captured.get(binding.known)!.size && !usesItself.has(binding.known)) continue;
