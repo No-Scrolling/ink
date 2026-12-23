@@ -39,7 +39,7 @@ Packages declare native requirements in `ink-native.json`. Ink combines these wi
 
 Unused JavaScript can be removed from the bundle. Native SDKs may need to be included as a whole. Pure JavaScript packages need no Ink registration; third-party native modules do not yet have a general extension API.
 
-For app-local Android code, an `android/build.gradle.kts` library can supply resources and a manifest. Ink compiles `android/kotlin/` with its Android host; that code provides `createAppNativeAdapters` for calls from `ink/native`. Adapters can send their own messages with `activity.emit`; listen for them with `onNativeMessage`, using a `type` that does not clash with Ink's own messages. Overlays run without an activity; expose adapters to them with `createAppOverlayAdapters` (see [Overlays](/overlays/#use-native-code)). This integration uses internal Android interfaces and is not a portable package API.
+For app-local Android code, an `android/build.gradle.kts` library can supply resources and a manifest. Ink compiles `android/kotlin/` with its Android host; that code provides `createAppNativeAdapters` for calls from `ink/native`. Adapters can send their own messages with `activity.emit`; listen for them with `onNativeMessage`, using a `type` that does not clash with Ink's own messages. Overlays run without an activity; expose adapters to them with `createAppOverlayAdapters` (see [Overlays](/overlays/#use-native-code)). To add views to the activity, use the Android view classes in this code or declare a library in `dependencies`; Ink then draws into a `SurfaceView` below them. This integration uses internal Android interfaces and is not a portable package API.
 
 ### App-local Rust
 
@@ -175,6 +175,8 @@ Putting the app in the background does not unsubscribe its screen from resources
 At engine creation, a Vulkan worker prepares the instance, device, pipelines and glyph atlas while JavaScript starts. Android attaches its window and swapchain when preparation finishes. The UI thread checks readiness without waiting for the worker. If the prepared queue or preferred sRGB format cannot present to the window, a worker creates a window-specific renderer.
 
 When the Android surface disappears, Ink releases its window and swapchain but keeps the Vulkan device, pipelines, glyph atlas and image textures while the activity remains alive. Returning to the app recreates the surface resources. Destroying the activity releases the renderer and cancels delivery of pending preparation. Pipeline cache data is saved in Android’s code cache for later launches.
+
+Ink draws into the activity window's own surface, so Android draws no views in that window. A focused text field is still an Android `EditText` in the window, with the keyboard, selection and clipboard that Android gives it. Whenever it changes, Ink draws it into a bitmap of its own size and shows that in the same frame as the page. The camera, videos and maps are Android views in a second window, which exists only while one of them is visible.
 
 Hooks release native resources when their effects end. For handles opened directly, call `close()` or unsubscribe when finished. Garbage collection does not close cameras, sockets or players. Reopen saved files by ID; old connection handles cannot be reused.
 

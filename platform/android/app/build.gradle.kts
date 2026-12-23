@@ -123,10 +123,19 @@ val inkUsesTextureView = inkCapabilities.map { capabilities ->
     val cameraSession = ((inkCatalogue["androidCameraSources"] as Map<*, *>)["session"] as Map<*, *>)["capabilities"] as List<*>
     (cameraSession + "maps" + "video").any(capabilities::contains)
 }
-// Apps that place Android views over Ink keep a SurfaceView; others render into the window's own surface.
-val inkUsesWindowSurface = inkCapabilities.map { capabilities ->
-    !inkUsesTextureView.get() && "text-input" !in capabilities && rootProject.findProject(":app-native") == null
-}
+// Android draws no views in a window whose surface Ink takes. An app's own Kotlin or Java can only add one with
+// one of these names, or through a library, whose code cannot be seen here.
+val inkAppAddsViews = rootProject.findProject(":app-native")?.projectDir?.walkTopDown()
+    ?.onEnter { it.name != "build" }
+    ?.filter { it.extension in setOf("kt", "java", "kts", "gradle") }
+    ?.any { file ->
+        val names = if (file.extension in setOf("kt", "java")) {
+            "\\bandroid\\.(view|widget|webkit|opengl)\\b|\\bandroidx\\b|ContentView|[wW]indow|[fF]ragment|\\bR\\.(id|layout)\\b"
+        } else "\\bdependencies\\b"
+        Regex(names).containsMatchIn(file.readText())
+    } == true
+// Apps that place views of their own over Ink keep a SurfaceView; others render into the window's own surface.
+val inkUsesWindowSurface = !inkAppAddsViews
 val inkAuthRedirectUri = providers.gradleProperty("inkAuthRedirectUri").orElse("")
 val inkLightSdkVersion = "0.2.7"
 val inkCapabilityFingerprint = inkCapabilities.map { it.sorted().joinToString(",") }
@@ -326,7 +335,8 @@ android {
         buildConfigField("boolean", "INK_VIDEO_ENABLED", inkUses("video").get().toString())
         buildConfigField("boolean", "INK_MAPS_ENABLED", inkUsesMaps.get().toString())
         buildConfigField("boolean", "INK_MEDIA_LIBRARY_ENABLED", inkUses("media-library").get().toString())
-        buildConfigField("boolean", "INK_WINDOW_SURFACE", inkUsesWindowSurface.get().toString())
+        buildConfigField("boolean", "INK_WINDOW_SURFACE", inkUsesWindowSurface.toString())
+        buildConfigField("boolean", "INK_VIEW_WINDOW", (inkUsesWindowSurface && inkUsesTextureView.get()).toString())
         buildConfigField("boolean", "INK_PRESENTATION_TIMING", (inkBridgeTiming.get() || inkPresentationTiming.get()).toString())
         buildConfigField("boolean", "INK_CLEARTEXT_NETWORK_ENABLED", inkUsesCleartextNetwork.get().toString())
         buildConfigField("boolean", "INK_CONNECTIONS_FOREGROUND", inkUsesConnectionsForeground.get().toString())

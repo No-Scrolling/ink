@@ -31,6 +31,7 @@ internal class InkActivityBindings(
     val root = FrameLayout(activity).apply {
         addView(runtime.content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
+    private val viewWindow = if (BuildConfig.INK_VIEW_WINDOW) ViewWindow(activity) else null
     private var clipboardInstance: ClipboardAdapter? = null
     private val clipboardAdapter get() = clipboardInstance ?: ClipboardAdapter(activity).also { clipboardInstance = it }
     private var permissionsInstance: PermissionsAdapter? = null
@@ -80,7 +81,10 @@ internal class InkActivityBindings(
     private var adaptersWarmed = false
     override val presentation = object : InkHost.Callbacks {
         override fun changed() { syncNativePortals(); syncTextInput() }
-        override fun beforeRender() { if (textInputAdapter?.hasEditor == true) syncTextInput() }
+        override fun beforeRender() {
+            if (textInputAdapter?.hasEditor == true) syncTextInput()
+            textInputAdapter?.beforeFrame()
+        }
         override fun presented() {
             textInputAdapter?.framePresented()
             if (!adaptersWarmed) {
@@ -93,17 +97,20 @@ internal class InkActivityBindings(
     }
 
     init {
-        textInputAdapter = createTextInputAdapter(activity, root, { handleTextEdit(it) }, { primaryTypeface }, { setKeyboardInset(it) })
+        textInputAdapter = createTextInputAdapter(activity, root, { handleTextEdit(it) }, { primaryTypeface }, { setKeyboardInset(it) },
+            { inkView.requestFrame() }) { x, y, width, height, pixels ->
+            if (engineHandle != 0L) InkNative.nativeTextEditor(engineHandle, x, y, width, height, pixels)
+        }
         lightSdkAdapter = createLightSdkAdapter(activity, { controller, value -> runtime.updateController(controller, value) })
         networkAdapter = createNetworkAdapter(activity)
-        mapsAdapter = createMapsAdapter(activity, root, { controller, value -> runtime.updateController(controller, value) })
-        videoAdapter = createVideoAdapter(activity, root, { controller, value -> runtime.updateController(controller, value) }, runtime.bundle, runtime)
+        mapsAdapter = createMapsAdapter(activity, viewWindow ?: root, { controller, value -> runtime.updateController(controller, value) })
+        videoAdapter = createVideoAdapter(activity, viewWindow ?: root, { controller, value -> runtime.updateController(controller, value) }, runtime.bundle, runtime)
         locationAdapter = createLocationAdapter(activity)
         nfcAdapter = createNfcAdapter(activity)
         backgroundAdapter = createBackgroundAdapter(activity)
         cameraAdapter = createCameraAdapter(
             activity,
-            root,
+            viewWindow ?: root,
             { controller, value -> runtime.updateController(controller, value) },
             { controller, source ->
                 runtime.updateController(controller, JSONObject()
@@ -313,6 +320,7 @@ internal class InkActivityBindings(
             }
             mapsAdapter?.syncPortal(mapPortal)
         }
+        viewWindow?.update()
     }
 
     private fun openCameraController(
@@ -419,6 +427,7 @@ internal class InkActivityBindings(
         cameraAdapter?.stop()
         mapsAdapter?.stop()
         videoAdapter?.stop()
+        viewWindow?.remove()
         toolManagerAdapter?.stop()
         filesAdapter?.stop()
         if (BuildConfig.INK_EXTERNAL_ENABLED) externalAdapter.close()

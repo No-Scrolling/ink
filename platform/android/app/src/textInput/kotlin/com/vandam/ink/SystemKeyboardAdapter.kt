@@ -39,7 +39,10 @@ internal fun createTextInputAdapter(
     onEdit: TextEditHandler,
     typeface: () -> android.graphics.Typeface,
     onInset: (Int) -> Unit,
-): TextInputAdapter = SystemKeyboardAdapter(activity, container, onEdit, typeface, onInset)
+    requestFrame: () -> Unit,
+    onPixels: EditorPixelsHandler,
+): TextInputAdapter = SystemKeyboardAdapter(activity, container, onEdit, typeface, onInset,
+    if (BuildConfig.INK_WINDOW_SURFACE) EditorPixels(activity, requestFrame, onPixels) else null)
 
 private class SystemKeyboardAdapter(
     private val activity: Activity,
@@ -47,6 +50,8 @@ private class SystemKeyboardAdapter(
     private val onEdit: TextEditHandler,
     loadTypeface: () -> android.graphics.Typeface,
     private val onInset: (Int) -> Unit,
+    /** Where Ink fills the window, the editor's place in it. Elsewhere Android draws the editor over Ink. */
+    private val pixels: EditorPixels?,
 ) : TextInputAdapter {
     private val typeface by lazy(LazyThreadSafetyMode.NONE, loadTypeface)
     private val inputMethod = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -175,7 +180,8 @@ private class SystemKeyboardAdapter(
                 true
             }
         }
-        container.addView(editor, FrameLayout.LayoutParams(1, 1))
+        (pixels ?: container).addView(editor, FrameLayout.LayoutParams(1, 1))
+        if (pixels != null) container.addView(pixels, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         container.setOnApplyWindowInsetsListener { _, insets ->
             val visible = insets.isVisible(WindowInsets.Type.ime())
@@ -332,6 +338,13 @@ private class SystemKeyboardAdapter(
         }
     }
 
+    override fun beforeFrame() {
+        if (pixels == null) return
+        // The frame that shows Ink's own text again leaves out the editor's.
+        if (hideAfterFrame) hideEditor.run()
+        pixels.update(editor)
+    }
+
     override fun framePresented() {
         if (hideAfterFrame) {
             // Keep the editor until the replacement Vulkan frame reaches the compositor.
@@ -378,6 +391,6 @@ private class SystemKeyboardAdapter(
     override fun close() {
         pause()
         container.setOnApplyWindowInsetsListener(null)
-        container.removeView(editor)
+        container.removeView(pixels ?: editor)
     }
 }
