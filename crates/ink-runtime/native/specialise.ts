@@ -228,11 +228,11 @@ class Pass {
     for (const node of this.body) {
       if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration" && this.#isPure(node)) {
         own(node.id.name, node);
-        fresh.add(this.names.program.scope.names.get(node.id.name));
+        if (!hasSetter(node)) fresh.add(this.names.program.scope.names.get(node.id.name));
       } else if (node.type === "VariableDeclaration") for (const declarator of node.declarations) {
-        if (declarator.id.type !== "Identifier" || !this.#isPure(declarator.init)) { take(declarator); continue; }
+        if (declarator.id.type !== "Identifier" || !this.#isPure(declarator.init) || isUsing(node)) { take(declarator); continue; }
         own(declarator.id.name, declarator);
-        if (/^(Object|Array|Class|Function|ArrowFunction)Expression$/.test(declarator.init?.type)) fresh.add(this.#declared.get(declarator.id));
+        if (/^(Object|Array|Class|Function|ArrowFunction)Expression$/.test(declarator.init?.type) && !hasSetter(declarator.init)) fresh.add(this.#declared.get(declarator.id));
       } else if (node.type !== "ExpressionStatement") { if (node.type !== "EmptyStatement") take(node); }
       else if (!this.#isPure(node.expression)) {
         // What is set on an object matters as much as the object does.
@@ -308,6 +308,8 @@ class Pass {
 
   /** The constant that everything which sets a name gives it. */
   #alwaysWritten(binding: Binding): Value {
+    // The others keep the value that they start with, or have more than one.
+    if (binding.kind !== "let" && binding.kind !== "var") return undefined;
     let value: Value;
     for (const { node, declares, write } of binding.uses) {
       if (!declares && !write) continue;
@@ -856,7 +858,7 @@ class Pass {
   /** Whether what a name is set to makes no difference. */
   #isUnread(node: Node): boolean {
     const binding = this.names.bindingOf.get(node);
-    if (!binding || binding.scope === this.names.program.scope || binding.kind === "const") return false;
+    if (!binding || binding.scope === this.names.program.scope || binding.kind !== "let" && binding.kind !== "var" || binding.checked) return false;
     return binding.uses.every(({ node, declares, write }) => {
       const parent = this.parents.get(node);
       return declares ? parent.type === "VariableDeclarator" : write ? parent.type === "AssignmentExpression" && parent.operator === "=" : this.#answer(node) !== undefined;
@@ -873,7 +875,7 @@ class Pass {
 
   #declaration(node: Node): string {
     const isTop = this.top.has(node);
-    if (!isTop && !this.#isStatement(node)) return this.#copy(node);
+    if (!isTop && !this.#isStatement(node) || isUsing(node)) return this.#copy(node);
     const kept = node.declarations.filter((each: Node) => isTop ? this.live.has(each)
       : each.id.type === "Identifier" ? !this.#isUnused(this.#declared.get(each.id), each.init) || !this.#isPure(each.init)
       : each.id.type !== "ObjectPattern" || each.id.properties.length > 0 || !this.#isPure(each.init) || !truth(this.evaluate(each.init)));
@@ -886,7 +888,7 @@ class Pass {
     const parent = this.parents.get(node);
     // Taking a property from what is not only data could run code.
     const plain = !hasRest(node) && (functionTypes.has(parent.type) ? !!shapeOf(this.#argument(this.names.funcOf.get(parent)!, parent.params.indexOf(node)))
-      : parent.type === "VariableDeclarator" && !!shapeOf(this.evaluate(parent.init)));
+      : parent.type === "VariableDeclarator" && !!parent.init && !!shapeOf(this.evaluate(parent.init)));
     if (!plain) return this.#copy(node);
     const kept = node.properties.filter((each: Node) => {
       const name = each.value.type === "AssignmentPattern" ? each.value.left : each.value;
@@ -1004,6 +1006,11 @@ function visit(node: Node, each: (node: Node) => void) {
 }
 
 const hasRest = (pattern: Node): boolean => pattern.properties.some((each: Node) => each.type === "RestElement" || each.computed);
+
+/** Whether leaving a block runs what these variables hold. */
+const isUsing = (node: Node): boolean => /using$/.test(node.kind);
+/** Whether setting a property of an object or class can run code. */
+const hasSetter = (node: Node): boolean => (node.properties ?? node.body?.body ?? []).some((each: Node) => each.kind === "set" || each.computed || !each.static && each.key && keyText(each.key) === "__proto__");
 
 function declaresVar(node: Node): boolean {
   if (functionTypes.has(node.type)) return node.type === "FunctionDeclaration";
