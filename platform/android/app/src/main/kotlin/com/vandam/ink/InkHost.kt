@@ -5,6 +5,7 @@ import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.util.Log
 import android.view.Choreographer
 import android.view.MotionEvent
@@ -209,13 +210,13 @@ internal class InkHost(
                 return
             }
 
-            val firstBreak = request.indexOf('\n')
-            val secondBreak = request.indexOf('\n', firstBreak + 1)
+            val firstBreak = TextUtils.indexOf(request, '\n')
+            val secondBreak = TextUtils.indexOf(request, '\n', firstBreak + 1)
             if (firstBreak < 1 || secondBreak <= firstBreak) {
                 Log.e(RESOURCE_LOG_TAG, "Invalid system glyph request")
                 return
             }
-            val requestId = request.take(firstBreak).toLongOrNull()
+            val requestId = request.substring(0, firstBreak).toLongOrNull()
             val size = request.substring(firstBreak + 1, secondBreak).toIntOrNull()
             if (requestId == null || size == null) {
                 Log.e(RESOURCE_LOG_TAG, "Invalid system glyph request")
@@ -319,7 +320,6 @@ internal class InkHost(
             }
         }
         private val pendingMoves = mutableMapOf<Int, PointF>()
-        private val hasPendingMove: Boolean get() = pendingMoves.isNotEmpty()
         private var lastFlingY = 0f
         private var waitingFlingVelocity = 0
         private var capturedGesture = false
@@ -350,12 +350,12 @@ internal class InkHost(
             // the completed window before moving beyond it and requesting more rows.
             val pending = renderPending
             renderPending = false
-            val presentBeforeMove = pending && hasPendingMove && pendingMoves.any { (id, position) ->
+            val presentBeforeMove = pending && pendingMoves.isNotEmpty() && pendingMoves.any { (id, position) ->
                 !InkNative.nativeCanPresentPointerMove(handle, id, position.y)
             }
             if (presentBeforeMove) presentFrame()
             var changed = InkNative.nativeAnimateScene(handle) || (pending && !presentBeforeMove)
-            if (hasPendingMove) changed = flushPointerMoves() || changed
+            if (pendingMoves.isNotEmpty()) changed = flushPointerMoves() || changed
             if (pending && waitingFlingVelocity != 0) {
                 when (InkNative.nativeScrollBy(handle, 1f)) {
                     SCROLL_CHANGED -> {
@@ -619,7 +619,7 @@ internal class InkHost(
         }
 
         private fun canPresentCommit(): Boolean =
-            !touchActive && !pinchActive && !hasPendingMove && fling.isFinished && waitingFlingVelocity == 0 &&
+            !touchActive && !pinchActive && pendingMoves.isEmpty() && fling.isFinished && waitingFlingVelocity == 0 &&
                 !InkNative.nativeHasSceneAnimations(handle)
 
         private fun presentFrame() {
@@ -655,7 +655,7 @@ internal class InkHost(
 
         private fun postFrame() {
             val delay = when {
-                renderPending || hasPendingMove || !fling.isFinished -> 0L
+                renderPending || pendingMoves.isNotEmpty() || !fling.isFinished -> 0L
                 surfaceAttached && handle != 0L -> InkNative.nativeNextSceneFrame(handle)
                 else -> -1L
             }
