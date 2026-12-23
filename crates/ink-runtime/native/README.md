@@ -8,7 +8,7 @@ bun crates/ink-runtime/native/compile.ts <app.js> <output.c> <name> [worker=<bun
 
 `<name>` is a C identifier of at most 11 characters. The first argument can also be the `program.json` that `ink-compiler` writes for an app whose worker or overlay shares modules with it. [`program/README.md`](../program/README.md) describes the calls and values between a program and the Rust runtime.
 
-The output only runs on arm64, and every file linked with it must be compiled with `-ffixed-x28`.
+The output only runs on arm64, and every file linked with it must be compiled with `-ffixed-x28`. Compile the output itself with `-fno-strict-float-cast-overflow` too, because the program relies on what arm64 does with a number that no integer can hold.
 
 ## How it works
 
