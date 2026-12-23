@@ -86,7 +86,7 @@ Prefer one shared function to several copies of the same steps. Size matters mos
 ## Test
 
 ```sh
-bun run test conformance --engine compiled --filter built-ins/Array
+bun run test conformance --filter built-ins/Array
 bun test/random/run.ts --seconds 60
 bun test/random/components.ts
 bun test/random/members.ts

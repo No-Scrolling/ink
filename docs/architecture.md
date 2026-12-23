@@ -23,13 +23,13 @@ The app, its [background worker](/background) and its [overlay](/overlays) compi
 
 A release cannot load script while it runs, so the program includes the web APIs from `@ink/network`. It includes only the APIs that the app, worker or overlay names, as [Network](/network#what-a-release-includes) describes. Development builds and `ink web` load those APIs for the app when it first uses them.
 
-Development builds package JavaScript source, which QuickJS-ng runs, for debugging and refresh. Cargo precompiles Ink's built-in runtime shims for these builds on the build host, using the same pinned engine. Function source text is omitted; filenames and line tables remain for stack traces.
+Development builds package JavaScript source, which QuickJS-ng runs, for debugging and refresh.
 
 Icons load directly in Rust from APK assets.
 
 ### Native release builds
 
-Android releases use the speed-optimised `release` Cargo profile and the pinned toolchain's prebuilt standard library. Native libraries remain uncompressed in the APK so Android can map them directly.
+Android releases use the `ink-release` Cargo profile, which optimises for size except where Ink draws and rasterises text, and rebuild Rust's standard library to match. Native libraries remain uncompressed in the APK so Android can map them directly.
 
 Gradle uses its configured Android NDK and the app's minimum Android API level for native compilation. Missing native symbols fail at link time instead of producing an APK that fails to load.
 

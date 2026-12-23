@@ -4,7 +4,7 @@ Run popular npm packages through Ink's compiler and runtime:
 
 ```sh
 bun run test packages
-bun run test packages --engine compiled
+bun run test packages
 ```
 
 Each directory in `apps/` is an Ink app. It runs checks and posts each result, and the harness compares them with `expected.json`. Expected results come from each package's documentation, a specification or a calculation by hand. Do not copy them from a run.
@@ -41,8 +41,8 @@ The packages differ in how they use JavaScript.
 `test/native/tests/longevity.rs` asks one app for 200 rounds of fibres, subscriptions, timers, promises, map churn, strings, typed arrays and React updates. The process's memory late in the run must be within 24 MiB of its memory early in the run. To run more rounds and read the round and pause times:
 
 ```sh
-bun test/native/prepare.ts packages --engine compiled
-INK_ENGINE=compiled INK_ROUNDS=4000 cargo test --profile ink-dev -p ink-test --test longevity -- --nocapture
+bun test/native/prepare.ts packages
+INK_ROUNDS=4000 cargo test --profile ink-dev -p ink-test --test longevity -- --nocapture
 ```
 
 ## What does not work

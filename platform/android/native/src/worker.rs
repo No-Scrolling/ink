@@ -70,7 +70,9 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
     };
     #[cfg(not(feature = "compiled"))]
     let (script, load_web) = (
-        bundle.context("no worker bundle").and_then(Script::from_bytes),
+        bundle.context("no worker bundle").and_then(|bundle| {
+            String::from_utf8(bundle).map(Script::Source).map_err(|_| ink_error::error!("the worker bundle is not UTF-8"))
+        }),
         Some(move || assets.script("ink-assets/ink-web")),
     );
     let script = match script {

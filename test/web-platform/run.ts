@@ -1,6 +1,6 @@
 // Runs the Web Platform Tests in `wpt/` against the web APIs of `@ink/network`, bundled and run as
 // an app is, and compares the failures with `expected/`.
-// Usage: bun run test web-platform [--engine quickjs|compiled] [--filter TEXT]
+// Usage: bun run test web-platform [--engine compiled|quickjs] [--filter TEXT]
 //        bun test/web-platform/run.ts [--engine ...] [--filter TEXT] [--jobs N] [--update]
 import { parseArgs } from "node:util";
 import { mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { compileProgram, libraryExtension } from "../native/program";
 
 const { values } = parseArgs({
   options: {
-    engine: { type: "string", default: "quickjs" },
+    engine: { type: "string", default: "compiled" },
     filter: { type: "string" },
     update: { type: "boolean" },
     jobs: { type: "string", default: "4" },

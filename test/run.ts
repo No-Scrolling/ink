@@ -8,7 +8,7 @@ const { values, positionals } = parseArgs({
   args: process.argv.slice(2), allowPositionals: true,
   options: {
     profile: { type: "string", default: "ink-dev" },
-    engine: { type: "string", default: "quickjs" },
+    engine: { type: "string", default: "compiled" },
     filter: { type: "string" },
     serial: { type: "string" },
     help: { type: "boolean" },
@@ -17,7 +17,7 @@ const { values, positionals } = parseArgs({
 const hostSuites = ["unit", "compiler", "sdk", "runtime", "scene", "audio", "packages"];
 const suites = positionals.length ? [...new Set(positionals)] : hostSuites;
 if (values.help) {
-  console.log("Usage: bun run test [unit|compiler|sdk|runtime|scene|audio|packages|android|android-app|visual|conformance|web-platform ...] [--profile ink-dev|release] [--engine quickjs|compiled] [--filter NAME] [--serial SERIAL]");
+  console.log("Usage: bun run test [unit|compiler|sdk|runtime|scene|audio|packages|android|android-app|visual|conformance|web-platform ...] [--profile ink-dev|release] [--engine compiled|quickjs] [--filter NAME] [--serial SERIAL]");
   console.log("Default: host correctness suites. Android requires an explicit serial. Performance is not timed by this runner.");
   process.exit(0);
 }

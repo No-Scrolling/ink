@@ -7,10 +7,7 @@ const WARM_ROWS: u32 = 128;
 pub(crate) fn install(ctx: &Ctx<'_>) -> Result<()> {
     // Keep the roots in the JS heap: a Rust closure capturing them would also
     // retain its context, outside QuickJS's cycle collector.
-    let intrinsics: Object = super::bytecode::evaluate_bytecode(
-        ctx,
-        include_bytes!(concat!(env!("OUT_DIR"), "/data_views.jsbc")),
-    )?;
+    let intrinsics: Object = super::evaluate(ctx, include_str!("../data_views.js"), "ink/data_views.js")?;
     ctx.globals().prop("__inkDataIntrinsics", intrinsics)?;
     ctx.globals()
         .prop("__inkDataFields", Function::new(ctx.clone(), data_fields)?)?;

@@ -20,7 +20,7 @@ const { values } = parseArgs({ options: {
   help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("Usage: bun run bench [--suite all|core|automatic|journeys|renderer|coverage|device] [--phase all|build|run] [--output DIRECTORY] [--rounds 3] [--samples 20] [--warmup 4] [--engine quickjs|compiled] [--serial SERIAL] [--duration-seconds 120] [--list]");
+  console.log("Usage: bun run bench [--suite all|core|automatic|journeys|renderer|coverage|device] [--phase all|build|run] [--output DIRECTORY] [--rounds 3] [--samples 20] [--warmup 4] [--engine compiled|quickjs] [--serial SERIAL] [--duration-seconds 120] [--list]");
   console.log("Builds finish before serial release measurements. --serial adds Android; without it, Android is explicitly not requested. Core requires even sample and warm-up counts.");
   console.log("Use bench:core --baseline for saved core comparisons, or bench:compare:automatic for paired specialist comparisons.");
   process.exit(0);
@@ -63,7 +63,7 @@ type Manifest = {
 const saved: Manifest | undefined = phase === "run" ? await Bun.file(resolve(output, "bundle.json")).json() : undefined;
 const selection = values.suite ? selectSuites(values.suite) : saved?.selection ?? selectSuites("coverage");
 if (saved && JSON.stringify(selection) !== JSON.stringify(saved.selection ?? selectSuites("coverage"))) throw Error("Requested suites differ from the saved build; use its original selection or build a new output directory");
-const engine = values.engine ?? saved?.engine ?? "quickjs";
+const engine = values.engine ?? (saved ? saved.engine ?? "quickjs" : "compiled");
 if (engine !== "quickjs" && engine !== "compiled") throw Error("Engine must be quickjs or compiled");
 if (saved && engine !== (saved.engine ?? "quickjs")) throw Error("The saved build used another engine; build a new output directory");
 process.env.INK_ENGINE = engine;

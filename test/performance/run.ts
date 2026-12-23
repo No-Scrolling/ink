@@ -13,13 +13,13 @@ const { values } = parseArgs({
     samples: { type: "string", default: "100" },
     warmup: { type: "string", default: "20" },
     baseline: { type: "string" },
-    engine: { type: "string", default: "quickjs" },
+    engine: { type: "string", default: "compiled" },
     help: { type: "boolean" },
   },
 });
 if (values.help) {
   console.log(
-    "Usage: bun run bench:core [--rounds 5] [--samples 100] [--warmup 20] [--engine quickjs|compiled] [--baseline RUN_DIRECTORY]",
+    "Usage: bun run bench:core [--rounds 5] [--samples 100] [--warmup 20] [--engine compiled|quickjs] [--baseline RUN_DIRECTORY]",
   );
   console.log(
     "Release runtime/scene benchmarks. Baseline runs alternate with the candidate; timings do not impose an automatic speed gate.",

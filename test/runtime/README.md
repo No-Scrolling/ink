@@ -6,13 +6,13 @@ Run `bun run test runtime`. Use `--profile release` to run the same contracts wi
 
 ## Engines
 
-The contracts run on QuickJS by default. To run them on apps compiled to machine code, pass `--engine compiled`:
+The contracts run on apps compiled to machine code by default. To run them on QuickJS, which development builds use, pass `--engine quickjs`:
 
 ```sh
-bun run test runtime scene --engine compiled
+bun run test runtime scene --engine quickjs
 ```
 
-The runner compiles each fixture and each raw programme to a shared library with `/usr/bin/cc`. Bytecode and lazy web runtime contracts always run on QuickJS, because compiled apps have neither.
+The runner compiles each fixture and each raw programme to a shared library with `/usr/bin/cc`. The contract for the lazy web runtime always runs on QuickJS, because compiled apps do not have one.
 
 The contracts cover:
 

@@ -1,5 +1,5 @@
 // Runs the slice of test262 in `slice.ts` on one engine and compares it with `expected/`.
-// Usage: bun run test conformance [--engine quickjs|compiled] [--filter TEXT]
+// Usage: bun run test conformance [--engine compiled|quickjs] [--filter TEXT]
 //        bun test/conformance/run.ts [--engine ...] [--filter TEXT] [--jobs N] [--release] [--update]
 import { parseArgs } from "node:util";
 import { mkdir, readFile, rm, writeFile, appendFile } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { programCompiler, programFlags } from "../native/program";
 
 const { values } = parseArgs({
   options: {
-    engine: { type: "string", default: "quickjs" },
+    engine: { type: "string", default: "compiled" },
     filter: { type: "string" },
     release: { type: "boolean" },
     update: { type: "boolean" },

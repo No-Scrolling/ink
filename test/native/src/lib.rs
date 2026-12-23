@@ -23,9 +23,9 @@ pub fn fixture_path(suite: &str, fixture: &str) -> PathBuf {
         .join(".ink/android/assets")
 }
 
-/// `INK_ENGINE=compiled` runs the contracts on apps compiled to machine code.
+/// Whether the contracts run on compiled apps, as releases are. `INK_ENGINE=quickjs` runs them as development builds do.
 pub fn compiled_engine() -> bool {
-    std::env::var_os("INK_ENGINE").is_some_and(|engine| engine == "compiled")
+    std::env::var_os("INK_ENGINE").is_none_or(|engine| engine != "quickjs")
 }
 
 fn temporary_path(extension: &str) -> PathBuf {

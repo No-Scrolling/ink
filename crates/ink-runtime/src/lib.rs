@@ -50,8 +50,6 @@ pub use host::{NativeCall, NativeHost, NativeSession, Responder};
 pub use idna::set_idna;
 pub use jobs::Jobs;
 pub use program::{Entry, Program};
-#[cfg(feature = "quickjs")]
-pub use quickjs::bytecode::compile;
 pub use script::Script;
 pub use ink_protocol::Value;
 
@@ -124,7 +122,7 @@ impl AppRuntime {
         Self::spawn_script(source.into(), wake, Some(move || load_web().map(Script::from)), None)
     }
 
-    /// Start a runtime from source or bytecode, with an optional loader for the lazy web runtime
+    /// Start a runtime from a script, with an optional loader for the lazy web runtime
     /// and Rust native modules that answer calls before they reach the platform.
     pub fn spawn_script<L: Fn() -> Result<Script> + Send + 'static>(
         script: Script,
@@ -263,15 +261,10 @@ impl AppRuntime {
     /// Queue a source update in a development build. Release builds and builds without QuickJS
     /// return an error.
     pub fn evaluate_development(&self, source: String) -> Result<()> {
-        #[cfg(not(feature = "quickjs"))]
+        #[cfg(not(all(feature = "quickjs", debug_assertions)))]
         {
             let _ = source;
-            Err(error!("development evaluation is unavailable without QuickJS"))
-        }
-        #[cfg(all(feature = "quickjs", not(debug_assertions)))]
-        {
-            let _ = source;
-            Err(error!("development evaluation is unavailable in release runtimes; rebuild the app with precompiled Ink bytecode"))
+            Err(error!("only a development build can evaluate source"))
         }
         #[cfg(all(feature = "quickjs", debug_assertions))]
         {
