@@ -268,7 +268,7 @@ fn compile(project: &Project, profile: Profile) -> Result<()> {
     } else {
         ink_compiler::compile_native(project)?;
         crate::program::compile(project)?;
-        prepare_release_assets(&project.android_assets_path(), &release_assets_path(project))?;
+        prepare_release_assets(project)?;
     }
     Ok(())
 }
@@ -277,15 +277,18 @@ fn release_assets_path(project: &Project) -> PathBuf {
     project.work_path().join("android/release-assets")
 }
 
-/// Copy assets, leaving out the app's JavaScript, which release builds compile into the library.
-fn prepare_release_assets(assets: &Path, release: &Path) -> Result<()> {
-    match fs::remove_dir_all(release) {
+/// Copy assets, leaving out the app's JavaScript, which release builds compile into the library, and the list of
+/// capabilities, which only the build reads.
+fn prepare_release_assets(project: &Project) -> Result<()> {
+    let (assets, release) = (project.android_assets_path(), release_assets_path(project));
+    match fs::remove_dir_all(&release) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).with_context(|| format!("could not clear {}", release.display())),
     }
-    let bundles = crate::program::BUNDLES.map(|name| assets.join(format!("{name}.js")));
-    mirror(assets, release, &bundles)
+    let mut skipped = vec![project.capability_manifest_path()];
+    skipped.extend(crate::program::BUNDLES.map(|name| assets.join(format!("{name}.js"))));
+    mirror(&assets, &release, &skipped)
 }
 
 fn mirror(source: &Path, destination: &Path, skipped: &[PathBuf]) -> Result<()> {
