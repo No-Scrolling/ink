@@ -571,6 +571,10 @@ pub struct Renderer {
     system_glyph_atlas: SystemGlyphAtlas,
     glyph_atlas: GlyphAtlas,
     prepared: PreparedScene,
+    #[cfg(feature = "text-input")]
+    editor: Option<crate::editor::EditorTexture>,
+    #[cfg(feature = "text-input")]
+    editor_buffer: InstanceBuffer,
     #[cfg(feature = "perf")]
     perf: RenderPerfMetrics,
 }
@@ -702,6 +706,10 @@ impl Renderer {
             system_glyph_atlas,
             glyph_atlas,
             prepared: PreparedScene::default(),
+            #[cfg(feature = "text-input")]
+            editor: None,
+            #[cfg(feature = "text-input")]
+            editor_buffer: InstanceBuffer::lazy::<TextInstance>(),
             #[cfg(feature = "perf")]
             perf: RenderPerfMetrics::default(),
         })
@@ -714,6 +722,28 @@ impl Renderer {
         self.config.width = width;
         self.config.height = height;
         self.surface.resize(self.config.width, self.config.height);
+    }
+
+    /// Show `image` over the frames of `scene` that follow, or nothing.
+    #[cfg(feature = "text-input")]
+    pub fn set_editor(&mut self, image: Option<&crate::EditorImage>, scene: &Scene) -> Result<()> {
+        if image.is_none() && self.editor.is_none() {
+            return Ok(());
+        }
+        self.surface.wait_for_frame()?;
+        self.editor = image.map(|image| {
+            let rect = image.rect();
+            let [left, top] = position(scene, rect.x, rect.y);
+            let [right, bottom] = position(scene, rect.x + rect.width, rect.y + rect.height);
+            self.editor_buffer.write(&self.device, &self.queue, &[TextInstance {
+                rect: [left, top, right, bottom],
+                uv: [0.0, 0.0, 1.0, 1.0],
+                colour: [1.0; 4],
+                atlas_transform: [0.0; 4],
+            }]);
+            crate::editor::EditorTexture::prepare(self.editor.take(), &self.device, image, scene)
+        });
+        Ok(())
     }
 
     pub fn frame_ready(&self) -> bool {
@@ -970,6 +1000,14 @@ impl Renderer {
                 pass.set_bind_group(0, &self.fixed_transform);
                 pass.set_vertex_buffer(0, self.overlay_buffer.buffer());
                 pass.draw(0..6, 0..overlay_end);
+            }
+            #[cfg(feature = "text-input")]
+            if let Some(editor) = &self.editor {
+                pass.set_pipeline(&self.text_pipeline);
+                pass.set_bind_group(0, &self.fixed_transform);
+                pass.set_bind_group(1, &editor.bind_group);
+                pass.set_vertex_buffer(0, self.editor_buffer.buffer());
+                pass.draw(0..6, 0..1);
             }
         }
 
