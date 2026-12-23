@@ -56,7 +56,6 @@ pub use script::Script;
 pub use ink_protocol::Value;
 
 use std::{
-    collections::BTreeSet,
     rc::Rc,
     sync::{
         Arc, Mutex,
@@ -349,7 +348,7 @@ impl EventSink {
 
 #[derive(Default)]
 pub(crate) struct TimerQueue {
-    deadlines: BTreeSet<(Instant, u32)>,
+    deadlines: ink_protocol::SmallSet<(Instant, u32)>,
     by_id: ink_protocol::SmallMap<u32, Instant>,
 }
 
@@ -364,10 +363,10 @@ impl TimerQueue {
         if let Some(deadline) = self.by_id.remove(&id) { self.deadlines.remove(&(deadline, id)); }
     }
 
-    fn next(&self) -> Option<Instant> { self.deadlines.first().map(|&(deadline, _)| deadline) }
+    fn next(&self) -> Option<Instant> { self.deadlines.iter().next().map(|&(deadline, _)| deadline) }
 
     fn pop_due(&mut self, now: Instant) -> Option<u32> {
-        let &(deadline, id) = self.deadlines.first()?;
+        let &(deadline, id) = self.deadlines.iter().next()?;
         if deadline > now { return None; }
         self.remove(id);
         Some(id)
