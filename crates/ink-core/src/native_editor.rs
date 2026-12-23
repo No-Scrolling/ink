@@ -31,7 +31,6 @@ impl Engine {
         };
         let y = rect.y + if input.scrolling { self.scroll_origin - self.scroll_offset } else { 0.0 };
         let font_size = self.scaled_font(TEXT_INPUT_TEXT_SIZE).round();
-        let font = self.font.as_scaled(PxScale::from(font_size));
         let hint = self.scene.colour(Colour::MUTED);
         let srgb = |linear: f32| {
             let value = if linear <= 0.0031308 { linear * 12.92 } else { 1.055 * linear.powf(1.0 / 2.4) - 0.055 };
@@ -49,9 +48,9 @@ impl Engine {
             ("editor", Value::object([
                 ("x", number(rect.x)), ("y", number(y)), ("width", number(rect.width)), ("height", number(rect.height)),
                 ("fontSize", number(font_size
-                    * self.font.units_per_em().unwrap_or(self.font.height_unscaled()) / self.font.height_unscaled())),
+                    * self.font.units_per_em() / self.font.height_unscaled())),
                 ("lineHeight", number(self.scaled(TEXT_INPUT_HEIGHT - TEXT_INPUT_BOTTOM_PADDING))),
-                ("baseline", number((rect.height - font.height()) / 2.0 + font.ascent())),
+                ("baseline", number((rect.height - font_size) / 2.0 + self.font.ascent(font_size))),
                 ("bottomPadding", number(self.scaled(TEXT_INPUT_BOTTOM_PADDING))),
             ])),
         ]))

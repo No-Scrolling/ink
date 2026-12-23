@@ -26,8 +26,8 @@ external-primary-font = []
 
 [dependencies]
 ahash = "0.8.12"
+ink-font = { path = "../ink-font" }
 ink-protocol = { path = "../ink-protocol" }
-ab_glyph.workspace = true
 ab_glyph_rasterizer = "0.1.10"
 ink-error = { path = "../ink-error" }
 memmap2 = "0.9.11"

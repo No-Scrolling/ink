@@ -8,7 +8,6 @@ use std::{
     sync::Arc,
 };
 
-use ab_glyph::{Font, PxScale, ScaleFont};
 
 pub use ink_protocol::SmolStr;
 
@@ -33,6 +32,7 @@ pub use fonts::fallback_fonts_needed;
 pub use fonts::install_primary_font;
 #[cfg(all(not(target_os = "android"), not(feature = "design-fonts")))]
 pub use fonts::install_fallback_fonts;
+pub use ink_font::{Font, GlyphId};
 pub use fonts::{FontWeight, TextStyle, font_for_character, primary_font, primary_font_data, primary_raster_scale, tabular_digit_width, text_graphemes, text_width, styled_text_width, visual_text, visual_styled_text_width};
 
 mod icon_assets;
@@ -1772,7 +1772,7 @@ pub struct Engine {
     next_image_generation: u64,
     back_icon: Option<Mask>,
     navigation_handler: Option<(Mask, NativeOperation)>,
-    font: &'static ab_glyph::FontArc,
+    font: &'static ink_font::Font<'static>,
     wrapped_text: ink_protocol::hash_map::HashMap<TextWrapKey, (WrappedLines, bool), ahash::RandomState>,
     #[cfg(feature = "perf")]
     perf: CorePerfMetrics,
@@ -4881,14 +4881,13 @@ impl Engine {
                 width: available_width,
                 height,
             };
-            let scaled = self.font.as_scaled(PxScale::from(font_size));
-            let baseline = (line_height - scaled.height()) / 2.0 + scaled.ascent();
+            let baseline = (line_height - font_size) / 2.0 + self.font.ascent(font_size);
             let ink_bottom = lines.last().into_iter().flat_map(|line| line.text.chars())
                 .filter_map(|character| {
                     let (_, font) = font_for_character(character, FontWeight::Regular);
-                    font.outline_glyph(font.glyph_id(character).with_scale(font_size))
+                    font.raster(font.glyph_id(character), font_size)
                 })
-                .map(|glyph| glyph.px_bounds().max.y)
+                .map(|glyph| glyph.top + glyph.height as f32)
                 .reduce(f32::max)
                 .unwrap_or(0.0);
             let baseline_shift = line_height - baseline - ink_bottom;
@@ -5471,10 +5470,8 @@ impl Engine {
         let font_size = self.scaled_font(size);
         let line_height = self.line_height(size, line_height_em);
         let midline = (strikethrough && uses!("strikethrough")).then(|| {
-            let scaled = self.font.as_scaled(PxScale::from(font_size));
-            let bounds = scaled.outline_glyph(scaled.scaled_glyph('x'))
-                .expect("Public Sans has an x glyph").px_bounds();
-            scaled.ascent() + (bounds.min.y + bounds.max.y) / 2.0 - scaled.height() / 2.0
+            let x = self.font.raster(self.font.glyph_id('x'), font_size).expect("Public Sans has an x glyph");
+            self.font.ascent(font_size) + (x.top + (x.top + x.height as f32)) / 2.0 - font_size / 2.0
         });
         for (index, line) in lines.iter().enumerate() {
             let mut line_rect = Rect {
@@ -6387,14 +6384,13 @@ impl Engine {
             } else {
                 for character in grapheme.chars() {
                     let (font_index, font) = font_for_character(character, FontWeight::Regular);
-                    let scaled = font.as_scaled(PxScale::from(font_size));
-                    let glyph = scaled.glyph_id(character);
+                    let glyph = font.glyph_id(character);
                     if let Some((previous_index, previous_glyph)) = previous {
                         if previous_index == font_index {
-                            width += scaled.kern(previous_glyph, glyph);
+                            width += font.kern(previous_glyph, glyph, font_size);
                         }
                     }
-                    width += scaled.h_advance(glyph);
+                    width += font.h_advance(glyph, font_size);
                     previous = Some((font_index, glyph));
                 }
             }

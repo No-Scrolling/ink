@@ -17,7 +17,6 @@ ink-audio = { path = "../../crates/ink-audio" }
 ink-renderer-vulkan = { path = "../../crates/ink-renderer-vulkan", features = ["offscreen", "perf"] }
 image.workspace = true
 miniz_oxide.workspace = true
-ab_glyph.workspace = true
 
 [[bin]]
 name = "ink-conformance"

@@ -2,8 +2,7 @@ use std::sync::Arc;
 
 use ink_protocol::hash_map::FxHashMap;
 
-use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
-use ink_core::{FontWeight, Mask, font_for_character};
+use ink_core::{Font, FontWeight, GlyphId, Mask, font_for_character};
 use ink_error::{Result, error};
 
 use crate::gpu;
@@ -47,7 +46,7 @@ pub(crate) struct GlyphRasterCache {
 #[derive(Clone, Copy)]
 pub(crate) struct CachedCharacter {
     pub font_index: usize,
-    pub font: &'static FontArc,
+    pub font: &'static Font<'static>,
     pub id: GlyphId,
     pub advance: f32,
     pub bitmap: Option<CachedGlyph>,
@@ -392,7 +391,7 @@ impl GlyphAtlas {
             font_index,
             font,
             id,
-            advance: font.as_scaled(PxScale::from(size as f32)).h_advance(id),
+            advance: font.h_advance(id, size as f32),
             bitmap: self.glyph(queue, font_index, font, id, size)?,
         };
         if self.characters.len() == 4096 {
@@ -406,7 +405,7 @@ impl GlyphAtlas {
         &mut self,
         queue: &gpu::Queue,
         font_index: usize,
-        font: &impl Font,
+        font: &Font,
         id: GlyphId,
         size: u16,
     ) -> Result<Option<CachedGlyph>> {
@@ -423,12 +422,10 @@ impl GlyphAtlas {
             }
             raster.clone()
         } else {
-            let Some(outlined) = font.outline_glyph(id.with_scale(size as f32)) else {
+            let Some(outlined) = font.raster(id, size as f32) else {
                 return Ok(None);
             };
-            let bounds = outlined.px_bounds();
-            let width = bounds.width() as u32;
-            let height = bounds.height() as u32;
+            let (width, height) = (outlined.width, outlined.height);
             if width == 0 || height == 0 {
                 return Ok(None);
             }
@@ -440,8 +437,8 @@ impl GlyphAtlas {
             let raster = Arc::new(GlyphRaster {
                 width,
                 height,
-                offset_x: bounds.min.x - PADDING as f32,
-                offset_y: bounds.min.y - PADDING as f32,
+                offset_x: outlined.left - PADDING as f32,
+                offset_y: outlined.top - PADDING as f32,
                 pixels,
             });
             #[cfg(feature = "perf")]

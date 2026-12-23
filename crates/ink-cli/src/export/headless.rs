@@ -1,5 +1,4 @@
 use super::*;
-use ab_glyph::Font;
 use anyhow::bail;
 use ink_core::{Engine, ImageFit, NativeRequestKind, ReactTree};
 use ink_renderer_vulkan::{RenderOutcome, Renderer};

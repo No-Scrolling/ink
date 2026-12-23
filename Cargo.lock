@@ -5,6 +5,8 @@ version = 4
 [[package]]
 name = "ab_glyph"
 version = "0.2.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
 dependencies = [
  "ab_glyph_rasterizer",
  "owned_ttf_parser",
@@ -1001,11 +1003,11 @@ dependencies = [
 name = "ink-core"
 version = "0.1.0"
 dependencies = [
- "ab_glyph",
  "ab_glyph_rasterizer",
  "ahash",
  "arabic_reshaper",
  "ink-error",
+ "ink-font",
  "ink-protocol",
  "memmap2",
  "serde_json",
@@ -1034,6 +1036,14 @@ name = "ink-error"
 version = "0.1.0"
 
 [[package]]
+name = "ink-font"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "ab_glyph_rasterizer",
+]
+
+[[package]]
 name = "ink-protocol"
 version = "0.1.0"
 dependencies = [
@@ -1046,7 +1056,6 @@ dependencies = [
 name = "ink-renderer-vulkan"
 version = "0.1.0"
 dependencies = [
- "ab_glyph",
  "ash",
  "bytemuck",
  "image",
@@ -1072,7 +1081,6 @@ dependencies = [
 name = "ink-test"
 version = "0.1.0"
 dependencies = [
- "ab_glyph",
  "image",
  "ink-audio",
  "ink-core",
@@ -2215,6 +2223,8 @@ checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
 [[package]]
 name = "ttf-parser"
 version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "typed-path"
