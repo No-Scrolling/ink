@@ -280,7 +280,8 @@ class Generator {
         () => `(${inner(string)}.codePointAt(${this.small()}) ?? -1)`,
         () => `${inner(string)}.search(${this.choices.pick(patterns)})`,
         () => `${this.choices.pick(["Number", "parseFloat", "parseInt"])}(${inner(string)})`,
-        () => `parseInt(${inner(string)}, ${this.choices.pick(["2", "10", "16", "36"])})`,
+        // ten digits of base 36 are still exact
+        () => `parseInt((${inner(string)}).slice(0, 10), ${this.choices.pick(["2", "10", "16", "36"])})`,
         () => `Number(${inner(this.choices.pick([boolean, bigint, date]))})`,
         () => { const of = this.type(0); return `${inner(array(of))}.length`; },
         () => { const of = this.primitive(); return `${inner(array(of))}.${this.choices.pick(["indexOf", "lastIndexOf"])}(${inner(of)})`; },
@@ -308,7 +309,7 @@ class Generator {
         () => `String(${inner(this.choices.pick([number, boolean, bigint, any]))})`,
         // past 2^53, engines may differ in the digits
         () => `Math.trunc((${inner(number)}) % 4294967296).toString(${this.choices.pick(["2", "16", "36"])})`,
-        () => `${inner(number).replace(/^(-?\w.*)$/, "($1)")}.${this.choices.pick(["toFixed(2)", "toFixed(0)", "toString()", "toFixed(101)"])}`,
+        () => `(${inner(number)}).${this.choices.pick(["toFixed(2)", "toFixed(0)", "toString()", "toFixed(101)"])}`,
         () => `(typeof ${inner(any)})`,
         () => { const of = this.printableType(); return `(JSON.stringify(${inner(of)}) ?? "none")`; },
         () => `${inner(array(this.primitive()))}.join(${inner(string)})`,
@@ -645,9 +646,22 @@ class Generator {
     this.line(`const ${list}: Array<() => ${name(type)}> = [];`);
     this.within(`for (let ${index} = 0; ${index} < ${1 + this.choices.next(4)}; ${index}++) {`, "}", [{ name: index, type: number, mutable: false }], () => {
       if (this.choices.chance(2)) this.declaration();
+      if (this.choices.chance(3)) this.early(index);
       this.line(`${list}.push(${this.callback([], type, 2)});`);
     });
     this.line(`for (const each of ${list}) log(each());`);
+  }
+
+  /** A closure made before the bindings it reads, one destructured and written afterwards. */
+  private early(index: string) {
+    const [read, value, other, made] = [this.fresh("f"), this.fresh("v"), this.fresh("v"), this.fresh("C")];
+    this.line(`const ${read} = (): string => [${value}, ${other}, ${made}.name].join();`);
+    this.line(`let { a: ${value} = 1 } = { a: ${index} };`);
+    this.line(`class ${made} { static count = 0; #next(): number { return ++${made}.count; } constructor() { this.#next(); } }`);
+    this.line(`const ${other}: number = ${this.expression(number, 1)};`);
+    this.line(`log([${read}(), new ${made}() instanceof ${made}, ${made}.count]);`);
+    this.line(`${value} += 10;`);
+    this.line(`log(${read}());`);
   }
 
   private generator(depth: number) {
