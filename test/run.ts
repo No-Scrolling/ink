@@ -17,14 +17,14 @@ const { values, positionals } = parseArgs({
 const hostSuites = ["unit", "compiler", "sdk", "runtime", "scene", "audio", "packages"];
 const suites = positionals.length ? [...new Set(positionals)] : hostSuites;
 if (values.help) {
-  console.log("Usage: bun run test [unit|compiler|sdk|runtime|scene|audio|packages|android|android-app|visual|conformance|web-platform ...] [--profile ink-dev|release] [--engine compiled|quickjs] [--filter NAME] [--serial SERIAL]");
+  console.log("Usage: bun run test [unit|compiler|sdk|runtime|scene|audio|packages|android|android-app|visual|conformance|web-platform|leave-out ...] [--profile ink-dev|release] [--engine compiled|quickjs] [--filter NAME] [--serial SERIAL]");
   console.log("Default: host correctness suites. Android requires an explicit serial. Performance is not timed by this runner.");
   process.exit(0);
 }
 if (!["ink-dev", "release"].includes(values.profile!)) throw new Error("Profile must be ink-dev or release.");
 if (!["quickjs", "compiled"].includes(values.engine!)) throw new Error("Engine must be quickjs or compiled.");
 process.env.INK_ENGINE = values.engine;
-for (const suite of suites) if (![...hostSuites, "android", "android-app", "visual", "conformance", "web-platform"].includes(suite)) throw new Error(`Unknown suite: ${suite}`);
+for (const suite of suites) if (![...hostSuites, "android", "android-app", "visual", "conformance", "web-platform", "leave-out"].includes(suite)) throw new Error(`Unknown suite: ${suite}`);
 const deviceSuites = suites.filter(suite => ["android", "android-app", "visual"].includes(suite));
 if (deviceSuites.length && !values.serial) throw new Error("Android tests require --serial SERIAL.");
 if (values.serial && !deviceSuites.length) throw new Error("--serial requires an Android suite.");
@@ -103,6 +103,9 @@ for (const suite of suites) {
     await run(suite, [process.execPath, "test/conformance/run.ts", "--engine", values.engine!, ...(values.filter ? ["--filter", values.filter] : [])]);
   } else if (suite === "web-platform") {
     await run(suite, [process.execPath, "test/web-platform/run.ts", "--engine", values.engine!, ...(values.filter ? ["--filter", values.filter] : [])]);
+  } else if (suite === "leave-out") {
+    if (await run("leave-out-apps", [process.execPath, "test/leave-out/prepare.ts"]))
+      await run(suite, ["cargo", "test", "--profile", values.profile!, "-p", "ink-test", "--features", "leave-out", "--test", "leave_out", ...(values.filter ? [values.filter] : [])]);
   } else if (suite === "visual") {
     await run(suite, [process.execPath, "test/visual/run.ts", "--serial", values.serial!]);
   } else if (suite === "audio" || prepared) {
