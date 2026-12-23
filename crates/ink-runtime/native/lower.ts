@@ -93,6 +93,8 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
 
   const op = (c: string, t: number, rep: Rep = "val"): Op => ({ c, t, rep });
   const undefinedOp = op("UNDEFINED", T.undefined);
+  /** The global object as `this` outside functions, which puts what the program names on it. */
+  const globalObject = () => { atoms.add("globalThis"); return op("S->global", T.object); };
   const text = (value: string): Op => ({ c: `TEXT_OF(${atoms.add(value)})`, t: T.string, rep: "val", constant: value });
   const numeral = (value: number): Op => {
     if (Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 && !Object.is(value, -0)) {
@@ -320,7 +322,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   }
 
   const special = (binding: Binding): Op => {
-    if (binding.func.kind === "program" && binding.storage === "local") return op("S->global", T.object);
+    if (binding.func.kind === "program" && binding.storage === "local") return globalObject();
     if (!types.has(binding)) join(types, binding, binding.name === "arguments" ? T.object : ANY);
     if (binding.name === "this" && binding.checked) {
       const { c } = place(binding);
@@ -1423,7 +1425,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
         if (!binding) continue;
         if (name === "this" && target.kind === "derived") { join(types, binding, OBJECT); declareLocal(binding); if (binding.storage !== "cell") emit(`${place(binding).c} = HOLE;`); continue; }
         if (target.kind === "program" && binding.storage === "local") continue;
-        const o = name === "this" ? (target.kind === "program" ? op("S->global", T.object) : op("this_value", ANY)) : name === "new.target" ? value("js_take_new_target()") : value("js_arguments(argc, argv)", T.object);
+        const o = name === "this" ? (target.kind === "program" ? globalObject() : op("this_value", ANY)) : name === "new.target" ? value("js_take_new_target()") : value("js_arguments(argc, argv)", T.object);
         join(types, binding, o.t);
         if (binding.storage === "cell") emit(`${(place(binding), localName(binding))} = js_cell(UNDEFINED);`);
         emit(`${place(binding).c} = ${val(o)};`);

@@ -40,15 +40,19 @@ static Value symbol_for(Function* f, Value self, u32 argc, const Value* argv) {
   return entry->items[1];
 }
 
+// The name that `Symbol.for` gave a symbol for, or undefined.
+static Value symbol_registered(Value symbol) {
+  if ((Key)symbol - FIRST_NAMED_SYMBOL < NAMED_SYMBOLS) return ATOM_VALUE((Key)symbol);
+  for (Value at = S->symbols; is_object(at); at = ((Vector*)pointer(at))->items[2]) {
+    const Vector* entry = pointer(at);
+    if (entry->items[1] == symbol) return entry->items[0];
+  }
+  return UNDEFINED;
+}
 //: Symbol.keyFor(1) SU
 static Value symbol_key_for(Function* f, Value self, u32 argc, const Value* argv) {
   if (!is_symbol(argv[0])) js_type_error("Not a symbol");
-  if ((Key)argv[0] - FIRST_NAMED_SYMBOL < NAMED_SYMBOLS) return ATOM_VALUE((Key)argv[0]);
-  for (Value at = S->symbols; is_object(at); at = ((Vector*)pointer(at))->items[2]) {
-    const Vector* entry = pointer(at);
-    if (entry->items[1] == argv[0]) return entry->items[0];
-  }
-  return UNDEFINED;
+  return symbol_registered(argv[0]);
 }
 
 static Value symbol_text(Value symbol) {

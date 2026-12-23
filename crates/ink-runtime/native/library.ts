@@ -252,7 +252,10 @@ export class Library {
       return atoms.names.get(text)!;
     };
     const nameOf = (builtin: Builtin) => builtin.name.startsWith("@") ? `[Symbol.${builtin.name.slice(1)}]` : builtin.name;
-    for (const builtin of functions.values()) keyFor(nameOf(builtin));
+    // Only a program that reads descriptors can come by an accessor and ask what it is called.
+    const described = [...needed].some(builtin => /^(getOwnPropertyDescriptors?|__lookup[GS]etter__)$/.test(builtin.name));
+    const calledBy = (builtin: Builtin) => described && (builtin.kind === "get" || builtin.kind === "set") ? `${builtin.kind} ${nameOf(builtin)}` : nameOf(builtin);
+    for (const builtin of functions.values()) keyFor(calledBy(builtin));
     const prototypes = [...used].filter(chunk => chunk.prototype).map(chunk => chunk.prototype!);
     const holders = new Map<string, string[]>();
     const install = (holder: string, line: string) => { if (!holders.has(holder)) holders.set(holder, []); holders.get(holder)!.push(line); };
@@ -284,7 +287,7 @@ export class Library {
       `#define GLOBAL_COUNT ${program.globals}`,
       ...spaces.length ? [`#define NAMESPACES ${spaces.map(space => `{ ${atoms.names.get(this.constants.concat(this.builtins as never).find(each => each.holder.toUpperCase() === space)!.holder)}, HOLDER_${space} }`).join(", ")}`] : [],
       ...questions, ...prototypes, "static void run_program(void);",
-      `static const Builtin builtins[] = {\n${[...functions.values()].map(each => `  { ${each.code}, ${keyFor(nameOf(each))}, ${each.length}, ${each.length}, ${each.kind === "new" ? `F_CONSTRUCTOR | F_BUILTIN | PROTO_${each.proto} << 8` : "F_BUILTIN"} },`).join("\n")}\n};`,
+      `static const Builtin builtins[] = {\n${[...functions.values()].map(each => `  { ${each.code}, ${keyFor(calledBy(each))}, ${each.length}, ${each.length}, ${each.kind === "new" ? `F_CONSTRUCTOR | F_BUILTIN | PROTO_${each.proto} << 8` : "F_BUILTIN"} },`).join("\n")}\n};`,
       `static const Install installs[] = {\n${[...holders].map(([holder, lines]) => `  { 0, INSTALL_HOLDER, ${holder} },\n${lines.map(line => `  ${line},`).join("\n")}`).join("\n")}\n  { 0, INSTALL_HOLDER, HOLDER_COUNT },\n};`,
       `static const u8 atom_text[] = {\n${strings.map(([text]) => bytesOf(text)).join("\n")}\n};`,
       `#define STRING_COUNT ${strings.length}`,
