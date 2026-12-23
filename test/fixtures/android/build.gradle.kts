@@ -41,11 +41,12 @@ kotlin {
             "../../../platform/android/app/src/vibration/kotlin", "../../../platform/android/app/src/lightSdk/kotlin",
             "../../../platform/android/app/src/noLightSdkRingtone/kotlin", "../../../platform/android/app/src/contacts/kotlin",
             "../../../platform/android/app/src/noWebSockets/kotlin", "../../../platform/android/app/src/overlays/kotlin",
-            "../../../platform/android/app/src/barcode/kotlin", "../../../platform/android/app/src/codeScanner/kotlin"))
+            "../../../platform/android/app/src/barcode/kotlin", "../../../platform/android/app/src/codeScanner/kotlin",
+            "../../../platform/android/app/src/files/kotlin"))
         include(
             "**/ContractInstrumentation.kt", "**/ContractTests.kt", "**/NativeAdapter.kt",
             "**/PermissionsAdapter.kt", "**/LightSdkAdapter.kt", "**/PermissionContracts.kt",
-            "**/NativeRequests.kt", "**/InkFetchStreams.kt", "**/InkManagedFiles.kt", "**/SecureStoreAdapter.kt",
+            "**/NativeRequests.kt", "**/InkFetchStreams.kt", "**/InkManagedFiles.kt", "**/InkShareProvider.kt", "**/FolderProvider.kt", "**/SecureStoreAdapter.kt",
             "**/SplineFling.kt", "**/SplineFlingContracts.kt",
             "**/AudioItem.kt", "**/AudioPlayer.kt", "**/AudioEngine.kt", "**/AudioLoader.kt", "**/AudioSession.kt", "**/AudioCache.kt", "**/AudioDash.kt",
             "**/AudioSources.kt", "**/AudioQueuePersistence.kt", "**/AudioEffects.kt", "**/AudioContracts.kt", "**/AudioHarness.kt", "**/AudioPlaybackContracts.kt",

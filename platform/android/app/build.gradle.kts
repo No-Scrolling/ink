@@ -195,9 +195,7 @@ val generateInkPermissionManifest by tasks.registering {
                 appendLine("        <service android:name=\".InkDownloadJobService\" android:exported=\"true\" android:permission=\"android.permission.BIND_JOB_SERVICE\" />")
             }
             if (inkUsesFiles.get()) {
-                appendLine("        <provider android:name=\"androidx.core.content.FileProvider\" android:authorities=\"${inkApplicationId.get()}.ink.files\" android:exported=\"false\" android:grantUriPermissions=\"true\">")
-                appendLine("            <meta-data android:name=\"android.support.FILE_PROVIDER_PATHS\" android:resource=\"@xml/ink_file_paths\" />")
-                appendLine("        </provider>")
+                appendLine("        <provider android:name=\".InkShareProvider\" android:authorities=\"${inkApplicationId.get()}.ink.files\" android:exported=\"false\" android:grantUriPermissions=\"true\" />")
             }
             if (inkAuthRedirectUri.get().isNotEmpty()) {
                 val scheme = inkAuthRedirectUri.get().substringBefore(':')
@@ -349,7 +347,6 @@ android {
         getByName("main").java.srcDir("src/$audioSource/kotlin")
         getByName("main").res.srcDir(inkAndroidResources)
         if (inkUsesNfc.get()) getByName("main").res.srcDir("src/nfc/res")
-        if (inkUsesFiles.get()) getByName("main").res.srcDir("src/files/res")
         if (inkUsesAccessibilityOverlays.get()) {
             getByName("main").res.srcDir("src/overlaysAccessibilityService/res")
             getByName("main").res.srcDir("src/overlaysAccessibilityService/" + if (inkAppAccessibility) "keys" else "plain")
@@ -612,9 +609,6 @@ dependencies {
         implementation("com.thelightphone.toolmanager:client-android:0.0.17")
     }
     rootProject.findProject(":app-native")?.let { implementation(project(it.path)) }
-    if (inkUsesFiles.get()) {
-        implementation("androidx.core:core:1.13.1")
-    }
     if (inkUsesMaps.get()) {
         implementation("org.maplibre.gl:android-sdk:11.11.0")
     }
