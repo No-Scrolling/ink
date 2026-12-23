@@ -192,7 +192,8 @@ async function svgReference(path) {
   return reference;
 }
 function buildOptions(bootstrap = false) { return {
-  entrypoints: [entry], target: "browser", format: development && !bootstrap ? "cjs" : "iife", minify: !development,
+  // A worker is what packages call a place with neither Node.js nor a page.
+  entrypoints: [entry], target: "browser", conditions: ["worker"], format: development && !bootstrap ? "cjs" : "iife", minify: !development,
   // Bun names this without making it for a package that only asks whether there is a `require`.
   banner: development || native ? undefined : "var __require;",
   sourcemap: development ? "external" : "none",
