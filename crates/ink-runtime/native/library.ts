@@ -197,7 +197,7 @@ export class Library {
     const constructors = new Map(this.builtins.filter(each => each.kind === "new").map(each => [each.name, each]));
     /** Whether an object with properties of its own can be reached at all. */
     const live = (holder: string): boolean => {
-      if (holder === "Iterator.prototype" && !iterates && !protos.has("GENERATOR")) return false;
+      if (holder === "Iterator.prototype" && !iterates && !protos.has("GENERATOR") && !needed.has(constructors.get("Iterator")!)) return false;
       if (holder === "") return names.has("globalThis");
       if (holder.endsWith(".prototype")) { const proto = constructors.get(holder.slice(0, -10))?.proto; if (!proto) throw new Error(`${holder} has no constructor`); return protos.has(proto); }
       if (/^[A-Z_]+$/.test(holder) && holder !== "JSON") return protos.has(holder);
