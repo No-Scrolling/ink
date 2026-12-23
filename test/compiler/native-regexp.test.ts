@@ -30,7 +30,8 @@ function patterns() {
       catch { /* Tests of syntax errors do not parse. */ }
     }
   }
-  return [...found.values()];
+  // The run-time compiler asks ICU, and Apple's gives some private use characters a script.
+  return [...found.values()].filter(([pattern]) => !/=(?:Unknown|Zzzz)\}/.test(pattern));
 }
 
 test.skipIf(!existsSync(suite))("both regular expression compilers give the same programs for test262's patterns", async () => {

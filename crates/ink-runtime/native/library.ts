@@ -17,7 +17,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { T } from "./lower.ts";
-import { table } from "./tables.ts";
 import type { Program } from "./lower.ts";
 
 interface Chunk { names: string[]; text: string; tokens: string[]; conditions: { needs: string[]; tokens: string[] }[]; prototype?: string; always: boolean; order: number }
@@ -181,7 +180,6 @@ export class Library {
       } else if (token.startsWith("B_")) {
         for (const builtin of this.builtins) if (builtin.id === token) takeBuiltin(builtin, from);
       } else {
-        if (!this.chunks.has(token)) { const made = table(token, names); if (made) this.#read(made, "tables"); }
         const chunk = this.chunks.get(token);
         if (!chunk || used.has(chunk)) return;
         used.add(chunk);

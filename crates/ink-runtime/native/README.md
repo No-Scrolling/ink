@@ -19,8 +19,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 | [`scope.ts`](scope.ts) | Finds what each name refers to, where its value lives and what each closure captures |
 | [`lower.ts`](lower.ts) | Finds the types of variables, parameters and results, and writes the C of each function |
 | [`library.ts`](library.ts) | Links the parts of the runtime that the program uses |
-| [`regexp.ts`](regexp.ts) | Compiles each regular expression literal to a program which the app holds as constant data. Run it to remake `runtime/regexp-tables.c` |
-| [`tables.ts`](tables.ts) | Makes the Unicode tables that a program reaches |
+| [`regexp.ts`](regexp.ts) | Compiles each regular expression literal to a program which the app holds as constant data |
 | [`modules/`](modules) | The globals that Ink writes in JavaScript, such as `AbortController` |
 | [`runtime/`](runtime) | Values, memory, objects and built-in functions, in C |
 

@@ -43,4 +43,5 @@ fn main() {
             "-gline-tables-only",
         ])
         .compile("ink_program");
+    println!("cargo:rustc-link-lib=icu");
 }

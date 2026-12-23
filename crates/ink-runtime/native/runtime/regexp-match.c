@@ -58,19 +58,6 @@ INLINE bool re_one(const ReMatch* m, const u32* code, i32* pos) {
   return true;
 }
 
-// The least of the characters which match this one without regard to case.
-static u32 re_fold(const u32* table, u32 c) {
-  u32 least = c;
-  for (u32 i = 0; i < table[0]; i++) {
-    const u32* run = table + 1 + i * 3;
-    if (c < run[0]) break;
-    if (c > (run[1] & 0x7fffffff) || (run[1] >> 31 && (c - run[0]) & 1)) continue;
-    const u32 other = c + run[2];
-    if (other < least) least = other;
-  }
-  return least;
-}
-
 static bool re_backreference(const ReMatch* m, const u32* code, i32* pos) {
   i32 from = -1, to = -1;
   for (u32 i = 0; i < code[1]; i++) {
@@ -84,12 +71,11 @@ static bool re_backreference(const ReMatch* m, const u32* code, i32* pos) {
   if (!(code[0] & RE_ICASE)) {
     for (i32 i = 0; i < to - from; i++) if (re_unit(m, from + i) != re_unit(m, at + i)) return false;
   } else {
-    const u32* table = m->program + m->program[4];
     for (i32 a = from, b = at; a < to;) {
       u32 x, y;
       re_read(m, &a, false, &x);
       re_read(m, &b, false, &y);
-      if (x != y && re_fold(table, x) != re_fold(table, y)) return false;
+      if (x != y && re_fold(x, m->unicode) != re_fold(y, m->unicode)) return false;
     }
   }
   *pos = back ? at : at + (to - from);
