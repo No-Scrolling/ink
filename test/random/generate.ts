@@ -382,6 +382,7 @@ class Generator {
       case "map": return [() => `new Map(${inner(type)})`, choose];
       case "set": return [() => `new Set<${name(type.of)}>(${inner(array(type.of))})`, choose];
       case "record": return [() => `(Object.fromEntries(Object.entries(${inner(type)}).${this.choices.pick(["reverse()", "slice(1)"])}) as ${name(type)})`, choose];
+      case "function": return [() => `(${inner(type)}).bind(null)`, choose];
       default: return [choose];
     }
   }
