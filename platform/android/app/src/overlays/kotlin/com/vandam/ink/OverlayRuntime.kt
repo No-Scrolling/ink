@@ -63,7 +63,7 @@ private class InkOverlayModules(
         "secure-store" -> secureStore
         "auth" -> auth
         "connectivity" -> connectivity
-        "network" -> network
+        "network" -> network ?: disabledNetwork()
         else -> app[module]
     }
 
@@ -75,13 +75,13 @@ private class InkOverlayModules(
     override fun cancelScene(requestId: Long) = assets.cancel(requestId)
 
     override fun resetSession() {
-        network.reset()
+        network?.reset()
         connectivity?.reset()
     }
 
     override fun close() {
         connectivity?.close()
-        network.stop()
+        network?.stop()
         auth?.close()
         overlays.stop()
         app.values.forEach { (it as? AutoCloseable)?.close() }
