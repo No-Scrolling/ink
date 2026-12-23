@@ -276,6 +276,11 @@ try {
   contract("multipart uploads retain native-file slices and UTF-8 text", () => {
     equal(first.multipart, "multipart received"); deepStrictEqual(multipartRequests, [{ caption: "café", name: "slice.bin", bytes: [17, 34, 51, 255] }]);
   });
+  contract("clipboard, connectivity and accounts work in an app which imports them", () => {
+    equal(first.clipboard, 'a "quoted"\nline'); match(String(first.connection), /^(connected|offline)$/);
+    deepStrictEqual(first.account, { status: "ready", data: { status: "signed-out" } });
+  });
+  contract("a stored secret survives process restart", () => equal(reopened.secret, "café"));
   contract("WebSockets negotiate protocols, echo text and binary, and close cleanly", () => {
     deepStrictEqual(first.socket, { protocol: "ink-contract", messages: ["café", [0, 255, 13, 10]], code: 1000, reason: "Finished", clean: true });
   });

@@ -274,6 +274,9 @@ android {
 
     defaultConfig {
         buildConfigField("boolean", "INK_TEXT_INPUT_ENABLED", inkUses("text-input").get().toString())
+        for (name in listOf("auth", "clipboard", "connectivity", "secure-store")) {
+            buildConfigField("boolean", "INK_${name.uppercase().replace('-', '_')}_ENABLED", inkUses(name).get().toString())
+        }
         buildConfigField("boolean", "INK_CAMERA_ENABLED", inkUsesCameraPermission.get().toString())
         buildConfigField("boolean", "INK_VIDEO_ENABLED", inkUses("video").get().toString())
         buildConfigField("boolean", "INK_MAPS_ENABLED", inkUsesMaps.get().toString())

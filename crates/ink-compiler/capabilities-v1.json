@@ -63,6 +63,11 @@
         "disabled": "noAudioRecording"
       }
     },
+    "auth": {
+      "cost": "OAuth account adapter",
+      "dependencies": [],
+      "permissions": []
+    },
     "background": {
       "cost": "background job service and network access",
       "dependencies": [
@@ -91,6 +96,11 @@
       "permissions": [
         "android.permission.CAMERA"
       ]
+    },
+    "clipboard": {
+      "cost": "clipboard adapter",
+      "dependencies": [],
+      "permissions": []
     },
     "code-scanner": {
       "cost": "camera session and barcode scanner",
@@ -349,6 +359,11 @@
         "image",
         "files"
       ],
+      "permissions": []
+    },
+    "secure-store": {
+      "cost": "Android Keystore storage",
+      "dependencies": [],
       "permissions": []
     },
     "store": {

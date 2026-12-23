@@ -2,7 +2,11 @@ import "@ink/network";
 import { Screen, Text } from "ink";
 import { useEffect } from "react";
 import { createStore } from "@ink/store";
+import { createOAuthClient } from "@ink/auth";
+import { clipboard } from "@ink/clipboard";
+import { connectivity } from "@ink/network/connectivity";
 import { downloads } from "@ink/network/downloads";
+import { secureStore } from "@ink/secure-store";
 import { cancel, jobs, type JobState } from "@ink/background";
 import { overlays } from "@ink/overlays";
 import { callNative } from "ink/native";
@@ -90,6 +94,7 @@ async function observe() {
       details.later = await records("later").get();
       details.upgraded = await records("upgraded").get();
       details.persisted = await current.get();
+      details.secret = await secureStore.get("contract.secret");
       details.migrations = migrations;
     } else {
       details.rustPackaging = await callNative("packaging", "probe", {});
@@ -206,6 +211,14 @@ async function observe() {
       const conflict = await downloads.enqueue({ key: "contract-bulk-0", url: `${origin}/download`, name: "other.bin" }).then(() => "accepted", message);
       for (let start = 0; start < bulk.length; start += 50) await Promise.all(bulk.slice(start, start + 50).map(item => downloads.remove(item.id)));
       details.bulkDownloads = { count: new Set(bulk.map(item => item.id)).size, conflict, removed: await downloads.get(bulk[0].id).then(() => "found", message) };
+
+      await secureStore.set("contract.secret", "café");
+      await clipboard.writeText('a "quoted"\nline');
+      details.clipboard = await clipboard.readText();
+      details.connection = (await connectivity.get()).status;
+      const account = createOAuthClient({ id: "contract", clientId: "fixture", tokenEndpoint: "https://example.invalid/token" });
+      await account.signOut();
+      details.account = account.getSnapshot();
 
       details.socket = await new Promise((resolve, reject) => {
         const socket = new WebSocket(`${origin.replace("http:", "ws:")}/socket`, "ink-contract");

@@ -107,15 +107,15 @@ internal class InkActivityBindings(
     }
 
     override fun adapter(module: String): NativeAdapter? = when (module) {
-        "permissions" -> { usesPermissions = true; permissionsAdapter }
-        "clipboard" -> clipboardAdapter
+        "permissions" -> if (BuildConfig.INK_LIGHT_SDK_ENABLED) { usesPermissions = true; permissionsAdapter } else null
+        "clipboard" -> if (BuildConfig.INK_CLIPBOARD_ENABLED) clipboardAdapter else null
         "vibration" -> vibrationAdapter
         "contacts" -> { usesContacts = true; contactsAdapter }
-        "connectivity" -> connectivityAdapter
+        "connectivity" -> if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter else null
         "tool-manager" -> toolManagerAdapter
         "files" -> filesAdapter
-        "secure-store" -> secureStoreAdapter
-        "auth" -> authAdapter
+        "secure-store" -> if (BuildConfig.INK_SECURE_STORE_ENABLED) secureStoreAdapter else null
+        "auth" -> if (BuildConfig.INK_AUTH_ENABLED) authAdapter else null
         "external" -> externalAdapter
         "overlays" -> overlaysAdapter
         "downloads" -> downloadsAdapter
@@ -147,7 +147,7 @@ internal class InkActivityBindings(
 
     override fun resetSession() {
         networkAdapter.reset()
-        connectivityAdapter.reset()
+        if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter.reset()
         overlaysAdapter.stop()
     }
 
@@ -168,7 +168,7 @@ internal class InkActivityBindings(
     fun resume() {
         overlaysAdapter.resume()
         externalAdapter.onResume()
-        connectivityAdapter.start()
+        if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter.start()
         filesAdapter.resume()
         mapsAdapter.resume()
         videoAdapter.resume()
@@ -189,13 +189,13 @@ internal class InkActivityBindings(
         permissionResult(requestCode)
     }
 
-    fun permissionResult(requestCode: Int) { if (usesPermissions) permissionsAdapter.result(requestCode) }
+    fun permissionResult(requestCode: Int) { if (BuildConfig.INK_LIGHT_SDK_ENABLED && usesPermissions) permissionsAdapter.result(requestCode) }
 
     fun pause() {
         runtime.send("{\"type\":\"pause\"}")
         textInputAdapter.pause()
         externalAdapter.onPause()
-        connectivityAdapter.stop()
+        if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter.stop()
         mapsAdapter.pause()
         videoAdapter.pause()
         audioAdapter.pause()
@@ -481,7 +481,7 @@ internal class InkActivityBindings(
 
     override fun close() {
         textInputAdapter.close()
-        if (usesPermissions) permissionsAdapter.stop()
+        if (BuildConfig.INK_LIGHT_SDK_ENABLED && usesPermissions) permissionsAdapter.stop()
         lightSdkAdapter.stop()
         notificationsAdapter.stop()
         if (usesBarcode) barcodeAdapter.stop()
@@ -498,8 +498,8 @@ internal class InkActivityBindings(
         toolManagerAdapter.stop()
         filesAdapter.stop()
         externalAdapter.close()
-        authAdapter.close()
-        connectivityAdapter.close()
+        if (BuildConfig.INK_AUTH_ENABLED) authAdapter.close()
+        if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter.close()
         downloadsAdapter.stop()
     }
 
