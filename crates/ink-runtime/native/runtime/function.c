@@ -5,11 +5,17 @@ static bool is_callable(Value v) {
   return is_function(v);
 }
 
+// Programs tell async functions from others by this prototype.
+static void inherit_async(Function* f) {
+  f->obj.shape = S->plain[PROTO_ASYNC_FUNCTION];  //? SYM_toStringTag A_constructor
+}
+
 static Value closure_new(const FunctionInfo* info, u32 captured) {
   Function* f = gc_alloc(sizeof(Function) + captured * 8, K_FUNCTION);
   f->obj.cell.length = captured;
   f->obj.shape = S->plain[PROTO_FUNCTION];
   f->info = info;
+  if (info->flags & F_ASYNC) inherit_async(f);  //? F_ASYNC
   if (info->flags & F_GENERATOR) f->obj.shape = S->plain[info->flags & F_ASYNC ? PROTO_ASYNC_GENERATOR_FUNCTION : PROTO_GENERATOR_FUNCTION];  //? GENERATOR ASYNC_GENERATOR
   return object(f);
 }
@@ -220,12 +226,19 @@ static Value function_to_string(Function* f, Value self, u32 argc, const Value* 
 //: Function.prototype[Symbol.hasInstance](1) B
 static Value function_has_instance(Function* f, Value self, u32 argc, const Value* argv) { return boolean(is_callable(self) && ordinary_instance(argv[0], self)); }
 
-//= Function.prototype.name ""
-//= Function.prototype.length 0
-
 COLD __attribute__((noreturn)) static void no_code(void) { js_error(PROTO_EVAL_ERROR, "Code generation from strings disallowed for this context"); }
 //: new Function(1) FUNCTION
 static Value function_construct(Function* f, Value self, u32 argc, const Value* argv) { no_code(); }
+//: new ASYNC_FUNCTION.AsyncFunction(1) ASYNC_FUNCTION
+static Value async_function_construct(Function* f, Value self, u32 argc, const Value* argv) { no_code(); }
+//: new GENERATOR_FUNCTION.GeneratorFunction(1) GENERATOR_FUNCTION
+static Value generator_function_construct(Function* f, Value self, u32 argc, const Value* argv) { no_code(); }
+//: new ASYNC_GENERATOR_FUNCTION.AsyncGeneratorFunction(1) ASYNC_GENERATOR_FUNCTION
+static Value async_generator_function_construct(Function* f, Value self, u32 argc, const Value* argv) { no_code(); }
+
+// `Function.prototype` can be called itself.
+static Value do_nothing(Function* f, Value self, u32 argc, const Value* argv) { return UNDEFINED; }
+static const FunctionInfo nothing_info = { do_nothing, 0, 0, 0, F_BUILTIN };
 //: eval(1)
 static Value global_eval(Function* f, Value self, u32 argc, const Value* argv) {
   if (is_string(argv[0])) no_code();

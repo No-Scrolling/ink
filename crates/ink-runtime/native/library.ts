@@ -8,11 +8,13 @@
 //   //: get Map.prototype.size(0) I          a getter
 //   //: new Map(0) MAP                       a constructor and the prototype of what it makes
 //   //: new String(1) STRING S               the same, with what calling it without `new` returns
+//   //: new ASYNC_FUNCTION.AsyncFunction(1) ASYNC_FUNCTION   a constructor that is not a global
 //   //: ARRAY_ITERATOR.next(0) O             a method of a prototype that has no constructor
 //   //= Math.PI 3.141592653589793            a constant: a number, text, a symbol as `@iterator`, or a prototype
 //
-// A line that ends in `//? MAP` is left out until something can make an object with that prototype, and one
-// that ends in `//? timer_start` until something uses that function.
+// A line that ends in `//? MAP` is left out until something can make an object with that prototype, one that
+// ends in `//? timer_start` until something uses that function, `//? SYM_toStringTag` that symbol, and
+// `//? A_constructor` or `//? F_ASYNC` until the program itself mentions that property or kind of function.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -160,7 +162,8 @@ export class Library {
       if (member) { atoms.add(member); names.add(member); because(`.${member}`, "the app"); }
     }
     const takeBuiltin = (builtin: Builtin, from: string) => { if (!needed.has(builtin)) { needed.add(builtin); because(builtin.code, from); take([builtin.code], from); } };
-    const here = (name: string) => protos.has(name) || used.has(this.chunks.get(name)!);
+    const code = `${program.tables}\n${program.code}`, ofProgram = new Set(words(code));
+    const here = (name: string) => protos.has(name) || used.has(this.chunks.get(name)!) || (name.startsWith("SYM_") ? symbols.has(name.slice(4)) : /^[AF]_/.test(name) && ofProgram.has(name));
     const waiting: { needs: string[]; tokens: string[]; from: string }[] = [];
     const read = (token: string, from: string) => {
       if (token.startsWith("A_")) {
@@ -194,14 +197,13 @@ export class Library {
     const drain = () => {
       while (queue.length || resume()) for (const { tokens, from } of queue.splice(0)) for (const token of tokens) read(token, from);
     };
-    const code = `${program.tables}\n${program.code}`;
     /** Takes the lines that were waiting for a kind of object. */
     const resume = () => {
       const ready = waiting.filter(each => each.needs.some(here));
       for (const each of ready) { waiting.splice(waiting.indexOf(each), 1); take(each.tokens, each.from); }
       return ready.length > 0;
     };
-    take(words(code), "the app"); take(roots, "the host");
+    take([...ofProgram], "the app"); take(roots, "the host");
     for (const chunk of this.always) take(chunk.tokens, "the runtime");
     drain();
     const constructors = new Map(this.builtins.filter(each => each.kind === "new").map(each => [each.name, each]));
@@ -218,11 +220,13 @@ export class Library {
     const scarce = new Set(["constructor", "includes", "chunks", "windows"]);
     const asked = /\b(B_iterator_construct|start_generator)\b/.test(program.code);
     const wanted = (each: { holder: string; name: string }) => (each.holder === "" ? written : names).has(each.name) && live(each.holder) && !(each.holder === "Iterator.prototype" && scarce.has(each.name) && !asked);
+    /** A constructor that programs only find through its prototype. */
+    const hidden = (builtin: Builtin) => builtin.kind === "new" && builtin.holder !== "";
     for (let again = true; again;) {
       again = false;
       for (const builtin of this.builtins) {
         // A constructor also comes in through its prototype's `constructor`.
-        const reachable = wanted(builtin) || builtin.holder === "" && names.has(builtin.name) && !program.atoms.names.has(builtin.name) || builtin.kind === "new" && names.has("constructor") && protos.has(builtin.proto!) && code.includes("A_constructor");
+        const reachable = !hidden(builtin) && wanted(builtin) || builtin.holder === "" && names.has(builtin.name) && !program.atoms.names.has(builtin.name) || builtin.kind === "new" && names.has("constructor") && protos.has(builtin.proto!) && ofProgram.has("A_constructor");
         if (installed.has(builtin) || !reachable) continue;
         installed.set(builtin, true); takeBuiltin(builtin, `.${builtin.name}`); drain(); again = true;
       }
@@ -253,7 +257,7 @@ export class Library {
     };
     const nameOf = (builtin: Builtin) => builtin.name.startsWith("@") ? `[Symbol.${builtin.name.slice(1)}]` : builtin.name;
     // Only a program that reads descriptors can come by an accessor and ask what it is called.
-    const described = [...needed].some(builtin => /^(getOwnPropertyDescriptors?|__lookup[GS]etter__)$/.test(builtin.name));
+    const described = this.builtins.some(builtin => /^(getOwnPropertyDescriptors?|__lookup[GS]etter__)$/.test(builtin.name) && here(builtin.code));
     const calledBy = (builtin: Builtin) => described && (builtin.kind === "get" || builtin.kind === "set") ? `${builtin.kind} ${nameOf(builtin)}` : nameOf(builtin);
     for (const builtin of functions.values()) keyFor(calledBy(builtin));
     const prototypes = [...used].filter(chunk => chunk.prototype).map(chunk => chunk.prototype!);
@@ -262,7 +266,7 @@ export class Library {
     const holderOf = (holder: string) => holder === "" ? "HOLDER_GLOBAL" : holder.endsWith(".prototype") ? `PROTO_${constructors.get(holder.slice(0, -10))!.proto}`
       : /^[A-Z_]+$/.test(holder) && holder !== "JSON" ? `PROTO_${holder}` : constructors.has(holder) ? `HOLDER_STATIC(PROTO_${constructors.get(holder)!.proto})` : `HOLDER_${holder.toUpperCase()}`;
     const kinds = { method: "INSTALL_VALUE", new: "INSTALL_VALUE", get: "INSTALL_GET", set: "INSTALL_SET" };
-    for (const builtin of installed.keys()) install(holderOf(builtin.holder), `{ ${keyOf(builtin.name)}, ${kinds[builtin.kind]}, BUILTIN(B_${builtin.code}) }`);
+    for (const builtin of installed.keys()) if (!hidden(builtin)) install(holderOf(builtin.holder), `{ ${keyOf(builtin.name)}, ${kinds[builtin.kind]}, BUILTIN(B_${builtin.code}) }`);
     for (const builtin of needed) if (builtin.kind === "new" && names.has("constructor") && !this.#find(`${builtin.name}.prototype`, "constructor", "get")) install(`PROTO_${builtin.proto}`, `{ A_constructor, INSTALL_VALUE, BUILTIN(B_${builtin.code}) }`);
     for (const constant of this.constants) if (wanted(constant)) {
       const { value } = constant;

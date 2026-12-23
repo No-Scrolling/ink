@@ -866,6 +866,17 @@ fn reflect_set_reports_refusals_and_throws_what_a_setter_throws() {
 }
 
 #[test]
+fn functions_and_built_in_objects_tell_what_kind_they_are() {
+    let (_runtime, events) = spawn(source_script(
+        "async function waits() { await 1; }\nconst tag = value => Object.prototype.toString.call(value).slice(8, -1);\n__inkPost([(async () => 1).constructor.name, waits.constructor.name, waits[Symbol.toStringTag], tag(waits), waits instanceof Function, function* () {}.constructor.name, (() => 1).constructor.name, tag(() => 1), tag(Promise.resolve()), tag(new Float32Array(1)), tag(new Float64Array(1)), tag(new Uint8Array(1)), typeof Function.prototype, typeof Function.prototype(1)].join());",
+    ));
+    assert_eq!(
+        first_message_or_error(&events).unwrap(),
+        Value::from("AsyncFunction,AsyncFunction,AsyncFunction,AsyncFunction,true,GeneratorFunction,Function,Function,Promise,Float32Array,Float64Array,Uint8Array,function,undefined")
+    );
+}
+
+#[test]
 fn a_repeated_group_matches_past_65535_times() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost(String(/^(?:a|bc)+$/.test('bc'.repeat(70000))));",
