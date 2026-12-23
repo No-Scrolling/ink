@@ -45,6 +45,7 @@ static const u16 cell_sizes[CLASSES - SMALL_CLASSES] = { 640, 768, 1024, 1360, 2
 
 INLINE Block* block_at(u32 index) { return (Block*)(H->base + (size_t)index * BLOCK_BYTES); }
 INLINE u32 cell_at(const Block* block, u32 offset) { return (u64)(offset - BLOCK_HEADER) * block->inverse >> 32; }
+INLINE Cell* cell_start(const Block* block, u32 cell) { return (Cell*)((u8*)block + BLOCK_HEADER + (size_t)cell * block->cell); }
 INLINE u32 class_of(size_t bytes) {
   if (bytes <= 512) return bytes ? (bytes - 1) / 16 : 0;
   u32 c = 0;
@@ -89,8 +90,8 @@ COLD static void next_run(u32 class) {
     const u32 start = next_cell(block, cell, false);
     if (start == block->count) continue;
     cell = next_cell(block, start, true);
-    run->next = (u8*)block + BLOCK_HEADER + (size_t)start * block->cell;
-    run->end = (u8*)block + BLOCK_HEADER + (size_t)cell * block->cell;
+    run->next = (u8*)cell_start(block, start);
+    run->end = (u8*)cell_start(block, cell);
     run->block = index;
     run->cell = cell;
     memset(run->next, 0, run->end - run->next);
@@ -179,6 +180,10 @@ static void mark_cell(const void* p) {
   u32 index = ((u8*)p - H->base) / BLOCK_BYTES;
   Block* block = block_at(index);
   const u32 cell = H->state[index] == 1 ? cell_at(block, (u8*)p - (u8*)block) : 0;
+#ifdef COLLECT_EVERY
+  // Only cells in use can be reached, and by where they start.
+  if (H->state[index] - 1u > 1 || p != cell_start(block, cell) || !((Cell*)p)->kind) __builtin_trap();
+#endif
   const u64 bit = 1ull << (cell & 63);
   if (block->marks[cell >> 6] & bit) return;
   block->marks[cell >> 6] |= bit;
@@ -207,7 +212,7 @@ static void mark_word(u64 word) {
   if (offset < BLOCK_HEADER) return;
   const u32 cell = cell_at(block, offset);
   if (cell >= block->count) return;
-  Cell* start = (Cell*)((u8*)block + BLOCK_HEADER + (size_t)cell * block->cell);
+  Cell* start = cell_start(block, cell);
   if (start->kind) mark_cell(start);
 }
 
@@ -282,7 +287,24 @@ static bool prune(Shape* shape) {
   return used;
 }
 
+// Clears the kind of each cell that the last collection found dead and nobody has been given since. What it
+// points at may belong to others by now, so an old pointer to it on the stack must not bring it back.
+ONCE static void forget_dead(void) {
+  for (u32 class = 0; class < CLASSES; class++) {
+    const Run* run = &H->runs[class];
+    if (run->full) continue;
+    u32 cell = run->cell;
+    for (u32 index = run->block ? run->block : H->first[class]; index; index = block_at(index)->next, cell = 0) {
+      const Block* block = block_at(index);
+      while ((cell = next_cell(block, cell, false)) < block->count) {
+        for (const u32 end = next_cell(block, cell, true); cell < end; cell++) cell_start(block, cell)->kind = K_FREE;
+      }
+    }
+  }
+}
+
 __attribute__((noinline)) static void collect_from(uintptr_t stack) {
+  forget_dead();
   for (u32 i = 1; i < H->used; i++) if (H->state[i] == 1 || H->state[i] == 2) memset(block_at(i)->marks, 0, sizeof block_at(i)->marks);
   mark_stacks(stack);
   mark_program();
