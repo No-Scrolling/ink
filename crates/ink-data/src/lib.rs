@@ -12,6 +12,10 @@ mod backend;
 #[cfg(feature = "store")]
 pub use backend::{Cancellation, DatabaseBackend, DatabaseConnection};
 
+/// The connection a database thread opens at its first call.
+#[cfg(feature = "store")]
+type Connection = Option<Box<dyn DatabaseConnection>>;
+
 #[cfg(feature = "crypto")]
 mod crypto;
 #[cfg(feature = "store")]
