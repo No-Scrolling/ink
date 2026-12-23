@@ -32,10 +32,6 @@ function owner(file: string, section: string): string {
   const program = file.match(/(?:^|[-(/])(app|worker|overlay|programs?)(?:-[\da-f]+)?\.o/)?.[1];
   if (program) {
     const part = /^(fn|known|run|info)_/.test(symbol) ? "compiled code"
-      : symbol === "porf_thk" ? "porf_thk"
-      : symbol.startsWith("p_builtins") ? "builtins"
-      : symbol.startsWith("p_main") ? "bundle"
-      : /^p_\w*?_/.test(symbol) ? "Ink globals"
       : symbol ? "C runtime and data" : "literals";
     return `${program}: ${part}`;
   }
