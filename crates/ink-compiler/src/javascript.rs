@@ -84,7 +84,6 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     write_if_changed(&project.work_path().join("native-lists.js"), include_bytes!("native-lists.js"))?;
     write_if_changed(&project.work_path().join("code-formats.js"), include_bytes!("code-formats.js"))?;
     write_if_changed(&project.work_path().join("elements.json"), include_bytes!("elements.json"))?;
-    write_if_changed(&project.work_path().join("props.json"), include_bytes!("../../ink-protocol/src/props.json"))?;
     write_if_changed(&project.work_path().join("web-usage.js"), include_bytes!("web-usage.js"))?;
     write_if_changed(&project.work_path().join("file-routes.js"), include_bytes!("file-routes.js"))?;
     let app = serde_json::json!({ "name": project.config.name, "package": project.config.package, "version": project.config.version }).to_string();

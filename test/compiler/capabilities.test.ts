@@ -402,7 +402,7 @@ test("an unknown overlay host is rejected", async () => {
 }, 60_000);
 
 const everyElement = `import { useState } from "react";
-import { Button, Confirmation, ConversationScreen, ErrorState, Field, Image, LinkPreview, Row, Screen, Tabs, Text, Toggle } from "ink";
+import { Avatar, Button, Canvas, CanvasPath, Confirmation, ConversationScreen, ErrorState, Field, Image, LinkPreview, Row, Screen, Tabs, Text, Toggle } from "ink";
 export default function Page() {
   const [page, setPage] = useState(0);
   if (page === 1) return <ConversationScreen title="Chat" messages={[]} draft="" onDraftChange={() => {}} onSend={() => {}} />;
@@ -415,6 +415,8 @@ export default function Page() {
     <Field label="Name" onPress={() => {}}>Ink</Field>
     <Toggle label="On" value={false} onChange={() => {}} />
     <Row title="Row" />
+    <Avatar src="https://example.com/b.jpg" />
+    <Canvas width={4} height={4}><CanvasPath points={[[0, 0], [4, 4]]} /></Canvas>
     <LinkPreview url="https://example.com" />
     <Image src="https://example.com/a.jpg" width={4} height={3} zoomable horizontalGuides={[0.5]} />
   </Screen>;
@@ -426,7 +428,7 @@ test("a release leaves out an element or property only when its program cannot n
   await withProject(async root => {
     expect(await compile(root, true, "native")).toMatchObject({ exitCode: 0 });
     expect((await manifest(root)).without).toEqual(expect.arrayContaining([
-      "action-bar", "field", "footer", "gestures", "justify", "link-preview", "marquee", "overlay-bars", "pinned-footer",
+      "action-bar", "avatar", "canvas-path", "field", "footer", "gestures", "justify", "link-preview", "marquee", "overlay-bars", "pinned-footer",
       "row", "strikethrough", "tabs", "title-action", "toggle",
       ".letterSpacing", ".maxLines", ".onLongPress", ".leftIcon",
     ]));

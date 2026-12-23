@@ -7,7 +7,6 @@ import { compileNativeLists } from "./native-lists.js";
 import { webEntry } from "./web-usage.js";
 import { allFormats, codeFormats } from "./code-formats.js";
 import elementGroups from "./elements.json";
-import elementProps from "./props.json";
 const [root, entry, output, profile = "release", routing, target] = Bun.argv.slice(2);
 const development = profile === "development";
 // Links the entries of a release, which already have a bundle each, into what one program compiles.
@@ -377,10 +376,8 @@ function htmlDecoder(...args) {
 // Keeps the paths that head the code of each module, and the names of functions.
 const readable = { whitespace: false, identifiers: false, syntax: true };
 
-const nativeTools = async file => {
-  const sdk = process.env.INK_RELEASE_ROOT ?? resolve(await realpath(frameworkDirectory), "../../..");
-  return import(resolve(sdk, "crates/ink-runtime/native", file));
-};
+const crates = async file => resolve(process.env.INK_RELEASE_ROOT ?? resolve(await realpath(frameworkDirectory), "../../.."), "crates", file);
+const nativeTools = async file => import(await crates(`ink-runtime/native/${file}`));
 
 // The web APIs as a script, for the bundles which use `networkEntry`. With `whole`, all that `bundle`
 // can name is left in and still a module, to find which names the web runtime reads.
@@ -625,7 +622,7 @@ if (!native) capabilities.add("every-property");
 // only compared with, a `.property` by a key or string it can set, and a `=value` by its string.
 const elements = new Set();
 const named = new Map();
-const properties = elementProps.map(name => `.${name}`);
+const properties = (await Bun.file(await crates("ink-protocol/src/props.json")).json()).map(name => `.${name}`);
 const groups = { ...elementGroups, ...Object.fromEntries(properties.map(name => [name, [name]])) };
 for (const [group, names] of Object.entries(groups)) {
   for (const name of names) named.set(name, [...named.get(name) ?? [], group]);

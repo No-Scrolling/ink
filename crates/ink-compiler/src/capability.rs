@@ -83,7 +83,7 @@ impl Capability {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Capabilities {
     set: BTreeSet<Capability>,
-    /// The groups of `elements.json` which the program cannot name.
+    /// The groups of `elements.json` which the program cannot name, and behind a dot the properties no element can have.
     without: Vec<String>,
     /// The barcode formats the program can draw and scan, or `None` for all of them.
     drawn_formats: Option<BTreeSet<String>>,
