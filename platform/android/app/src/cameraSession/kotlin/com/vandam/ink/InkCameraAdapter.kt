@@ -454,7 +454,8 @@ private class InkCameraAdapter(
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ))
             selected.start()
-            openCameraAfterLayout {
+            // The camera waits for its preview's surface, which follows the layout.
+            selected.camera.open {
                 publish(controller, state(controller, "active"))
                 completeRequest(NativeResult.Success(""))
             }
@@ -493,7 +494,7 @@ private class InkCameraAdapter(
             feature?.start()
             updateReview(controller, null)
             mountPreview(portal?.takeIf { it.controller == controller })
-            openCameraAfterLayout {}
+            feature?.camera?.open {}
         }
 
         override fun review(source: String, saving: Boolean) {
@@ -559,37 +560,6 @@ private class InkCameraAdapter(
             if (session === this) {
                 session = null
             }
-        }
-
-        private fun openCameraAfterLayout(onReady: () -> Unit) {
-            val active = feature ?: return
-            val target = active.view
-            fun open() {
-                if (!closed && !reviewing) active.camera.open(onReady)
-            }
-            if (target.isAttachedToWindow && target.isLaidOut && target.width > 0 && target.height > 0) {
-                open()
-                return
-            }
-            target.addOnLayoutChangeListener(
-                object : View.OnLayoutChangeListener {
-                    override fun onLayoutChange(
-                        view: View,
-                        left: Int,
-                        top: Int,
-                        right: Int,
-                        bottom: Int,
-                        oldLeft: Int,
-                        oldTop: Int,
-                        oldRight: Int,
-                        oldBottom: Int,
-                    ) {
-                        if (!target.isAttachedToWindow || right <= left || bottom <= top) return
-                        target.removeOnLayoutChangeListener(this)
-                        open()
-                    }
-                },
-            )
         }
 
         private fun completeRequest(result: NativeResult) {
