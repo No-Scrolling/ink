@@ -982,6 +982,14 @@ fn concat_called_on_the_array_prototype_joins_its_arguments() {
 }
 
 #[test]
+fn dates_have_time_zones_of_one_digit() {
+    let (_runtime, events) = spawn(source_script(
+        "__inkPost(new Date('Mon, 11 Feb 2019 09:46:50 GMT+1').toISOString());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("2019-02-11T08:46:50.000Z"));
+}
+
+#[test]
 fn a_bigint_literal_names_a_property() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost(Object.keys({ 999999999999999999n: 1, 1n() {}, 0x10n: 3 }).join());",
