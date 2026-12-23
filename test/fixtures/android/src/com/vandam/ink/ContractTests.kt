@@ -24,6 +24,7 @@ internal class ContractTests(private val context: Context) {
         test("secure store uses Android Keystore and survives reopening", ::securePersistence)
         test("secure store authenticates ciphertext and credential names", ::secureAuthentication)
         test("managed files hide paths and reject traversal and outside storage", ::managedFiles)
+        test("shared files are read at their address, and nothing outside their folder is", ::sharedFiles)
         test("streams read managed ranges and local camera bytes", ::fileStreams)
         test("streams cancel queued file work and close upload ownership", ::streamCancellation)
         test("streams send a real HTTP upload and receive response bytes", ::httpStreams)
@@ -258,6 +259,31 @@ internal class ContractTests(private val context: Context) {
             if (JSONObject(chunk.value).getBoolean("done")) return output.toByteArray()
         }
         error("Response did not terminate within 100 reads")
+    }
+
+    private fun sharedFiles() {
+        val folder = InkShareProvider.shares(context)
+        val file = java.io.File(folder, "1/Résumé 50% #2.pdf")
+        val secret = java.io.File(context.cacheDir, "secret.txt")
+        try {
+            file.parentFile!!.mkdirs(); file.writeBytes(byteArrayOf(2, 3, 5, 7)); secret.writeText("secret")
+            val resolver = context.contentResolver
+            val address = InkShareProvider.uri(context, file)
+            // Another app gets the address as text.
+            val received = android.net.Uri.parse(address.toString())
+            check(resolver.openInputStream(received)!!.use { it.readBytes() }.contentEquals(byteArrayOf(2, 3, 5, 7)))
+            equal("application/pdf", resolver.getType(received))
+            resolver.query(received, null, null, null, null)!!.use { row ->
+                check(row.moveToFirst())
+                equal("Résumé 50% #2.pdf", row.getString(row.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME)))
+                equal(4, row.getInt(row.getColumnIndexOrThrow(android.provider.OpenableColumns.SIZE)))
+            }
+            for (path in listOf("../secret.txt", "..%2Fsecret.txt", "1/../../secret.txt", "")) {
+                val outside = android.net.Uri.parse("content://${context.packageName}.ink.files/$path")
+                check(runCatching { resolver.openInputStream(outside)!!.close() }.isFailure) { "$path was opened" }
+            }
+            check(runCatching { resolver.openOutputStream(received)!!.close() }.isFailure) { "A shared file was opened for writing" }
+        } finally { file.parentFile!!.deleteRecursively(); secret.delete() }
     }
 
     private fun fileStreams() = withStreams { streams, _ ->
