@@ -281,6 +281,70 @@ fn moving_the_visible_anchor_in_one_splice_batch_matches_full_reconciliation() {
 }
 
 #[test]
+fn rows_that_change_come_and_go_in_one_update_end_in_the_order_of_the_items() {
+    let mut app = list();
+    let mut seed = 7_u32;
+    let mut random = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % below
+    };
+    let mut items: Vec<(String, String)> = (0..40).map(|id| (format!("n{id}"), format!("Row {id}"))).collect();
+    let mut made = items.len();
+    let mut mixed = 0;
+    for step in 0..300 {
+        for _ in 0..random(3) {
+            let at = random(items.len());
+            items[at].1 = format!("Row {at} of step {step}");
+        }
+        for _ in 0..=random(2) {
+            let at = [0, items.len(), random(items.len())][random(3)];
+            let count = random(3) + 1;
+            if random(2) == 0 && items.len() > 30 {
+                items.drain(at.min(items.len() - count)..(at + count).min(items.len()));
+            } else {
+                items.splice(at..at, (made..made + count).map(|id| (format!("n{id}"), format!("Row {id}"))));
+                made += count;
+            }
+        }
+        if random(12) == 0 {
+            let (from, to) = (random(items.len()), random(items.len()));
+            items.swap(from, to);
+        }
+        items.truncate(60);
+        app.runtime.send(ink_test::parsed(json!({"type":"test", "command":"show",
+            "items":items.iter().map(|(id, label)| json!({"id":id, "label":label})).collect::<Vec<_>>()}))).unwrap();
+        let Event::Commit(commit) = next_event(&app.events, Instant::now() + WAIT) else {
+            panic!("expected a native commit for step {step}");
+        };
+        let sent = |field: &str| commit.0.iter().any(|op| match op {
+            Operation::Update { props, .. } => ink_test::object(props).get(field)
+                .is_some_and(|value| value.as_array().is_none_or(|rows| !rows.is_empty())),
+            _ => false,
+        });
+        mixed += usize::from(sent("itemSplice") && sent("itemChanges"));
+        app.tree.apply(commit, &mut app.engine).unwrap();
+
+        let expected: Vec<_> = items.iter().map(|(_, label)| format!("A: {label}")).collect();
+        let shown = |app: &SceneApp| app.labels().into_iter().filter(|label| label.starts_with("A: ")).collect::<Vec<_>>();
+        app.engine.scroll_by(-f32::MAX);
+        app.refresh();
+        let labels = shown(&app);
+        assert!(labels.len() > 5 && expected.starts_with(&labels), "step {step}: {labels:?} at the start of {expected:?}");
+        app.engine.scroll_by(f32::MAX);
+        app.refresh();
+        let labels = shown(&app);
+        assert!(labels.len() > 5 && expected.ends_with(&labels), "step {step}: {labels:?} at the end of {expected:?}");
+        let (visible, x, y) = app.visible_label("A: ");
+        let index = expected.iter().position(|label| *label == visible).unwrap();
+        let (id, label) = &items[index];
+        assert_eq!(app.tap(x, y), json!({"type":"selected", "key":id, "index":index, "prefix":"A", "label":label}));
+    }
+    assert!(mixed > 50, "only {mixed} updates sent insertions or removals together with changed rows");
+}
+
+#[test]
 fn inserting_between_rows_sends_only_the_insert_and_updates_visible_order() {
     let mut app = list();
     app.engine.scroll_by(app.engine.scroll_max() / 2.0);
