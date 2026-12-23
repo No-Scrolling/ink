@@ -219,7 +219,8 @@ export class Library {
     /** Methods of iterators with names that much else has, which wait for a program that names `Iterator`, or has generators. */
     const scarce = new Set(["constructor", "includes", "chunks", "windows"]);
     const asked = /\b(B_iterator_construct|start_generator)\b/.test(program.code);
-    const wanted = (each: { holder: string; name: string }) => (each.holder === "" ? written : names).has(each.name) && live(each.holder) && !(each.holder === "Iterator.prototype" && scarce.has(each.name) && !asked);
+    // A name that the program also sets is looked up, and until then it is what the language gives.
+    const wanted = (each: { holder: string; name: string }) => each.holder === "" && this.replaced.has(each.name) || (each.holder === "" ? written : names).has(each.name) && live(each.holder) && !(each.holder === "Iterator.prototype" && scarce.has(each.name) && !asked);
     /** A constructor that programs only find through its prototype. */
     const hidden = (builtin: Builtin) => builtin.kind === "new" && builtin.holder !== "";
     for (let again = true; again;) {
