@@ -473,9 +473,8 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         }
     })
     if (variant == "release") {
-        val without = providers.environmentVariable("INK_WITHOUT_OVERRIDE").orElse(inkWithout)
-        inputs.property("inkWithout", without)
-        environment("INK_WITHOUT", without.get())
+        inputs.property("inkWithout", inkWithout)
+        environment("INK_WITHOUT", inkWithout.get())
         // The pinned toolchain is stable, and rebuilding std needs its unstable flags.
         environment("RUSTC_BOOTSTRAP", "1")
         environment(
