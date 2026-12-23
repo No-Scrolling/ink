@@ -222,7 +222,20 @@ static Value capability_function(Function* f, Value self, u32 argc, const Value*
 }
 static const FunctionInfo capability_info = { capability_function, 0, 2, 2, 0 };
 
-static bool is_our_promise(Value constructor) { return is_undefined(constructor) || constructor == S->statics[PROTO_PROMISE] || (is_builtin(constructor)); }
+// `Promise` itself, once the program has read it as a value.
+static Value read_promise(void) {
+  Value made = 0;
+  made = S->functions[B_promise_construct]; //? promise_construct
+  return made ? made : UNDEFINED;
+}
+static bool is_our_promise(Value constructor) { return is_undefined(constructor) || is_builtin(constructor) || constructor == read_promise(); }
+
+// What a static method of `Promise` was called on.
+static Value this_constructor(Value self) {
+  // Undefined is what a call written as `Promise.all` passes.
+  if (!is_object(self) && !is_builtin(self) && !is_undefined(self)) js_type_error("Promise method called on a value that is not a constructor");
+  return self;
+}
 
 static Capability capability_new(Value constructor) {
   if (is_our_promise(constructor)) return (Capability){ promise_new(), UNDEFINED, UNDEFINED };
@@ -298,16 +311,16 @@ static Value promise_from(Value constructor, Value v) {
   return c.promise;
 }
 //: Promise.resolve(1) O
-static Value promise_resolved(Function* f, Value self, u32 argc, const Value* argv) { return promise_from(self, argv[0]); }
+static Value promise_resolved(Function* f, Value self, u32 argc, const Value* argv) { return promise_from(this_constructor(self), argv[0]); }
 //: Promise.reject(1) O
 static Value promise_rejected(Function* f, Value self, u32 argc, const Value* argv) {
-  Capability c = capability_new(self);
+  Capability c = capability_new(this_constructor(self));
   capability_settle(&c, true, argv[0]);
   return c.promise;
 }
 //: Promise.withResolvers(0) O
 static Value promise_with_resolvers(Function* f, Value self, u32 argc, const Value* argv) {
-  Capability c = capability_new(self);
+  Capability c = capability_new(this_constructor(self));
   const Value result = js_plain();
   Value functions[2] = { c.resolve, c.reject };
   if (is_undefined(c.resolve)) resolving_functions(c.promise, functions);
@@ -315,6 +328,20 @@ static Value promise_with_resolvers(Function* f, Value self, u32 argc, const Val
   js_define(result, A_resolve, functions[0], P_PLAIN);
   js_define(result, A_reject, functions[1], P_PLAIN);
   return result;
+}
+
+//: Promise.try(1) O
+static Value promise_try(Function* f, Value self, u32 argc, const Value* argv) {
+  const Value constructor = this_constructor(self);
+  Try frame;
+  if (js_try(&frame)) {
+    Capability c = capability_new(constructor);
+    capability_settle(&c, true, S->exception);
+    return c.promise;
+  }
+  const Value result = js_call(argv[0], UNDEFINED, argc ? argc - 1 : 0, argv + 1);
+  js_leave(&frame);
+  return promise_from(constructor, result);
 }
 
 // `all`, `allSettled`, `any` and `race`. The state shared by an iteration's functions is a vector of
@@ -353,11 +380,18 @@ static Value combine_function(Function* f, Value self, u32 argc, const Value* ar
 static const FunctionInfo combine_info = { combine_function, 0, 1, 1, 0 };
 
 static Value combine(Value constructor, Value iterable, enum Combine kind) {
-  Capability c = capability_new(constructor);
+  Capability c = capability_new(this_constructor(constructor));
   Try frame;
   if (js_try(&frame)) { capability_settle(&c, true, S->exception); return c.promise; }
-  const Value resolve = is_our_promise(constructor) ? UNDEFINED : js_get(constructor, A_resolve);
-  if (!is_undefined(resolve) && !is_callable(resolve)) js_type_error("Promise resolve is not a function");
+  // HOLE stands for our own `resolve`, which only a program that has read `Promise` can have replaced.
+  Value resolve = HOLE;
+  if (!is_our_promise(constructor)) resolve = js_get(constructor, A_resolve);
+  else if (!is_undefined(read_promise())) {
+    constructor = read_promise();
+    resolve = js_get(constructor, A_resolve);
+    if (is_builtin(resolve) ? builtins[(u32)resolve].code == promise_resolved : is_kind(resolve, K_FUNCTION) && FUNCTION(resolve)->info->code == promise_resolved) resolve = HOLE; //? promise_resolved
+  }
+  if (resolve != HOLE && !is_callable(resolve)) js_type_error("Promise resolve is not a function");
   Vector* shared = vector_new(SHARED_COUNT);
   shared->items[SHARED_PROMISE] = c.promise; shared->items[SHARED_RESOLVE] = c.resolve; shared->items[SHARED_REJECT] = c.reject;
   shared->items[SHARED_RESULTS] = js_array(0, NULL);
@@ -368,7 +402,7 @@ static Value combine(Value constructor, Value iterable, enum Combine kind) {
   js_iterate(&it, iterable);
   u32 index = 0;
   for (Value v; (v = js_step(&it)) != HOLE; index++) {
-    const Value each = is_undefined(resolve) ? promise_of(v) : js_call1(resolve, constructor, v);
+    const Value each = resolve == HOLE ? promise_of(v) : js_call1(resolve, constructor, v);
     Value both[2] = { functions[0], functions[1] };
     if (kind != COMBINE_RACE) {
       array_push(ARR(shared->items[SHARED_RESULTS]), UNDEFINED);
