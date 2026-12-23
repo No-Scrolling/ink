@@ -3,13 +3,11 @@ package com.vandam.ink
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Color
 import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowInsets
 import android.view.WindowInsetsController
-import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import java.io.File
@@ -22,13 +20,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setWindowAnimations(0)
         window.setDecorFitsSystemWindows(false)
-        window.attributes = window.attributes.apply {
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-        }
-        window.statusBarColor = Color.BLACK
-        window.navigationBarColor = Color.BLACK
 
         runtime = InkUiRuntime(this, InkBundle(this, "app"), { runtime ->
             InkActivityBindings(this, runtime) { createAppNativeAdapters(this) }.also { bindings = it }
@@ -92,6 +84,8 @@ class MainActivity : Activity() {
     override fun onBackPressed() = handleBack()
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Only LightOS takes keys from the window before the activity does.
+        if (!BuildConfig.INK_LIGHT_SDK_ENABLED) return super.dispatchKeyEvent(event)
         onUserInteraction()
         if (window.superDispatchKeyEvent(event)) return true
         if (bindings.forwardDeviceKey(event)) return true
