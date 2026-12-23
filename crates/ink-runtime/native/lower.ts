@@ -880,7 +880,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     if (fn.type === "Super") return superCall(node);
     if (node.immediate && direct(node.immediate)) return callDirect(node.immediate, args);
     // How a library asks for the global object without knowing its name.
-    if (fn.type === "CallExpression" && globalNamed(fn.callee) === "Function" && fn.arguments.length === 1 && fn.arguments[0].value === "return this") return op("S->global", T.object);
+    if ((fn.type === "CallExpression" || fn.type === "NewExpression") && globalNamed(fn.callee) === "Function" && fn.arguments.length === 1 && /^\s*return this;?\s*$/.test(fn.arguments[0].value)) return op("S->global", T.object);
     if (fn.type === "Identifier" && !spreads(args) && !node.optional) {
       const binding = names.bindingOf.get(fn);
       if (binding?.known && direct(binding.known)) return callDirect(binding.known, args, binding);
