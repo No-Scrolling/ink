@@ -188,6 +188,7 @@ typedef struct Instance {
   InkBytes in;                  // What is left of the one being read.
   u32 entry;
   bool failed, started;
+  bool indexed;                 // Whether an object's shape has ever had an index for a name.
   Try guard;                    // Where a call from the host resumes after `die`.
   char message[128];
   CacheEntry cache[CACHE_SIZE];

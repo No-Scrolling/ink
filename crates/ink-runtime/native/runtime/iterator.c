@@ -25,6 +25,7 @@ static bool is_native(const Iterator* it, Code next, u32 type) {
 }
 
 static bool plain_iterable(Value v) {
+  if (!has_length(v) && js_get(v, A_length) != integer(OBJ(v)->cell.length)) return false;
   const Value method = get_slow(v, SYM_iterator, v, true);
   return is_builtin(method) ? builtins[(u32)method].code == array_values : is_kind(method, K_FUNCTION) && FUNCTION(method)->info->code == array_values;
 }

@@ -158,6 +158,7 @@ static Shape* shape_unique(Shape* from) {
 #define MOST_SHARED 64
 
 static Shape* shape_add(Shape* from, Key key, u32 flags) {
+  if (ATOM(key).index != NOT_INDEX) S->indexed = true;
   if (from->cell.flags & SHAPE_UNIQUE) {
     props_push(from, (Prop){ key, flags });
     if (from->index) {
@@ -210,14 +211,14 @@ static Shape* own_shape(Obj* o) {
 
 // Objects
 
-static Obj* object_new(Shape* shape, u32 slots) {
+INLINE Obj* object_new(Shape* shape, u32 slots) {
   Obj* o = gc_alloc(sizeof(Plain) + slots * 8, K_OBJECT);
   o->cell.aux = slots;
   o->shape = shape;
   return o;
 }
 
-static Obj* object_alloc(size_t bytes, enum Kind kind, enum Proto proto) {
+INLINE Obj* object_alloc(size_t bytes, enum Kind kind, enum Proto proto) {
   Obj* o = gc_alloc(bytes, kind);
   o->shape = S->plain[proto];
   return o;
@@ -277,7 +278,7 @@ static void add_absent(Obj* o, CacheEntry* c, Value v) {
   if (c->shape == from && c->key == key && !(o->shape->cell.flags & SHAPE_UNIQUE)) c->next = o->shape;
 }
 
-static Vector* vector_new(u32 length) {
+INLINE Vector* vector_new(u32 length) {
   Vector* v = gc_alloc(sizeof(Vector) + (size_t)length * 8, K_VECTOR);
   v->cell.length = length;
   return v;
@@ -401,17 +402,29 @@ INLINE CacheEntry* cached(Obj* o, Key key) {
 }
 INLINE Value* cached_slot(Obj* o, const CacheEntry* c) { return slot(c->holder ? c->holder : o, c->slot); }
 
-static Value js_get(Value v, Key key) {
+__attribute__((noinline)) static Value get_missed(Value v, Key key) {
   if (likely(is_object(v))) {
     Obj* o = OBJ(v);
-    const CacheEntry* c = cached(o, key);
+    const CacheEntry* c = look_up(o, key);
     if (likely(c)) {
       const Value found = *cached_slot(o, c);
-      if (unlikely(c->key != key)) return is_undefined(GETTER(found)) ? UNDEFINED : js_call0(GETTER(found), v);
+      if (c->key != key) return is_undefined(GETTER(found)) ? UNDEFINED : js_call0(GETTER(found), v);
       if (likely(!is_builtin(found))) return found;
     }
   }
   return get_slow(v, key, v, false);
+}
+// Calls nothing on the way that most reads take, so that it needs no stack.
+static Value js_get(Value v, Key key) {
+  if (likely(is_object(v))) {
+    Obj* o = OBJ(v);
+    const CacheEntry* c = CACHE_AT(o->shape, key);
+    if (likely(c->shape == o->shape && c->key == key)) {
+      const Value found = *cached_slot(o, c);
+      if (likely(!is_builtin(found))) return found;
+    }
+  }
+  return get_missed(v, key);
 }
 
 static Value js_get_with(Value v, Key key, Value receiver) { return get_slow(v, key, receiver, false); }
@@ -479,7 +492,7 @@ static bool js_try_set(Value target, Key key, Value value, Value receiver) {
   return true;
 }
 
-static void js_set(Value target, Key key, Value value) {
+__attribute__((noinline)) static void set_missed(Value target, Key key, Value value) {
   if (likely(is_object(target))) {
     Obj* o = OBJ(target);
     CacheEntry* c = cached(o, key);
@@ -492,6 +505,17 @@ static void js_set(Value target, Key key, Value value) {
     }
   }
   if (!js_try_set(target, key, value, target)) read_only(key);
+}
+static void js_set(Value target, Key key, Value value) {
+  if (likely(is_object(target))) {
+    Obj* o = OBJ(target);
+    const CacheEntry* c = CACHE_AT(o->shape, key);
+    if (likely(c->shape == o->shape && c->key == key && c->writable && c->slot < o->cell.aux && !(o->cell.flags & SHAPE_PROTO))) {
+      ((Plain*)o)->slots[c->slot] = value;
+      return;
+    }
+  }
+  set_missed(target, key, value);
 }
 
 // `super.key = value`, where `super` is `base`.
@@ -912,11 +936,10 @@ static bool is_sealed(Value v, bool frozen) {
 // Elements
 
 INLINE bool as_index(Value v, u32* index) {
-  if (!is_number(v)) return false;
+  // What is not a number is a NaN here, which equals nothing.
   const double d = to_double(v);
-  if (!(d >= 0 && d < 4294967295.0)) return false;
   *index = (u32)d;
-  return *index == d;
+  return *index == d && *index != NOT_INDEX;
 }
 
 static Value js_elem(Value target, Value key) {
