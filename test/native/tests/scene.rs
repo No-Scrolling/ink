@@ -1,7 +1,7 @@
 use ink_protocol::Operation;
 use ink_runtime::Event;
 use ink_test::{SceneApp, WAIT, command, next_event};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::Instant;
 
 #[path = "support/canvas.rs"]
@@ -624,4 +624,85 @@ fn a_second_tap_calls_on_double_tap_instead_of_on_press() {
     std::thread::sleep(std::time::Duration::from_millis(350));
     assert!(!tap(&mut app, (x, y)));
     assert!(app.engine.take_native_request().is_none());
+}
+
+struct Parts {
+    seed: u32,
+    made: usize,
+}
+
+impl Parts {
+    fn random(&mut self, below: usize) -> usize {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        self.seed as usize % below
+    }
+
+    fn make(&mut self, depth: usize) -> Value {
+        self.made += 1;
+        let kind = if depth == 0 { "stack" } else { ["stack", "text", "extra", "hidden"][self.random(4)] };
+        let mut part = json!({"id":format!("p{}", self.made), "kind":kind, "label":format!("Part {}", self.made), "press":self.random(2) == 0});
+        let children: Vec<_> = if kind == "stack" && depth < 4 { (0..self.random(4) + 1).map(|_| self.make(depth + 1)).collect() } else { Vec::new() };
+        part["children"] = json!(children);
+        for _ in 0..3 { self.change_property(&mut part); }
+        part
+    }
+
+    fn change_property(&mut self, part: &mut Value) {
+        let (name, values) = [
+            ("gap", json!([null, 0, 12, 40])), ("size", json!([null, 20, 28, 45])), ("weight", json!([null, "light", "regular"])),
+            ("align", json!([null, "start", "center", "end"])), ("lines", json!([null, 1, 2])), ("press", json!([true, false])),
+            ("label", json!(["Short", "", "A longer label that needs more than one line of the screen when its text is large"])),
+        ][self.random(7)].clone();
+        let value = values[self.random(values.as_array().unwrap().len())].clone();
+        if value.is_null() { part.as_object_mut().unwrap().remove(name); } else { part[name] = value; }
+    }
+
+    fn change(&mut self, part: &mut Value, depth: usize) {
+        if self.random(3) == 0 { self.change_property(part); }
+        if part["kind"] != "stack" { return; }
+        let children = part["children"].as_array_mut().unwrap();
+        match self.random(8) {
+            0 if depth < 4 => { let at = self.random(children.len() + 1); children.insert(at, self.make(depth + 1)); }
+            1 if !children.is_empty() => { children.remove(self.random(children.len())); }
+            2 if !children.is_empty() => { let (from, to) = (self.random(children.len()), self.random(children.len())); children.swap(from, to); }
+            _ => {}
+        }
+        for child in children { if self.random(2) == 0 { self.change(child, depth + 1); } }
+    }
+}
+
+#[test]
+fn an_updated_screen_is_the_one_that_its_last_state_makes_from_nothing() {
+    let mut app = SceneApp::new("updates");
+    let mut parts = Parts { seed: 11, made: 0 };
+    let mut part = parts.make(0);
+    let mut taps = 0;
+    for step in 1..400 {
+        parts.change(&mut part, 0);
+        app.runtime.send(ink_test::parsed(json!({"type":"test", "command":"show", "part":part, "step":step}))).unwrap();
+        let shown = |app: &mut SceneApp, fresh: usize| {
+            let label = format!("Step {step} fresh {fresh}");
+            app.pump_until(|app| app.labels().contains(&label));
+            let scene = app.engine.scene();
+            let text: Vec<_> = scene.text.iter().filter(|run| !run.text.starts_with("Step ")).cloned().collect();
+            (text, scene.quads.clone(), scene.scroll_max)
+        };
+        let updated = shown(&mut app, step - 1);
+        // What is pressed must know the newest step, whichever elements changed to bring it.
+        let pressed = app.engine.scene().text.iter().filter(|run| run.text == "Short").map(|run| (run.rect.x + 1.0, run.rect.y + run.rect.height / 2.0)).next();
+        if let Some((x, y)) = pressed.filter(|(_, y)| *y < 1100.0) {
+            app.engine.tap(x, y);
+            if let Some(request) = app.engine.take_native_request() {
+                let routed = app.tree.route_native_message(request.event().expect("an event")).unwrap();
+                app.runtime.send(routed).unwrap();
+                assert_eq!(ink_test::message(&app.events, |value| value["type"] == "selected")["step"], step);
+                taps += 1;
+            }
+        }
+        command(&app.runtime, "again");
+        assert_eq!(updated, shown(&mut app, step), "step {step} shows {part}");
+    }
+    assert!(taps > 20, "only {taps} presses reached a part");
 }

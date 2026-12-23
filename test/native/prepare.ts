@@ -19,7 +19,7 @@ if (suites.some((suite) => !["runtime", "scene", "performance", "packages"].incl
 const root = resolve(import.meta.dir, "../..");
 const fixtures = {
   runtime: ["bridge", "split-web"],
-  scene: ["lists", "input", "navigation", "images", "canvas", "gestures"],
+  scene: ["lists", "input", "navigation", "images", "canvas", "gestures", "updates"],
   performance: ["react", "list", "rows", "navigation", "conversation", "playback", "automatic", "journeys"],
   packages: (await readdir(resolve(root, "test/packages/apps"))).filter((name) => !name.startsWith("_")),
 };
