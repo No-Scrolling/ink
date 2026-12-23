@@ -26,7 +26,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 | [`regexp.ts`](regexp.ts) | Compiles each regular expression literal to a program which the app holds as constant data |
 | [`parse.ts`](parse.ts) | Parses JavaScript with [Oxc](https://oxc.rs) |
 | [`emoji.ts`](emoji.ts) | Lists the strings of properties such as `\p{RGI_Emoji}`, from [`emoji.json`](emoji.json) |
-| [`modules/`](modules) | The globals that Ink writes in JavaScript, such as `AbortController` |
+| [`modules/`](modules) | The globals that Ink writes in JavaScript, such as `AbortController` and `structuredClone` |
 | [`runtime/`](runtime) | Values, memory, objects and built-in functions, in C |
 
 - A component or function whose every use is in sight is only given what is written there. A property that no element sets is `undefined`, so what depends on it goes, and with it the native code for a picture in a row or a link in a text.
