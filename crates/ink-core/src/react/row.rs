@@ -30,7 +30,7 @@ impl ReactTree {
 
     pub(super) fn render_avatar(&self, id: usize, props: &Props) -> Result<Node> {
         let src = string(props, prop!("src")).unwrap_or_default();
-        let fallback = super::super::ImageAsset::new(super::super::image_support()?, u64::MAX - 1, 256, 256, include_bytes!("../avatar.rgba.zlib"));
+        let fallback = super::super::ImageAsset::new(super::super::included(supported!("avatar"))?, u64::MAX - 1, 256, 256, include_bytes!("../avatar.rgba.zlib"));
         let source = if src.is_empty() { ImageSource::Asset(fallback.clone()) } else { image_source(src)? };
         let mut image = Node::image(super::super::image_support()?, source, Some(fallback), false, false, 72.0, 72.0, ImageFit::Cover);
         // Image retention and zoom state use the containing host's stable identity.

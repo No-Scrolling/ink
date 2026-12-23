@@ -384,6 +384,7 @@ impl ImageCache {
                         asset.width,
                         asset.height,
                     ),
+                    #[cfg(not(target_os = "android"))]
                     ImageAssetEncoding::Jpeg => {
                         let (width, height, pixels) = decode_encoded_image(asset.bytes.as_ref())?;
                         (Cow::Owned(pixels), width, height)
@@ -471,11 +472,6 @@ impl ImageCache {
             }
         });
     }
-}
-
-#[cfg(target_os = "android")]
-fn decode_encoded_image(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-    crate::android_image::decode(bytes)
 }
 
 #[cfg(not(target_os = "android"))]
