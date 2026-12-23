@@ -4,6 +4,9 @@ use ash::{Entry, vk};
 
 use crate::glyph_atlas::MaskUpload;
 
+// Offscreen targets, which only tests use, call functions the linked tables leave out.
+#[cfg(all(target_os = "android", not(feature = "offscreen")))]
+mod linked;
 #[cfg(feature = "offscreen")]
 mod offscreen;
 use std::{
@@ -262,17 +265,18 @@ impl SharedDevice {
             if portability {
                 extensions.push(ash::khr::portability_enumeration::NAME.as_ptr());
             }
-            let instance = entry.create_instance(
-                &vk::InstanceCreateInfo::default()
-                    .application_info(&app)
-                    .flags(if portability {
-                        vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR
-                    } else {
-                        vk::InstanceCreateFlags::empty()
-                    })
-                    .enabled_extension_names(&extensions),
-                None,
-            )?;
+            let info = vk::InstanceCreateInfo::default()
+                .application_info(&app)
+                .flags(if portability {
+                    vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR
+                } else {
+                    vk::InstanceCreateFlags::empty()
+                })
+                .enabled_extension_names(&extensions);
+            #[cfg(all(target_os = "android", not(feature = "offscreen")))]
+            let instance = linked::instance(entry, &info)?;
+            #[cfg(any(not(target_os = "android"), feature = "offscreen"))]
+            let instance = entry.create_instance(&info, None)?;
             drop(instance_span);
             let device_span = crate::StartupSpan::new("device");
             let cleanup_instance = Cleanup(Some(|| instance.destroy_instance(None)));
@@ -310,15 +314,17 @@ impl SharedDevice {
             let pipeline_feedback = has(ash::ext::pipeline_creation_feedback::NAME);
             #[cfg(feature = "presentation-timing")]
             if pipeline_feedback { extensions.push(ash::ext::pipeline_creation_feedback::NAME.as_ptr()); }
-            let device = instance.create_device(
-                physical,
-                &vk::DeviceCreateInfo::default()
-                    .queue_create_infos(&[vk::DeviceQueueCreateInfo::default()
-                        .queue_family_index(family)
-                        .queue_priorities(&[1.])])
-                    .enabled_extension_names(&extensions),
-                None,
-            )?;
+            let priorities = [1.];
+            let queues = [vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(family)
+                .queue_priorities(&priorities)];
+            let info = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&queues)
+                .enabled_extension_names(&extensions);
+            #[cfg(all(target_os = "android", not(feature = "offscreen")))]
+            let device = linked::device(&instance, physical, &info)?;
+            #[cfg(any(not(target_os = "android"), feature = "offscreen"))]
+            let device = instance.create_device(physical, &info, None)?;
             drop(device_span);
             cleanup_instance.disarm();
             Ok(Self {
