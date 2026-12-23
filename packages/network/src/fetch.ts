@@ -70,11 +70,15 @@ function bodySource(input: BodyInput | Source | null | undefined): Source | null
   return blobSource(new Blob([input instanceof URLSearchParams ? String(input) : input as Exclude<typeof input, FormData>]));
 }
 const takeBody = Symbol();
-class Body {
+export class Body {
+  /** Defined by `./body-stream`. */
+  declare readonly body: ReadableStream<Uint8Array> | null;
   protected bodySignal?: AbortSignal;
   protected nativeBlob?: Blob;
   #source: Source | null;
   #stream?: ReadableStream<Uint8Array>;
+  // Reads the stream again. It comes with the stream, so that a release without one has no reader for it.
+  #reread?: () => Source;
   #used = false;
   // The bytes are being read, or were moved to another body, without `body`.
   #held = false;
@@ -83,9 +87,10 @@ class Body {
   protected get contentType(): string { return ""; }
   constructor(input?: BodyInput | Source | null, signal?: AbortSignal) { this.#source = bodySource(input); this.bodySignal = signal; this.nativeBlob = input instanceof Blob ? input : undefined; }
   protected get hasBody() { return this.#source !== null; }
-  get body(): ReadableStream<Uint8Array> | null {
+  openBody(): ReadableStream<Uint8Array> | null {
     if (this.#source === null) return null;
     if (this.#stream) return this.#stream;
+    this.#reread = () => sourceOf(this.#stream!, true);
     if (!this.#used) return this.#stream = streamOf(this.#source, stream => { if (stream === this.#stream) this.#used = true; });
     this.#stream = new ReadableStream<Uint8Array>({ start: controller => this.#failure ? controller.error(this.#failure.error) : controller.close() });
     if (this.#held) this.#lock = this.#stream.getReader();
@@ -99,12 +104,12 @@ class Body {
     this.#assertUnused();
     if (this.#source === null) return null;
     this.#used = this.#held = true;
-    return this.#stream ? sourceOf(this.#stream, true) : this.#source;
+    return this.#stream ? this.#reread!() : this.#source;
   }
   protected copyBody() {
     this.#assertUnused();
     if (this.#source === null) return null;
-    const [original, copy] = this.body!.tee();
+    const [original, copy] = this.openBody()!.tee();
     this.#stream = undefined;
     this.#source = sourceOf(original);
     return copy;

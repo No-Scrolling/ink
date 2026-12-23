@@ -19,6 +19,8 @@ export class URL {
   #href: string;
   #match: RegExpExecArray | null = null;
   #params?: URLSearchParams;
+  // What `search` was last set to, which parameters made later are read from.
+  #query?: string;
 
   constructor(url: string | URL, base?: string | URL) {
     required(arguments.length, 1);
@@ -53,10 +55,12 @@ export class URL {
   }
   #set(index: number, value: string) {
     const input = usv(value);
-    // The parameters come from the new input, not from the query it is encoded into.
-    const params = index === SEARCH ? this.searchParams : undefined;
     this.#replace(__inkUrl(index, input, this.#href)!);
-    params?.[reset](input[0] === "?" ? input.slice(1) : input);
+    if (index !== SEARCH) return;
+    // The parameters come from the new input, not from the query it is encoded into.
+    const query = input[0] === "?" ? input.slice(1) : input;
+    if (this.#params) this.#params[reset](query);
+    else this.#query = query;
   }
 
   get href() { return this.#href; }
@@ -65,6 +69,7 @@ export class URL {
     const href = __inkUrl(0, input);
     if (href === null) throw new TypeError(`Invalid URL: ${input}`);
     this.#replace(href);
+    this.#query = undefined;
     this.#params?.[reset](this.search.slice(1));
   }
   toString() { return this.#href; }
@@ -80,7 +85,8 @@ export class URL {
   }
   get searchParams(): URLSearchParams {
     if (!this.#params) {
-      this.#params = new URLSearchParams(this.search);
+      this.#params = new URLSearchParams();
+      this.#params[reset](this.#query ?? this.search.slice(1));
       this.#params[changed] = query => this.#replace(__inkUrl(SEARCH, query, this.#href)!);
     }
     return this.#params;

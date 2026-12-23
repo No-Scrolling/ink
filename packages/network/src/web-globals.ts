@@ -1,3 +1,5 @@
+import "./blob-stream";
+import "./body-stream";
 import "./streams/bytes";
 import "./streams/from";
 import "./streams/tee";
