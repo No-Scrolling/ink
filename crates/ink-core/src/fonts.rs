@@ -331,13 +331,7 @@ pub(crate) fn has_rtl(text: &str) -> bool {
 
 pub fn visual_text(text: &str) -> std::borrow::Cow<'_, str> {
     if !has_rtl(text) { return std::borrow::Cow::Borrowed(text); }
-    static SHAPER: OnceLock<arabic_reshaper::ArabicReshaper<'static>> = OnceLock::new();
-    let shaper = SHAPER.get_or_init(|| {
-        let mut shaper = arabic_reshaper::ArabicReshaper::new();
-        shaper.configuration.insert("delete_harakat", false);
-        shaper
-    });
-    let shaped = shaper.reshape(text);
+    let shaped = crate::arabic::reshape(text);
     let bidi = unicode_bidi::BidiInfo::new(&shaped, None);
     let mut visual = String::with_capacity(shaped.len());
     for paragraph in &bidi.paragraphs {
