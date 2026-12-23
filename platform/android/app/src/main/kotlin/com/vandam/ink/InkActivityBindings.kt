@@ -236,11 +236,12 @@ internal class InkActivityBindings(
         if (engineHandle == 0L) {
             return
         }
-        val (action, value) = when (edit) {
-            is TextEdit.Update -> TEXT_INPUT_UPDATE to edit.payload
-            TextEdit.Submit -> TEXT_INPUT_SUBMIT to null
-            TextEdit.Dismiss -> TEXT_INPUT_DISMISS to null
+        val action = when (edit) {
+            is TextEdit.Update -> TEXT_INPUT_UPDATE
+            TextEdit.Submit -> TEXT_INPUT_SUBMIT
+            TextEdit.Dismiss -> TEXT_INPUT_DISMISS
         }
+        val value = (edit as? TextEdit.Update)?.payload
         if (InkNative.nativeTextInput(engineHandle, action, value)) {
             inkView.requestFrame()
         }
