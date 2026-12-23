@@ -114,7 +114,9 @@ impl Capabilities {
 
     pub(crate) fn leave_out(&mut self, used: &[String]) -> Result<()> {
         let groups: BTreeMap<String, serde::de::IgnoredAny> = serde_json::from_str(include_str!("elements.json"))?;
-        self.without = groups.into_keys().filter(|group| !used.contains(group)).collect();
+        let props: Vec<String> = serde_json::from_str(include_str!("../../ink-protocol/src/props.json"))?;
+        let props = props.iter().map(|name| format!(".{name}"));
+        self.without = groups.into_keys().chain(props).filter(|name| !used.contains(name)).collect();
         Ok(())
     }
 

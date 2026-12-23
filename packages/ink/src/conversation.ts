@@ -159,7 +159,7 @@ export function ConversationScreen<T extends ConversationMessage>({ title, right
       image: image && { ...image, onPress: () => {
         if (onImagePress) onImagePress(message);
         else presentPage(createElement(Screen, { title: "Photo", centered: true },
-          createElement(Image, { ...image, fit: "contain", bleed: true, zoomable: true })));
+          createElement(Image, { src: image.src, width: image.width, height: image.height, fit: "contain", bleed: true, zoomable: true })));
       } },
       onRetry: onRetry && (() => onRetry(message)),
       onDoubleTap: onDoubleTap && (() => onDoubleTap(message)),

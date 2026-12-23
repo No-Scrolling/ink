@@ -2,7 +2,7 @@ use super::{
     Action, Colour, Engine, Line, Mask, MaskRun, NodeIdentity, Pointer, PointerOutcome,
     PlaybackProgress, PressTarget, Quad, Rect, TextAlign, TextRun, TextStyle,
 };
-use ink_protocol::{Prop, prop};
+use ink_protocol::Prop;
 use std::{sync::Arc, time::Instant};
 
 #[derive(Clone, Debug, PartialEq)]

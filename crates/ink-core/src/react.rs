@@ -23,7 +23,7 @@ use super::ProgressStyle;
 use super::{StateId, StateValue, TextInputAction};
 
 pub use ink_protocol::ReactCommit;
-use ink_protocol::{HostKind, Operation, Prop, Props, Value as Json, prop};
+use ink_protocol::{HostKind, Operation, Prop, Props, Value as Json};
 #[cfg(any(feature = "ui-lists", feature = "ui-messages"))]
 use ink_protocol::Map;
 #[cfg(feature = "ui-lists")]
@@ -436,6 +436,14 @@ impl ReactTree {
     pub fn apply(&mut self, ReactCommit(operations): ReactCommit, engine: &mut Engine) -> Result<()> {
         #[cfg(feature = "ui-lists")]
         let operations = self.expand_native_lists(operations, engine)?;
+        #[cfg(feature = "leave-out")]
+        for operation in &operations {
+            if let Operation::Create { props, .. } | Operation::Update { props, .. } | Operation::CanvasPath { props, .. } = operation {
+                for (name, _) in props.iter() {
+                    ensure!(!super::leave_out::has(&format!(".{name}")), "the property {name} is not included in this build");
+                }
+            }
+        }
         let structural = operations
             .iter()
             .any(|operation| !matches!(operation, Operation::Update { .. } | Operation::Text { .. }

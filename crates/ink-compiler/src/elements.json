@@ -8,6 +8,7 @@
   "pitch": ["PitchIndicator"],
   "barcode": ["Barcode"],
   "media-picker": ["MediaPickerScreen"],
+  "screen-overlay": ["ScreenOverlay"],
   "footer": ["Confirmation", ".retryLabel"],
   "pinned-footer": [".pinnedFooter"],
   "title-action": [".onTitlePress"],

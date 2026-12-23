@@ -7,6 +7,7 @@ import { compileNativeLists } from "./native-lists.js";
 import { webEntry } from "./web-usage.js";
 import { allFormats, codeFormats } from "./code-formats.js";
 import elementGroups from "./elements.json";
+import elementProps from "./props.json";
 const [root, entry, output, profile = "release", routing, target] = Bun.argv.slice(2);
 const development = profile === "development";
 // Links the entries of a release, which already have a bundle each, into what one program compiles.
@@ -482,7 +483,7 @@ async function specialised() {
   const source = await built.outputs[0].text();
   const outside = runtimeNames();
   if (networkEntry) for (const name of namesRead(await webFactory([source], true), true)) outside.add(name);
-  const { text, elements, modules } = specialise(source, {
+  const { text, elements, unnamed, modules } = specialise(source, {
     outside,
     modules: new Set(packages.keys()),
     own,
@@ -495,6 +496,8 @@ async function specialised() {
     const needs = type !== undefined ? capabilitiesOf(type, packages.get(module), props) : makersOfAny.has(resolve(bundleDirectory, module)) ? everyElement : [];
     for (const name of needs) capabilities.add(name);
   }
+  // These modules of Ink take names from lists that they write out, or from elements whose own names are asked about.
+  if ([...unnamed].some(module => !own(module) || !/\/ink\/src\/(?:conversation|fixed-list-row|fiber\/memo)\.ts$/.test(module))) capabilities.add("every-property");
   const result = await Bun.build({ entrypoints: [entry], files: { [entry]: text }, target: "browser", format: "iife", minify: true });
   for (const { inputs } of Object.values(built.metafile.outputs)) {
     for (const path of Object.keys(inputs)) if (!modules.has(path)) delete inputs[path];
@@ -617,23 +620,28 @@ if (development) {
   if (!usedIcons.success) throw new AggregateError(usedIcons.logs, "Could not determine application icons");
   bundledCode = await usedIcons.outputs[0].text();
 }
+if (!native) capabilities.add("every-property");
 // The groups of elements and properties the program can name: an element by a string which is not
 // only compared with, a `.property` by a key or string it can set, and a `=value` by its string.
 const elements = new Set();
 const named = new Map();
-for (const [group, names] of Object.entries(elementGroups)) {
+const properties = elementProps.map(name => `.${name}`);
+const groups = { ...elementGroups, ...Object.fromEntries(properties.map(name => [name, [name]])) };
+for (const [group, names] of Object.entries(groups)) {
   for (const name of names) named.set(name, [...named.get(name) ?? [], group]);
 }
 function use(name) {
   for (const group of named.get(name) ?? []) elements.add(group);
 }
-if (capabilities.delete("every-element") || development) Object.keys(elementGroups).forEach(group => elements.add(group));
+if (capabilities.delete("every-element") || development) Object.keys(groups).forEach(group => elements.add(group));
+// An element can have properties whose names the program does not write.
+if (capabilities.delete("every-property")) for (const name of properties) use(name);
 const comparisons = new Set([ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken]);
 // Read references after tree-shaking, including those passed through props or collections.
 function collect(node) {
-  if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && ts.isObjectLiteralExpression(node.parent)) {
+  if (ts.isObjectLiteralElementLike(node) && node.name && ts.isObjectLiteralExpression(node.parent)) {
     if (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) use("." + node.name.text);
-  } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(node.left)) {
+  } else if (ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind) && ts.isPropertyAccessExpression(node.left)) {
     use("." + node.left.name.text);
   }
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {

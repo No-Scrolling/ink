@@ -23,6 +23,8 @@ image = []
 # Stored previews of the media library.
 media-library = ["image"]
 perf = []
+# Tests leave parts out while they run.
+leave-out = []
 design-fonts = []
 external-primary-font = []
 
