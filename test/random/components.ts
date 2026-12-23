@@ -54,6 +54,9 @@ function show(value, depth) {
   hosts.push({ type: String(type), props: Object.keys(props).filter((name) => props[name] !== void 0) });
   return "<" + [String(type) + "#" + key, ...fields(props, "=")].join(" ") + ">";
 }
+// packages/ink/src/table.ts
+var shared = {};
+function find(name) { return shared[name]; }
 // app.js
 var Tag = "Tag", output = [], given = JSON.parse('{"a":"b","b":"size","c":null,"size":2}');
 function log(value) { output.push(show(value, 0)); return value; }
@@ -75,11 +78,14 @@ class Generator {
   private readonly components: string[] = [];
   private readonly functions: Callable[] = [];
   private readonly variables: string[] = [];
+  /** Whether there is an object which code anywhere adds to by name and looks up in by any value, and one of Ink's own. */
+  private readonly table: boolean;
+  private readonly shared: boolean;
   private count = 0;
   /** Uses that the pass cannot follow, which leave it little to do, are in some programs only. */
   private readonly escapes: boolean;
 
-  constructor(private readonly choices: Choices) { this.escapes = this.rarely(4); }
+  constructor(private readonly choices: Choices) { this.escapes = this.rarely(4); this.table = this.rarely(4); this.shared = this.rarely(4); }
 
   private rarely(count: number) { return this.choices.chance(count); }
   private fresh(prefix: string) { return `${prefix}${this.count++}`; }
@@ -87,6 +93,7 @@ class Generator {
 
   program(): string {
     const none: Scope = { values: [], spreads: [], elements: [] };
+    if (this.table) this.lines.push(`var table = { ${this.rarely(2) ? `a: ${this.literal()}` : ""} };`);
     for (let left = 4 + this.choices.next(8); left > 0; left--) [this.component, this.component, this.component, this.component, this.callable, this.callable, this.variable, this.object][this.choices.next(8)].call(this);
     const shown = Array.from({ length: 1 + this.choices.next(4) }, () => `() => log(${this.element(none, 3)})`);
     return `${framework}${this.lines.join("\n")}\nfor (const show of [${shown.join(", ")}]) try { fuel = 3000; show(); } catch (error) { output.push("throws " + error.name); }\n__inkPost(output.join("\\n"), hosts);\n`;
@@ -119,6 +126,11 @@ class Generator {
       return known.length && this.rarely(2) ? this.choices.pick(known) : this.literal();
     }
     const value = () => this.value(scope, depth - 1);
+    if (this.shared && this.rarely(8)) return `find(given.${this.choices.pick(["a", "b"])})`;
+    if (this.table && this.rarely(8)) {
+      const key = () => `[${this.rarely(2) ? `given.${this.choices.pick(names)}` : value()}]`;
+      return [`table${key()}`, `table${key()}?.(${value()})`, `(delete table${this.rarely(2) ? `.${this.choices.pick(names)}` : key()})`, `({ ...table })${key()}`, "Object.values(table)", `(${value()} in table)`][this.choices.next(6)];
+    }
     switch (this.choices.next(21)) {
       case 0: case 1: case 2: case 3: return this.element(scope, depth);
       case 4: case 5: case 6: return this.call(scope, depth);
@@ -194,6 +206,8 @@ class Generator {
     const lines = ["tick();", ...start, ...this.several(3, () => {
       const name = this.fresh("x"), value = (size: number) => this.value(inner, size);
       let line: string, held = name;
+      if (this.shared && this.rarely(4)) return `shared.${this.choices.pick(names)} = ${value(1)};`;
+      if (this.table && this.rarely(4)) return `table${this.rarely(4) ? `[${value(1)}]` : `.${this.choices.pick(names)}`} = ${value(1)};`;
       switch (this.choices.next(8)) {
         case 0: return `if (${value(1)}) return ${value(2)};`;
         case 1: return `log(${value(1)});`;

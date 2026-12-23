@@ -28,7 +28,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 | [`runtime/`](runtime) | Values, memory, objects and built-in functions, in C |
 
 - A component or function whose every use is in sight is only given what is written there. A property that no element sets is `undefined`, so what depends on it goes, and with it the native code for a picture in a row or a link in a text.
-- `flow.ts` starts from nothing, and adds what a function can be given once something that runs calls it. What it says holds only if it knows everything that can set a value, so an object that code out of sight can reach counts as holding anything.
+- `flow.ts` starts from nothing, and adds what a function can be given once something that runs calls it. It goes through the program again until a whole pass adds nothing, and only then does what it says hold. It must know everything that can set a value, so an object that code out of sight can reach counts as holding anything.
 - A value is 64 bits: a double, or a tag and a pointer. See [`runtime/ink.h`](runtime/ink.h).
 - Objects made alike share a shape, which says where their properties are.
 - The heap does not move objects. It finds pointers on the stack by looking at every word, so C code can hold values in ordinary variables.

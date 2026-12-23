@@ -93,8 +93,9 @@ type Accessor = { get?: Cell; set?: Cell };
 /** An object, a function or a symbol: every one that a place in the program makes. */
 export class Thing {
   readonly properties = new Map<string, Cell>();
-  /** What it has from the start and keeps. */
+  /** What it has from the start, and keeps unless it can be `lost`, where `*` is any of them. */
   readonly sure = new Set<string>();
+  readonly lost = new Set<string>();
   accessors?: Map<string, Accessor>;
   /** What was set by a name that is not known, or as an element of an array. */
   others?: Cell;
@@ -113,6 +114,8 @@ export class Thing {
   wild = false;
   /** Those who asked about more than the value of a property. */
   readonly form = new Cell();
+  /** Those who went through all its properties. */
+  readonly names = new Cell();
   /** Keys and values of a `Map`, what a promise or an iterator gives, and so on. */
   readonly inside = new Map<string, Cell>();
   /** Set for a symbol that is the same each time. */
@@ -151,6 +154,7 @@ export class Flow {
   readonly #results = new Map<Func, Cell>();
   readonly #selves = new Map<Func, Cell>();
   readonly #homes = new Map<Func, Thing>();
+  readonly #onlyKeys = new Map<Node, string>();
   readonly #newTargets = new Map<Func, Cell>();
   readonly #things = new Map<Node, Map<string, Thing>>();
   readonly #builtins = new Map<string, Thing>();
@@ -165,6 +169,7 @@ export class Flow {
   #patchedItems = false;
   #unit!: Unit;
   #chainStops = false;
+  #grew = false;
   /** Whether everything was followed to the end. */
   readonly complete: boolean;
   steps = 0;
@@ -173,14 +178,21 @@ export class Flow {
     const program = names.program;
     for (const node of body) this.#queue.push({ func: program, node, again: true });
     this.#hoist(body);
-    const limit = Math.max(200000, text.length * STEPS);
-    while (this.#queue.length && this.steps < limit) {
-      const unit = this.#queue.shift()!;
-      unit.again = false;
-      this.#unit = unit;
-      if (unit.func === program) this.#statement(unit.node); else this.#body(unit.func!);
-    }
-    this.complete = !this.#queue.length;
+    const limit = Math.max(200000, text.length * STEPS), seen = new Set(this.#queue);
+    // Facts only hold once going through all the code again finds nothing new. One which was not
+    // looked at again after something it depends on changed would otherwise go unnoticed.
+    do {
+      if (!this.#queue.length) for (const unit of seen) { unit.again = true; this.#queue.push(unit); }
+      this.#grew = false;
+      while (this.#queue.length && this.steps < limit) {
+        const unit = this.#queue.shift()!;
+        seen.add(unit);
+        unit.again = false;
+        this.#unit = unit;
+        if (unit.func === program) this.#statement(unit.node); else this.#body(unit.func!);
+      }
+    } while (this.#grew && this.steps < limit);
+    this.complete = !this.#queue.length && !this.#grew;
   }
 
   /** What an expression can be, or `undefined` for one that nothing gets to. */
@@ -197,7 +209,7 @@ export class Flow {
     this.#wake(cell);
   }
 
-  #wake(cell: Cell) { for (const reader of cell.readers) if (!reader.again) { reader.again = true; this.#queue.push(reader); } }
+  #wake(cell: Cell) { this.#grew = true; for (const reader of cell.readers) if (!reader.again) { reader.again = true; this.#queue.push(reader); } }
 
   #cell(binding: Binding): Cell {
     let cell = this.#cells.get(binding);
@@ -237,9 +249,13 @@ export class Flow {
     if (!cell) {
       of.properties.set(name, cell = new Cell());
       if (of.escaped) { cell.shown = true; cell.take(ANY); }
+      this.#wake(of.names);
     }
     return cell;
   }
+
+  /** All the properties it has by name. */
+  #named(of: Thing): Map<string, Cell> { this.#read(of.names); return of.properties; }
 
   #others(of: Thing): Cell {
     if (!of.others) {
@@ -320,10 +336,10 @@ export class Flow {
     if (hasLength && name === "length") { into.take(COUNT); if (of.base === "Array") return true; }
     into.take(this.#read(this.#property(of, name)));
     if (of.others && (!hasLength || isIndex || of.wild)) into.take(this.#read(of.others));
-    if (isIndex && of.mixed) { for (const [other, cell] of of.properties) if (/^\d+$/.test(other)) into.take(this.#read(cell)); return false; }
+    if (isIndex && of.mixed) { for (const [other, cell] of this.#named(of)) if (/^\d+$/.test(other)) into.take(this.#read(cell)); return false; }
     const accessor = of.accessors?.get(name);
     if (accessor) { if (accessor.get) into.take(this.#call(this.#read(accessor.get), self, { list: [] }, of.node)); else into.take(UNDEFINED); }
-    let found = !!accessor || of.sure.has(name);
+    let found = !!accessor || of.sure.has(name) && !of.lost.has(name) && !of.lost.has("*");
     for (const { from, without, partly } of of.copies ?? []) if (!without.has(name)) {
       this.#read(from);
       if (from.any) { into.take(ANY); continue; }
@@ -431,7 +447,7 @@ export class Flow {
     seen.add(of);
     this.#read(of.form);
     into.take(UNDEFINED);
-    for (const [name, cell] of of.properties) if (!isIndex || !isList(of) || /^\d+$/.test(name)) into.take(this.#read(cell));
+    for (const [name, cell] of this.#named(of)) if (!isIndex || !isList(of) || /^\d+$/.test(name)) into.take(this.#read(cell));
     if (of.others) into.take(this.#read(of.others));
     for (const { get } of of.accessors?.values() ?? []) if (get) into.take(this.#call(this.#read(get), thing(self), { list: [] }, of.node));
     for (const { from } of of.copies ?? []) {
@@ -524,6 +540,8 @@ export class Flow {
     if (this.#read(this.#loose).isEmpty) return;
     for (const name of ["Object.prototype", "globalThis"]) this.#patch(this.#builtin(name), names);
   }
+
+  #lose(of: Thing, name: string) { if (!of.lost.has(name)) { of.lost.add(name); this.#wake(of.form); } }
 
   /** What is in an array can be anywhere in it. */
   #mix(of: Thing) { if (!of.mixed) { of.mixed = true; this.#wake(of.form); } }
@@ -688,10 +706,10 @@ export class Flow {
     }
     if (func.kind === "derived" && func.node.body.body[0]?.expression?.forwards) {
       const passed = this.#passed(func);
-      args.list.forEach((each, index) => { while (passed.list.length <= index) passed.list.push(new Cell()); this.#give(passed.list[index], each); });
+      if (passed.list.length < args.list.length) { while (passed.list.length < args.list.length) passed.list.push(new Cell()); this.#wake(passed.rest); }
+      args.list.forEach((each, index) => this.#give(passed.list[index], each));
       passed.list.slice(args.list.length).forEach(each => this.#give(each, all(args.rest ?? NOTHING, UNDEFINED)));
       if (args.rest) this.#give(passed.rest, args.rest);
-      this.#wake(passed.rest);
     }
     if (!func.arrow) this.#give(this.#at(this.#selves, func), self);
     this.#start(func);
@@ -833,6 +851,9 @@ export class Flow {
   /** Gives an object a property as a literal or class does. */
   #define(holder: Thing, element: Node, key: Value | undefined, value: Value) {
     const names = key ? this.#keys(key) : [this.#keyOf(element.key)];
+    // The one name that a computed key seemed to be, until it could also be another.
+    const only = this.#onlyKeys.get(element);
+    if (only !== undefined && names?.length !== 1) this.#lose(holder, only);
     if (!names) {
       if (element.kind === "get" || element.kind === "set") { this.#escape(value); this.#escapeThing(holder); } else this.#give(this.#others(holder), value);
       if (key) this.#convert(key);
@@ -842,7 +863,7 @@ export class Flow {
       if (element.kind === "get" || element.kind === "set") {
         this.#access(holder, name, element.kind, value);
       } else {
-        if (names.length === 1 && !holder.sure.has(name)) { holder.sure.add(name); }
+        if (names.length === 1) { holder.sure.add(name); if (key) this.#onlyKeys.set(element, name); }
         this.#give(this.#property(holder, name), value);
       }
     }
@@ -1350,7 +1371,7 @@ export class Flow {
         if (object.any) this.#patchAny(names);
         if (object.objects) for (const each of object.objects) {
           if (each.builtin) { this.#patch(each, names); continue; }
-          for (const name of names ?? [...each.sure]) if (each.sure.delete(name)) this.#wake(each.form);
+          for (const name of names ?? ["*"]) this.#lose(each, name);
           if (names) for (const name of names) this.#give(this.#property(each, name), UNDEFINED); else this.#give(this.#others(each), UNDEFINED);
           if (isList(each)) this.#mix(each);
         }
@@ -1626,7 +1647,7 @@ export class Flow {
       if (each.symbol !== undefined) continue;
       this.#read(each.form);
       const own = new Value();
-      if (each.prototype || each.properties.has("@iterator") || each.copies) {
+      if (each.prototype || this.#named(each).has("@iterator") || each.copies) {
         const found = new Value();
         this.#get(each, "@iterator", found, thing(each));
         if (found.objects?.size) own.take(Object.assign(new Value(), { objects: found.objects }));
@@ -1649,7 +1670,7 @@ export class Flow {
       if (this.#patchedItems) into.take(ANY);
       switch (each.base) {
         case "Array": case "Data": case "Arguments":
-          for (const [name, cell] of each.properties) if (/^\d+$/.test(name)) into.take(this.#read(cell));
+          for (const [name, cell] of this.#named(each)) if (/^\d+$/.test(name)) into.take(this.#read(cell));
           if (each.others) into.take(this.#read(each.others));
           if (each.inside.has("holes")) into.take(UNDEFINED);
           break;
@@ -1862,7 +1883,7 @@ export class Flow {
       if (args.rest || given.any || given.kinds || !all.every(inSight)) { this.#escape(target); this.#escape(given); return target; }
       for (const each of all) {
         this.#read(each.form);
-        for (const [name, cell] of each.properties) handlers["Object:defineProperty"].call(this, UNDEFINED, { list: [target, constant(name), this.#read(cell)] }, node, `${make}:${name}`);
+        for (const [name, cell] of this.#named(each)) handlers["Object:defineProperty"].call(this, UNDEFINED, { list: [target, constant(name), this.#read(cell)] }, node, `${make}:${name}`);
       }
       return target;
     });
@@ -1881,7 +1902,7 @@ export class Flow {
     add("Array:of", function (_, args, node, make) { return this.#array(node, make, every(args)); });
     add("Array:from", function (_, args, node, make) {
       const from = argument(args, 0), mapper = args.list[1] ?? args.rest, items = new Value();
-      const isPlain = (each: Thing) => each.base === "Object" && !each.prototype && !each.escaped && !each.builtin && each.symbol === undefined && !each.accessors && !each.copies && !each.others && !each.properties.has("@iterator");
+      const isPlain = (each: Thing) => each.base === "Object" && !each.prototype && !each.escaped && !each.builtin && each.symbol === undefined && !each.accessors && !each.copies && !each.others && !this.#named(each).has("@iterator");
       for (const each of from.objects ?? []) if (isPlain(each)) this.#everything(each, items);
       items.take(this.#iterate(onlyThings(from, each => !isPlain(each), false)));
       return this.#array(node, make, mapper ? this.#call(mapper, argument(args, 2), { list: [items, COUNT] }, node, `${make}:map`) : items);
@@ -2040,7 +2061,7 @@ export class Flow {
       if (seen.has(each) || each.escaped || each.builtin || each.symbol !== undefined) return false;
       seen.add(each);
       flow.#read(each.form);
-      return !!each.accessors || [...each.properties.values(), ...each.others ? [each.others] : [], ...(each.copies ?? []).map(({ from }) => from)].some(cell => runsCode(flow, flow.#read(cell), seen));
+      return !!each.accessors || [...flow.#named(each).values(), ...each.others ? [each.others] : [], ...(each.copies ?? []).map(({ from }) => from)].some(cell => runsCode(flow, flow.#read(cell), seen));
     });
     add("JSON:stringify", function (_, args) { if (args.list.length > 1 && !args.list[1].only || args.rest || this.text.includes("toJSON") || runsCode(this, argument(args, 0))) this.#escape(every(args)); return all(TEXT, UNDEFINED); });
     add("JSON:parse", function (_, args, node, make) { this.#convert(argument(args, 0)); if (args.list.length > 1 || args.rest) { this.#escape(every(args)); return ANY; } return this.#data(node, make); });
