@@ -70,6 +70,19 @@ test("surviving package code keeps its declared native requirement and discarded
   });
 }, 60_000);
 
+// A release leaves all image code out without "image", so a picture would fail the whole screen.
+test("a message that may hold a picture asks for image support, and a plain page does not", async () => {
+  await withProject(async root => {
+    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    expect((await manifest(root)).capabilities).not.toContain("image");
+    await writeFile(resolve(root, "app/index.tsx"), `import { Message, Screen } from "ink";
+export default function Page() { return <Screen><Message text="Photo" timestamp={0} image={{ src: "https://example.com/photo.jpg", width: 4, height: 3 }} /></Screen>; }
+`);
+    expect(await compile(root)).toMatchObject({ exitCode: 0 });
+    expect((await manifest(root)).capabilities).toContain("image");
+  });
+}, 60_000);
+
 test("vibration is opt-in and does not require LightOS", async () => {
   await withProject(async root => {
     await symlink(resolve(repository, "packages/vibration"), resolve(root, "node_modules/@ink/vibration"));

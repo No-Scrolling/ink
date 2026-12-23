@@ -1,3 +1,5 @@
+// Without images the compiler proves the code that handles them unreachable.
+#![cfg_attr(not(feature = "image"), allow(unreachable_code, unused_variables, unused_mut))]
 use std::time::{Duration, Instant};
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
@@ -477,8 +479,23 @@ impl Mask {
     }
 }
 
+/// Uninhabited in apps that show no images, which tells the compiler that no image node or
+/// picture can exist, so that it drops the code which handles them.
+#[cfg(feature = "image")]
+pub type ImageSupport = ();
+#[cfg(not(feature = "image"))]
+pub type ImageSupport = std::convert::Infallible;
+
+fn image_support() -> anyhow::Result<ImageSupport> {
+    #[cfg(feature = "image")]
+    return Ok(());
+    #[cfg(not(feature = "image"))]
+    anyhow::bail!("native component is not included in this build")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageAsset {
+    pub support: ImageSupport,
     pub id: u64,
     pub width: u32,
     pub height: u32,
@@ -515,6 +532,7 @@ pub trait ImageAnimation: Send {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemoteImage {
+    pub support: ImageSupport,
     pub id: u64,
     pub generation: u64,
     pub width: u32,
@@ -631,8 +649,9 @@ pub enum ImageSource {
 }
 
 impl ImageAsset {
-    pub const fn new(id: u64, width: u32, height: u32, compressed_pixels: &'static [u8]) -> Self {
+    pub const fn new(support: ImageSupport, id: u64, width: u32, height: u32, compressed_pixels: &'static [u8]) -> Self {
         Self {
+            support,
             id,
             width,
             height,
@@ -687,7 +706,7 @@ enum NodeKind {
     #[cfg(feature = "ui-lists")]
     MediaGridRow { children: Vec<Node> },
     #[cfg(feature = "ui-lists")]
-    MediaCell { source: ImageSource, selected: bool, dimmed: bool, video: bool, check: Mask, play: Mask, action: Option<Action>, long_action: Option<Action> },
+    MediaCell { support: ImageSupport, source: ImageSource, selected: bool, dimmed: bool, video: bool, check: Mask, play: Mask, action: Option<Action>, long_action: Option<Action> },
     #[cfg(feature = "ui-messages")]
     Message { children: Vec<Node>, outgoing: bool },
     #[cfg(feature = "ui-messages")]
@@ -776,6 +795,7 @@ enum NodeKind {
         bounds: Option<Rect>,
     },
     Image {
+        support: ImageSupport,
         press: Option<Action>,
         /// A play triangle over a video poster, matching the native paused-video icon.
         play_icon: bool,
@@ -991,7 +1011,8 @@ impl Node {
         }
     }
 
-    pub fn image(
+    fn image(
+        support: ImageSupport,
         source: ImageSource,
         fallback: Option<ImageAsset>,
         bleed: bool,
@@ -1003,6 +1024,7 @@ impl Node {
         Self {
             identity: NodeIdentity(0),
             kind: NodeKind::Image {
+                support,
                 press: None,
                 play_icon: false,
                 video: None,
@@ -1547,6 +1569,7 @@ enum RequestOwner {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 struct RemoteImageKey {
+    support: ImageSupport,
     looping: bool,
     module: String,
     url: String,
@@ -1960,7 +1983,7 @@ impl Engine {
         let id = image_id(&key);
         let generation = self.next_image_generation;
         self.next_image_generation = self.next_image_generation.wrapping_add(1).max(1);
-        let image = RemoteImage { id, generation, width, height, pixels: pixels.into() };
+        let image = RemoteImage { support: key.support, id, generation, width, height, pixels: pixels.into() };
         self.remote_images.insert(
             key.clone(),
             RemoteImageState::Ready {
@@ -3944,6 +3967,7 @@ impl Engine {
                 }
             }
             NodeKind::Image {
+                support,
                 looping,
                 source,
                 bleed,
@@ -3963,7 +3987,7 @@ impl Engine {
                 let code_height = match source {
                     ImageSource::Native(module, url) if module == "barcode" => {
                         let pixels = measured_width.ceil().max(1.0) as u32;
-                        let key = RemoteImageKey { module: module.clone(), url: url.clone(), width: pixels, height: pixels, fit: *fit, looping: *looping };
+                        let key = RemoteImageKey { support: *support, module: module.clone(), url: url.clone(), width: pixels, height: pixels, fit: *fit, looping: *looping };
                         match self.remote_images.get(&key) {
                             Some(RemoteImageState::Ready { image, .. }) => Some(measured_width * image.height as f32 / image.width as f32),
                             _ => None,
@@ -4070,9 +4094,9 @@ impl Engine {
                 }
             },
             #[cfg(feature = "ui-lists")]
-            NodeKind::MediaCell { source, selected, dimmed, video, check, play, action, long_action } => {
-                self.layout_media_preview(source, rect);
-                self.layout_image(node.identity, source, None, ImageFit::Cover, false, false, false, None, None, None, false, rect);
+            NodeKind::MediaCell { support, source, selected, dimmed, video, check, play, action, long_action } => {
+                self.layout_media_preview(*support, source, rect);
+                self.layout_image(*support, node.identity, source, None, ImageFit::Cover, false, false, false, None, None, None, false, rect);
                 if let Some(action) = action { self.push_press_region(rect, action.clone(), long_action.clone()); }
                 if *selected {
                     self.scene.masks.push(MaskRun {
@@ -4559,7 +4583,7 @@ impl Engine {
                 colour: self.scene.colour(tone_colour(*tone)),
                 scrolling: self.scrolling,
             }),
-            NodeKind::Image { source, fallback, fit, zoomable, looping, preload, retain_while_loading, avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } => {
+            NodeKind::Image { support, source, fallback, fit, zoomable, looping, preload, retain_while_loading, avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } => {
                 if let Some(controller) = video && rect.intersection(self.clip).width > 0.0 {
                     self.scene.video_portal = Some(MapPortal { controller: *controller, rect, clip: rect.intersection(self.clip) });
                 }
@@ -4573,8 +4597,8 @@ impl Engine {
                         directions: SwipeDirections { left: *next, right: *previous, ..SwipeDirections::default() },
                     });
                 }
-                if rotation.unwrap_or(0) == 0 { self.layout_media_placeholder(source, *fit, rotation.is_some(), rect); }
-                self.layout_image(node.identity, source, fallback.as_ref(), *fit, *zoomable, *retain_while_loading, *looping, *avatar, *rotation, *crop, *crop_events, rect);
+                if rotation.unwrap_or(0) == 0 { self.layout_media_placeholder(*support, source, *fit, rotation.is_some(), rect); }
+                self.layout_image(*support, node.identity, source, fallback.as_ref(), *fit, *zoomable, *retain_while_loading, *looping, *avatar, *rotation, *crop, *crop_events, rect);
                 self.layout_image_guides(horizontal_guides, rect);
                 if *play_icon { self.layout_play_icon(rect); }
                 if let Some((source, bounds)) = overlay {
@@ -4582,14 +4606,14 @@ impl Engine {
                         width: bounds.width * rect.width, height: bounds.height * rect.height };
                     let clip = self.clip;
                     self.clip = self.clip.intersection(rect);
-                    self.layout_image(node.identity, source, None, ImageFit::Contain, false, false, false, None, None, None, false, overlay_rect);
+                    self.layout_image(*support, node.identity, source, None, ImageFit::Contain, false, false, false, None, None, None, false, overlay_rect);
                     self.clip = clip;
                 }
                 let visible = rect.intersection(self.clip);
                 if visible.width > 0.0 && visible.height > 0.0 {
                     for source in preload {
                         if let ImageSource::Native(module, url) = source {
-                            let key = remote_image_key(module, url, rect, *fit, *looping, rotation.is_some());
+                            let key = remote_image_key(*support, module, url, rect, *fit, *looping, rotation.is_some());
                             self.visible_images.insert(key.clone());
                             if self.preloaded_images.insert(key.clone()) {
                                 if let Some(RemoteImageState::Ready { image, .. }) = self.remote_images.get(&key) {
@@ -5933,12 +5957,12 @@ impl Engine {
 
     /// Draws the stored preview beneath a media cell until its thumbnail is ready.
     #[cfg(feature = "ui-lists")]
-    fn layout_media_preview(&mut self, source: &ImageSource, rect: Rect) {
+    fn layout_media_preview(&mut self, support: ImageSupport, source: &ImageSource, rect: Rect) {
         let ImageSource::Native(module, url) = source else { return; };
         let visible = rect.intersection(self.clip);
         if visible.width <= 0.0 || visible.height <= 0.0 { return; }
         let thumbnail = RemoteImageKey {
-            looping: false, module: module.clone(), url: url.clone(),
+            support, looping: false, module: module.clone(), url: url.clone(),
             width: rect.width.ceil().max(1.0) as u32, height: rect.height.ceil().max(1.0) as u32, fit: ImageFit::Cover,
         };
         if matches!(self.remote_images.get(&thumbnail), Some(RemoteImageState::Ready { .. })) { return; }
@@ -5947,7 +5971,7 @@ impl Engine {
             let Some(pixels) = media_previews::previews().and_then(|previews| previews.get(key)) else { return; };
             let preview = RemoteImageKey { module: "media-preview".into(), width: media_previews::PREVIEW_SIZE, height: media_previews::PREVIEW_SIZE, ..thumbnail };
             let image = RemoteImage {
-                id: image_id(&preview), generation: 1,
+                support, id: image_id(&preview), generation: 1,
                 width: media_previews::PREVIEW_SIZE, height: media_previews::PREVIEW_SIZE, pixels,
             };
             if self.media_previews.len() >= 2048 { self.media_previews.clear(); }
@@ -5961,10 +5985,10 @@ impl Engine {
     }
 
     /// Shows a decoded grid thumbnail while a full-resolution library photo loads.
-    fn layout_media_placeholder(&mut self, source: &ImageSource, fit: ImageFit, rotates: bool, rect: Rect) {
+    fn layout_media_placeholder(&mut self, support: ImageSupport, source: &ImageSource, fit: ImageFit, rotates: bool, rect: Rect) {
         let ImageSource::Native(module, url) = source else { return; };
         let Some(thumbnail) = url.strip_suffix("&full=1") else { return; };
-        let full = remote_image_key(module, url, rect, fit, false, rotates);
+        let full = remote_image_key(support, module, url, rect, fit, false, rotates);
         if matches!(self.remote_images.get(&full), Some(RemoteImageState::Ready { .. })) { return; }
         let cached = self.remote_images.iter().find_map(|(key, state)| match state {
             RemoteImageState::Ready { image, .. } if key.module == *module && key.url == thumbnail => Some(image.clone()),
@@ -5973,7 +5997,7 @@ impl Engine {
         let Some(image) = cached else {
             // Decode the grid-sized thumbnail, which is much quicker than the full photo.
             let cell = (self.scene.width as f32 / 3.0).ceil().max(1.0);
-            let key = remote_image_key(module, thumbnail, Rect { x: 0.0, y: 0.0, width: cell, height: cell }, ImageFit::Cover, false, false);
+            let key = remote_image_key(support, module, thumbnail, Rect { x: 0.0, y: 0.0, width: cell, height: cell }, ImageFit::Cover, false, false);
             self.visible_images.insert(key.clone());
             self.queue_remote_image(key.clone());
             if rect.intersection(self.clip).width > 0.0 {
@@ -5992,6 +6016,7 @@ impl Engine {
 
     fn layout_image(
         &mut self,
+        support: ImageSupport,
         identity: NodeIdentity,
         source: &ImageSource,
         fallback: Option<&ImageAsset>,
@@ -6024,7 +6049,7 @@ impl Engine {
                 if source.is_empty() {
                     fallback.cloned().map(ImageData::Asset)
                 } else {
-                    let key = remote_image_key(module, source, rect, fit, looping, rotation.is_some());
+                    let key = remote_image_key(support, module, source, rect, fit, looping, rotation.is_some());
                     self.visible_images.insert(key.clone());
                     let loaded = match self.remote_images.get(&key) {
                         Some(RemoteImageState::Ready { image, .. }) => {
@@ -6623,11 +6648,12 @@ fn play_triangle(size: u16) -> Mask {
     Mask::owned(0x706c_6179_0000 | u64::from(size), width, height, pixels)
 }
 
-fn remote_image_key(module: &str, url: &str, rect: Rect, fit: ImageFit, looping: bool, rotates: bool) -> RemoteImageKey {
+fn remote_image_key(support: ImageSupport, module: &str, url: &str, rect: Rect, fit: ImageFit, looping: bool, rotates: bool) -> RemoteImageKey {
     // Editing uses one bounded, orientation-independent decode. Fit and
     // quarter turns only change the draw, never the source or texture ID.
     let editing_size = (rect.width.max(rect.height).ceil().max(1.0) as u32 * 2).min(2048);
     RemoteImageKey {
+        support,
         looping,
         module: module.to_owned(),
         url: url.to_owned(),

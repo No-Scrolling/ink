@@ -346,6 +346,7 @@ fn sustained_uploads(name: &str, variable: bool, samples: usize, warmup: usize) 
             images: vec![ImageRun {
                 avatar: None,
                 image: ImageData::Remote(RemoteImage {
+                    support: (),
                     id: 300_000,
                     generation: step as u64 + 1,
                     width,

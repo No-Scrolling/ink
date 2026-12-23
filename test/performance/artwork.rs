@@ -11,10 +11,10 @@ fn image(index: usize, size: u32, encoded: bool) -> ImageData {
                 .encode(&colour[..3].repeat((size * size) as usize), size, size, image::ExtendedColorType::Rgb8).unwrap();
             (ImageAssetEncoding::Jpeg, bytes)
         } else { (ImageAssetEncoding::RgbaZlib, miniz_oxide::deflate::compress_to_vec_zlib(&pixels, 6)) };
-        ImageData::Asset(ImageAsset { id: index as u64 + 20_000, width: size, height: size,
+        ImageData::Asset(ImageAsset { support: (), id: index as u64 + 20_000, width: size, height: size,
             encoding, bytes: AssetBytes::Owned(bytes.into()) })
     } else {
-        ImageData::Remote(RemoteImage { id: index as u64 + 20_000, generation: 1,
+        ImageData::Remote(RemoteImage { support: (), id: index as u64 + 20_000, generation: 1,
             width: size, height: size, pixels: pixels.into() })
     }
 }

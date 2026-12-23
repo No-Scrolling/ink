@@ -105,6 +105,7 @@ fn main() {
 fn artwork_revisit(samples: usize, warmup: usize) -> Value {
     let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
     let images = (0..48).map(|index| ImageData::Remote(RemoteImage {
+        support: (),
         id: index + 10_000, generation: 1, width: 256, height: 256,
         pixels: [(index * 5) as u8, (index * 5) as u8, (index * 5) as u8, 255].repeat(256 * 256).into(),
     })).collect::<Vec<_>>();

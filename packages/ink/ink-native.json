@@ -23,6 +23,8 @@
       "ui-lists"
     ],
     "src/conversation.ts": [
+      "image",
+      "network",
       "ui-messages",
       "ui-lists"
     ],
