@@ -598,6 +598,8 @@ static bool js_has(Value target, Key key) {
   for (Value at = target; is_object(at); at = OBJ(at)->shape->proto) {
     if (OBJ(at)->cell.kind == K_PROXY) return proxy_has(at, key);  //? PROXY
     if (js_has_own(at, key)) return true;
+    // A typed array answers for every number by itself, and does not ask its prototype.
+    if (OBJ(at)->cell.kind == K_TYPED && typed_answers(OBJ(at), key)) return false;  //? TYPED
   }
   return false;
 }
@@ -787,7 +789,7 @@ static bool define_own_property(Value target, Key key, const Descriptor* d) {
     if (index != NOT_INDEX && index >= o->cell.length && o->cell.flags & ARRAY_FIXED_LENGTH) return false;
   }
   if (o->cell.kind == K_FUNCTION) function_reveal(o);
-  if (o->cell.kind == K_TYPED && index != NOT_INDEX) return typed_define(o, key, d);  //? TYPED
+  if (o->cell.kind == K_TYPED && typed_answers(o, key)) return typed_define(o, key, d);  //? TYPED
   Descriptor current;
   const bool accessor = d->has & (D_GET | D_SET), data = d->has & (D_VALUE | P_WRITABLE);
   if (!get_own_property(target, key, &current)) {

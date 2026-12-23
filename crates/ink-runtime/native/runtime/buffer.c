@@ -235,6 +235,8 @@ static bool numeric_key(Key key, double* index) {
   return true;
 }
 
+static bool typed_answers(Obj* o, Key key) { double index; return numeric_key(key, &index); }
+
 static enum Exotic typed_property(Obj* o, Key key, Value* value, u32* flags) {
   double index;
   if (!numeric_key(key, &index)) return EX_NONE;
