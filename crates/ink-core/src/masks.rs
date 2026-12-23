@@ -42,13 +42,13 @@ impl Mask {
     pub(crate) fn content_bounds(&self) -> Option<crate::Rect> {
         let (width, height) = self.size(BOUNDS_PIXELS);
         let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
-        for (index, &alpha) in self.pixels(BOUNDS_PIXELS).iter().enumerate() {
-            if alpha == 0 { continue; }
-            let (x, y) = ((index % usize::from(width)) as u16, (index / usize::from(width)) as u16);
-            left = left.min(x);
-            top = top.min(y);
-            right = right.max(x + 1);
-            bottom = bottom.max(y + 1);
+        for (y, row) in self.pixels(BOUNDS_PIXELS).chunks_exact(width.into()).enumerate() {
+            let Some(first) = row.iter().position(|&alpha| alpha != 0) else { continue };
+            let after = row.iter().rposition(|&alpha| alpha != 0).unwrap_or(first) + 1;
+            left = left.min(first as u16);
+            top = top.min(y as u16);
+            right = right.max(after as u16);
+            bottom = y as u16 + 1;
         }
         (right > left && bottom > top).then(|| crate::Rect {
             x: f32::from(left) / f32::from(width),

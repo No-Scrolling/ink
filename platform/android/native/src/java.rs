@@ -5,7 +5,7 @@
 //! and reaches the Java caller; [`Vm::attach`] takes it instead.
 use std::{
     cell::Cell,
-    ffi::{CStr, c_void},
+    ffi::{CStr, CString, c_void},
     marker::PhantomData,
     ptr::null_mut,
 };
@@ -84,10 +84,19 @@ impl<'local> Env<'local> {
             return None;
         }
         let length = jni!(self, GetStringLength, value.0);
-        let mut units = vec![0; usize::try_from(length).ok()?];
-        jni!(self, GetStringRegion, value.0, 0, length, units.as_mut_ptr());
+        let size = usize::try_from(jni!(self, GetStringUTFLength, value.0)).ok()?;
+        // A VM may write a NUL after the text.
+        let mut text = vec![0_u8; size + 1];
+        jni!(self, GetStringUTFRegion, value.0, 0, length, text.as_mut_ptr().cast());
         self.check()?;
-        Some(String::from_utf16_lossy(&units))
+        text.truncate(size);
+        // Java's own UTF-8 differs for emoji and NUL, and is not valid with either.
+        String::from_utf8(text).ok().or_else(|| {
+            let mut units = vec![0; usize::try_from(length).ok()?];
+            jni!(self, GetStringRegion, value.0, 0, length, units.as_mut_ptr());
+            self.check()?;
+            Some(String::from_utf16_lossy(&units))
+        })
     }
 
     /// The text of a Java string, or nothing when it cannot be read.
@@ -99,8 +108,12 @@ impl<'local> Env<'local> {
     }
 
     pub fn new_string(self, value: impl AsRef<str>) -> JString<'local> {
-        // `NewStringUTF` takes Java's modified UTF-8, which differs for emoji and NUL.
-        let units: Vec<u16> = value.as_ref().encode_utf16().collect();
+        let value = value.as_ref();
+        // Java's own UTF-8 differs for emoji and NUL.
+        if value.bytes().all(|byte| byte < 0xf0) && let Ok(text) = CString::new(value) {
+            return Self::local(jni!(self, NewStringUTF, text.as_ptr()));
+        }
+        let units: Vec<u16> = value.encode_utf16().collect();
         let Ok(length) = jint::try_from(units.len()) else { return JString::default(); };
         Self::local(jni!(self, NewString, units.as_ptr(), length))
     }

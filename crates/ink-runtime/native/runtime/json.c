@@ -23,8 +23,19 @@ static void json_expect(Parser* p, u32 c) {
   p->at++;
 }
 
-// Where the run of characters that stand for themselves ends.
+// Where the run of characters that stand for themselves ends. Texts are long, so this takes eight bytes at a time.
 static u32 json_run(const Parser* p, u32 at) {
+  const u32 wide = !!(p->text->cell.flags & STR_WIDE), step = 8 >> wide;
+  const u8* chars = str_chars(p->text);
+  const u64 ones = wide ? 0x0001000100010001 : 0x0101010101010101;
+  // The top bit of each unit that is below a limit. Past the first, a borrow can set others.
+  #define BELOW(units, limit) ((units) - ones * (limit) & ~(units))
+  for (u64 units; at + step <= p->length; at += step) {
+    memcpy(&units, chars + ((size_t)at << wide), 8);
+    const u64 found = (BELOW(units, 0x20) | BELOW(units ^ ones * '"', 1) | BELOW(units ^ ones * '\\', 1)) & ones << (wide ? 15 : 7);
+    if (found) return at + (__builtin_ctzll(found) >> (3 + wide));
+  }
+  #undef BELOW
   for (; at < p->length; at++) {
     const u32 c = str_at(p->text, at);
     if (c == '"' || c == '\\' || c < 0x20) break;
@@ -75,11 +86,7 @@ static bool json_is_key(Parser* p, Key key) {
   if (!is_string(name)) return false;
   const Str* s = STR(name);
   const u32 end = p->at + s->cell.length;
-  if (end >= p->length || str_at(p->text, end) != '"') return false;
-  for (u32 i = 0; i < s->cell.length; i++) {
-    const u32 c = str_at(p->text, p->at + i);
-    if (c != str_at(s, i) || c == '"' || c == '\\' || c < 0x20) return false;
-  }
+  if (end >= p->length || str_at(p->text, end) != '"' || !units_equal(p->text, p->at, s) || json_run(p, p->at) != end) return false;
   p->at = end + 1;
   return true;
 }
