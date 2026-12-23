@@ -212,3 +212,15 @@ fn returning_to_a_slow_cover_holds_the_frame_again() {
     show(&mut tree, &mut engine, "https://example.com/b.png");
     assert!(!engine.screen_images_ready(), "the still-loading cover holds the frame again");
 }
+
+#[test]
+fn a_long_title_asks_for_no_frames_while_it_rests_at_its_start() {
+    let mut engine = playing_screen(json!({ "playing": false, "title": "A title much too long for the width of this screen, so that it has to move along" }));
+    let rest = engine.next_scene_frame().unwrap();
+    assert!(rest > std::time::Duration::from_secs(1) && rest <= std::time::Duration::from_millis(1250));
+    assert!(!engine.animate_scene());
+    engine.marquees.values_mut().next().unwrap().started -= rest;
+    assert_eq!(engine.next_scene_frame(), Some(std::time::Duration::ZERO));
+    engine.marquees.values_mut().next().unwrap().started -= std::time::Duration::from_secs(1);
+    assert!(engine.animate_scene());
+}
