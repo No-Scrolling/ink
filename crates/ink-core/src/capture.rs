@@ -13,7 +13,7 @@ struct Reading { kind: CaptureKind, text: String }
 
 #[derive(Clone, Default)]
 pub(super) struct CaptureReadings {
-    values: HashMap<u64, Reading>,
+    values: ink_protocol::SmallMap<u64, Reading>,
     runs: Vec<(u64, CaptureKind, usize)>,
 }
 

@@ -1,7 +1,6 @@
 //! Native modules implemented in Rust answer calls without crossing to the platform's UI thread.
 use std::{
     cell::RefCell,
-    collections::HashMap,
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
@@ -65,7 +64,7 @@ impl NativeResult {
 pub struct Responder {
     commands: queue::Sender<Command>,
     stopped: Arc<AtomicBool>,
-    pending: Arc<Mutex<HashMap<u64, Instant>>>,
+    pending: Arc<Mutex<ink_protocol::SmallMap<u64, Instant>>>,
     delivery_failed: Arc<Mutex<Option<String>>>,
 }
 

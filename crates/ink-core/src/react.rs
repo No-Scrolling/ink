@@ -1,7 +1,6 @@
 #[cfg(feature = "ui-lists")]
 use std::collections::HashSet;
 use std::{
-    collections::HashMap,
     num::NonZeroUsize,
     sync::{Arc, OnceLock},
 };
@@ -262,29 +261,29 @@ struct Siblings {
 pub struct ReactTree {
     nodes: FxHashMap<usize, HostNode>,
     scene_outdated: bool,
-    icons: HashMap<String, IconVariants>,
+    icons: ink_protocol::SmallMap<String, IconVariants>,
     #[cfg(feature = "text-input")]
-    inputs: FxHashMap<usize, InputBinding>,
+    inputs: ink_protocol::SmallMap<usize, InputBinding>,
     #[cfg(feature = "text-input")]
     free_input_states: Vec<StateId>,
     active_screen: Option<usize>,
-    scroll_positions: FxHashMap<usize, f32>,
-    pending_scroll_to_end: FxHashSet<usize>,
-    pending_dismiss_keyboard: FxHashSet<usize>,
+    scroll_positions: ink_protocol::SmallMap<usize, f32>,
+    pending_scroll_to_end: ink_protocol::SmallSet<usize>,
+    pending_dismiss_keyboard: ink_protocol::SmallSet<usize>,
     #[cfg(feature = "ui-lists")]
-    list_windows: FxHashMap<usize, (usize, usize, u64)>,
+    list_windows: ink_protocol::SmallMap<usize, (usize, usize, u64)>,
     #[cfg(feature = "ui-lists")]
-    native_lists: FxHashMap<usize, NativeList>,
+    native_lists: ink_protocol::SmallMap<usize, NativeList>,
     #[cfg(feature = "ui-lists")]
-    list_pagination: FxHashMap<usize, super::list::ListPagination>,
+    list_pagination: ink_protocol::SmallMap<usize, super::list::ListPagination>,
     #[cfg(feature = "ui-lists")]
-    native_events: FxHashMap<usize, RowEvent>,
+    native_events: ink_protocol::SmallMap<usize, RowEvent>,
     #[cfg(any(feature = "ui-lists", feature = "ui-playing", feature = "ui-messages"))]
     next_native_id: usize,
     #[cfg(feature = "ui-playing")]
-    playing_ids: FxHashMap<usize, Vec<usize>>,
+    playing_ids: ink_protocol::SmallMap<usize, Vec<usize>>,
     #[cfg(feature = "ui-messages")]
-    message_ids: FxHashMap<usize, Vec<usize>>,
+    message_ids: ink_protocol::SmallMap<usize, Vec<usize>>,
 }
 
 #[derive(Clone, Default)]
@@ -308,29 +307,29 @@ impl Default for ReactTree {
         Self {
             nodes: [(0, HostNode::default())].into_iter().collect(),
             scene_outdated: false,
-            icons: HashMap::new(),
+            icons: Default::default(),
             #[cfg(feature = "text-input")]
-            inputs: FxHashMap::default(),
+            inputs: Default::default(),
             #[cfg(feature = "text-input")]
             free_input_states: Vec::new(),
             active_screen: None,
-            scroll_positions: FxHashMap::default(),
-            pending_scroll_to_end: FxHashSet::default(),
-            pending_dismiss_keyboard: FxHashSet::default(),
+            scroll_positions: Default::default(),
+            pending_scroll_to_end: Default::default(),
+            pending_dismiss_keyboard: Default::default(),
             #[cfg(feature = "ui-lists")]
-            list_windows: FxHashMap::default(),
+            list_windows: Default::default(),
             #[cfg(feature = "ui-lists")]
-            native_lists: FxHashMap::default(),
+            native_lists: Default::default(),
             #[cfg(feature = "ui-lists")]
-            list_pagination: FxHashMap::default(),
+            list_pagination: Default::default(),
             #[cfg(feature = "ui-lists")]
-            native_events: FxHashMap::default(),
+            native_events: Default::default(),
             #[cfg(any(feature = "ui-lists", feature = "ui-playing", feature = "ui-messages"))]
             next_native_id: usize::MAX,
             #[cfg(feature = "ui-playing")]
-            playing_ids: FxHashMap::default(),
+            playing_ids: Default::default(),
             #[cfg(feature = "ui-messages")]
-            message_ids: FxHashMap::default(),
+            message_ids: Default::default(),
         }
     }
 }
@@ -617,7 +616,7 @@ impl ReactTree {
         if screen_changed && let Some(previous) = self.active_screen {
             self.scroll_positions.insert(previous, engine.scroll_offset);
         }
-        for id in &self.pending_scroll_to_end {
+        for id in self.pending_scroll_to_end.iter() {
             self.scroll_positions.insert(*id, f32::MAX);
         }
         if screen_changed {

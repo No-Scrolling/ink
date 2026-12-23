@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::{Arc, Mutex}};
+use std::sync::{Arc, Mutex};
 use super::{Event, EventSink, MAX_MESSAGE_BYTES, bridge::Thrown};
 
 pub(super) const MAX_BYTES: usize = 512 * 1024;
@@ -9,7 +9,7 @@ pub(super) struct Buffers(Arc<Mutex<Queued>>);
 
 #[derive(Default)]
 struct Queued {
-    buffers: HashMap<u64, Vec<u8>>,
+    buffers: ink_protocol::SmallMap<u64, Vec<u8>>,
     bytes: usize,
 }
 

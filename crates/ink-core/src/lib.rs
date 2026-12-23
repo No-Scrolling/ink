@@ -170,7 +170,7 @@ const IMAGE_MAX_SCALE: f32 = 4.0;
 const LP3_REFERENCE_WIDTH: f32 = 1080.0;
 const LP3_REFERENCE_SCALE: f32 = 2.55;
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StateId(usize);
 
 impl StateId {
@@ -1700,11 +1700,11 @@ const PLAYBACK_CLOCK_JUMP: f32 = 0.25;
 pub struct Engine {
     root: Node,
     reuse: reuse::Reuse,
-    marquees: HashMap<NodeIdentity, Marquee>,
+    marquees: ink_protocol::SmallMap<NodeIdentity, Marquee>,
     #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
-    playback_progress: HashMap<NodeIdentity, PlaybackProgress>,
+    playback_progress: ink_protocol::SmallMap<NodeIdentity, PlaybackProgress>,
     #[cfg(any(feature = "ui-playing", feature = "video"))]
-    playback_clocks: HashMap<u64, PlaybackClock>,
+    playback_clocks: ink_protocol::SmallMap<u64, PlaybackClock>,
     capture_readings: capture::CaptureReadings,
     state: Vec<StateValue>,
     viewport: Viewport,
@@ -1716,20 +1716,20 @@ pub struct Engine {
     scene: Scene,
     fixed_text_runs: rustc_hash::FxHashMap<NodeIdentity, FixedTextRun>,
     #[cfg(feature = "ui-lists")]
-    react_list_positions: HashMap<usize, f32>,
+    react_list_positions: ink_protocol::SmallMap<usize, f32>,
     #[cfg(feature = "ui-lists")]
-    list_metrics: HashMap<usize, list::ListMetrics>,
+    list_metrics: ink_protocol::SmallMap<usize, list::ListMetrics>,
     hit_regions: Vec<HitRegion>,
     #[cfg(feature = "text-input")]
     text_inputs: Vec<TextInputLayout>,
     #[cfg(feature = "text-input")]
-    text_input_scroll_offsets: HashMap<StateId, f32>,
+    text_input_scroll_offsets: ink_protocol::SmallMap<StateId, f32>,
     clip: Rect,
     scrolling: bool,
     scroll_origin: f32,
     scroll_offset: f32,
     scroll_max: f32,
-    pointers: HashMap<i32, Pointer>,
+    pointers: ink_protocol::SmallMap<i32, Pointer>,
     gesture_owner: Option<i32>,
     layout_owner: NodeIdentity,
     focused_input: Option<StateId>,
@@ -1737,32 +1737,32 @@ pub struct Engine {
     focused_input_cursor: usize,
     auto_focus_node: Option<NodeIdentity>,
     queued_requests: VecDeque<QueuedRequest>,
-    in_flight_requests: HashMap<u64, PendingRequest>,
-    remote_images: HashMap<RemoteImageKey, RemoteImageState>,
+    in_flight_requests: ink_protocol::SmallMap<u64, PendingRequest>,
+    remote_images: ink_protocol::SmallMap<RemoteImageKey, RemoteImageState>,
     #[cfg(feature = "ui-lists")]
-    media_previews: HashMap<String, RemoteImage>,
+    media_previews: ink_protocol::SmallMap<String, RemoteImage>,
     swipe_regions: Vec<SwipeRegion>,
     /// The last tap on a region that accepts double taps: its target, time and position.
     last_tap: Option<(PressTarget, Instant, f32, f32)>,
-    play_masks: HashMap<u16, Mask>,
+    play_masks: ink_protocol::SmallMap<u16, Mask>,
     #[cfg(any(feature = "ui-playing", feature = "video"))]
     scrub: Option<Scrub>,
     auto_scroll_bar: bool,
     scroll_activity: Option<Instant>,
-    image_animations: HashMap<RemoteImageKey, Box<dyn ImageAnimation>>,
+    image_animations: ink_protocol::SmallMap<RemoteImageKey, Box<dyn ImageAnimation>>,
     pending_images: Vec<PendingImage>,
     preloaded_images: BTreeSet<RemoteImageKey>,
-    retained_images: HashMap<NodeIdentity, ImageData>,
+    retained_images: ink_protocol::SmallMap<NodeIdentity, ImageData>,
     visible_retained_images: BTreeSet<NodeIdentity>,
     visible_images: BTreeSet<RemoteImageKey>,
     blocking_images: BTreeSet<RemoteImageKey>,
-    image_screens: HashMap<NodeIdentity, Option<Instant>>,
+    image_screens: ink_protocol::SmallMap<NodeIdentity, Option<Instant>>,
     /// The last retained image each screen waited for, so a slow one is waited for only once.
-    screen_retained_waits: HashMap<NodeIdentity, RemoteImageKey>,
+    screen_retained_waits: ink_protocol::SmallMap<NodeIdentity, RemoteImageKey>,
     visible_image_screens: BTreeSet<NodeIdentity>,
-    image_zooms: HashMap<NodeIdentity, ImageZoomState>,
+    image_zooms: ink_protocol::SmallMap<NodeIdentity, ImageZoomState>,
     #[cfg(feature = "ui-canvas")]
-    canvas_ranges: HashMap<NodeIdentity, canvas::RangeState>,
+    canvas_ranges: ink_protocol::SmallMap<NodeIdentity, canvas::RangeState>,
     visible_zoom_images: BTreeSet<NodeIdentity>,
     image_pinch: Option<ImagePinch>,
     last_native_request: Option<NativeRequest>,
@@ -1827,20 +1827,20 @@ impl Engine {
             scene: Scene::default(),
             fixed_text_runs: rustc_hash::FxHashMap::default(),
             #[cfg(feature = "ui-lists")]
-            react_list_positions: HashMap::new(),
+            react_list_positions: Default::default(),
             #[cfg(feature = "ui-lists")]
-            list_metrics: HashMap::new(),
+            list_metrics: Default::default(),
             hit_regions: Vec::new(),
             #[cfg(feature = "text-input")]
             text_inputs: Vec::new(),
             #[cfg(feature = "text-input")]
-            text_input_scroll_offsets: HashMap::new(),
+            text_input_scroll_offsets: Default::default(),
             clip: Rect::default(),
             scrolling: false,
             scroll_origin: 0.0,
             scroll_offset: 0.0,
             scroll_max: 0.0,
-            pointers: HashMap::new(),
+            pointers: Default::default(),
             gesture_owner: None,
             layout_owner: NodeIdentity(0),
             focused_input: None,
@@ -1848,36 +1848,36 @@ impl Engine {
             focused_input_cursor: 0,
             auto_focus_node: None,
             queued_requests: VecDeque::new(),
-            in_flight_requests: HashMap::new(),
-            remote_images: HashMap::new(),
+            in_flight_requests: Default::default(),
+            remote_images: Default::default(),
             #[cfg(feature = "ui-lists")]
-            media_previews: HashMap::new(),
+            media_previews: Default::default(),
             swipe_regions: Vec::new(),
             last_tap: None,
-            play_masks: HashMap::new(),
+            play_masks: Default::default(),
             #[cfg(any(feature = "ui-playing", feature = "video"))]
             scrub: None,
             auto_scroll_bar: false,
             scroll_activity: None,
-            image_animations: HashMap::new(),
+            image_animations: Default::default(),
             pending_images: Vec::new(),
             preloaded_images: BTreeSet::new(),
-            retained_images: HashMap::new(),
+            retained_images: Default::default(),
             visible_retained_images: BTreeSet::new(),
             visible_images: BTreeSet::new(),
             blocking_images: BTreeSet::new(),
-            image_screens: HashMap::new(),
-            screen_retained_waits: HashMap::new(),
+            image_screens: Default::default(),
+            screen_retained_waits: Default::default(),
             visible_image_screens: BTreeSet::new(),
-            marquees: HashMap::new(),
+            marquees: Default::default(),
             #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
-            playback_progress: HashMap::new(),
+            playback_progress: Default::default(),
             #[cfg(any(feature = "ui-playing", feature = "video"))]
-            playback_clocks: HashMap::new(),
+            playback_clocks: Default::default(),
             capture_readings: capture::CaptureReadings::default(),
-            image_zooms: HashMap::new(),
+            image_zooms: Default::default(),
     #[cfg(feature = "ui-canvas")]
-    canvas_ranges: HashMap::new(),
+    canvas_ranges: Default::default(),
             visible_zoom_images: BTreeSet::new(),
             image_pinch: None,
             last_native_request: None,

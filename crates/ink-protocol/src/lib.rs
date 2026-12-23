@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+mod small_map;
+pub use small_map::{SmallMap, SmallSet};
 pub use smol_str::SmolStr;
 
 use serde::{Deserialize, Serialize};
