@@ -45,6 +45,7 @@ export interface Program {
   atoms: Atoms;
   sites: number;
   globals: number;
+  ast: Node;
 }
 
 /** The strings and symbols of a program, by the C name of their number. */
@@ -283,6 +284,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
         return value(`js_yield${node.delegate ? "_all" : ""}${func.async ? "_async" : ""}(${val(o)})`);
       }
       case "AwaitExpression": return value(`js_await(${val(expression(node.argument))})`);
+      case "ImportExpression": return value(`js_import(${val(expression(node.source))})`, T.object);
       case "MetaProperty":
         if (node.meta.name !== "new") throw new Unsupported("import.meta", node);
         return read(names.bindingOf.get(node)!);
@@ -881,7 +883,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     if (fn.type === "Super") return superCall(node);
     if (node.immediate && direct(node.immediate)) return callDirect(node.immediate, args);
     // How a library asks for the global object without knowing its name.
-    if (fn.type === "CallExpression" && globalNamed(fn.callee) === "Function" && fn.arguments.length === 1 && fn.arguments[0].value === "return this") return op("S->global", T.object);
+    if ((fn.type === "CallExpression" || fn.type === "NewExpression") && globalNamed(fn.callee) === "Function" && fn.arguments.length === 1 && /^\s*return this;?\s*$/.test(fn.arguments[0].value)) return op("S->global", T.object);
     if (fn.type === "Identifier" && !spreads(args) && !node.optional) {
       const binding = names.bindingOf.get(fn);
       if (binding?.known && direct(binding.known)) return callDirect(binding.known, args, binding);
@@ -1559,7 +1561,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
           "static const u16 literals[] = {", ...[...literals.values()].map(literal => literal.row), "0 };",
         ].join("\n"),
         code: [...data, ...[...pieces, ...kept].map(text => `${text.head} {\n${text.body}\n}`)].join("\n"),
-        atoms, sites, globals: names.globals,
+        atoms, sites, globals: names.globals, ast,
       };
     }
     if (round > 100) throw new Error("types did not settle");

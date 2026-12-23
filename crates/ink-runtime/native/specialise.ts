@@ -56,6 +56,8 @@ const falsy: Value = { falsy: true };
 /** A longer text is better kept once. */
 const TEXT_LIMIT = 40;
 const ROUNDS = 20;
+/** How often something is worked out again because a part of it was not known yet. Functions that all call each other would otherwise take for ever. */
+const REPEATS = 100000;
 
 const isKnown = (value: Value): value is { is: Primitive } => !!value && "is" in value;
 const shapeOf = (value: Value): Shape | undefined => value && "shape" in value ? value.shape : undefined;
@@ -139,6 +141,8 @@ class Pass {
   readonly #busy = new Set<unknown>();
   /** How often something was asked about while it was being worked out. */
   #cuts = 0;
+  /** How many answers were not kept, because they could be better once that is worked out. */
+  #repeats = 0;
   #added?: Set<string> | "any";
   #seen?: Set<string> | "any";
 
@@ -437,7 +441,7 @@ class Pass {
     this.#busy.add(key);
     const value = work();
     this.#busy.delete(key);
-    if (cuts === this.#cuts || !this.#busy.size) this.#values.set(key, value);
+    if (cuts === this.#cuts || !this.#busy.size || this.#repeats > REPEATS) this.#values.set(key, value); else this.#repeats++;
     return value;
   }
 

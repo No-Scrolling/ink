@@ -19,6 +19,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { T } from "./lower.ts";
+import { spelled } from "./spelled.ts";
 import type { Program } from "./lower.ts";
 
 interface Chunk { names: string[]; text: string; tokens: string[]; conditions: { needs: string[]; tokens: string[] }[]; prototype?: string; always: boolean; order: number }
@@ -219,11 +220,15 @@ export class Library {
     /** Methods of iterators with names that much else has, which wait for a program that names `Iterator`, or has generators. */
     const scarce = new Set(["constructor", "includes", "chunks", "windows"]);
     const asked = /\b(B_iterator_construct|start_generator)\b/.test(program.code);
-    const wanted = (each: { holder: string; name: string }) => (each.holder === "" ? written : names).has(each.name) && live(each.holder) && !(each.holder === "Iterator.prototype" && scarce.has(each.name) && !asked);
+    // A name that the program also sets is looked up, and until then it is what the language gives.
+    const wanted = (each: { holder: string; name: string }) => each.holder === "" && this.replaced.has(each.name) || (each.holder === "" ? written : names).has(each.name) && live(each.holder) && !(each.holder === "Iterator.prototype" && scarce.has(each.name) && !asked);
     /** A constructor that programs only find through its prototype. */
     const hidden = (builtin: Builtin) => builtin.kind === "new" && builtin.holder !== "";
+    const spelledOut = [...this.builtins, ...this.constants].filter(each => each.holder !== "" && !each.name.startsWith("@"));
+    const joined = new Set(spelled(program.ast, new Set(atoms.names.keys()), spelledOut.map(each => each.name)));
     for (let again = true; again;) {
       again = false;
+      for (const { holder, name } of spelledOut) if (joined.has(name) && !names.has(name) && live(holder)) { read(`A_${name}`, "a name put together as the app runs"); drain(); again = true; }
       for (const builtin of this.builtins) {
         // A constructor also comes in through its prototype's `constructor`.
         const reachable = !hidden(builtin) && wanted(builtin) || builtin.holder === "" && names.has(builtin.name) && !program.atoms.names.has(builtin.name) || builtin.kind === "new" && names.has("constructor") && protos.has(builtin.proto!) && ofProgram.has("A_constructor");

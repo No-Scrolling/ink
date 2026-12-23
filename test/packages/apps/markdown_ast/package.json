@@ -1,0 +1,1 @@
+{ "name": "packages-markdown-ast", "private": true, "dependencies": { "ink": "workspace:*" } }

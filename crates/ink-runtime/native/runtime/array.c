@@ -432,6 +432,8 @@ static Value array_concat(Function* f, Value self, u32 argc, const Value* argv) 
   double to = 0;
   for (u32 i = 0; i <= argc; i++) {
     const Value item = i ? argv[i - 1] : o;
+    // `Array.prototype.concat(...lists)` starts from the prototype, which the standard makes an empty array.
+    if (item == S->protos[PROTO_ARRAY]) continue;
     bool spread = false;
     if (is_object(item)) {
       const Value wanted = js_get(item, SYM_isConcatSpreadable);

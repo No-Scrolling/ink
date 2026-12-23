@@ -926,6 +926,91 @@ fn bigints_read_padded_strings_and_serialise_through_to_json() {
 }
 
 #[test]
+fn a_global_that_the_program_may_replace_is_there_until_it_does() {
+    let (_runtime, events) = spawn(source_script(
+        "if (typeof BigInt === 'undefined') BigInt = function () { return 'replaced'; };\n__inkPost(typeof BigInt(3));",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("bigint"));
+}
+
+#[test]
+fn a_method_is_found_by_a_name_put_together_as_the_program_runs() {
+    let (_runtime, events) = spawn(source_script(
+        "const date = new Date(0), set = (utc, part, value) => date['set' + (utc ? 'UTC' : '') + part](value);
+        set(true, 'Hours', 5);
+        set(true, 'FullYear', 2001);
+        const read = part => date[`getUTC${part}`]();
+        const text = 'ab'['pad'.concat('Start')](4, '-');
+        __inkPost([read('Hours'), read('FullYear'), text, ...'indexOf at'.split(' ').map(name => [3, 4][name](1))].join());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("5,2001,--ab,-1,4"));
+}
+
+#[test]
+fn importing_what_is_not_in_the_bundle_rejects() {
+    let (_runtime, events) = spawn(source_script(
+        "import('worker_' + 'threads').then(() => __inkPost('found'), () => __inkPost('rejected'));",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("rejected"));
+}
+
+#[test]
+fn a_program_clears_the_stack_of_an_error() {
+    if !compiled_engine() {
+        return; // QuickJS only takes text for a stack.
+    }
+    let (_runtime, events) = spawn(source_script(
+        "const error = new Error('kept');\nerror.stack = undefined;\n__inkPost([error.stack, error.message].join());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from(",kept"));
+}
+
+#[test]
+fn a_program_finds_the_global_object_without_its_name() {
+    let (_runtime, events) = spawn(source_script(
+        "__inkPost([new Function('return this')() === globalThis, Function(' return this; ')() === globalThis].join());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("true,true"));
+}
+
+#[test]
+fn concat_called_on_the_array_prototype_joins_its_arguments() {
+    let (_runtime, events) = spawn(source_script(
+        "__inkPost(JSON.stringify(Array.prototype.concat(...[[1], [2, 3]], 4)));",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("[1,2,3,4]"));
+}
+
+#[test]
+fn dates_have_time_zones_of_one_digit() {
+    let (_runtime, events) = spawn(source_script(
+        "__inkPost(new Date('Mon, 11 Feb 2019 09:46:50 GMT+1').toISOString());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("2019-02-11T08:46:50.000Z"));
+}
+
+#[test]
+fn structured_clone_copies_a_graph_and_refuses_what_it_cannot_copy() {
+    let (_runtime, events) = spawn(source_script(
+        "class Point { constructor() { this.x = 1; } }
+        const source = { list: [1, , 3], date: new Date(5), map: new Map([['k', new Set([1n])]]), point: new Point(), bytes: new Uint8Array([1, 2, 3]).subarray(1), error: new RangeError('no', { cause: 7 }) };
+        source.self = source;
+        const copy = structuredClone(source);
+        source.bytes[0] = 9;
+        const refused = value => { try { structuredClone(value); return 'copied'; } catch (error) { return error.name; } };
+        __inkPost(JSON.stringify([
+          copy !== source && copy.self === copy, copy.list.length, 1 in copy.list, copy.date.getTime(), copy.map.get('k').has(1n),
+          copy.point instanceof Point, copy.point.x, [...copy.bytes], copy.error instanceof RangeError, copy.error.message, copy.error.cause,
+          refused(() => 1), refused({ a: Symbol() }), refused(Promise.resolve()),
+        ]));",
+    ));
+    assert_eq!(
+        first_message_or_error(&events).unwrap(),
+        Value::from("[true,3,false,5,true,false,1,[2,3],true,\"no\",7,\"DataCloneError\",\"DataCloneError\",\"DataCloneError\"]")
+    );
+}
+
+#[test]
 fn a_bigint_literal_names_a_property() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost(Object.keys({ 999999999999999999n: 1, 1n() {}, 0x10n: 3 }).join());",

@@ -192,7 +192,10 @@ async function svgReference(path) {
   return reference;
 }
 function buildOptions(bootstrap = false) { return {
-  entrypoints: [entry], target: "browser", format: development && !bootstrap ? "cjs" : "iife", minify: !development,
+  // A worker is what packages call a place with neither Node.js nor a page.
+  entrypoints: [entry], target: "browser", conditions: ["worker"], format: development && !bootstrap ? "cjs" : "iife", minify: !development,
+  // Bun names this without making it for a package that only asks whether there is a `require`.
+  banner: development || native ? undefined : "var __require;",
   sourcemap: development ? "external" : "none",
   metafile: true,
   define: { self: "globalThis", "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production"), "import.meta.env": JSON.stringify(publicEnvironment), "import.meta": JSON.stringify({ env: publicEnvironment }), ...process.env.INK_APP && { "globalThis.__INK_APP__": process.env.INK_APP } },
@@ -495,7 +498,10 @@ async function specialised() {
   }
   // These modules of Ink take names from lists that they write out, or from elements whose own names are asked about.
   if ([...unnamed].some(module => !own(module) || !/\/ink\/src\/(?:conversation|fixed-list-row|fiber\/memo)\.ts$/.test(module))) capabilities.add("every-property");
-  const result = await Bun.build({ entrypoints: [entry], files: { [entry]: text }, target: "browser", format: "iife", minify: true });
+  // Bun takes a script which only mentions `module` or `exports` for a CommonJS module, and nothing would run it. An
+  // export prevents that, and the format in which Bun adds no code for its sake is the one of modules.
+  // What the text still imports is what the first build could not find.
+  const result = await Bun.build({ entrypoints: [entry], files: { [entry]: `${text}\nexport {};\n` }, target: "browser", format: "esm", banner: "(() => {", footer: "})();", minify: true, external: ["*"], define: { require: "undefined" } });
   for (const { inputs } of Object.values(built.metafile.outputs)) {
     for (const path of Object.keys(inputs)) if (!modules.has(path)) delete inputs[path];
   }

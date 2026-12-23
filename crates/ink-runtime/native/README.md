@@ -22,10 +22,11 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 | [`scope.ts`](scope.ts) | Finds what each name refers to, where its value lives and what each closure captures |
 | [`lower.ts`](lower.ts) | Finds the types of variables, parameters and results, and writes the C of each function |
 | [`library.ts`](library.ts) | Links the parts of the runtime that the program uses |
+| [`spelled.ts`](spelled.ts) | Finds which built-in members a program can name with text that it joins as it runs, such as `date["set" + part]`, so that `library.ts` links those too |
 | [`regexp.ts`](regexp.ts) | Compiles each regular expression literal to a program which the app holds as constant data |
 | [`parse.ts`](parse.ts) | Parses JavaScript with [Oxc](https://oxc.rs) |
 | [`emoji.ts`](emoji.ts) | Lists the strings of properties such as `\p{RGI_Emoji}`, from [`emoji.json`](emoji.json) |
-| [`modules/`](modules) | The globals that Ink writes in JavaScript, such as `AbortController` |
+| [`modules/`](modules) | The globals that Ink writes in JavaScript, such as `AbortController` and `structuredClone` |
 | [`runtime/`](runtime) | Values, memory, objects and built-in functions, in C |
 
 - A component or function whose every use is in sight is only given what is written there. A property that no element sets is `undefined`, so what depends on it goes, and with it the native code for a picture in a row or a link in a text.
@@ -39,6 +40,8 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 - A component compiled by React Compiler reads and writes its memo slots like variables. `__inkSlots` in [`compiler-runtime.ts`](../../../packages/ink/src/compiler-runtime.ts) promises that nothing else holds the array.
 - The program names its functions, object literals and strings by number, and tables in the output say what each one is. A number is one instruction, where an address takes two.
 - Calls that read a property go through a register, `js_read` in [`runtime/ink.h`](runtime/ink.h). They are the commonest calls, and this makes them the same instruction, which compresses well.
+- A built-in member is linked if its name is in the program, or fits text that the program joins. A name that comes from elsewhere, such as from a file, finds only members that something else names.
+- `import()` of a module that is not in the bundle gives a promise that rejects.
 - An app cannot compile code while it runs. `new Function` and `eval` throw an error when they are given source code.
 
 To see why a program contains something, set `INK_WHY` to a function of the runtime, a property such as `.normalize` or a prototype such as `PROTO_REGEXP`. The compiler prints the chain of references that leads to it. Set `INK_TIME=1` to print how long compiling took.

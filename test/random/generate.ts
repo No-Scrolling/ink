@@ -294,6 +294,7 @@ class Generator {
         // ten digits of base 36 are still exact
         () => `parseInt((${inner(string)}).slice(0, 10), ${this.choices.pick(["2", "10", "16", "36"])})`,
         () => `Number(${inner(this.choices.pick([boolean, bigint, date]))})`,
+        () => `(${inner(date)} as any)["getUTC" + (${inner(boolean)} ? "Hours" : ${this.choices.pick(["\"Month\"", "\"FullYear\"", "\"Milli\" + \"seconds\""])})]()`,
         () => { const of = this.type(0); return `${inner(array(of))}.length`; },
         () => { const of = this.primitive(); return `${inner(array(of))}.${this.choices.pick(["indexOf", "lastIndexOf"])}(${inner(of)})`; },
         () => { const of = this.type(0); return `${inner(array(of))}.${this.choices.pick(["findIndex", "findLastIndex"])}(${this.callback([of], boolean, depth)})`; },
@@ -325,6 +326,7 @@ class Generator {
         () => { const of = this.printableType(); return `(JSON.stringify(${inner(of)}) ?? "none")`; },
         () => `${inner(array(this.primitive()))}.join(${inner(string)})`,
         () => `[...${inner(string)}].${this.choices.pick(["reverse", "sort"])}().join("")`,
+        () => `(${inner(string)} as any)[\`${this.choices.pick(["pad", "trim"])}\${${inner(boolean)} ? "Start" : "End"}\`](${this.choices.next(12)}, "-")`,
         () => `Object.${this.choices.pick(["keys", "entries"])}(${inner({ kind: "record", of: this.primitive() })}).join()`,
         () => `${inner(date)}.${this.choices.pick(["toISOString()", "toJSON()"])}`,
         () => `encodeURIComponent(${inner(string)})`,
@@ -382,6 +384,7 @@ class Generator {
       case "map": return [() => `new Map(${inner(type)})`, choose];
       case "set": return [() => `new Set<${name(type.of)}>(${inner(array(type.of))})`, choose];
       case "record": return [() => `(Object.fromEntries(Object.entries(${inner(type)}).${this.choices.pick(["reverse()", "slice(1)"])}) as ${name(type)})`, choose];
+      case "function": return [() => `(${inner(type)}).bind(null)`, choose];
       default: return [choose];
     }
   }
@@ -399,6 +402,7 @@ class Generator {
       () => `${inner(type)}.filter(${this.callback([of], boolean, depth)})`,
       () => `${inner(type)}.slice(${this.small()}${this.choices.chance(2) ? `, ${this.small()}` : ""})`,
       () => `${inner(type)}.concat(${inner(type)})`,
+      () => `(Array.prototype.concat(${inner(type)}, ${inner(type)}) as ${name(type)})`,
       () => `[...${inner(type)}, ...${inner(type)}]`,
       () => `Array.from({ length: ${this.choices.next(5)} }, (_: unknown, ${this.callback([number], of, depth).slice(1)})`,
       () => `new Array<${name(of)}>(${this.choices.next(4)}).fill(${inner(of)})`,

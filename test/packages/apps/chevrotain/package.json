@@ -1,0 +1,1 @@
+{ "name": "packages-chevrotain", "private": true, "dependencies": { "ink": "workspace:*" } }
