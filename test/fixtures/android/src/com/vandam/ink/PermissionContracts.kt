@@ -54,7 +54,7 @@ internal class PermissionContracts(private val instrumentation: Instrumentation)
         for (version in listOf("0.2.4", "0.2.10", "0.3.0", "0.10.0", "1.0.0", "0.2.4+build.1")) {
             val sdk = Server(NativeResult.Success(version))
             val adapter = PermissionsAdapter(activity, sdk)
-            check(call(adapter, "status") == NativeResult.Success("blocked")) { "Status bypassed LightOS on $version" }
+            check(call(adapter, "status").answered("blocked")) { "Status bypassed LightOS on $version" }
             check(call(adapter, "request") == sdk.denied) { "Request bypassed LightOS on $version" }
             check(sdk.calls == listOf("version:", "permission-status:notifications", "version:", "request-permission:notifications"))
         }
@@ -66,8 +66,8 @@ internal class PermissionContracts(private val instrumentation: Instrumentation)
         for (version in versions) {
             val sdk = Server(version)
             val adapter = PermissionsAdapter(activity, sdk)
-            check(call(adapter, "status") == NativeResult.Success("granted")) { "Status did not read Android on $version" }
-            check(call(adapter, "request") == NativeResult.Success("granted")) { "Request did not use Android on $version" }
+            check(call(adapter, "status").answered("granted")) { "Status did not read Android on $version" }
+            check(call(adapter, "request").answered("granted")) { "Request did not use Android on $version" }
             check(sdk.calls == listOf("version:", "version:")) { "Unsupported server received a permission operation: ${sdk.calls}" }
         }
     }
@@ -96,13 +96,13 @@ internal class PermissionContracts(private val instrumentation: Instrumentation)
             for (permission in listOf("photos", "videos")) {
                 val sdk = Server(NativeResult.Success(version))
                 val adapter = PermissionsAdapter(activity, sdk)
-                check(call(adapter, "status", permission) == NativeResult.Success("blocked")) { "Status bypassed LightOS for $permission on $version" }
+                check(call(adapter, "status", permission).answered("blocked")) { "Status bypassed LightOS for $permission on $version" }
                 check(call(adapter, "request", permission) == sdk.denied) { "Request bypassed LightOS for $permission on $version" }
                 check(sdk.calls == listOf("version:", "permission-status:$permission", "version:", "request-permission:$permission")) { sdk.calls.toString() }
             }
             val sdk = Server(NativeResult.Success(version))
             val adapter = PermissionsAdapter(activity, sdk)
-            check(call(adapter, "status", "photos-and-videos") == NativeResult.Success("blocked"))
+            check(call(adapter, "status", "photos-and-videos").answered("blocked"))
             check(call(adapter, "request", "photos-and-videos") == sdk.denied)
             check(sdk.calls == listOf("version:", "permission-status:photos", "permission-status:videos", "version:", "request-permission:photos")) { sdk.calls.toString() }
         }
@@ -115,8 +115,8 @@ internal class PermissionContracts(private val instrumentation: Instrumentation)
             for (permission in listOf("photos", "videos", "photos-and-videos")) {
                 val sdk = Server(version)
                 val adapter = PermissionsAdapter(activity, sdk)
-                check(call(adapter, "status", permission) == NativeResult.Success("granted")) { "Status did not read Android for $permission on $version" }
-                check(call(adapter, "request", permission) == NativeResult.Success("granted")) { "Request did not use Android for $permission on $version" }
+                check(call(adapter, "status", permission).answered("granted")) { "Status did not read Android for $permission on $version" }
+                check(call(adapter, "request", permission).answered("granted")) { "Request did not use Android for $permission on $version" }
                 check(sdk.calls == listOf("version:", "version:")) { "Unsupported server received a permission operation: ${sdk.calls}" }
             }
         }
@@ -126,7 +126,7 @@ internal class PermissionContracts(private val instrumentation: Instrumentation)
         for (version in listOf("0.2.7", "0.2.10", "0.3.0", "1.0.0", "0.2.7+build.1")) {
             val sdk = Server(NativeResult.Success(version))
             val adapter = PermissionsAdapter(activity, sdk)
-            check(call(adapter, "status", "contacts") == NativeResult.Success("blocked")) { "Status bypassed LightOS on $version" }
+            check(call(adapter, "status", "contacts").answered("blocked")) { "Status bypassed LightOS on $version" }
             check(call(adapter, "request", "contacts") == sdk.denied) { "Request bypassed LightOS on $version" }
             check(sdk.calls == listOf("version:", "permission-status:contacts", "version:", "request-permission:contacts")) { sdk.calls.toString() }
         }
@@ -138,8 +138,8 @@ internal class PermissionContracts(private val instrumentation: Instrumentation)
         for (version in versions) {
             val sdk = Server(version)
             val adapter = PermissionsAdapter(activity, sdk)
-            check(call(adapter, "status", "contacts") == NativeResult.Success("granted")) { "Status did not read Android on $version" }
-            check(call(adapter, "request", "contacts") == NativeResult.Success("granted")) { "Request did not use Android on $version" }
+            check(call(adapter, "status", "contacts").answered("granted")) { "Status did not read Android on $version" }
+            check(call(adapter, "request", "contacts").answered("granted")) { "Request did not use Android on $version" }
             check(sdk.calls == listOf("version:", "version:")) { "Unsupported server received a permission operation: ${sdk.calls}" }
         }
     }
@@ -161,19 +161,19 @@ internal class PermissionContracts(private val instrumentation: Instrumentation)
         }
 
         val both = Server(NativeResult.Success("0.2.6"), mutableMapOf("photos" to "denied", "videos" to "denied"), grant = true)
-        check(request(both, listOf("photos", "videos")) == NativeResult.Success("granted"))
+        check(request(both, listOf("photos", "videos")).answered("granted"))
         check(both.screens == listOf("photos", "videos"))
 
         val denied = Server(NativeResult.Success("0.2.6"), mutableMapOf("photos" to "denied", "videos" to "denied"))
-        check(request(denied, listOf("photos")) == NativeResult.Success("denied"))
+        check(request(denied, listOf("photos")).answered("denied"))
         check(denied.screens == listOf("photos")) { "Request continued after a denial: ${denied.screens}" }
 
         val blocked = Server(NativeResult.Success("0.2.6"), mutableMapOf("photos" to "denied", "videos" to "blocked"))
-        check(request(blocked, listOf("photos")) == NativeResult.Success("blocked"))
+        check(request(blocked, listOf("photos")).answered("blocked"))
         check(blocked.screens == listOf("photos"))
 
         val photos = Server(NativeResult.Success("0.2.6"), mutableMapOf("photos" to "granted", "videos" to "denied"), grant = true)
-        check(request(photos, listOf("videos")) == NativeResult.Success("granted"))
+        check(request(photos, listOf("videos")).answered("granted"))
         check(photos.screens == listOf("videos")) { "Granted photos opened a screen: ${photos.screens}" }
 
         val cancelled = Server(NativeResult.Success("0.2.6"), mutableMapOf("photos" to "denied", "videos" to "denied"), grant = true)
@@ -187,7 +187,7 @@ internal class PermissionContracts(private val instrumentation: Instrumentation)
         check(result == null)
 
         val granted = Server(NativeResult.Success("0.2.6"), mutableMapOf("photos" to "granted", "videos" to "granted"))
-        check(request(granted, emptyList()) == NativeResult.Success("granted"))
+        check(request(granted, emptyList()).answered("granted"))
         check(granted.screens.isEmpty())
     }
 
@@ -202,7 +202,7 @@ internal class PermissionContracts(private val instrumentation: Instrumentation)
         for ((photos, videos, expected) in cases) {
             val sdk = Server(NativeResult.Success("0.2.6"), mutableMapOf("photos" to photos, "videos" to videos))
             val result = call(PermissionsAdapter(activity, sdk), "status", "photos-and-videos")
-            check(result == NativeResult.Success(expected)) { "photos=$photos videos=$videos returned $result" }
+            check(result.answered(expected)) { "photos=$photos videos=$videos returned $result" }
         }
     }
 
@@ -215,12 +215,12 @@ internal class PermissionContracts(private val instrumentation: Instrumentation)
         }
         try {
             VibrationLightService.requests.clear()
-            check(call("version") == NativeResult.Success("0.2.3"))
-            check(call("version") == NativeResult.Success("0.2.3"))
+            check(call("version").answered("0.2.3"))
+            check(call("version").answered("0.2.3"))
             check(VibrationLightService.requests.count { it.startsWith("GetVersion:") } == 1) { "Version was not cached: ${VibrationLightService.requests}" }
-            check(call("permission-status", "photos") == NativeResult.Success("granted"))
-            check(call("permission-status", "videos") == NativeResult.Success("granted"))
-            check(call("permission-status", "contacts") == NativeResult.Success("granted"))
+            check(call("permission-status", "photos").answered("granted"))
+            check(call("permission-status", "videos").answered("granted"))
+            check(call("permission-status", "contacts").answered("granted"))
             val permissions = VibrationLightService.requests.filter { it.startsWith("GetPermission:") }
             check(permissions == listOf(
                 """GetPermission:{"permissionName":"android.permission.READ_MEDIA_IMAGES"}""",

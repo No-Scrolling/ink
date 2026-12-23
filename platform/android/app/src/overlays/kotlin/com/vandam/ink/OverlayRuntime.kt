@@ -68,7 +68,7 @@ private class InkOverlayModules(
     }
 
     override fun scene(request: InkSceneRequest, complete: NativeResultHandler) {
-        if (request.kind == 3 && request.module == "assets") assets.execute(request.id, request.operation, request.payload, complete)
+        if (request.module == "assets") assets.execute(request.id, request.operation, request.payload, complete)
         else complete(NativeResult.Failure(NativeErrorKind.UNAVAILABLE, "This native feature is unavailable in an overlay", false))
     }
 
