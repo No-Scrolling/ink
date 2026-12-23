@@ -40,6 +40,10 @@ export default function App() {
         if (message.command === "slide-with-duplicate")
           setItems([{ id: "1", label: "Duplicate item" }, ...rows.slice(0, -1)]);
         if (message.command === "restore") setItems(rows);
+        if (message.command === "show") {
+          const next = message.items as Item[];
+          setItems((previous) => next.map((item) => previous.find((old) => old.id === item.id && old.label === item.label) ?? item));
+        }
         if (message.command === "insert")
           setItems((previous) => [...previous.slice(0, 1000), { id: "middle", label: "Middle item" }, ...previous.slice(1000)]);
         if (message.command === "reverse") setItems((previous) => [...previous].reverse());
