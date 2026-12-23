@@ -48,9 +48,12 @@ strip = "symbols"
 
 # The native library of release apps, which people download. Drawing and glyph rasterising keep
 # -O3: it is the hot code whose speed -Os costs most, for about 12 KB.
+# The build keeps the symbols and line numbers in a file of its own, to read crash reports with.
 [profile.ink-release]
 inherits = "release"
 opt-level = "s"
+strip = "none"
+debug = "line-tables-only"
 
 [profile.ink-release.package]
 ab_glyph.opt-level = 3

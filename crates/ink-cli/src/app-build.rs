@@ -12,6 +12,8 @@ fn main() {
     }
     // Android's unwinder reads `.eh_frame` without the index, which only speeds lookups up.
     println!("cargo:rustc-link-arg=-Wl,--no-eh-frame-hdr");
+    // Says which symbols belong to a crash.
+    println!("cargo:rustc-link-arg=-Wl,--build-id=fast");
     // Lets strings share their tails.
     println!("cargo:rustc-link-arg=-Wl,-O2");
     let program = PathBuf::from("../../program/app.c");
@@ -33,6 +35,7 @@ fn main() {
             // Shared fragments barely compress and slow every call down.
             "-mno-outline",
             "-fno-ident",
+            "-gline-tables-only",
         ])
         .compile("ink_program");
 }

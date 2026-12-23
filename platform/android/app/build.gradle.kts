@@ -495,6 +495,8 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         val combined = directory.resolve("lib${providers.gradleProperty("inkRustLibraryName").get()}.so")
         check(combined.isFile) { "Ink Rust build did not produce ${combined.name}" }
         combined.copyTo(directory.resolve("libink_android.so"), overwrite = true)
+        // The one in the APK is stripped later.
+        if (variant == "release") combined.copyTo(layout.buildDirectory.file("outputs/symbols/libink_android.so").get().asFile, overwrite = true)
         combined.delete()
     }
 }
