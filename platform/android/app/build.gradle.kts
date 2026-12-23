@@ -332,6 +332,8 @@ android {
     }
 
     packaging.resources.excludes += setOf("kotlin/*.kotlin_builtins", "kotlin/**/*.kotlin_builtins", "kotlin-tooling-metadata.json")
+    // The SDK Ink was built with, which nothing on the phone reads.
+    androidResources.additionalParameters += "--no-compile-sdk-metadata"
 
     sourceSets {
         val appNative = rootProject.findProject(":app-native")
