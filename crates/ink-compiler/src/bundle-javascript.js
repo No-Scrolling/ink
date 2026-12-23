@@ -1,5 +1,5 @@
 import { basename, dirname, resolve, relative, extname } from "node:path";
-import { realpath } from "node:fs/promises";
+import { realpath, rm } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { parseEnv } from "node:util";
 import { compileDataViews } from "./data-views.js";
@@ -436,15 +436,22 @@ async function link() {
   const entries = Object.entries(JSON.parse(entry));
   const orders = {};
   for (const [name, path] of entries) {
-    const single = await Bun.build({ ...buildOptions(), entrypoints: [path], format: "esm", minify: { ...readable, syntax: false } });
+    // The entry's modules come first, with what the other entries keep in them.
+    const first = resolve(output, `order-${name}.js`);
+    await Bun.write(first, [path, ...entries.map(([, other]) => other)].map(each => `import ${JSON.stringify(resolve(each))};\n`).join(""));
+    const single = await Bun.build({ ...buildOptions(), entrypoints: [first], format: "esm", minify: { ...readable, syntax: false } });
+    await rm(first);
     if (!single.success) throw new AggregateError(single.logs, `Could not order the modules of ${name}`);
     // A module loaded on demand has no place in the order.
     if (Object.values(single.metafile.inputs).some(input => input.imports.some(item => item.kind === "dynamic-import"))) return;
     // Bun heads each module's code with its path.
-    const inputs = new Set(Object.keys(single.metafile.inputs));
+    const inputs = new Map(Object.keys(single.metafile.inputs).map(input => [input, resolve(bundleDirectory, input)]));
     const paths = [...(await single.outputs[0].text()).matchAll(/^\/\/ (.+)$/gm)].map(match => match[1]).filter(path => inputs.has(path));
     // A module imported as a namespace is headed twice, first where Bun declares the namespace.
-    orders[name] = paths.filter((path, index) => paths.lastIndexOf(path) === index);
+    const order = paths.filter((path, index) => paths.lastIndexOf(path) === index);
+    const own = await realpath(path), last = order.findIndex(each => inputs.get(each) === own);
+    if (last < 0) throw new Error(`Could not order the modules of ${name}`);
+    orders[name] = order.slice(0, last + 1);
   }
   const linked = await Bun.build({
     ...buildOptions(), entrypoints: entries.map(([, path]) => path), splitting: true, format: "esm",
