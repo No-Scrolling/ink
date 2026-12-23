@@ -1,5 +1,5 @@
 import { deepStrictEqual, equal, match, ok } from "node:assert/strict";
-import { appendFile, cp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -107,16 +107,17 @@ async function build(app: string, argv: string[], name: string, env: Record<stri
   return resolve(directory, (await readdir(directory)).find(file => file.endsWith(".apk"))!);
 }
 
-/** A copy of the fixture which releases sign with a key made for this run. */
-async function releaseFixture() {
-  const app = resolve(root, ".test-output/android-app", `fixture-${serial}`);
+/** A copy of an app which releases sign with a key made for this run. */
+async function releaseCopy(source: string, name: string) {
+  const app = resolve(root, ".test-output/android-app", `${name}-${serial}`);
   await rm(app, { recursive: true, force: true });
-  await cp(fixture, app, { recursive: true, filter: path => !path.endsWith("/.ink") });
-  const keystore = resolve(output, "throwaway.jks"), password = "throwaway";
+  await cp(source, app, { recursive: true, filter: path => !/\/(\.ink|dist|node_modules)$/.test(path) });
+  await symlink(resolve(source, "node_modules"), resolve(app, "node_modules"));
+  const keystore = resolve(output, `${name}.jks`), password = "throwaway";
   const keytool = resolve(toolchain.JAVA_HOME, "bin/keytool");
   await command([keytool, "-genkeypair", "-keystore", keystore, "-storepass", password, "-alias", "app",
-    "-keyalg", "RSA", "-keysize", "2048", "-validity", "1", "-dname", "CN=Ink contracts"], "keystore");
-  const listing = await command([keytool, "-list", "-v", "-keystore", keystore, "-storepass", password, "-alias", "app"], "certificate");
+    "-keyalg", "RSA", "-keysize", "2048", "-validity", "1", "-dname", "CN=Ink contracts"], `keystore-${name}`);
+  const listing = await command([keytool, "-list", "-v", "-keystore", keystore, "-storepass", password, "-alias", "app"], `certificate-${name}`);
   const fingerprint = listing.match(/SHA256: ([0-9A-F:]+)/)![1];
   await appendFile(resolve(app, "ink.toml"),
     `\n[signing]\nkeystore = ${JSON.stringify(keystore)}\nkey_alias = "app"\ncertificate_sha256 = "${fingerprint}"\n`);
@@ -175,7 +176,7 @@ try {
   }
   let apk: string, previous: string | undefined, symbols: string | undefined;
   if (compiled) {
-    const { app, keystore, password } = await releaseFixture();
+    const { app, keystore, password } = await releaseCopy(fixture, "fixture");
     // The install which the release updates, as a release made before apps were compiled: it runs
     // JavaScript and keeps a copy of its worker for each queued job.
     previous = resolve(output, "previous.apk");
@@ -184,6 +185,10 @@ try {
       "sign", "--ks", keystore, "--ks-pass", `pass:${password}`, previous], "sign-previous", 30_000, { ...process.env, ...toolchain });
     apk = await build(app, [], "build", { INK_KEYSTORE_PASSWORD: password });
     symbols = resolve(app, "dist/symbols", (await readdir(resolve(app, "dist/symbols")))[0]!, "libink_android.so");
+    // The template uses all that Ink offers, and a release is refused if it holds anything Ink does not expect.
+    const template = await releaseCopy(resolve(root, "examples/light-template"), "template");
+    const refused = await build(template.app, [], "build-template", { INK_KEYSTORE_PASSWORD: template.password }).then(() => null, String);
+    contract("an app which uses every part of Ink builds as a release", () => equal(refused, null));
   } else apk = await build(fixture, ["--debug"], "build");
   const entries = await command([resolve(toolchain.JAVA_HOME, "bin/jar"), "tf", apk], "apk-entries");
   contract("app Rust and Ink are packaged as one shared library", () => {
