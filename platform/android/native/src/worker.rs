@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
@@ -25,7 +24,7 @@ struct Worker {
 #[derive(Default)]
 struct Workers {
     next_id: jlong,
-    active: HashMap<jlong, Arc<Worker>>,
+    active: ink_protocol::SmallMap<jlong, Arc<Worker>>,
 }
 
 fn workers() -> &'static Mutex<Workers> {

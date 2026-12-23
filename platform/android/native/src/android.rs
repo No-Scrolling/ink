@@ -1,5 +1,4 @@
 use std::ffi::{CString, c_char, c_int};
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once, OnceLock};
 #[cfg(feature = "benchmark")]
 use std::time::Instant;
@@ -1493,7 +1492,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDestroy(
 #[derive(Default)]
 struct Engines {
     next_id: jlong,
-    active: HashMap<jlong, Arc<parking_lot::Mutex<AndroidEngine>>>,
+    active: ink_protocol::SmallMap<jlong, Arc<parking_lot::Mutex<AndroidEngine>>>,
 }
 
 fn engines() -> &'static Mutex<Engines> {

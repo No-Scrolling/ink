@@ -938,6 +938,7 @@ dependencies = [
  "ink-audio",
  "ink-core",
  "ink-data",
+ "ink-protocol",
  "ink-renderer-vulkan",
  "ink-runtime",
  "jni-sys 0.3.1",

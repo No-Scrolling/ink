@@ -4,7 +4,6 @@
 //! Previews live in one append-only pack that is memory-mapped when the media library is enabled.
 
 use std::{
-    collections::HashMap,
     fs::{File, OpenOptions},
     io::Write,
     path::Path,
@@ -52,7 +51,7 @@ struct Entry {
 struct Pack {
     map: Option<Arc<memmap2::Mmap>>,
     file: Option<File>,
-    index: HashMap<(bool, u64), Entry>,
+    index: ink_protocol::SmallMap<(bool, u64), Entry>,
     revision: u64,
 }
 
@@ -77,7 +76,7 @@ pub fn open(directory: &Path) -> &'static MediaPreviews {
 /// Keeps previews in memory only, for hosts without a file system such as browsers.
 pub fn in_memory() -> &'static MediaPreviews {
     PREVIEWS.get_or_init(|| MediaPreviews {
-        pack: RwLock::new(Pack { map: None, file: None, index: HashMap::new(), revision: 0 }),
+        pack: RwLock::new(Pack { map: None, file: None, index: Default::default(), revision: 0 }),
     })
 }
 
@@ -87,7 +86,7 @@ pub fn previews() -> Option<&'static MediaPreviews> {
 
 impl Pack {
     fn open(directory: &Path) -> Self {
-        let empty = Self { map: None, file: None, index: HashMap::new(), revision: 0 };
+        let empty = Self { map: None, file: None, index: Default::default(), revision: 0 };
         if std::fs::create_dir_all(directory).is_err() { return empty; }
         let path = directory.join("previews-64.pack");
         let Ok(file) = OpenOptions::new().read(true).append(true).create(true).open(&path) else { return empty; };
@@ -99,7 +98,7 @@ impl Pack {
             // The pack is only appended to, so mapped records never change underneath readers.
             match unsafe { memmap2::Mmap::map(&file) } { Ok(map) => Some(Arc::new(map)), Err(_) => return empty }
         };
-        let mut index = HashMap::new();
+        let mut index = ink_protocol::SmallMap::new();
         if let Some(map) = &map {
             for offset in (0..whole).step_by(RECORD_BYTES) {
                 let header = &map[offset..offset + HEADER_BYTES];

@@ -51,7 +51,7 @@ pub use quickjs::bytecode::compile;
 pub use script::Script;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::BTreeSet,
     rc::Rc,
     sync::{
         Arc, Mutex,
@@ -92,7 +92,7 @@ pub struct AppRuntime {
     commands: queue::Sender<Command>,
     stopped: Arc<AtomicBool>,
     delivery_failed: Arc<Mutex<Option<String>>>,
-    latest_messages: Arc<Mutex<HashMap<u64, queue::Retained<String>>>>,
+    latest_messages: Arc<Mutex<ink_protocol::SmallMap<u64, queue::Retained<String>>>>,
     thread: Option<JoinHandle<()>>,
     binary: binary::Buffers,
     budget: Arc<queue::Budget>,
@@ -153,7 +153,7 @@ impl AppRuntime {
         let running = interrupt.clone();
         let delivery_failed = Arc::new(Mutex::new(None));
         let failure = delivery_failed.clone();
-        let latest_messages = Arc::new(Mutex::new(HashMap::new()));
+        let latest_messages = Arc::new(Mutex::new(ink_protocol::SmallMap::new()));
         let pending_messages = latest_messages.clone();
         let binary = binary::Buffers::default();
         let binary_runtime = binary.clone();
@@ -347,7 +347,7 @@ impl EventSink {
 #[derive(Default)]
 pub(crate) struct TimerQueue {
     deadlines: BTreeSet<(Instant, u32)>,
-    by_id: HashMap<u32, Instant>,
+    by_id: ink_protocol::SmallMap<u32, Instant>,
 }
 
 impl TimerQueue {
@@ -420,7 +420,7 @@ fn run(
     events: EventSink,
     stopped: Arc<AtomicBool>,
     delivery_failed: Arc<Mutex<Option<String>>>,
-    latest_messages: Arc<Mutex<HashMap<u64, queue::Retained<String>>>>,
+    latest_messages: Arc<Mutex<ink_protocol::SmallMap<u64, queue::Retained<String>>>>,
     load_web: Option<WebLoader>,
     binary: binary::Buffers,
     host: Option<(Arc<dyn NativeHost>, Responder)>,
