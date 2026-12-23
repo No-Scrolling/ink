@@ -14,3 +14,13 @@ test("a function that is bound again and again keeps its answers", () => {
     var result = [call(3), new Codec(5).decode(6)];
   `)).toEqual([123, 11]);
 });
+
+test("functions that all call each other are specialised in reasonable time", () => {
+  // Each function can return what any other one does, as in a recursive descent, and there are 12! orders to follow them in.
+  const names = Array.from({ length: 12 }, (_, index) => `f${index}`);
+  const functions = names.map((name, index) => `function ${name}(n) { ${names.map((each, other) => `if (n === ${other}) return ${each}(n - 1);`).join(" ")} return { made: ${index} }; }`);
+  const started = performance.now();
+  // f0(3) calls f3(2), then f2(1), f1(0) and f0(-1).
+  expect(run(`// app.js\n${functions.join("\n")}\nvar result = f0(3);`)).toEqual({ made: 0 });
+  expect(performance.now() - started).toBeLessThan(20_000);
+}, 60_000);
