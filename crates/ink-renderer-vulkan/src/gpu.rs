@@ -1034,58 +1034,25 @@ impl Device {
     pub fn pipeline(&self, format: TextureFormat, kind: PipelineKind) -> Result<RenderPipeline> {
         unsafe {
             let d = &self.0.device;
-            let (vs, fs, vname, fname) = match kind {
-                PipelineKind::Quad => (
-                    include_bytes!(concat!(env!("OUT_DIR"), "/quad_vertex.spv")).as_slice(),
-                    include_bytes!(concat!(env!("OUT_DIR"), "/quad_fragment.spv")).as_slice(),
-                    c"quad_vertex",
-                    c"quad_fragment",
-                ),
-                PipelineKind::Text => (
-                    include_bytes!(concat!(env!("OUT_DIR"), "/text_vertex.spv")).as_slice(),
-                    include_bytes!(concat!(env!("OUT_DIR"), "/text_fragment.spv")).as_slice(),
-                    c"text_vertex",
-                    c"text_fragment",
-                ),
-                PipelineKind::Line => (
-                    include_bytes!(concat!(env!("OUT_DIR"), "/line_vertex.spv")).as_slice(),
-                    include_bytes!(concat!(env!("OUT_DIR"), "/line_fragment.spv")).as_slice(),
-                    c"line_vertex",
-                    c"line_fragment",
-                ),
-            };
             // Every instance attribute is a vec4.
-            let attributes = match kind {
-                PipelineKind::Quad => 2,
-                PipelineKind::Text => 4,
-                PipelineKind::Line => 4,
+            let (vname, fname, attributes) = match kind {
+                PipelineKind::Quad => (c"quad_vertex", c"quad_fragment", 2),
+                PipelineKind::Text => (c"text_vertex", c"text_fragment", 4),
+                PipelineKind::Line => (c"line_vertex", c"line_fragment", 4),
             };
-            let words = |bytes: &[u8]| {
-                bytes
-                    .chunks_exact(4)
-                    .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
-                    .collect::<Vec<_>>()
-            };
-            let vertex = d.create_shader_module(
-                &vk::ShaderModuleCreateInfo::default().code(&words(vs)),
-                None,
-            )?;
-            let _vertex = Cleanup(Some(|| d.destroy_shader_module(vertex, None)));
-            let fragment = d.create_shader_module(
-                &vk::ShaderModuleCreateInfo::default().code(&words(fs)),
-                None,
-            )?;
-            let _fragment = Cleanup(Some(|| d.destroy_shader_module(fragment, None)));
+            const SHADER: &[u32] = include!(concat!(env!("OUT_DIR"), "/shader.rs"));
+            let module = d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(SHADER), None)?;
+            let _module = Cleanup(Some(|| d.destroy_shader_module(module, None)));
             let pass = render_pass(d, format)?;
             let _pass = Cleanup(Some(|| d.destroy_render_pass(pass, None)));
             let stages = [
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::VERTEX)
-                    .module(vertex)
+                    .module(module)
                     .name(vname),
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::FRAGMENT)
-                    .module(fragment)
+                    .module(module)
                     .name(fname),
             ];
             let binding = [vk::VertexInputBindingDescription {

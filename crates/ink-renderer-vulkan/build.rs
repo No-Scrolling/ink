@@ -16,22 +16,10 @@ fn main() {
         naga::back::spv::WriterFlags::ADJUST_COORDINATE_SPACE | naga::back::spv::WriterFlags::DEBUG,
     );
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is unavailable"));
-    for (entry_point, shader_stage) in [
-        ("quad_vertex", naga::ShaderStage::Vertex),
-        ("quad_fragment", naga::ShaderStage::Fragment),
-        ("text_vertex", naga::ShaderStage::Vertex),
-        ("text_fragment", naga::ShaderStage::Fragment),
-        ("line_vertex", naga::ShaderStage::Vertex),
-        ("line_fragment", naga::ShaderStage::Fragment),
-    ] {
-        let pipeline = naga::back::spv::PipelineOptions {
-            shader_stage,
-            entry_point: entry_point.to_owned(),
-        };
-        let words = naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline))
-            .expect("failed to compile Ink shader to SPIR-V");
-        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-        fs::write(output.join(format!("{entry_point}.spv")), bytes)
-            .expect("failed to write Ink SPIR-V");
-    }
+    // One module for all entry points holds each type and helper once, and is smaller than a
+    // module each. It is written as words, which Vulkan takes as they are.
+    let words = naga::back::spv::write_vec(&module, &info, &options, None)
+        .expect("failed to compile Ink shader to SPIR-V");
+    fs::write(output.join("shader.rs"), format!("&{words:?}"))
+        .expect("failed to write Ink SPIR-V");
 }
