@@ -9,8 +9,11 @@ pub const BUNDLES: [&str; 3] = ["app", "worker", "overlay"];
 /// Compile the release bundles to the one C file which the generated app crate links
 /// (`src/app-build.rs`), so that they share what they have in common.
 pub fn compile(project: &Project) -> Result<()> {
+    // `INK_COMPILER=porffor` compiles with the previous compiler, to compare the two.
+    let porffor = std::env::var_os("INK_COMPILER").is_some_and(|name| name == "porffor");
     let driver = crate::android::project_framework_root(project)?
-        .join("crates/ink-runtime/program/compile.js");
+        .join("crates/ink-runtime")
+        .join(if porffor { "program/compile.js" } else { "native/compile.ts" });
     let directory = project.work_path().join("program");
     fs::create_dir_all(&directory)?;
     let assets = project.android_assets_path();

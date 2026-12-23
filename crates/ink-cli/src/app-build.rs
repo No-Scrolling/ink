@@ -23,7 +23,7 @@ fn main() {
     }
     build
         .file(program)
-        .opt_level_str("z")
+        .opt_level_str("s")
         .flags([
             "-w",
             "-fvisibility=hidden",

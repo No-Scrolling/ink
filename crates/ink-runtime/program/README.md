@@ -1,6 +1,8 @@
 # Compiled programs
 
-A release app contains no JavaScript engine. Ink compiles each JavaScript bundle to C with [Porffor](../../../vendor/porffor/INK-PATCH.md), then the Android NDK compiles that C into `libink_android.so`.
+A release app contains no JavaScript engine. Ink compiles its JavaScript to C with the [native compiler](../native/README.md), then the Android NDK compiles that C into `libink_android.so`.
+
+This directory defines what a program must provide, and holds the previous compiler, which uses [Porffor](../../../vendor/porffor/INK-PATCH.md). Set `INK_COMPILER=porffor` to use it.
 
 ```sh
 bun crates/ink-runtime/program/compile.js <app.js> <output.c> <name> [worker=<bundle.js>] [overlay=<bundle.js>]
@@ -25,6 +27,24 @@ The output is one self-contained C file. It exports `const InkProgram ink_progra
 The host compiles the output with one C compiler and no extra libraries but `libm`. On arm64 it must pass `-ffixed-x27 -ffixed-x28`. A program uses at most 128 MiB of heap and 1 MiB of stack below the frame that entered it.
 
 A release compiles the app, its worker and its overlay into one program, so that they share the runtime and the built-ins. `create` takes the entry to evaluate, and each instance evaluates only that entry's code, with its own heap and globals. A patch to a built-in prototype in one bundle costs the others the fast paths that depend on it, but they do not see the patch.
+
+## Values
+
+Commits, events, native calls and every other message between a program and the Rust runtime are values in a binary form. [`ink-protocol`](../../ink-protocol/src/binary.rs) reads and writes it, and so do the native compiler's [`values.c`](../native/runtime/values.c) and [`runtime/values.js`](runtime/values.js). A value is a tag byte, then:
+
+| Tag | Value | What follows |
+| --- | --- | --- |
+| 1, 2, 3 | `null`, `false`, `true` | Nothing |
+| 4 | Integer from 0 to 2^53 | The integer as a varint |
+| 5 | Integer from -2^53 to -1 | `-n - 1` as a varint |
+| 6 | Any other finite number | An f64, little-endian |
+| 7 | String | Its length in bytes as a varint, then UTF-8 |
+| 8 | Array | Each item's value, then a 0 byte |
+| 9 | Object | For each property, its name's length plus one as a varint, the name in UTF-8 and its value, then a 0 byte |
+
+A varint holds seven bits in each byte, lowest first, and sets the top bit of every byte but the last. Values nest at most 512 deep.
+
+A value holds what `JSON.stringify` followed by `JSON.parse` would give. A writer applies `toJSON`, leaves out properties which are `undefined`, functions or symbols, writes them as `null` in arrays, writes non-finite numbers as `null` and replaces unpaired surrogates with U+FFFD. A BigInt or a cycle throws a `TypeError`.
 
 ## Shared code
 
