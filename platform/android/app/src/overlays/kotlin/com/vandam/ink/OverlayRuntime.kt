@@ -37,12 +37,12 @@ private class InkOverlayModules(
     private val runtime: InkUiRuntime,
     private val window: OverlayWindow,
 ) : InkUiModules {
-    private val connectivity = ConnectivityAdapter(context) { message -> runtime.send(message) }
+    private val connectivity = if (BuildConfig.INK_CONNECTIVITY_ENABLED) ConnectivityAdapter(context) { message -> runtime.send(message) } else null
     // The app screens own the HTTP cache, which only one engine in a process can open.
     private val network = createNetworkAdapter(context, null)
-    private val auth = AuthAdapter(context) { message -> runtime.send(message) }
-    private val clipboard = ClipboardAdapter(context)
-    private val secureStore = SecureStoreAdapter(context)
+    private val auth = if (BuildConfig.INK_AUTH_ENABLED) AuthAdapter(context) { message -> runtime.send(message) } else null
+    private val clipboard = if (BuildConfig.INK_CLIPBOARD_ENABLED) ClipboardAdapter(context) else null
+    private val secureStore = if (BuildConfig.INK_SECURE_STORE_ENABLED) SecureStoreAdapter(context) else null
     private val app: Map<String, NativeAdapter> = createAppOverlayAdapters(context)
     private val overlays = InkOverlays.Adapter(context, runtime::send) { operation, payload ->
         if (operation == "rendered") {
@@ -76,13 +76,13 @@ private class InkOverlayModules(
 
     override fun resetSession() {
         network.reset()
-        connectivity.reset()
+        connectivity?.reset()
     }
 
     override fun close() {
-        connectivity.close()
+        connectivity?.close()
         network.stop()
-        auth.close()
+        auth?.close()
         overlays.stop()
         app.values.forEach { (it as? AutoCloseable)?.close() }
     }

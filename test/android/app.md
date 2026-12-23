@@ -9,6 +9,7 @@ The contracts cover:
 - App Rust and Ink sharing one packaged library, with a real app JNI call through it.
 - Committed schema migration, competing SDK updates, sibling subscription refresh, rejection of older schema readers and persistence after a process restart.
 - Binary HTTP uploads and responses, redirect replay and rewriting, incremental response reading through EOF, cancellation, pre-aborted requests, redirect policies, HTTP error responses, cookie isolation, credentials across origins, timeouts and stream uploads.
+- Clipboard, connectivity, signed-out accounts and a stored secret, whose adapters are packaged only in apps which import them.
 - Durable downloads (including 1,100 queued jobs and key conflicts), multipart managed-file slices, and WebSocket protocol negotiation, text and binary messages and clean closure.
 - Background jobs: input and network access, retries, failure reasons, cancelling a worker which waits or one which never yields, and a retry which starts a new process.
 - An overlay running beside the app and its worker, updating, hiding and reopening with a new runtime.

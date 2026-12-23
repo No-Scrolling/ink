@@ -25,9 +25,9 @@ internal class InkWorker(private val context: Context, private val bundle: Strin
             nativeStop(runtime)
             "Worker is already running or closed"
         }
-        val secureStore by lazy { SecureStoreAdapter(context) }
-        val auth by lazy { AuthAdapter(context) }
-        val connectivity by lazy { ConnectivityAdapter(context) {} }
+        val secureStore by lazy { if (BuildConfig.INK_SECURE_STORE_ENABLED) SecureStoreAdapter(context) else null }
+        val auth by lazy { if (BuildConfig.INK_AUTH_ENABLED) AuthAdapter(context) else null }
+        val connectivity by lazy { if (BuildConfig.INK_CONNECTIVITY_ENABLED) ConnectivityAdapter(context) {} else null }
         var downloads: DownloadsAdapter? = null
         var network: NetworkAdapter? = null
         var toolManager: ToolManagerAdapter? = null
@@ -98,7 +98,7 @@ internal class InkWorker(private val context: Context, private val bundle: Strin
             background?.stop()
             location?.stop()
             network?.stop()
-            auth.close()
+            auth?.close()
             downloads?.stop()
         }
     }
