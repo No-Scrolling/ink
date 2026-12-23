@@ -316,7 +316,7 @@ __attribute__((noinline)) static void collect_from(uintptr_t stack) {
   mark_cell(S->empty); mark_cell(S->nothing);
   prune(S->empty);
   trace();
-  memset(S->cache, 0, sizeof S->cache);
+  memset((u8*)S - CACHE_BYTES, 0, CACHE_BYTES);
 
   size_t live = 0;
   memset(H->runs, 0, sizeof H->runs);

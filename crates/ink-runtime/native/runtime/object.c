@@ -181,7 +181,7 @@ static Shape* shape_add(Shape* from, Key key, u32 flags) {
   return s;
 }
 
-#define CACHE_AT(shape, key) (&S->cache[((uintptr_t)(shape) >> 4 ^ (key)) % CACHE_SIZE])
+#define CACHE_AT(shape, key) ((CacheEntry*)S - 1 - ((uintptr_t)(shape) >> 4 ^ (key)) % CACHE_SIZE)
 
 // Shapes of objects with this prototype and no properties start from one place. The cache has them
 // with the prototype in place of a shape.
@@ -199,7 +199,7 @@ static Shape* shape_of_proto(Value proto) {
   return s;
 }
 
-static void flush_cache(void) { memset(S->cache, 0, sizeof S->cache); }
+static void flush_cache(void) { memset((u8*)S - CACHE_BYTES, 0, CACHE_BYTES); }
 // Lookups through a prototype are cached, so changing one forgets them.
 INLINE void touch(Obj* o) { if (unlikely(o->cell.flags & SHAPE_PROTO)) flush_cache(); }
 
@@ -422,7 +422,11 @@ static Value js_get(Value v, Key key) {
   if (likely(is_object(v))) {
     Obj* o = OBJ(v);
     const CacheEntry* c = CACHE_AT(o->shape, key);
-    if (likely(c->shape == o->shape && c->key == key)) return *cached_slot(o, c);
+    if (likely(c->shape == o->shape && c->key == key)) {
+      Obj* holder = c->holder ? c->holder : o;
+      if (likely(c->slot < holder->cell.aux)) return ((Plain*)holder)->slots[c->slot];
+      return holder->more->items[c->slot - holder->cell.aux];
+    }
   }
   return get_missed(v, key);
 }
