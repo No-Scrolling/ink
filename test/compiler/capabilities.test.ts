@@ -413,6 +413,33 @@ test("a release leaves out an element or property only when its program cannot n
   });
 }, 90_000);
 
+test("a package that chooses its elements keeps those it can make, or all when a type comes from data", async () => {
+  await withProject(async root => {
+    const dependency = resolve(root, "node_modules/contract-kit");
+    await mkdir(dependency);
+    await writeFile(resolve(dependency, "package.json"), '{"name":"contract-kit","main":"./index.js","types":"./index.d.ts"}\n');
+    await writeFile(resolve(dependency, "index.d.ts"), "export declare function Part(props: Record<string, unknown>): null;\n");
+    await writeFile(resolve(root, "app/index.tsx"), `import { Screen, Text } from "ink";
+import { Part } from "contract-kit";
+export default function Page() { return <Screen><Part Text={Text} wide={Date.now() > 1} type={'"Text"'} /></Screen>; }
+`);
+    const imported = 'import { createElement } from "react";\nexport function Part({ Text, wide, type }) { return TYPE; }\n';
+    const required = 'const react = require("react");\nexports.Part = function Part({ Text, wide, type }) { return react.TYPE; };\n';
+    for (const [element, image, toggle] of [
+      ['createElement(Text, null, "Read")', false, false],
+      ['createElement(wide ? "Toggle" : "Text", null)', false, true],
+      ['createElement(wide ? "Avatar" : "Text", null)', true, false],
+      ["createElement(JSON.parse(type), null)", true, true],
+    ] as const) for (const module of [imported, required]) {
+      const source = module.replace("TYPE", element);
+      await writeFile(resolve(dependency, "index.js"), source);
+      expect(await compile(root, true, "native")).toMatchObject({ exitCode: 0 });
+      const { capabilities, without } = await manifest(root);
+      expect({ source, image: capabilities.includes("image"), toggle: !without.includes("toggle") }).toEqual({ source, image, toggle });
+    }
+  });
+}, 90_000);
+
 // Android leaves out the readers and writers of the formats which are not listed, so a missed one cannot be used.
 test("an app keeps only the barcode formats it and its packages name, or all when a format comes from data", async () => {
   await withProject(async root => {
