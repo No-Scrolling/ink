@@ -1259,6 +1259,7 @@ impl ReactTree {
                 let src = string(props, "src").context("Media cell requires a source")?;
                 ensure!(src.starts_with("ink-media://") || src.starts_with("ink-file://"), "Media cells require a media or managed file source");
                 Node { identity: NodeIdentity(id), kind: NodeKind::MediaCell {
+                    support: super::image_support()?,
                     source: ImageSource::Native("files".into(), src.to_owned()),
                     selected: props.get("selected") == Some(&Json::Bool(true)),
                     dimmed: props.get("dimmed") == Some(&Json::Bool(true)),
@@ -1442,6 +1443,7 @@ impl ReactTree {
                 let source = serde_json::json!({ "value": value, "format": format, "size": size, "showValue": props.get("showValue") == Some(&Json::Bool(true)) })
                     .to_string();
                 Node::image(
+                    super::image_support()?,
                     ImageSource::Native("barcode".into(), source),
                     None,
                     false,
@@ -1497,7 +1499,7 @@ impl ReactTree {
                 let src = string(props, "src").context("Image requires a source")?;
                 let avatar = (props.get("avatar") == Some(&Json::Bool(true)))
                     .then(|| props.get("unread") == Some(&Json::Bool(true)));
-                let fallback = avatar.map(|_| super::ImageAsset::new(u64::MAX - 1, 256, 256, include_bytes!("avatar.rgba.zlib")));
+                let fallback = match avatar { Some(_) => Some(super::ImageAsset::new(super::image_support()?, u64::MAX - 1, 256, 256, include_bytes!("avatar.rgba.zlib"))), None => None };
                 let source = if src.is_empty() && avatar.is_some() {
                     ImageSource::Asset(fallback.clone().unwrap())
                 } else { image_source(src)? };
@@ -1513,6 +1515,7 @@ impl ReactTree {
                     value => bail!("unsupported image fit {value}"),
                 };
                 let mut node = Node::image(
+                    super::image_support()?,
                     source,
                     fallback,
                     props.get("bleed") == Some(&Json::Bool(true)),
@@ -1846,6 +1849,7 @@ fn playback_speed(props: &HostProps) -> Result<f32> {
 fn host_enabled(kind: HostKind) -> bool {
     match kind {
         HostKind::Canvas | HostKind::CanvasIcon | HostKind::CanvasPath | HostKind::CanvasRectangle | HostKind::CanvasText => cfg!(feature = "ui-canvas"),
+        HostKind::Image | HostKind::Avatar => cfg!(feature = "image"),
         HostKind::TextInput => cfg!(feature = "text-input"),
         HostKind::CameraPreview => cfg!(feature = "camera"),
         HostKind::MapView => cfg!(feature = "maps"),

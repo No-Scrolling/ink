@@ -22,7 +22,7 @@ libloading = { version = "0.8.9", optional = true }
 naga = { version = "30.0.1", features = ["spv-out", "wgsl-in"] }
 
 [features]
-image = []
+image = ["ink-core/image"]
 offscreen = ["dep:image", "dep:libloading"]
 perf = ["ink-core/perf"]
 presentation-timing = ["perf"]

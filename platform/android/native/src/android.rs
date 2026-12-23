@@ -580,7 +580,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCreate(
     media_previews: jboolean,
 ) -> jlong {
     let cache = env.string(cache_directory);
-    if media_previews && !cache.is_empty() {
+    if cfg!(feature = "image") && media_previews && !cache.is_empty() {
         ink_core::media_previews::open(&std::path::Path::new(&cache).join("ink-media-previews"));
     }
     let cache = pipeline_cache_path(&cache);

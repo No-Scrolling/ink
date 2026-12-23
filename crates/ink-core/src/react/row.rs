@@ -19,7 +19,7 @@ impl ReactTree {
         if !subtitle.is_empty() { content.push(Node::stack(subtitle, Axis::Horizontal, Some(6.0), Alignment::Centre, Justification::Start)); }
         let mut children = Vec::new();
         let image = string(props, "image");
-        if let Some(src) = image { children.push(Node::image(image_source(src)?, None, false, false, 50.0, 50.0, ImageFit::Cover)); }
+        if let Some(src) = image { children.push(Node::image(super::super::image_support()?, image_source(src)?, None, false, false, 50.0, 50.0, ImageFit::Cover)); }
         children.push(Node::stack(content, Axis::Vertical, Some(0.0), Alignment::Start, Justification::Start));
         Ok(Node { identity: NodeIdentity(id), kind: NodeKind::Row { children, has_image: image.is_some(),
             selected: props.get("selected") == Some(&Json::Bool(true)),
@@ -30,9 +30,9 @@ impl ReactTree {
 
     pub(super) fn render_avatar(&self, id: usize, props: &HostProps) -> Result<Node> {
         let src = string(props, "src").unwrap_or_default();
-        let fallback = super::super::ImageAsset::new(u64::MAX - 1, 256, 256, include_bytes!("../avatar.rgba.zlib"));
+        let fallback = super::super::ImageAsset::new(super::super::image_support()?, u64::MAX - 1, 256, 256, include_bytes!("../avatar.rgba.zlib"));
         let source = if src.is_empty() { ImageSource::Asset(fallback.clone()) } else { image_source(src)? };
-        let mut image = Node::image(source, Some(fallback), false, false, 72.0, 72.0, ImageFit::Cover);
+        let mut image = Node::image(super::super::image_support()?, source, Some(fallback), false, false, 72.0, 72.0, ImageFit::Cover);
         // Image retention and zoom state use the containing host's stable identity.
         image.identity = NodeIdentity(id);
         if let NodeKind::Image { avatar, .. } = &mut image.kind { *avatar = Some(props.get("unread") == Some(&Json::Bool(true))); }

@@ -38,7 +38,7 @@ impl ReactTree {
         let mut content = Vec::new();
         let image = string(props, "image").filter(|image| !image.is_empty());
         if let Some(image) = image {
-            let mut node = Node::image(image_source(image)?, None, false, false, 200.0, 200.0, ImageFit::Cover);
+            let mut node = Node::image(super::super::image_support()?, image_source(image)?, None, false, false, 200.0, 200.0, ImageFit::Cover);
             node.identity = NodeIdentity(ids[8]);
             if let NodeKind::Image { preload, retain_while_loading, .. } = &mut node.kind {
                 *retain_while_loading = true;

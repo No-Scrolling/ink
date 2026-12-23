@@ -9,7 +9,7 @@ rust-version.workspace = true
 path = "src/lib.rs"
 
 [features]
-default = ["ui-lists", "ui-playing", "ui-messages", "ui-canvas", "text-input", "camera", "video", "maps"]
+default = ["ui-lists", "ui-playing", "ui-messages", "ui-canvas", "text-input", "camera", "video", "maps", "image"]
 ui-lists = []
 ui-playing = []
 ui-messages = []
@@ -18,6 +18,8 @@ text-input = []
 camera = []
 video = []
 maps = []
+# Images, remote images and media previews.
+image = []
 perf = []
 design-fonts = []
 external-primary-font = []

@@ -322,7 +322,7 @@ function htmlDecoder(...args) {
                 if (Object.hasOwn(families, kind.text)) requirements.add(families[kind.text]);
                 if (["PlayingLayout", "PlayingProgress"].includes(kind.text) && packageName !== "@ink/video") requirements.add("ui-playing");
                 if (kind.text === "TextInput") requirements.add("text-input");
-                if (["Image", "Avatar", "RowContent", "PlayingScreen"].includes(kind.text)) {
+                if (["Image", "Avatar", "RowContent", "PlayingScreen", "MessageContent", "MediaCell"].includes(kind.text)) {
                   requirements.add("image"); requirements.add("network");
                 }
               } else if (!path.startsWith(frameworkDirectory + "/") && !path.includes("/.ink/")) {
