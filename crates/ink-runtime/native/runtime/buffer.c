@@ -510,7 +510,7 @@ static Value typed_each(Value self, const Value* argv, u32 mode) {
   Value a = UNDEFINED;
   if (mode == EACH_MAP) a = typed_sized(self, length);
   if (mode == EACH_FILTER) a = js_array(0, NULL);
-  const Value result = each_element(self, length, argv, mode, a);
+  const Value result = each_element(self, length, argv, mode, a, true);
   if (mode != EACH_FILTER) return result;
   const u32 count = ARR(a)->obj.cell.length;
   const Value made = typed_sized(self, count);
@@ -536,9 +536,9 @@ static Value typed_find_last(Function* f, Value self, u32 argc, const Value* arg
 //: TypedArray.prototype.findLastIndex(1) D
 static Value typed_find_last_index(Function* f, Value self, u32 argc, const Value* argv) { return typed_each(self, argv, EACH_FIND_LAST_INDEX); }
 //: TypedArray.prototype.reduce(1) *
-static Value typed_reduce(Function* f, Value self, u32 argc, const Value* argv) { return reduce_elements(self, typed_checked_length(self), argc, argv, false); }
+static Value typed_reduce(Function* f, Value self, u32 argc, const Value* argv) { return reduce_elements(self, typed_checked_length(self), argc, argv, false, true); }
 //: TypedArray.prototype.reduceRight(1) *
-static Value typed_reduce_right(Function* f, Value self, u32 argc, const Value* argv) { return reduce_elements(self, typed_checked_length(self), argc, argv, true); }
+static Value typed_reduce_right(Function* f, Value self, u32 argc, const Value* argv) { return reduce_elements(self, typed_checked_length(self), argc, argv, true, true); }
 //: TypedArray.prototype.indexOf(1) D
 static Value typed_index_of(Function* f, Value self, u32 argc, const Value* argv) { return search_elements(self, typed_checked_length(self), argc, argv, SEARCH_FIRST); }
 //: TypedArray.prototype.lastIndexOf(1) D

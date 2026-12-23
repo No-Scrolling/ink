@@ -462,15 +462,12 @@ static Value array_each(Value self, const Value* argv, u32 mode) {
   check_callable(argv[0]);
   Value a = UNDEFINED;
   if (mode == EACH_MAP || mode == EACH_FILTER) a = species_create(o, mode == EACH_MAP ? length : 0);
-  return each_element(o, length, argv, mode, a);
+  return each_element(o, length, argv, mode, a, mode >= EACH_FIND);
 }
 
-// `a` receives the results of `map` and `filter`.
-static Value each_element(Value o, double length, const Value* argv, u32 mode, Value a) {
+// `a` receives the results of `map` and `filter`. `all` visits indices with no element.
+static Value each_element(Value o, double length, const Value* argv, u32 mode, Value a, bool all) {
   const Value call = argv[0];
-  // A typed array has no holes to skip, even once its buffer has shrunk.
-  bool all = mode >= EACH_FIND;
-  if (is_kind(o, K_TYPED)) all = true;  //? TYPED
   double kept = 0;
   for (double i = 0; i < length; i++) {
     const double k = mode >= EACH_FIND_LAST ? length - 1 - i : i;
@@ -510,15 +507,15 @@ static Value array_find_last(Function* f, Value self, u32 argc, const Value* arg
 //: Array.prototype.findLastIndex(1) D
 static Value array_find_last_index(Function* f, Value self, u32 argc, const Value* argv) { return array_each(self, argv, EACH_FIND_LAST_INDEX); }
 
-static Value reduce_elements(Value o, double length, u32 argc, const Value* argv, bool right) {
+static Value reduce_elements(Value o, double length, u32 argc, const Value* argv, bool right, bool all) {
   const Value call = argv[0];
   check_callable(call);
   Value total = argc > 1 ? argv[1] : HOLE;
   for (double i = 0; i < length; i++) {
     const double k = right ? length - 1 - i : i;
     Value v = get_present(o, k);
-    if (is_kind(o, K_TYPED) && v == HOLE) v = UNDEFINED;  //? TYPED
-    if (v == HOLE) continue;
+    if (v == HOLE && !all) continue;
+    if (v == HOLE) v = UNDEFINED;
     total = total == HOLE ? v : js_call(call, UNDEFINED, 4, ARGUMENTS(total, v, number(k), o));
   }
   if (total == HOLE) js_type_error("Reduce of empty array with no initial value");
@@ -527,12 +524,12 @@ static Value reduce_elements(Value o, double length, u32 argc, const Value* argv
 //: Array.prototype.reduce(1) *
 static Value array_reduce(Function* f, Value self, u32 argc, const Value* argv) {
   const Value o = js_object_of(self);
-  return reduce_elements(o, length_of(o), argc, argv, false);
+  return reduce_elements(o, length_of(o), argc, argv, false, false);
 }
 //: Array.prototype.reduceRight(1) *
 static Value array_reduce_right(Function* f, Value self, u32 argc, const Value* argv) {
   const Value o = js_object_of(self);
-  return reduce_elements(o, length_of(o), argc, argv, true);
+  return reduce_elements(o, length_of(o), argc, argv, true, false);
 }
 
 // `FlattenIntoArray`. Returns where the next element goes.
