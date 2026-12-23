@@ -1,14 +1,10 @@
-import type { IconAsset } from "./assets";
-import {
-  Activity, Children, Fragment, createContext, createElement, isValidElement, useContext,
-  useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode,
-} from "./react";
+import { createElement, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "./react";
 import { onNativeMessage } from "./native";
 import { router } from "./press";
-import { comparePaths, matchPath, parameterNames, type PathParams } from "./route-path";
+import type { PathParams } from "./route-path";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-type Params = Record<string, Json>;
+export type Params = Record<string, Json>;
 export type Destination = string | { path: string; params?: Params };
 export type Entry = { key: number; path: string; params: Params; tabGroup?: object; unavailable?: boolean; page?: ReactElement };
 type NavigationAction = { type: "back" } | { type: "push" | "replace" | "open"; destination: Destination } | { type: "present"; page: ReactElement };
@@ -27,8 +23,20 @@ onNativeMessage("navigate", message => {
   if (openNativeRoute) openNativeRoute(destination);
   else pendingNativeRoute = destination;
 });
-export const RouteContext = /* @__PURE__ */ createContext<Params | undefined>(undefined);
-const TabRoutesContext = /* @__PURE__ */ createContext<((group: object, paths: readonly string[], ownsStart: boolean) => void) | null>(null);
+/** `useRouteParams`, and `Slot` or `Tabs`, install these: a program without them carries neither context. */
+export const provide: {
+  params?: (params: Params, child: ReactNode) => ReactNode;
+  layout?: (layout: any, child: ReactNode) => ReactNode;
+} = {};
+export const withParams = (params: Params, child: ReactNode) => provide.params ? provide.params(params, child) : child;
+
+export type Router = {
+  routes: ReadonlySet<string>;
+  setEntries: (update: (current: Entry[]) => Entry[]) => void;
+  tabGroups?: Map<object, readonly string[]>;
+  /** Tabs sets this: a new entry in its tab group, or the whole stack with that group switched to it. */
+  place?: (current: Entry[], entry: Entry) => Entry | Entry[];
+};
 
 function send(action: NavigationAction) {
   if (!dispatch) throw new Error("Navigation is unavailable before the app mounts");
@@ -71,76 +79,28 @@ export function useBeforeBack(handler: (proceed: () => void) => void) {
 
 export function presentPage(page: ReactElement) { send({ type: "present", page }); }
 
-export function useRouteParams<Path extends string>(path: Path): PathParams<Path>;
-export function useRouteParams(): Readonly<Partial<Params>>;
-export function useRouteParams<T extends object>(decode: (value: unknown) => T): T;
-export function useRouteParams(decode?: string | ((value: unknown) => object)): object {
-  const params = useContext(RouteContext);
-  if (!params) throw new Error("useRouteParams must be used inside a page");
-  if (typeof decode === "function") return decode(params);
-  if (typeof decode === "string") {
-    for (const name of parameterNames(decode)) {
-      if (typeof params[name] !== "string" || !params[name]) throw new Error(`Missing route parameter: ${name}`);
-    }
-  }
-  return params;
-}
-
-function resolveDestination(routes: ReadonlySet<string>, destination: Destination) {
-  const target = typeof destination === "string" ? { path: destination, params: {} } : destination;
-  if (routes.has(target.path)) {
-    const params = { ...target.params };
-    for (const name of parameterNames(target.path)) {
-      const value = params[name];
-      if ((typeof value !== "string" && typeof value !== "number") || String(value) === "") throw new Error(`Missing route parameter: ${name}`);
-      params[name] = String(value);
-    }
-    return { path: target.path, params };
-  }
-  for (const pattern of [...routes.keys()].sort(comparePaths)) {
-    const params = matchPath(pattern, target.path);
-    if (params) return { path: pattern, params: { ...target.params, ...params } };
-  }
-  throw new Error(`Unknown route: ${target.path}`);
-}
+/** `ink/dynamic-routes` replaces this when a route takes a parameter. */
+export const resolver = {
+  resolve(routes: ReadonlySet<string>, destination: Destination): { path: string; params: Params } {
+    const target = typeof destination === "string" ? { path: destination, params: undefined } : destination;
+    if (!routes.has(target.path)) throw new Error(`Unknown route: ${target.path}`);
+    return { path: target.path, params: { ...target.params } };
+  },
+};
 
 export function NavigationStack({ routes, renderEntries, initialDestination }: {
   routes: ReadonlySet<string>;
-  renderEntries: (entries: Entry[], selectTab: (path: string) => void) => ReactNode;
+  renderEntries: (entries: Entry[], router: Router) => ReactNode;
   initialDestination?: Destination;
 }) {
   const [entries, setEntries] = useState<Entry[]>(() => {
     const start = { key: 0, path: "/", params: {} };
     if (initialDestination === undefined) return [start];
-    const target = resolveDestination(routes, initialDestination);
+    const target = resolver.resolve(routes, initialDestination);
     return target.path === "/" ? [{ ...start, ...target }] : [start, { key: 1, ...target }];
   });
   const nextKey = useRef(initialDestination === undefined ? 1 : 2);
-  // Tab membership belongs to the route table, even while its layout is covered or unmounted.
-  const tabGroups = useMemo(() => new Map<object, readonly string[]>(), [routes]);
-  const registerTabs = useMemo(() => (group: object, paths: readonly string[], ownsStart: boolean) => {
-    for (const path of paths) {
-      if (!routes.has(path)) throw new Error(`Unknown tab route: ${path}`);
-      if ([...tabGroups].some(([owner, members]) => owner !== group && members.includes(path))) {
-        throw new Error(`Route belongs to more than one tab layout: ${path}`);
-      }
-    }
-    const previous = tabGroups.get(group);
-    if (previous?.length === paths.length && previous.every((path, index) => path === paths[index])) return;
-    tabGroups.set(group, paths);
-    // Coalesce visits made before the tab layout registered.
-    setEntries(current => {
-      const members = current.filter(entry => !entry.page && !entry.unavailable && (
-        entry.tabGroup === group || paths.includes(entry.path) || ownsStart && entry.key === 0
-      ));
-      if (!members.length) return current;
-      const first = members[0];
-      const last = members[members.length - 1];
-      const retained = paths.includes(last.path);
-      return [...current.slice(0, current.indexOf(first)), { ...first, tabGroup: group, path: retained ? last.path : paths[0], params: retained ? last.params : {} }, ...current.slice(current.indexOf(last) + 1)];
-    });
-  }, [routes, tabGroups]);
-  const resolve = useMemo(() => (destination: Destination) => resolveDestination(routes, destination), [routes]);
+  const router = useMemo<Router>(() => ({ routes, setEntries }), [routes]);
   useLayoutEffect(() => {
     if (dispatch) throw new Error("An Ink app can mount one router");
     dispatch = action => {
@@ -153,20 +113,18 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
         setEntries(current => [...current, { key, path: "", params: {}, page: action.page }]);
         return;
       }
-      const target = resolve(action.destination);
+      const target = resolver.resolve(routes, action.destination);
       const entry = { key: nextKey.current++, ...target };
       setEntries(current => {
-        const group = [...tabGroups].find(([, paths]) => paths.includes(target.path))?.[0];
-        const index = group ? current.findIndex(entry => entry.tabGroup === group) : -1;
-        if (index >= 0) return [...current.slice(0, index), { ...current[index], path: entry.path, params: entry.params }];
-        const next = { ...entry, tabGroup: group };
+        const next = router.place ? router.place(current, entry) : entry;
+        if (Array.isArray(next)) return next;
         if (action.type === "open") return current[0].path === next.path ? [next] : [current[0], next];
         return action.type === "replace" ? [...current.slice(0, -1), next] : [...current, next];
       });
     };
     openNativeRoute = destination => {
       const path = typeof destination === "string" ? destination : destination.path;
-      try { resolve(destination); } catch {
+      try { resolver.resolve(routes, destination); } catch {
         setEntries(current => [current[0], {
           key: nextKey.current++, path, params: {}, unavailable: true,
         }]);
@@ -180,87 +138,7 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
       openNativeRoute(path);
     }
     return () => { dispatch = undefined; openNativeRoute = undefined; };
-  }, [routes, tabGroups, resolve]);
+  }, [routes, router]);
   const nativeProps = { onBack: entries.length > 1 ? back : undefined };
-  return createElement(TabRoutesContext.Provider, { value: registerTabs }, createElement("Navigator", nativeProps,
-    renderEntries(entries, navigate),
-  ));
+  return createElement("Navigator", nativeProps, renderEntries(entries, router));
 }
-
-export const LayoutContext = /* @__PURE__ */ createContext<{
-  content: ReactNode;
-  pages: ReadonlyMap<string, { path: string; page: ReactNode }>;
-  directories: readonly string[];
-  activePath: string;
-  group: object;
-  tabPath?: string;
-  ordinaryPages: (tabPaths: readonly string[]) => ReactNode;
-  selectTab: (path: string) => void;
-} | null>(null);
-
-export function Slot() {
-  const layout = useContext(LayoutContext);
-  if (!layout) throw new Error("Slot belongs in an app/_layout.tsx file");
-  return layout.content;
-}
-
-type TabScreenProps = { name: string; icon: IconAsset };
-function TabScreen(_props: TabScreenProps): ReactNode {
-  throw new Error("Tabs.Screen must be a direct child of Tabs");
-}
-
-type TabActionProps = { icon: IconAsset; onPress: () => void };
-function TabAction(_props: TabActionProps): ReactNode {
-  throw new Error("Tabs.Action must be a direct child of Tabs");
-}
-
-function actionItem(action: ReactElement<TabActionProps>) {
-  return createElement("Tab", {
-    key: `action:${action.key}`, icon: action.props.icon, onPress: action.props.onPress,
-  });
-}
-
-export function Tabs({ children }: { children: ReactNode }) {
-  const layout = useContext(LayoutContext);
-  const registerTabs = useContext(TabRoutesContext);
-  if (!layout) throw new Error("Tabs.Screen belongs in an app/_layout.tsx file");
-  if (layout.directories.length) throw new Error(`Tab layouts support neighbouring page files only. Move detail directories outside this tab group: ${layout.directories.join(", ")}`);
-  const names = new Set<string>();
-  const items: ({ action: ReactElement<TabActionProps> } | { name: string; icon: IconAsset; path: string; page: ReactNode })[] = [];
-  Children.toArray(children).forEach(child => {
-    if (isValidElement<TabActionProps>(child) && child.type === TabAction) {
-      items.push({ action: child });
-      return;
-    }
-    if (!isValidElement<TabScreenProps>(child) || child.type !== TabScreen) throw new Error("Use Tabs.Screen or Tabs.Action in a file-based tab layout");
-    const { name, icon } = child.props;
-    if (names.has(name)) throw new Error(`Duplicate tab: ${name}`);
-    names.add(name);
-    const page = layout.pages.get(name);
-    if (!page) throw new Error(`No neighbouring page for tab: ${name}`);
-    if (parameterNames(page.path).length) throw new Error(`Tabs need static paths. Move ${page.path} outside the tab group`);
-    items.push({ name, icon, ...page });
-  });
-  const tabs = items.filter(item => "path" in item);
-  if (!tabs.length) throw new Error("Tabs requires at least one Tabs.Screen");
-  const paths = tabs.map(tab => tab.path);
-  const ownsStart = [...layout.pages.values()].some(page => page.path === "/");
-  useLayoutEffect(() => {
-    registerTabs?.(layout.group, paths, ownsStart);
-  }, [layout.group, paths.join("\0"), ownsStart, registerTabs]);
-  const selected = tabs.find(tab => tab.path === (layout.tabPath ?? layout.activePath)) ?? tabs[0];
-  const active = items.indexOf(selected);
-  const visible = paths.includes(layout.activePath) || layout.tabPath === layout.activePath;
-  const bar = createElement("Tabs", { active }, items.map((tab, index) => {
-    if ("action" in tab) return actionItem(tab.action);
-    return createElement("Tab", {
-      key: tab.name, icon: tab.icon, onPress: () => layout.selectTab(tab.path),
-    }, createElement(Activity, { mode: index === active ? "visible" : "hidden", children: tab.page }));
-  }));
-  return createElement(Fragment, null,
-    createElement(Activity, { mode: visible ? "visible" : "hidden", children: bar }),
-    layout.ordinaryPages(paths));
-}
-
-Tabs.Screen = TabScreen;
-Tabs.Action = TabAction;
