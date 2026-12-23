@@ -8,12 +8,12 @@ type Operation = { op: string; id: number; type?: string; props?: Record<string,
 
 async function project(run: (root: string, build: (source: string, development?: boolean) => Promise<string>) => Promise<void>) {
   await mkdir(resolve(repository, ".test-output"), { recursive: true });
-  const root = await mkdtemp(resolve(repository, ".test-output/preact-contract-"));
+  const root = await mkdtemp(resolve(repository, ".test-output/react-contract-"));
   try {
     await mkdir(resolve(root, "node_modules"));
     await mkdir(resolve(root, ".ink"));
     await symlink(resolve(repository, "packages/ink"), resolve(root, "node_modules/ink"));
-    await writeFile(resolve(root, "package.json"), '{"name":"preact-contract"}');
+    await writeFile(resolve(root, "package.json"), '{"name":"react-contract"}');
     await writeFile(resolve(root, "tsconfig.json"), '{"compilerOptions":{"jsx":"react-jsx"}}');
     await writeFile(resolve(root, ".ink/entry.tsx"), 'import { createElement } from "react"; import { render } from "ink/renderer"; import App from "../app"; render(createElement(App));');
     const build = async (source: string, development = false) => {

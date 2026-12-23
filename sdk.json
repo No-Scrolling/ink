@@ -10,6 +10,5 @@
   "androidPlatform": 36,
   "androidBuildTools": "36.0.0",
   "androidNdk": "29.0.14206865",
-  "repository": "No-Scrolling/ink",
-  "preact": "10.29.3"
+  "repository": "No-Scrolling/ink"
 }

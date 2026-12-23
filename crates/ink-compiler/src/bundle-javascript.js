@@ -12,64 +12,6 @@ const development = profile === "development";
 const linking = profile === "program";
 const native = profile === "native" || linking;
 
-// Keep Preact's component/key/ref reconciliation, replacing only its browser
-// element driver. The hash guards the private helper ABI of Preact 10.29.3.
-function nativePreact(contents) {
-  const hash = new Bun.CryptoHasher("sha256").update(contents).digest("hex");
-  if (hash !== "0e45430f304ba64df2a5611b0c97043d5480491c044c139b503d1f2e5a3f7729")
-    throw new Error("Preact core changed: update Ink's native element driver and runtime contracts");
-  const start = contents.indexOf("function G(");
-  const end = contents.indexOf("function J(", start);
-  const driver = `function G(dom, next, previous, context, namespace, excess, commits, hydrating, refs) {
-    const type = next.type;
-    const props = next.props;
-    if (type == null) {
-      if (!dom) return document.createTextNode(props);
-      if (previous.props !== props) dom.data = props;
-      return dom;
-    }
-    if (!dom) dom = document.createElementNS(namespace, type);
-    l.__inkHost(dom, type, props, next);
-    const value = props.text ?? props.children;
-    const primitive = type === "Text" && (typeof value === "string" || typeof value === "number" || typeof value === "bigint");
-    const children = primitive ? null : props.children;
-    if (children != null || previous.__k && previous.__k.length) {
-      L(dom, g(children) ? children : [children], next, previous, context,
-        namespace, null, commits, previous.__k && $(previous, 0), false, refs);
-    } else next.__k = w;
-    return dom;
-  }`;
-  contents = contents.slice(0, start) + driver + contents.slice(end);
-  // React omits empty string children, including conditional expressions and
-  // component returns. Preact otherwise creates native text outside Text.
-  contents = contents.replace('null!=(o=l[r])&&"boolean"!=typeof o', 'null!=(o=l[r])&&""!==o&&"boolean"!=typeof o');
-  // Host nodes have no hooks, refresh signatures or component lifecycles.
-  contents = contents.replace("(s=l.__b)&&s(u);n:if", '"function"==typeof j&&(s=l.__b)&&s(u);n:if');
-  contents = contents.replace("return(s=l.diffed)&&s(u),128&u.__u", 'return("function"==typeof j||j==null)&&(s=l.diffed)&&s(u),128&u.__u');
-  // Release retired vnode cycles promptly in a reference-counted interpreter.
-  // Reparent cached host children first; placement still sees the old links.
-  contents = contents.replace("?(u.__k=t.__k,u.__e=t.__e):f=u.__e=G", "?(u.__k=t.__k,u.__e=t.__e,u.__k&&u.__k.length&&u.__k.forEach(function(child){if(child)child.__=u})):f=u.__e=G");
-  contents = contents.replace("p.__u&=-7);return u.__e=y,f", "p.__u&=-7,h!==d&&h!==p&&(h.__=null,h.__k=null));return u.__e=y,f");
-  // Only the browser driver used these, and a regular expression brings its engine with it.
-  contents = contents.replace("s=/(PointerCapture)$|Capture$/i,h=0,p=V(!1),v=V(!0),", "");
-  return contents + "\nl.__inkNative = true;\n";
-}
-// Ink has no DOM, so its compatibility layer does not need to rewrite attribute and
-// event names. The renderer's vnode hook already kept that from Ink's elements.
-function nativeCompat(contents) {
-  const hash = new Bun.CryptoHasher("sha256").update(contents).digest("hex");
-  if (hash !== "76007ad86b994ca2707fc8f03a35c72cd9e59c1e498c3d6f596093aa4f990edc")
-    throw new Error("Preact compatibility layer changed: update what Ink leaves out of it");
-  const cut = (from, to, replacement = "") => {
-    const start = contents.indexOf(from);
-    contents = contents.slice(0, start) + replacement + contents.slice(contents.indexOf(to, start));
-  };
-  // The tables of names that the rewriting matched.
-  cut(",G=/^(?:accent", ";function nn(");
-  cut("var en=e.event;", "n.$$typeof=q", "var rn,on=e.vnode;e.vnode=function(n){");
-  cut("var t=n.props,e=n.__e;null!=e", "rn=null}");
-  return contents;
-}
 if (routing === "routes") {
   const { generateFileRoutes } = await import("./file-routes.js");
   await generateFileRoutes(root, resolve(dirname(entry), "routes.tsx"));
@@ -239,17 +181,15 @@ function buildOptions(bootstrap = false) { return {
     build.onResolve({ filter: /.*/ }, async ({ path, importer }) => {
       const aliases = {
         react: resolve(frameworkDirectory, "react-compat.ts"),
-        "react-dom": "preact/compat",
-        "react-dom/client": "preact/compat/client",
-        "react-dom/test-utils": "preact/test-utils",
+        "react-dom": resolve(frameworkDirectory, "react-dom.ts"),
         "react/jsx-runtime": resolve(frameworkDirectory, "jsx-runtime.ts"),
         "react/jsx-dev-runtime": resolve(frameworkDirectory, "jsx-runtime.ts"),
         "react/compiler-runtime": resolve(frameworkDirectory, "compiler-runtime.ts"),
       };
       // Bun resolves other packages for the browser, as `resolveSync` does not.
-      if (!development && !(path in aliases) && !/^(?:[./]|(?:react|ink|preact|@ink|@prefresh)(?:\/|$))/.test(path)) return;
+      if (!development && !(path in aliases) && !/^(?:[./]|(?:react|ink|@ink)(?:\/|$))/.test(path)) return;
       const target = aliases[path] ?? path;
-      const found = Bun.resolveSync(target, /^@prefresh(?:\/|$)/.test(path) ? toolingDirectory : path in aliases || /^preact(?:\/|$)/.test(path) ? frameworkDirectory : /^(?:react|ink)(?:\/|$)/.test(path) ? root : importer ? dirname(importer) : root);
+      const found = Bun.resolveSync(target, path in aliases ? frameworkDirectory : /^(?:react|ink)(?:\/|$)/.test(path) ? root : importer ? dirname(importer) : root);
       // Node's modules have no file. Bun supplies its browser versions.
       if (isBuiltin(found)) return;
       const resolved = await realpath(found);
@@ -266,8 +206,6 @@ function buildOptions(bootstrap = false) { return {
       if (path === iconPath) return { contents: await Bun.file(path).text(), loader: "ts" };
       const extension = extname(path).slice(1);
       let contents = await Bun.file(path).text();
-      if (packageName === "preact" && path.endsWith("/dist/preact.mjs")) contents = nativePreact(contents);
-      if (path.endsWith("/compat/dist/compat.mjs")) contents = nativeCompat(contents);
       if (packageName === "linkify-it") contents = contents.replace("tlds: unpackTlds(),", "tlds: /* @__PURE__ */ unpackTlds(),");
       if (deferHtmlDecodeTree && path.endsWith("/node_modules/entities/dist/esm/decode.js")) {
         const initializer = "const htmlDecoder = /* #__PURE__ */ getDecoder(htmlDecodeTree);";

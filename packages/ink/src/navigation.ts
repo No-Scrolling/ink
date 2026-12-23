@@ -4,6 +4,7 @@ import {
   useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode,
 } from "./react";
 import { onNativeMessage } from "./native";
+import { router } from "./press";
 import { comparePaths, matchPath, parameterNames, type PathParams } from "./route-path";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -42,6 +43,7 @@ export type CheckedDestination<D extends Destination> = D extends string
     : never;
 
 export function navigate<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "push", destination }); }
+router.navigate = destination => send({ type: "push", destination });
 export function replace<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "replace", destination }); }
 export function back() {
   const handler = beforeBack;
