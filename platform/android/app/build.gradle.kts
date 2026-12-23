@@ -4,6 +4,7 @@ import com.android.build.gradle.internal.tasks.OptimizeResourcesTask
 import com.android.ide.common.signing.KeystoreHelper
 import com.android.signflinger.SignedApk
 import com.android.signflinger.SignedApkOptions
+import com.android.zipflinger.ZipArchive
 import java.io.ByteArrayOutputStream
 import org.gradle.api.tasks.Exec
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -675,6 +676,8 @@ tasks.configureEach {
                     .build()
                 outputs.files.asFileTree.matching { include("**/*.apk") }.forEach { apk ->
                     val packed = temporaryDir.resolve(apk.name)
+                    // The version of the Android plugin, which nothing on the phone reads.
+                    ZipArchive(apk.toPath()).use { it.delete("META-INF/com/android/build/gradle/app-metadata.properties") }
                     // Zopfli finds shorter forms of the same compressed files. Repacking them drops the signature.
                     project.exec { commandLine(zipalign, "-f", "-z", "4", apk, packed) }
                     SignedApk(packed, options).close()

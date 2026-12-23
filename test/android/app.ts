@@ -220,6 +220,9 @@ try {
   if (compiled) contract("the release ships no JavaScript", () => {
     deepStrictEqual(entries.split("\n").filter(name => name.endsWith(".js")), []);
   });
+  if (compiled) contract("the release leaves out what only the build reads", () => {
+    deepStrictEqual(entries.split("\n").filter(name => /^META-INF\/|capabilities/.test(name)), []);
+  });
   if (symbols) {
     const packaged = await Bun.$`unzip -p ${apk} lib/arm64-v8a/libink_android.so`.quiet().then(result => result.stdout);
     const kept = Buffer.from(await Bun.file(symbols).bytes());
