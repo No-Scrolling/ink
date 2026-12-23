@@ -61,7 +61,7 @@ INLINE Value integer(i32 i) { return number(i); }
 enum Kind {
   K_FREE, K_STRING, K_BIGINT, K_CELL, K_VECTOR, K_BYTES, K_SHAPE, K_PROPS,
   // Everything from here on is an object.
-  K_OBJECT, K_ARRAY, K_FUNCTION, K_ERROR, K_BOXED, K_DATE, K_REGEXP, K_MAP, K_SET, K_WEAKMAP, K_WEAKSET, K_WEAKREF,
+  K_OBJECT, K_ARRAY, K_FUNCTION, K_ERROR, K_BOXED, K_DATE, K_REGEXP, K_MAP, K_SET, K_WEAKMAP, K_WEAKSET, K_WEAKREF, K_REGISTRY,
   K_ITERATOR, K_GENERATOR, K_COROUTINE, K_PROMISE, K_BUFFER, K_TYPED, K_VIEW, K_PROXY,
 };
 
@@ -111,7 +111,17 @@ typedef struct BodyInfo { FunctionInfo info; Code body; } BodyInfo;
 struct Function { Obj obj; const FunctionInfo* info; Value captured[]; };
 #define INFO(i) ((const FunctionInfo*)&(i))
 
+// Text of any length, built a piece at a time.
+typedef struct Builder { Bytes* bytes; u32 length; bool wide; } Builder;
+
+// `has` says which parts are there, with the attribute bits of `Prop` for the attributes.
+enum { D_VALUE = 8, D_GET = 16, D_SET = 32, D_ALL_DATA = 15, D_ALL_ACCESSOR = 54 };
+typedef struct Descriptor { u32 has, flags; Value value, get, set; } Descriptor;
+
 typedef struct Boxed { Obj obj; Value value; } Boxed;
+// What every built-in iterator is made of. `type` says which it is, and `cell.length` how many values it holds.
+typedef struct Iter { Obj obj; u32 type, at; Value values[]; } Iter;
+enum { IT_ARRAY = 0x49740001, IT_MAP, IT_SET, IT_HELPER, IT_WRAP, IT_STRING };
 typedef struct Proxy { Obj obj; Value target, handler; } Proxy;
 
 // Exceptions
@@ -132,15 +142,14 @@ enum Proto {
   PROTO_OBJECT, PROTO_FUNCTION, PROTO_ARRAY, PROTO_STRING, PROTO_NUMBER, PROTO_BOOLEAN, PROTO_SYMBOL, PROTO_BIGINT,
   PROTO_ERROR, PROTO_TYPE_ERROR, PROTO_RANGE_ERROR, PROTO_SYNTAX_ERROR, PROTO_REFERENCE_ERROR, PROTO_URI_ERROR, PROTO_EVAL_ERROR, PROTO_AGGREGATE_ERROR,
   PROTO_ITERATOR, PROTO_ARRAY_ITERATOR, PROTO_MAP_ITERATOR, PROTO_SET_ITERATOR, PROTO_STRING_ITERATOR, PROTO_REGEXP_ITERATOR, PROTO_ITERATOR_HELPER,
-  PROTO_GENERATOR, PROTO_ASYNC_GENERATOR, PROTO_ASYNC_ITERATOR, PROTO_FROM_SYNC,
-  PROTO_PROMISE, PROTO_DATE, PROTO_REGEXP, PROTO_MAP, PROTO_SET, PROTO_WEAKMAP, PROTO_WEAKSET, PROTO_WEAKREF,
+  PROTO_GENERATOR, PROTO_ASYNC_GENERATOR, PROTO_GENERATOR_FUNCTION, PROTO_ASYNC_GENERATOR_FUNCTION, PROTO_ASYNC_ITERATOR, PROTO_FROM_SYNC,
+  PROTO_PROMISE, PROTO_DATE, PROTO_REGEXP, PROTO_MAP, PROTO_SET, PROTO_WEAKMAP, PROTO_WEAKSET, PROTO_WEAKREF, PROTO_FINALIZATION,
   PROTO_BUFFER, PROTO_VIEW, PROTO_TYPED,
   PROTO_INT8, PROTO_UINT8, PROTO_UINT8C, PROTO_INT16, PROTO_UINT16, PROTO_INT32, PROTO_UINT32, PROTO_FLOAT32, PROTO_FLOAT64, PROTO_BIGINT64, PROTO_BIGUINT64,
+  // Proxy has no prototype object. This only says that a program can make one.
+  PROTO_PROXY,
   PROTO_COUNT,
 };
-
-// Calls from the host into the program. The program's side sets them.
-enum { HOOK_RECEIVE, HOOK_RESOLVE, HOOK_FIRE_TIMER, HOOK_COUNT };
 
 typedef struct Instance {
   Try* top;             // These two come first, for js_try.
@@ -161,10 +170,14 @@ typedef struct Instance {
   Value statics[PROTO_COUNT];   // Constructors, once something has read them as values.
   Value* functions;             // The same for every built-in function.
   Value global;
+  u32 turn;                     // Counts the calls from the host, for how long a `WeakRef` holds on.
+  void *weak_tables, *weak_refs;  // The weak objects that a collection has come across.
   Value new_target;             // For the function being constructed.
   struct Jobs { Value* items; u32 first, count, capacity; } jobs;
   Value rejected;               // An array of promises rejected with nothing to handle that, or undefined.
-  Value hooks[HOOK_COUNT];
+  Value timers;                 // An array of them, once there has been one.
+  u32 last_timer;
+  Value symbols;                // What `Symbol.for` has made.
   const InkHost* host;
   struct Out { u8* data; size_t length, capacity; } out;  // Messages being written.
   InkBytes in;                  // What is left of the one being read.
@@ -205,7 +218,7 @@ INLINE bool is_function(Value v) { return is_kind(v, K_FUNCTION) || is_builtin(v
 #define ONCE __attribute__((minsize, noinline))
 
 // Properties of built-in objects: a list for each object, after an entry that says which object.
-enum { INSTALL_HOLDER, INSTALL_VALUE, INSTALL_CONSTANT, INSTALL_TEXT, INSTALL_GET, INSTALL_SET };
+enum { INSTALL_HOLDER, INSTALL_VALUE, INSTALL_CONSTANT, INSTALL_TEXT, INSTALL_GET, INSTALL_SET, INSTALL_PROTO };
 typedef struct Install { Key name; u32 kind; Value value; } Install;
 #define HOLDER_STATIC(proto) (PROTO_COUNT + (proto))
 #define js_leave(frame) (S->top = (frame)->up)

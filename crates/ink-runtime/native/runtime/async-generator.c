@@ -1,5 +1,9 @@
 // Async generators, and loops that wait for each value.
 
+//= ASYNC_GENERATOR_FUNCTION.prototype PROTO_ASYNC_GENERATOR
+//= ASYNC_GENERATOR_FUNCTION[Symbol.toStringTag] "AsyncGeneratorFunction"
+//= ASYNC_GENERATOR[Symbol.toStringTag] "AsyncGenerator"
+
 // For a coroutine of an async generator: whether it stopped at a `yield`, not at an `await`, and whether
 // `return` was called after its end, whose value is still being waited for.
 enum { CO_ASYNC_GENERATOR = 1, CO_YIELDED = 2, CO_RETURNING = 4 };

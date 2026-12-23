@@ -252,6 +252,10 @@ static Value promise_species(Value promise) {
 }
 //: get Promise[Symbol.species](0) F
 //: get Array[Symbol.species](0) F
+//: get Map[Symbol.species](0) F
+//: get Set[Symbol.species](0) F
+//: get ArrayBuffer[Symbol.species](0) F
+//: get TypedArray[Symbol.species](0) F
 static Value species_self(Function* f, Value self, u32 argc, const Value* argv) { return self; }
 
 //: Promise.prototype.then(2) O

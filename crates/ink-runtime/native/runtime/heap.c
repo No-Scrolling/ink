@@ -231,7 +231,19 @@ static void mark_kind(Obj* o) {
   switch (o->cell.kind) {
     case K_BOXED: mark(((Boxed*)o)->value); return;
     case K_GENERATOR: mark_generator(o); return;  //? GENERATOR ASYNC_GENERATOR
+    case K_PROXY: mark(((Proxy*)o)->target); mark(((Proxy*)o)->handler); return;  //? PROXY
+    case K_ITERATOR: mark_values(((Iter*)o)->values, o->cell.length); return;
+    case K_REGEXP: mark_regexp(o); return;  //? REGEXP
     case K_PROMISE: mark_promise(o); return;  //? PROMISE
+    case K_MAP: mark_collection(o); return;  //? MAP
+    case K_SET: mark_collection(o); return;  //? SET
+    case K_WEAKMAP: mark_weakly(o); return;  //? WEAKMAP
+    case K_WEAKSET: mark_weakly(o); return;  //? WEAKSET FINALIZATION
+    case K_WEAKREF: mark_weakly(o); return;  //? WEAKREF
+    case K_REGISTRY: mark(((Registry*)o)->tokens); return;  //? FINALIZATION
+    case K_BUFFER: mark_buffer(o); return;  //? BUFFER
+    case K_TYPED: mark_view(o); return;  //? TYPED
+    case K_VIEW: mark_view(o); return;  //? VIEW
     default: return;
   }
 }
@@ -262,6 +274,7 @@ __attribute__((noinline)) static void collect_from(uintptr_t stack) {
   mark_stacks(stack);
   mark_program();
   trace();
+  collect_weak();  //? WEAKMAP WEAKSET WEAKREF FINALIZATION
   sweep_coroutines();
   mark_cell(S->empty);
   prune(S->empty);

@@ -9,16 +9,18 @@
 //   //: new Map(0) MAP                       a constructor and the prototype of what it makes
 //   //: new String(1) STRING S               the same, with what calling it without `new` returns
 //   //: ARRAY_ITERATOR.next(0) O             a method of a prototype that has no constructor
-//   //= Math.PI 3.141592653589793            a constant
+//   //= Math.PI 3.141592653589793            a constant: a number, text, a symbol as `@iterator`, or a prototype
 //
-// A line that ends in `//? MAP` is left out until something can make an object with that prototype.
+// A line that ends in `//? MAP` is left out until something can make an object with that prototype, and one
+// that ends in `//? timer_start` until something uses that function.
 
 import fs from "node:fs";
 import path from "node:path";
 import { T } from "./lower.ts";
+import { table } from "./tables.ts";
 import type { Program } from "./lower.ts";
 
-interface Chunk { names: string[]; text: string; tokens: string[]; conditions: { protos: string[]; tokens: string[] }[]; prototype?: string; always: boolean; order: number }
+interface Chunk { names: string[]; text: string; tokens: string[]; conditions: { needs: string[]; tokens: string[] }[]; prototype?: string; always: boolean; order: number }
 
 export interface Builtin {
   code: string; id: string; holder: string; name: string; kind: "method" | "get" | "set" | "new"; length: number; proto?: string;
@@ -36,7 +38,8 @@ const letters: Record<string, number> = {
 /** C for `Math` functions whose arguments are numbers. */
 const arithmetic: Record<string, (args: string[]) => string> = {
   floor: ([x]) => `floor(${x})`, ceil: ([x]) => `ceil(${x})`, trunc: ([x]) => `trunc(${x})`, abs: ([x]) => `fabs(${x})`, sqrt: ([x]) => `sqrt(${x})`,
-  round: ([x]) => `js_round(${x})`, min: ([x, y]) => `js_min(${x}, ${y})`, max: ([x, y]) => `js_max(${x}, ${y})`, pow: ([x, y]) => `js_power(${x}, ${y})`,
+  round: ([x]) => `js_round(${x})`, sign: ([x]) => `js_sign(${x})`, sin: ([x]) => `sin(${x})`, cos: ([x]) => `cos(${x})`, tan: ([x]) => `tan(${x})`, atan: ([x]) => `atan(${x})`,
+  atan2: ([y, x]) => `atan2(${y}, ${x})`, exp: ([x]) => `exp(${x})`, log: ([x]) => `log(${x})`, random: () => "js_random()", min: ([x, y]) => `js_min(${x}, ${y})`, max: ([x, y]) => `js_max(${x}, ${y})`, pow: ([x, y]) => `js_power(${x}, ${y})`,
 };
 
 const words = (text: string) => text.replace(/\bTEXT\((\w+)\)/g, "A_$1").replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, " ").match(/[A-Za-z_]\w*/g) ?? [];
@@ -64,7 +67,7 @@ export class Library {
     for (let at = 0; at < lines.length; at++) {
       const line = lines[at];
       if (line.startsWith("//:")) { notes.push(line.slice(3).trim()); continue; }
-      if (line.startsWith("//=")) { const [, name, value] = line.match(/^\/\/=\s*(\S+)\s+(.*)$/)!; const dot = name.lastIndexOf("."); this.constants.push({ holder: name.slice(0, dot), name: name.slice(dot + 1), value }); continue; }
+      if (line.startsWith("//=")) { const [, name, value] = line.match(/^\/\/=\s*(\S+)\s+(.*)$/)!; const symbol = name.match(/^(.*)\[Symbol\.(\w+)\]$/), dot = name.lastIndexOf("."); this.constants.push(symbol ? { holder: symbol[1], name: `@${symbol[2]}`, value } : { holder: name.slice(0, dot), name: name.slice(dot + 1), value }); continue; }
       if (!line.trim() || line.startsWith("//")) continue;
       const start = at;
       if (line.startsWith("#if")) { while (!lines[at].startsWith("#endif")) at++; }
@@ -86,7 +89,7 @@ export class Library {
 
   #add(text: string, notes: string[], where: string) {
     const order = this.chunks.size + this.always.length;
-    const conditions = [...text.matchAll(/^(.*)\/\/\?\s+(.+)$/gm)].map(match => ({ protos: match[2].trim().split(" "), tokens: words(match[1]) }));
+    const conditions = [...text.matchAll(/^(.*)\/\/\?\s+(.+)$/gm)].map(match => ({ needs: match[2].trim().split(" "), tokens: words(match[1]) }));
     const code = text.replace(/\/\/.*$/gm, "");
     const chunk: Chunk = { names: [], text, tokens: words(text.replace(/^.*\/\/\?.*$/gm, "").replace(/\/\/.*$/gm, "")), conditions, always: false, order };
     const bare = code.replace(/__attribute__\s*\(\(.*?\)\)\)?/g, m => " ".repeat(m.length));
@@ -120,7 +123,7 @@ export class Library {
     const t = [...returns ?? ""].reduce((all, letter) => all | (letters[letter] ?? 0), 0), made = proto === "ARRAY" ? T.array : T.object;
     const builtin: Builtin = { code, id: `B_${code}`, holder, name, kind: kind as Builtin["kind"], length: Number(length), proto, type: any => t || (kind === "new" ? made : any), made };
     if (holder === "Math" && arithmetic[name]) {
-      const wanted = ["min", "max", "pow"].includes(name) ? 2 : 1;
+      const wanted = name === "random" ? 0 : ["min", "max", "pow", "atan2"].includes(name) ? 2 : 1;
       builtin.inline = (args, count) => count === wanted ? { c: arithmetic[name], t: T.double | T.int } : undefined;
     }
     this.builtins.push(builtin);
@@ -141,37 +144,60 @@ export class Library {
   link(program: Program, roots: string[]): string {
     const used = new Set<Chunk>(), atoms = program.atoms, names = new Set<string>(), protos = new Set<string>(), installed = new Map<Builtin, true>();
     const needed = new Set<Builtin>(), symbols = new Set<string>();
-    const queue: string[][] = [];
-    const take = (tokens: string[]) => queue.push(tokens);
+    const queue: { tokens: string[]; from: string }[] = [];
+    const take = (tokens: string[], from: string) => queue.push({ tokens, from });
+    /** What first brought in each definition, prototype and property name. */
+    const reasons = new Map<string, string>();
+    const because = (what: string, from: string) => { if (!reasons.has(what)) reasons.set(what, from); };
+    // Only these, and generators, give a program an iterator to call the methods of `Iterator` on.
+    const iterates = ["Iterator", "iterator", "values", "keys", "entries", "matchAll"].some(name => atoms.names.has(name));
     // Any text of the program can name a property.
-    for (const text of atoms.names.keys()) names.add(text);
-    const takeBuiltin = (builtin: Builtin) => { if (!needed.has(builtin)) { needed.add(builtin); take([builtin.code]); } };
-    const waiting: Chunk["conditions"] = [];
-    const drain = () => {
-      while (queue.length || resume()) if (queue.length) for (const token of queue.pop()!) {
-        if (token.startsWith("A_")) { const text = token.slice(2); if (!atoms.names.has(text) && !/^\d+_/.test(text)) atoms.add(text); if (!/^\d+_/.test(text)) names.add(text); }
-        else if (/^PROTO_\w/.test(token)) for (let proto: string | undefined = token.slice(6); proto; proto = this.parents.get(proto)) protos.add(proto);
-        else if (token.startsWith("SYM_")) { symbols.add(token.slice(4)); names.add(`@${token.slice(4)}`); }
-        else if (token.startsWith("B_")) { for (const builtin of this.builtins) if (builtin.id === token) takeBuiltin(builtin); }
-        else {
-          const chunk = this.chunks.get(token);
-          if (chunk && !used.has(chunk)) { used.add(chunk); take(chunk.tokens); waiting.push(...chunk.conditions); }
-        }
+    for (const text of atoms.names.keys()) { names.add(text); because(`.${text}`, "the app"); }
+    const takeBuiltin = (builtin: Builtin, from: string) => { if (!needed.has(builtin)) { needed.add(builtin); because(builtin.code, from); take([builtin.code], from); } };
+    const here = (name: string) => protos.has(name) || used.has(this.chunks.get(name)!);
+    const waiting: { needs: string[]; tokens: string[]; from: string }[] = [];
+    const read = (token: string, from: string) => {
+      if (token.startsWith("A_")) {
+        const text = token.slice(2);
+        if (/^\d+_/.test(text)) return;
+        atoms.add(text);
+        names.add(text);
+        because(`.${text}`, from);
+      } else if (/^PROTO_\w/.test(token)) {
+        for (let proto: string | undefined = token.slice(6); proto; proto = this.parents.get(proto)) { protos.add(proto); because(`PROTO_${proto}`, from); }
+      } else if (token.startsWith("SYM_")) {
+        symbols.add(token.slice(4));
+        names.add(`@${token.slice(4)}`);
+        because(`.@${token.slice(4)}`, from);
+      } else if (token.startsWith("B_")) {
+        for (const builtin of this.builtins) if (builtin.id === token) takeBuiltin(builtin, from);
+      } else {
+        if (!this.chunks.has(token)) { const made = table(token, names); if (made) this.#read(made, "tables"); }
+        const chunk = this.chunks.get(token);
+        if (!chunk || used.has(chunk)) return;
+        used.add(chunk);
+        because(token, from);
+        take(chunk.tokens, token);
+        waiting.push(...chunk.conditions.map(condition => ({ ...condition, from: token })));
       }
+    };
+    const drain = () => {
+      while (queue.length || resume()) for (const { tokens, from } of queue.splice(0)) for (const token of tokens) read(token, from);
     };
     const { code } = program;
     /** Takes the lines that were waiting for a kind of object. */
     const resume = () => {
-      const ready = waiting.filter(each => each.protos.some(proto => protos.has(proto)));
-      for (const each of ready) { waiting.splice(waiting.indexOf(each), 1); take(each.tokens); }
+      const ready = waiting.filter(each => each.needs.some(here));
+      for (const each of ready) { waiting.splice(waiting.indexOf(each), 1); take(each.tokens, each.from); }
       return ready.length > 0;
     };
-    take(words(code)); take(roots);
-    for (const chunk of this.always) take(chunk.tokens);
+    take(words(code), "the app"); take(roots, "the host");
+    for (const chunk of this.always) take(chunk.tokens, "the runtime");
     drain();
     const constructors = new Map(this.builtins.filter(each => each.kind === "new").map(each => [each.name, each]));
     /** Whether an object with properties of its own can be reached at all. */
     const live = (holder: string): boolean => {
+      if (holder === "Iterator.prototype" && !iterates && !protos.has("GENERATOR")) return false;
       if (holder === "") return names.has("globalThis");
       if (holder.endsWith(".prototype")) { const proto = constructors.get(holder.slice(0, -10))?.proto; if (!proto) throw new Error(`${holder} has no constructor`); return protos.has(proto); }
       if (/^[A-Z_]+$/.test(holder) && holder !== "JSON") return protos.has(holder);
@@ -185,11 +211,17 @@ export class Library {
         // A constructor also comes in through its prototype's `constructor`.
         const reachable = wanted(builtin) || builtin.holder === "" && names.has(builtin.name) && !program.atoms.names.has(builtin.name) || builtin.kind === "new" && names.has("constructor") && protos.has(builtin.proto!) && code.includes("A_constructor");
         if (installed.has(builtin) || !reachable) continue;
-        installed.set(builtin, true); takeBuiltin(builtin); drain(); again = true;
+        installed.set(builtin, true); takeBuiltin(builtin, `.${builtin.name}`); drain(); again = true;
       }
+    }
+    if (process.env.INK_WHY) for (const wanted of process.env.INK_WHY.split(",")) {
+      const path = [wanted];
+      for (let from = reasons.get(wanted); from && !path.includes(from); from = reasons.get(from)) path.push(from);
+      console.error(path.join(" < "));
     }
 
     // Numbers for strings, symbols and built-ins
+    const descriptions = [...symbols].map(name => atoms.add(`Symbol.${name}`));
     const strings = [...atoms.names];
     const privates = [...new Set(code.match(/\bP_\d+_\w+/g) ?? [])];
     const keys = ["NO_KEY", ...strings.map(([, name]) => name), ...[...symbols].map(name => `SYM_${name}`), ...privates];
@@ -200,7 +232,8 @@ export class Library {
       if (!atoms.names.has(text)) { strings.push([text, atoms.add(text)]); keys.splice(strings.length, 0, atoms.names.get(text)!); }
       return atoms.names.get(text)!;
     };
-    for (const builtin of functions.values()) if (!builtin.name.startsWith("@")) keyFor(builtin.name);
+    const nameOf = (builtin: Builtin) => builtin.name.startsWith("@") ? `[Symbol.${builtin.name.slice(1)}]` : builtin.name;
+    for (const builtin of functions.values()) keyFor(nameOf(builtin));
     const prototypes = [...used].filter(chunk => chunk.prototype).map(chunk => chunk.prototype!);
     const holders = new Map<string, string[]>();
     const install = (holder: string, line: string) => { if (!holders.has(holder)) holders.set(holder, []); holders.get(holder)!.push(line); };
@@ -211,14 +244,14 @@ export class Library {
     for (const builtin of needed) if (builtin.kind === "new" && names.has("constructor")) install(`PROTO_${builtin.proto}`, `{ A_constructor, INSTALL_VALUE, BUILTIN(B_${builtin.code}) }`);
     for (const constant of this.constants) if (wanted(constant)) {
       const { value } = constant;
-      const line = value.startsWith("@") ? `INSTALL_CONSTANT, SYMBOL(SYM_${value.slice(1)})` : value.startsWith('"') ? `INSTALL_TEXT, ${keyFor(JSON.parse(value))}` : `INSTALL_CONSTANT, 0x${bitsOf(Number(value))}ull`;
+      const line = value.startsWith("PROTO_") ? `INSTALL_PROTO, ${value}` : value.startsWith("@") ? `INSTALL_CONSTANT, SYMBOL(SYM_${value.slice(1)})` : value.startsWith('"') ? `INSTALL_TEXT, ${keyFor(JSON.parse(value))}` : `INSTALL_CONSTANT, 0x${bitsOf(Number(value))}ull`;
       install(holderOf(constant.holder), `{ ${keyOf(constant.name)}, ${line} }`);
     }
     const spaces = [...new Set([...holders.keys()].map(holder => /^HOLDER_(?!STATIC|GLOBAL)(\w+)$/.exec(holder)?.[1]).filter(Boolean) as string[])];
     const chunks = [...used].sort((a, b) => a.order - b.order);
     const isDefine = (chunk: Chunk) => chunk.text.startsWith("#define");
     const isFunction = (chunk: Chunk) => !!chunk.prototype;
-    const present = (text: string) => text.replace(/^.*\/\/\?\s+(.+)\n/gm, (line, list) => list.trim().split(" ").some((proto: string) => protos.has(proto)) ? line : "");
+    const present = (text: string) => text.replace(/^.*\/\/\?\s+(.+)\n/gm, (line, list) => list.trim().split(" ").some(here) ? line : "");
     return [
       this.header,
       ...chunks.filter(isDefine).map(chunk => chunk.text),
@@ -230,10 +263,12 @@ export class Library {
       `#define GLOBAL_COUNT ${program.globals}`,
       ...spaces.length ? [`#define NAMESPACES ${spaces.map(space => `{ ${atoms.names.get(this.constants.concat(this.builtins as never).find(each => each.holder.toUpperCase() === space)!.holder)}, HOLDER_${space} }`).join(", ")}`] : [],
       ...prototypes, "static void run_program(void);",
-      `static const Builtin builtins[] = {\n${[...functions.values()].map(each => `  { ${each.code}, ${each.name.startsWith("@") ? `0` : keyOf(each.name)}, ${each.length}, ${each.length}, ${each.kind === "new" ? `F_CONSTRUCTOR | F_BUILTIN | PROTO_${each.proto} << 8` : "F_BUILTIN"} },`).join("\n")}\n};`,
+      `static const Builtin builtins[] = {\n${[...functions.values()].map(each => `  { ${each.code}, ${keyFor(nameOf(each))}, ${each.length}, ${each.length}, ${each.kind === "new" ? `F_CONSTRUCTOR | F_BUILTIN | PROTO_${each.proto} << 8` : "F_BUILTIN"} },`).join("\n")}\n};`,
       `static const Install installs[] = {\n${[...holders].map(([holder, lines]) => `  { 0, INSTALL_HOLDER, ${holder} },\n${lines.map(line => `  ${line},`).join("\n")}`).join("\n")}\n  { 0, INSTALL_HOLDER, HOLDER_COUNT },\n};`,
       `static const u8 atom_text[] = {\n${strings.map(([text]) => bytesOf(text)).join("\n")}\n};`,
       `#define STRING_COUNT ${strings.length}`,
+      `static const u16 symbol_descriptions[] = { ${descriptions.map(name => `${name}, `).join("")}0 };`,
+      `#define SYMBOL_COUNT ${descriptions.length}`,
       ...chunks.filter(chunk => !isDefine(chunk) && !isFunction(chunk)).map(chunk => present(chunk.text)),
       ...chunks.filter(isFunction).map(chunk => present(chunk.text)),
       code,
