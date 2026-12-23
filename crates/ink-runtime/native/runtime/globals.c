@@ -281,6 +281,30 @@ static Value host_is_dense(Function* f, Value self, u32 argc, const Value* argv)
   for (u32 i = 0; i < ARR(argv[0])->obj.cell.length; i++) if (!own_element(argv[0], i, &item)) return JS_FALSE;
   return JS_TRUE;
 }
+// Whether reading anything in this value, at any depth, only gives data. Gives up on what is too deep or too large,
+// and so on cycles, and on functions that something has looked into.
+static bool plain_data(Value v, u32 depth, u32* left) {
+  if (!is_object(v)) return true;
+  Obj* o = OBJ(v);
+  if (depth == 64 || !(*left)--) return false;
+  const Value proto = o->shape->proto;
+  if (o->cell.kind == K_FUNCTION) return proto == S->protos[PROTO_FUNCTION] && !o->shape->cell.length && !(o->cell.flags & FUNCTION_REVEALED);
+  if (o->cell.kind != K_OBJECT && o->cell.kind != K_ARRAY) return false;
+  if (proto != JS_NULL && proto != S->protos[PROTO_OBJECT] && proto != S->protos[PROTO_ARRAY]) return false;
+  for (u32 i = 0; i < o->shape->cell.length; i++) {
+    const Prop p = o->shape->props->items[i];
+    const Value value = *slot(o, i);
+    if (p.flags & P_ACCESSOR || ((p.key == A_toString || p.key == A_valueOf || p.key == SYM_toPrimitive) && is_function(value))) return false;
+    if (!plain_data(value, depth + 1, left)) return false;
+  }
+  if (o->cell.kind == K_ARRAY) for (u32 i = 0; i < o->cell.length; i++) if (!plain_data(((Array*)o)->items->items[i], depth + 1, left)) return false;
+  return true;
+}
+//: __inkIsPlainData(1) B
+static Value host_is_plain(Function* f, Value self, u32 argc, const Value* argv) {
+  u32 left = 4096;
+  return boolean(plain_data(argv[0], 0, &left));
+}
 //: __inkSameArrayRange(5) B
 static Value host_same_range(Function* f, Value self, u32 argc, const Value* argv) {
   const u32 earlier = to_int32(js_number(argv[1])), later = to_int32(js_number(argv[3])), count = to_int32(js_number(argv[4]));

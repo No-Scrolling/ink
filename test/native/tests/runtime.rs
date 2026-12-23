@@ -657,6 +657,35 @@ fn list_checks_accept_only_plain_elements() {
 }
 
 #[test]
+fn only_values_without_code_count_as_plain_data() {
+    // `List` skips its own check of rows that pass, so nothing that could run code or change by itself may.
+    let report = posted(
+        r#"
+        let reads = 0;
+        const row = { id: 1, tags: ["a", , null], at: { x: 0.5, y: undefined }, open: () => 1, [Symbol("s")]: 2n };
+        const cycle = { inner: [] };
+        cycle.inner.push(cycle);
+        class Row { id = 1 }
+        const looked = function () {};
+        looked.prototype.extra = 1;
+        const plain = [1, "a", null, row, [row, row], Object.create(null), Object.freeze({ ...row })];
+        const other = [
+            { get id() { reads++; } }, [{ deep: { get id() { reads++; } } }],
+            Object.defineProperty([1], 0, { get() { reads++; } }),
+            new Proxy(row, {}), { row: new Proxy({}, {}) }, new Row(), { made: new Row() }, new Date(0), new Map(), cycle,
+            { toString() { return "a"; } }, { valueOf: () => 1 }, { [Symbol.toPrimitive]: () => 1 }, { looked },
+        ];
+        const check = typeof __inkIsPlainData === "function" ? __inkIsPlainData : undefined;
+        __inkPost(JSON.stringify(check ? { plain: plain.map(value => check(value)), other: other.map(value => check(value)), reads } : null));
+    "#,
+    );
+    if !ink_test::compiled_engine() {
+        return;
+    }
+    assert_eq!(report, json!({ "plain": vec![true; 7], "other": vec![false; 14], "reads": 0 }));
+}
+
+#[test]
 fn a_probe_for_evaluating_strings_answers_for_every_string() {
     // Zod probes with an empty function, then writes its parsers as source.
     let report = posted(

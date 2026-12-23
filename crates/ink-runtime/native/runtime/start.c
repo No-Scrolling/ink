@@ -286,7 +286,7 @@ static int32_t idle_body(void* context) {
   if (!S->started || !H->allocated) return INK_DONE;
   const double now = S->host->now(S->host->context);
   if (H->allocated != H->seen) {
-    if (H->allocated > IDLE_LIMIT) gc_collect();
+    if (H->allocated > IDLE_LIMIT && H->allocated > H->live) gc_collect();
     H->seen = H->allocated;
     H->quiet_since = now;
   }
