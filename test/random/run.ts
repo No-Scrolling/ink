@@ -33,7 +33,7 @@ const runner = process.env.INK_TEST_RUNNER ?? resolve(root, "target/ink-dev/ink-
 // Programs share a build, because the parts of the engine they use take most of its time.
 const batchSize = 30;
 const flags = values.release || values.collect
-  ? ["-Os", "-fvisibility=hidden", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-mno-outline", "-fno-ident"]
+  ? ["-Os", "-mllvm", "-inline-threshold=10", "-fvisibility=hidden", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-mno-outline", "-fno-ident"]
   : ["-O0"];
 // Frees whatever the collector cannot see soon after it is made.
 if (values.collect) flags.push("-DCOLLECT_EVERY=61");

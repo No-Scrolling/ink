@@ -185,7 +185,7 @@ static void mark_cell(const void* p) {
   push_cell((Cell*)p);
 }
 
-static void mark(Value v) {
+INLINE void mark(Value v) {
   if (tag(v) >= T_BIGINT) mark_cell(pointer(v));
 }
 

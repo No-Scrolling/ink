@@ -11,7 +11,7 @@ typedef struct Collection { Obj obj; Vector* table; u32 used, live, stride; stru
 
 INLINE u32 table_capacity(const Vector* t, u32 stride) { return (t->cell.length - TABLE_HEADER) / stride; }
 
-static u32 key_hash(Value key) {
+INLINE u32 key_hash(Value key) {
   if (is_string(key)) return str_hash(STR(key));
   if (is_bigint(key)) return 0;  //? BIGINT
   return (u32)((key * 0x9e3779b97f4a7c15ull) >> 32);
@@ -118,7 +118,7 @@ static Collection* collection_new(enum Kind kind, enum Proto proto, u32 stride) 
   return c;
 }
 
-static Collection* collection_of(Value v, enum Kind kind) {
+INLINE Collection* collection_of(Value v, enum Kind kind) {
   if (!is_kind(v, kind)) js_type_error("Method called on incompatible receiver");
   return (Collection*)OBJ(v);
 }

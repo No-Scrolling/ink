@@ -10,7 +10,7 @@ export const libraryExtension = process.platform === "darwin" ? "dylib" : "so";
 export const programFlags = ["-fno-strict-float-cast-overflow", ...process.arch === "arm64" ? ["-ffixed-x27", "-ffixed-x28"] : []];
 
 // The flags Android releases use, for measurements. See crates/ink-cli/src/app-build.rs.
-const releaseFlags = ["-Os", "-mno-outline", "-fvisibility=hidden", "-fno-asynchronous-unwind-tables", "-fno-ident"];
+const releaseFlags = ["-Os", "-mllvm", "-inline-threshold=10", "-mno-outline", "-fvisibility=hidden", "-fno-asynchronous-unwind-tables", "-fno-ident"];
 
 // INK_COMPILER=porffor selects the previous compiler, in `crates/ink-runtime/program`.
 export const nativeCompiler = process.env.INK_COMPILER !== "porffor";

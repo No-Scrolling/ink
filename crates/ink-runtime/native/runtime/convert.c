@@ -17,7 +17,7 @@ static double to_integer(Value v) {
 }
 
 // JavaScript's `%` is C's `fmod`, with a fast path for small whole numbers.
-static double js_mod(double a, double b) {
+INLINE double js_mod(double a, double b) {
   if (a >= 0 && b > 0 && a <= 0x7fffffff && b <= 0x7fffffff) {
     const i32 x = (i32)a, y = (i32)b;
     if (x == a && y == b) return x ? x % y : a;

@@ -34,6 +34,9 @@ fn main() {
             "-ffp-contract=off",
             // Casts of numbers that no integer can hold are otherwise undefined.
             "-fno-strict-float-cast-overflow",
+            // The runtime says itself what is worth copying into its callers.
+            "-mllvm",
+            "-inline-threshold=10",
             // Shared fragments barely compress and slow every call down.
             "-mno-outline",
             "-fno-ident",
