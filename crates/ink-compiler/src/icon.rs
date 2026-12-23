@@ -5,30 +5,25 @@ use anyhow::{Context, Result, bail};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use unicode_segmentation::UnicodeSegmentation;
 
-const ICONS: [(&str, u32); 5] = [
-    ("mipmap-mdpi", 48),
-    ("mipmap-hdpi", 72),
-    ("mipmap-xhdpi", 96),
-    ("mipmap-xxhdpi", 144),
-    ("mipmap-xxxhdpi", 192),
-];
+// The Light Phone III's density. Android scales the icon on any other screen.
+const DENSITY: &str = "mipmap-xxhdpi";
+const SIZE: u32 = 144;
 const PUBLIC_SANS: &[u8] = include_bytes!("../../../assets/fonts/PublicSans-Regular.ttf");
 
 pub fn generate(name: &str, resources: &Path) -> Result<()> {
-    for (directory, size) in ICONS {
-        let image = generate_image(name, size)?;
-        let output_directory = resources.join(directory);
-        std::fs::create_dir_all(&output_directory)
-            .with_context(|| format!("could not create {}", output_directory.display()))?;
-
-        let bytes = encode_png(image)?;
-        for file_name in ["ic_launcher.png", "ic_launcher_round.png"] {
-            let path = output_directory.join(file_name);
-            write_if_changed(&path, &bytes)?;
+    let directory = resources.join(DENSITY);
+    std::fs::create_dir_all(&directory)
+        .with_context(|| format!("could not create {}", directory.display()))?;
+    for entry in std::fs::read_dir(resources)? {
+        let entry = entry?;
+        if entry.file_name() != DENSITY {
+            std::fs::remove_dir_all(entry.path())?;
         }
     }
-
-    Ok(())
+    write_if_changed(
+        &directory.join("ic_launcher.png"),
+        &encode_png(generate_image(name, SIZE)?)?,
+    )
 }
 
 pub fn generate_image(name: &str, size: u32) -> Result<RgbaImage> {

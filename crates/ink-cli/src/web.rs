@@ -130,7 +130,7 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
     )?;
     let icon = project
         .android_resources_path()
-        .join("mipmap-xxxhdpi/ic_launcher.png");
+        .join("mipmap-xxhdpi/ic_launcher.png");
     if icon.is_file() {
         fs::copy(&icon, public.join("icon.png"))?;
     }
@@ -334,7 +334,7 @@ fn serve(sdk: &Path, project: &Project, wasm: &Path, port: u16, open: bool) -> R
         .stdin(Stdio::null());
     let icon = project
         .android_resources_path()
-        .join("mipmap-xxxhdpi/ic_launcher.png");
+        .join("mipmap-xxhdpi/ic_launcher.png");
     if icon.is_file() {
         command.arg("--icon").arg(icon);
     }
