@@ -1,0 +1,923 @@
+// Leaves out of a program what its own calls show can never happen.
+//
+// A component or function whose every use is in sight is only ever given the properties and arguments
+// written there. One that no caller passes is `undefined`, and one that every caller passes the same
+// constant is that constant, so the conditions which ask about them have an answer now. What that leaves
+// unused goes too, and the rest is looked at again until nothing changes.
+//
+// This takes for granted what React does: that nothing changes an element's `props`.
+
+import parse from "../../../vendor/porffor/compiler/parser/index.js";
+import { keyText, resolve, type Binding, type Func, type Node, type Resolution } from "./scope.ts";
+
+type Primitive = string | number | boolean | null | undefined;
+/** A property of an object. `maybe` tells that some of the objects it stands for do not have it. */
+interface Property { value: Value; maybe: boolean }
+type Shape = Map<string, Property>;
+/** What is known of a value: the primitive it always is, that it is an object, or that and its only properties. */
+type Value = { is: Primitive } | { shape?: Shape } | undefined;
+
+/** An element of the host, with the properties it can be given unless those are not known. */
+export interface Element { type: string; props?: Set<string>; module: string }
+
+export interface Specialised {
+  text: string;
+  elements: Element[];
+  /** The modules with something left. */
+  modules: Set<string>;
+}
+
+export interface Sources {
+  /** The paths that head the code of each module. */
+  modules: Set<string>;
+  /** Whether a module is Ink's own. Those make no element again out of another. */
+  own: (module: string) => boolean;
+}
+
+const functionTypes = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
+const inherited = new Set(Object.getOwnPropertyNames(Object.prototype));
+const absent: Value = { is: undefined };
+const something: Value = {};
+/** A longer text is better kept once. */
+const TEXT_LIMIT = 40;
+const ROUNDS = 20;
+
+const isKnown = (value: Value): value is { is: Primitive } => !!value && "is" in value;
+const shapeOf = (value: Value): Shape | undefined => value && "shape" in value ? value.shape : undefined;
+const truth = (value: Value) => isKnown(value) ? !!value.is : value ? true : undefined;
+const isAbsent = (value: Value) => isKnown(value) && value.is === undefined;
+const isNullish = (value: Value) => isKnown(value) && value.is == null;
+
+function either(a: Value, b: Value): Value {
+  if (!a || !b) return undefined;
+  if (isKnown(a) || isKnown(b)) return isKnown(a) && isKnown(b) && Object.is(a.is, b.is) ? a : undefined;
+  const left = shapeOf(a), right = shapeOf(b);
+  if (!left || !right) return something;
+  const shape: Shape = new Map();
+  for (const name of new Set([...left.keys(), ...right.keys()])) {
+    const one = left.get(name), other = right.get(name);
+    shape.set(name, one && other ? { value: either(one.value, other.value), maybe: one.maybe || other.maybe } : { value: (one ?? other)!.value, maybe: true });
+  }
+  return { shape };
+}
+
+function property(value: Value, name: string): Value {
+  const shape = shapeOf(value), found = shape?.get(name);
+  if (!shape) return undefined;
+  const read = !found || found.maybe ? inherited.has(name) ? undefined : found ? either(found.value, absent) : absent : found.value;
+  // Nothing follows what happens to the objects in an object.
+  return shapeOf(read) ? something : read;
+}
+
+function spread(into: Shape, from: Shape) {
+  for (const [name, { value, maybe }] of from) {
+    const before = into.get(name);
+    into.set(name, maybe && before ? { value: either(before.value, value), maybe: before.maybe } : { value, maybe });
+  }
+}
+
+export function specialise(text: string, sources: Sources): Specialised {
+  for (let round = 1; ; round++) {
+    const pass = new Pass(text, sources), next = pass.run();
+    if (next === text || round === ROUNDS) return { text, elements: pass.elements(), modules: pass.modules() };
+    text = next;
+  }
+}
+
+/** A call of a function, or an element made of it. */
+interface Site { call: Node; element?: "jsx" | "createElement"; /** The call can be of another function too. */ shared: boolean }
+interface Uses { /** Some use can call it with anything. */ open: boolean; sites: Site[] }
+/** What a function does with an object it is given. */
+interface Reads { names: Set<string>; /** It can see every property, not only those it names. */ all: boolean }
+
+class Pass {
+  readonly names: Resolution;
+  readonly parents = new Map<Node, Node>();
+  /** The names that are read, each with what it is a name of. */
+  readonly reads = new Map<Node, Binding | undefined>();
+  readonly heads: { start: number; path: string }[] = [];
+  readonly body: Node[];
+  readonly top: Set<Node>;
+  readonly live = new Set<Node>();
+  readonly #origins = new Map<Binding, () => Value>();
+  readonly #declared = new Map<Node, Binding>();
+  readonly #holders = new Map<Func, Binding[]>();
+  readonly #uses = new Map<Func, Uses>();
+  readonly #values = new Map<Node | Binding, Value>();
+  readonly #unneeded = new Map<Func, Set<number>>();
+  readonly #busy = new Set<unknown>();
+  /** How often something was asked about while it was being worked out. */
+  #cuts = 0;
+  #added?: Set<string> | "any";
+  #seen?: Set<string> | "any";
+
+  constructor(readonly text: string, readonly sources: Sources) {
+    const tree = parse(text, {});
+    this.names = resolve(tree);
+    this.body = tree.body;
+    this.top = new Set(this.body);
+    for (const match of text.matchAll(/^\/\/ (.+)$/gm)) if (sources.modules.has(match[1])) this.heads.push({ start: match.index, path: match[1] });
+    const walk = (node: Node) => { for (const child of children(node)) if (!this.parents.has(child)) { this.parents.set(child, node); walk(child); } };
+    walk(tree);
+    for (const binding of this.names.bindings) {
+      for (const { node, write, declares } of binding.uses) if (declares) this.#declared.set(node, binding); else if (!write) this.reads.set(node, binding);
+      if (binding.known && !binding.writes) this.#holders.set(binding.known, [...this.#holders.get(binding.known) ?? [], binding]);
+    }
+    for (const uses of this.names.undeclared.values()) for (const { node, write } of uses) if (!write) this.reads.set(node, undefined);
+    visit(tree, node => this.#originate(node));
+    this.#reach();
+  }
+
+  moduleAt(position: number): string {
+    let low = 0, high = this.heads.length;
+    while (low < high) {
+      const middle = low + high >> 1;
+      if (this.heads[middle].start <= position) low = middle + 1; else high = middle;
+    }
+    return this.heads[low - 1]?.path ?? "";
+  }
+
+  modules(): Set<string> { return new Set([...this.live].map(node => this.moduleAt(node.start))); }
+
+  run(): string {
+    let text = "", at = 0;
+    for (const node of this.body) {
+      text += this.text.slice(at, node.start) + (this.live.has(node) ? this.#render(node) : "");
+      at = node.end;
+    }
+    return text + this.text.slice(at);
+  }
+
+  #within(node: Node, outer: Node): boolean {
+    for (let at: Node | undefined = node; at; at = this.parents.get(at)) if (at === outer) return true;
+    return false;
+  }
+
+  // Which statements can matter
+
+  /** Whether working an expression out does nothing else, and cannot fail. */
+  #isPure(node: Node): boolean {
+    if (!node) return true;
+    switch (node.type) {
+      case "Literal": case "FunctionExpression": case "ArrowFunctionExpression": return true;
+      case "Identifier": {
+        const binding = this.reads.get(node);
+        return binding ? !binding.checked : node.name === "undefined";
+      }
+      case "ParenthesizedExpression": case "ChainExpression": return this.#isPure(node.expression);
+      case "UnaryExpression": return node.operator !== "delete" && this.#isPure(node.argument) && (!/^[-+~]$/.test(node.operator) || isKnown(this.evaluate(node.argument)));
+      case "ConditionalExpression": {
+        const test = truth(this.evaluate(node.test));
+        return this.#isPure(node.test) && (test === false || this.#isPure(node.consequent)) && (test === true || this.#isPure(node.alternate));
+      }
+      case "LogicalExpression": return this.#isPure(node.left) && (this.#takesLeft(node) === true || this.#isPure(node.right));
+      case "BinaryExpression": return this.#isPure(node.left) && this.#isPure(node.right) && (/^[!=]==$/.test(node.operator) || isKnown(this.evaluate(node)));
+      case "TemplateLiteral": return node.expressions.length === 0;
+      case "ArrayExpression": return node.elements.every((each: Node) => each?.type !== "SpreadElement" && this.#isPure(each));
+      case "ObjectExpression": return node.properties.every((each: Node) => each.type === "SpreadElement" ? !!this.#spread(each.argument) && this.#isPure(each.argument) : !each.computed && this.#isPure(each.value));
+      case "ClassExpression": case "ClassDeclaration": return !node.superClass && node.body.body.every((each: Node) => !each.computed && each.type !== "StaticBlock" && (!each.static || each.type === "MethodDefinition" || this.#isPure(each.value)));
+      case "MemberExpression": {
+        const object = this.evaluate(node.object);
+        // The rest of a chain does not run.
+        if (isNullish(object)) return isAbsent(this.evaluate(node)) && this.#isPure(node.object);
+        return !node.computed && !!shapeOf(object) && this.#isPure(node.object);
+      }
+      case "NewExpression": return this.#isMarkedPure(node) && node.arguments.every((each: Node) => each.type !== "SpreadElement" && this.#isPure(each));
+      case "CallExpression": {
+        if (isNullish(this.evaluate(node.callee))) return isAbsent(this.evaluate(node)) && this.#isPure(node.callee);
+        if (!node.arguments.every((each: Node) => each.type !== "SpreadElement" && this.#isPure(each))) return false;
+        if (this.#isMarkedPure(node)) return true;
+        const func = this.#plain(node.callee);
+        if (!func || func.async || func.generator || this.#busy.has(node) || !func.node.params.every((each: Node) => each.type === "Identifier")) return false;
+        const { body } = func.node, result = body.type !== "BlockStatement" ? body : body.body.length === 1 && body.body[0].type === "ReturnStatement" ? body.body[0].argument : undefined;
+        if (!result) return body.body?.length === 0;
+        this.#busy.add(node);
+        const pure = this.#isPure(result);
+        this.#busy.delete(node);
+        return pure;
+      }
+      default: return false;
+    }
+  }
+
+  #isMarkedPure(node: Node): boolean { return /\/\* ?[@#]__PURE__ ?\*\/ *$/.test(this.text.slice(Math.max(0, node.start - 24), node.start)); }
+
+  /** Finds the statements that do something, and what those use in turn. */
+  #reach() {
+    const owned = new Map<Binding, Node[]>(), waiting: Node[] = [];
+    const take = (node: Node) => { if (!this.live.has(node)) { this.live.add(node); waiting.push(node); } };
+    const own = (name: string, node: Node) => {
+      const binding = this.names.program.scope.names.get(name)!;
+      owned.set(binding, [...owned.get(binding) ?? [], node]);
+    };
+    const fresh = new Set<Binding | undefined>();
+    for (const node of this.body) {
+      if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration" && this.#isPure(node)) {
+        own(node.id.name, node);
+        fresh.add(this.names.program.scope.names.get(node.id.name));
+      } else if (node.type === "VariableDeclaration") for (const declarator of node.declarations) {
+        if (declarator.id.type !== "Identifier" || !this.#isPure(declarator.init)) { take(declarator); continue; }
+        own(declarator.id.name, declarator);
+        if (/^(Object|Array|Class|Function|ArrowFunction)Expression$/.test(declarator.init?.type)) fresh.add(this.#declared.get(declarator.id));
+      } else if (node.type !== "ExpressionStatement") { if (node.type !== "EmptyStatement") take(node); }
+      else if (!this.#isPure(node.expression)) {
+        // What is set on an object matters as much as the object does.
+        const { type, operator, left, right } = node.expression, target = left?.type === "MemberExpression" && !left.computed && this.reads.get(left.object);
+        if (type === "AssignmentExpression" && operator === "=" && target && fresh.has(target) && !target.writes && this.#isPure(right)) own(target.name, node);
+        else take(node);
+      }
+    }
+    for (let node = waiting.pop(); node; node = waiting.pop()) visit(node, each => {
+      if (each.type !== "Identifier" || this.#declared.has(each)) return;
+      const binding = this.names.bindingOf.get(each);
+      if (binding) for (const owner of owned.get(binding) ?? []) take(owner);
+    });
+    for (const node of this.body) if (node.type === "VariableDeclaration" && node.declarations.some((each: Node) => this.live.has(each))) this.live.add(node);
+  }
+
+  #isLive(node: Node): boolean {
+    for (let at = node, parent; ; at = parent) {
+      parent = this.parents.get(at);
+      if (!parent) return true;
+      if (at.type === "VariableDeclarator" && this.top.has(parent) || this.top.has(at)) return this.live.has(at);
+    }
+  }
+
+  // What names hold
+
+  /** Notes where the names that a node declares get their values. */
+  #originate(node: Node) {
+    const declare = (pattern: Node, value: () => Value) => {
+      if (pattern.type === "Identifier") {
+        const binding = this.#declared.get(pattern);
+        if (binding) this.#origins.set(binding, this.#origins.has(binding) ? () => undefined : value);
+      } else if (pattern.type === "AssignmentPattern") declare(pattern.left, () => {
+        const given = value();
+        return isAbsent(given) ? this.evaluate(pattern.right) : given;
+      });
+      else if (pattern.type === "ObjectPattern") {
+        const taken = new Set<string>();
+        for (const each of pattern.properties) {
+          if (each.type === "RestElement") declare(each.argument, () => {
+            const shape = pattern.properties.some((other: Node) => other.computed) ? undefined : shapeOf(value());
+            return shape ? { shape: new Map([...shape].filter(([name]) => !taken.has(name))) } : something;
+          });
+          else if (each.computed) declare(each.value, () => undefined);
+          else {
+            const name = keyText(each.key);
+            taken.add(name);
+            declare(each.value, () => property(value(), name));
+          }
+        }
+      }
+    };
+    if (node.type === "VariableDeclarator" && node.init) declare(node.id, () => this.evaluate(node.init));
+    if (!functionTypes.has(node.type)) return;
+    const func = this.names.funcOf.get(node)!;
+    node.params.forEach((parameter: Node, index: number) => { if (parameter.type !== "RestElement") declare(parameter, () => this.#argument(func, index)); });
+  }
+
+  #valueOf(binding: Binding): Value {
+    if (this.#values.has(binding)) return this.#values.get(binding);
+    // It can be read before it has its value.
+    if (binding.writes || binding.checked || binding.kind === "var" && !binding.certain) return undefined;
+    if (binding.known || binding.kind === "class") return something;
+    const origin = this.#origins.get(binding);
+    if (!origin) return undefined;
+    return this.#once(binding, () => {
+      const value = origin();
+      return shapeOf(value) && !this.#isOnlyRead(binding) ? something : value;
+    });
+  }
+
+  #once(key: Node | Binding, work: () => Value): Value {
+    if (this.#busy.has(key)) { this.#cuts++; return undefined; }
+    const cuts = this.#cuts;
+    this.#busy.add(key);
+    const value = work();
+    this.#busy.delete(key);
+    if (cuts === this.#cuts || !this.#busy.size) this.#values.set(key, value);
+    return value;
+  }
+
+  /** Whether nothing can change an object through this name for it. */
+  #isOnlyRead(binding: Binding): boolean {
+    return this.#isProps(binding) || binding.uses.every(({ node, declares }) => {
+      if (declares) return true;
+      const parent = this.parents.get(node);
+      if (parent.type === "SpreadElement") return this.parents.get(parent).type === "ObjectExpression";
+      if (parent.type === "VariableDeclarator") return parent.id.type === "ObjectPattern";
+      if (parent.type !== "MemberExpression" || parent.object !== node || parent.computed || this.#isTarget(parent)) return false;
+      const user = this.parents.get(parent);
+      return !(user.type === "CallExpression" && user.callee === parent) && user.type !== "TaggedTemplateExpression";
+    });
+  }
+
+  /** Whether a name is for the properties of elements. */
+  #isProps(binding: Binding): boolean {
+    if (binding.kind !== "param" || !binding.uses.some(use => use.declares && this.parents.get(use.node) === binding.func.node)) return false;
+    const { open, sites } = this.#usesOf(binding.func);
+    return !open && sites.every(site => site.element);
+  }
+
+  #isTarget(node: Node): boolean {
+    const parent = this.parents.get(node);
+    switch (parent.type) {
+      case "AssignmentExpression": case "AssignmentPattern": case "ForInStatement": case "ForOfStatement": return parent.left === node;
+      case "UpdateExpression": case "ArrayPattern": case "RestElement": return true;
+      case "UnaryExpression": return parent.operator === "delete";
+      case "ChainExpression": case "ParenthesizedExpression": return this.#isTarget(parent);
+      case "Property": return parent.value === node && this.parents.get(parent).type === "ObjectPattern";
+      default: return false;
+    }
+  }
+
+  // Where functions are used
+
+  /** What a name that never changes was declared with. */
+  #initial(node: Node): Node | undefined {
+    const binding = node?.type === "Identifier" ? this.reads.get(node) : undefined;
+    if (!binding || binding.writes) return undefined;
+    const declared = binding.uses.filter(use => use.declares).map(use => this.parents.get(use.node));
+    return declared.length === 1 && declared[0].type === "VariableDeclarator" && declared[0].id.type === "Identifier" ? declared[0].init : undefined;
+  }
+
+  /** The function that an expression always is. */
+  #plain(node: Node): Func | undefined {
+    for (let depth = 0; node && depth < 8; depth++) {
+      if (functionTypes.has(node.type)) return this.names.funcOf.get(node);
+      const known = node.type === "Identifier" && this.reads.get(node)?.known;
+      if (known) return known;
+      node = this.#initial(node);
+    }
+  }
+
+  /** The component that an element's type shows, which can be one that `memo` made. */
+  #component(node: Node): Func | undefined {
+    for (let depth = 0; node && depth < 8; depth++) {
+      const plain = this.#plain(node);
+      if (plain) return plain;
+      if (node.type === "Identifier") node = this.#initial(node);
+      else if (node.type === "CallExpression" && node.arguments.length === 1 && this.#maker(node.callee) === "memo") node = node.arguments[0];
+      else return undefined;
+    }
+  }
+
+  /** Which of the functions that make elements and components a name is for. */
+  #maker(node: Node): "jsx" | "createElement" | "cloneElement" | "memo" | undefined {
+    const func = node.type === "Identifier" ? this.#plain(node) : undefined;
+    if (func?.node.type !== "FunctionDeclaration") return undefined;
+    const name = /^(jsx|createElement|cloneElement|memo)\d*$/.exec(func.node.id.name)?.[1], module = name && this.moduleAt(func.node.start);
+    return module && this.sources.own(module) && /\/fiber\/(element|memo)\.ts$/.test(module) ? name as "jsx" : undefined;
+  }
+
+  #usesOf(func: Func): Uses {
+    const found = this.#uses.get(func);
+    if (found) return found;
+    const uses: Uses = { open: func.special.has("arguments"), sites: [] };
+    this.#uses.set(func, uses);
+    const names = new Set(this.#holders.get(func));
+    if (func.node.type !== "FunctionDeclaration") this.#use(func.node, uses, names);
+    else if (!names.size) uses.open = true;
+    for (const name of names) for (const { node, declares, write } of name.uses) {
+      if (declares || uses.open) continue;
+      if (write || name.writes) uses.open = true;
+      else if (this.#isLive(node)) this.#use(node, uses, names);
+    }
+    return uses;
+  }
+
+  /** Follows one use of a function, or of another name for it. */
+  #use(node: Node, uses: Uses, names: Set<Binding>) {
+    let parent = this.parents.get(node), shared = false;
+    while (parent.type === "ParenthesizedExpression" || parent.type === "ConditionalExpression" && parent.test !== node || parent.type === "LogicalExpression" && parent.right === node) {
+      shared = true;
+      node = parent;
+      parent = this.parents.get(node);
+    }
+    switch (parent.type) {
+      case "CallExpression": {
+        if (parent.callee === node) { uses.sites.push({ call: parent, shared }); return; }
+        const maker = parent.arguments[0] === node ? this.#maker(parent.callee) : undefined;
+        if (maker === "jsx" || maker === "createElement") { uses.sites.push({ call: parent, element: maker, shared }); return; }
+        if (maker === "memo") { this.#use(parent, uses, names); return; }
+        break;
+      }
+      case "VariableDeclarator": {
+        const name = parent.init === node && !shared ? this.#declared.get(parent.id) : undefined;
+        if (name && !name.writes) { names.add(name); return; }
+        break;
+      }
+      case "UnaryExpression": if (parent.operator === "typeof") return; break;
+      case "BinaryExpression": if (/^[!=]==?$/.test(parent.operator)) return; break;
+      case "MemberExpression": if (parent.object === node && !parent.computed && keyText(parent.property) === "displayName" && this.#isTarget(parent)) return; break;
+      case "ExpressionStatement": return;
+    }
+    uses.open = true;
+  }
+
+  /** What every use of a function gives one of its parameters. */
+  #argument(func: Func, index: number): Value {
+    const { open, sites } = this.#usesOf(func);
+    if (open || !sites.length) return undefined;
+    let value: Value;
+    for (const [at, site] of sites.entries()) {
+      const { arguments: given } = site.call;
+      const next = site.element ? index === 0 ? this.#propsOf(site) : absent
+        : given.slice(0, index + 1).some((each: Node) => each.type === "SpreadElement") ? undefined : given[index] ? this.evaluate(given[index]) : absent;
+      value = at ? either(value, next) : next;
+      if (!value) return undefined;
+    }
+    return value;
+  }
+
+  /** The properties that a component is given for an element. */
+  #propsOf({ call, element }: Site): Value {
+    const [type, config, ...inside] = call.arguments, added = this.#addedProps();
+    if (type.type === "SpreadElement" || config?.type === "SpreadElement" || added === "any") return something;
+    const given = config ? this.evaluate(config) : absent, shape = isNullish(given) ? new Map() : shapeOf(given);
+    if (!shape) return something;
+    const props: Shape = new Map(shape);
+    props.delete("key");
+    if (element === "createElement" && inside.length) {
+      props.set("children", { value: inside.some((each: Node) => each.type === "SpreadElement") ? undefined : inside.length > 1 ? something : this.evaluate(inside[0]), maybe: false });
+    }
+    for (const name of added) props.set(name, { value: undefined, maybe: true });
+    return { shape: props };
+  }
+
+  /** The properties that an element can get when it is made again out of another. */
+  #addedProps(): Set<string> | "any" {
+    if (this.#added) return this.#added;
+    // An answer is needed for the questions that this asks itself.
+    this.#added = "any";
+    const names = new Set<string>();
+    let any = false;
+    const add = (call: Node) => {
+      const config = call.arguments[1], given = config ? this.evaluate(config) : absent, shape = shapeOf(given);
+      if (config?.type === "SpreadElement" || !shape && !isNullish(given)) any = true;
+      for (const name of shape?.keys() ?? []) names.add(name);
+      if (call.arguments.length > 2) names.add("children");
+    };
+    for (const statement of this.body) if (this.live.has(statement) && !this.sources.own(this.moduleAt(statement.start))) visit(statement, node => {
+      if (node.type === "ObjectExpression") {
+        const names = node.properties.map((each: Node) => each.type === "SpreadElement" ? "..." : each.computed ? undefined : keyText(each.key));
+        if (names.includes("...") && names.includes("props")) any = true;
+      } else if (node.type === "Identifier" && this.reads.has(node) && this.#maker(node) === "cloneElement") {
+        const parent = this.parents.get(node);
+        if (parent.type === "CallExpression" && parent.callee === node) add(parent); else any = true;
+      } else if (node.type === "CallExpression" && /^(jsx|createElement)$/.test(this.#maker(node.callee) ?? "") && !this.#isNamedType(node.arguments[0])) add(node);
+    });
+    names.delete("key");
+    this.#values.clear();
+    return this.#added = any ? "any" : names;
+  }
+
+  /** Whether the type of an element cannot be one read off another element. */
+  #isNamedType(node: Node, depth = 0): boolean {
+    if (!node || depth > 8) return false;
+    switch (node.type) {
+      case "Literal": case "ArrowFunctionExpression": case "FunctionExpression": case "ClassExpression": return true;
+      case "MemberExpression": return !node.computed && keyText(node.property) !== "type";
+      case "ParenthesizedExpression": case "ChainExpression": return this.#isNamedType(node.expression, depth);
+      case "ConditionalExpression": return this.#isNamedType(node.consequent, depth + 1) && this.#isNamedType(node.alternate, depth + 1);
+      case "LogicalExpression": return this.#isNamedType(node.left, depth + 1) && this.#isNamedType(node.right, depth + 1);
+      case "CallExpression": return this.#maker(node.callee) === "memo";
+      case "Identifier": {
+        const binding = this.reads.get(node);
+        if (!binding || binding.known || binding.kind === "class") return true;
+        const declared = binding.uses.find(use => use.declares), parent = declared && this.parents.get(declared.node);
+        if (parent?.type === "VariableDeclarator") return parent.init?.type === "CallExpression" && binding.scope === this.names.program.scope || this.#isNamedType(parent.init, depth + 1);
+        const from = parent?.type === "AssignmentPattern" ? this.parents.get(parent) : parent;
+        return from?.type === "Property" ? !from.computed && keyText(from.key) !== "type" : functionTypes.has(from?.type);
+      }
+      default: return false;
+    }
+  }
+
+  /** The properties that something other than a component reads off its elements. */
+  #seenProps(): Set<string> | "any" {
+    if (this.#seen) return this.#seen;
+    const names = new Set<string>();
+    let any = false;
+    for (const statement of this.body) if (this.live.has(statement)) {
+      const module = this.moduleAt(statement.start), own = this.sources.own(module);
+      if (!own || !module.includes("/fiber/")) visit(statement, node => {
+        if (node.type === "Property" && !node.computed && keyText(node.key) === "props" && this.parents.get(node).type === "ObjectPattern" && !own) any = true;
+        if (node.type !== "MemberExpression" || node.computed || keyText(node.property) !== "props") return;
+        const parent = this.parents.get(node);
+        if (parent.type === "MemberExpression" && parent.object === node && !parent.computed) names.add(keyText(parent.property));
+        else if (parent.type === "VariableDeclarator" && parent.id.type === "ObjectPattern" && !hasRest(parent.id)) for (const each of parent.id.properties) names.add(keyText(each.key));
+        // Ink's own modules only look at all the properties of what the host shows.
+        else if (!own) any = true;
+      });
+    }
+    return this.#seen = any ? "any" : names;
+  }
+
+  /** What a function reads of an object it is given. */
+  #readsOf(func: Func, index: number): Reads {
+    let parameter = func.node.params[index];
+    const reads: Reads = { names: new Set(), all: func.special.has("arguments") || !parameter && func.node.params.at(-1)?.type === "RestElement" };
+    if (parameter?.type === "AssignmentPattern") parameter = parameter.left;
+    const take = (pattern: Node) => {
+      if (hasRest(pattern)) reads.all = true;
+      else for (const each of pattern.properties) reads.names.add(keyText(each.key));
+    };
+    if (parameter?.type === "ObjectPattern") take(parameter);
+    else if (parameter?.type === "Identifier") for (const { node, declares } of this.#declared.get(parameter)!.uses) {
+      if (declares) continue;
+      const parent = this.parents.get(node);
+      if (parent.type === "MemberExpression" && parent.object === node && !parent.computed) reads.names.add(keyText(parent.property));
+      else if (parent.type === "VariableDeclarator" && parent.id.type === "ObjectPattern") take(parent.id);
+      else reads.all = true;
+    } else if (parameter) reads.all = true;
+    return reads;
+  }
+
+  // What expressions are
+
+  evaluate(node: Node): Value {
+    return this.#values.has(node) ? this.#values.get(node) : this.#once(node, () => this.#evaluate(node));
+  }
+
+  #evaluate(node: Node): Value {
+    switch (node.type) {
+      case "Literal": return node.regex || node.bigint !== undefined ? undefined : { is: node.value };
+      case "ParenthesizedExpression": case "ChainExpression": return this.evaluate(node.expression);
+      case "FunctionExpression": case "ArrowFunctionExpression": case "ClassExpression": case "ArrayExpression": case "NewExpression": return something;
+      case "TemplateLiteral": return node.expressions.length ? undefined : { is: node.quasis[0].value.cooked };
+      case "SequenceExpression": return this.evaluate(node.expressions.at(-1));
+      case "Identifier": {
+        const binding = this.reads.get(node);
+        return binding ? this.#valueOf(binding) : node.name === "undefined" ? absent : undefined;
+      }
+      case "UnaryExpression": {
+        if (node.operator === "void") return absent;
+        const value = this.evaluate(node.argument), truthy = truth(value);
+        if (node.operator === "!") return truthy === undefined ? undefined : { is: !truthy };
+        if (!isKnown(value)) return undefined;
+        if (node.operator === "typeof") return { is: value.is === null ? "object" : typeof value.is };
+        if (typeof value.is !== "number") return undefined;
+        return node.operator === "-" ? { is: -value.is } : node.operator === "~" ? { is: ~value.is } : undefined;
+      }
+      case "ObjectExpression": {
+        const shape: Shape = new Map();
+        for (const each of node.properties) {
+          if (each.type === "SpreadElement") {
+            const more = this.#spread(each.argument);
+            if (!more) return something;
+            spread(shape, more);
+          } else if (each.computed || each.kind !== "init" || keyText(each.key) === "__proto__") return something;
+          else shape.set(keyText(each.key), { value: this.evaluate(each.value), maybe: false });
+        }
+        return { shape };
+      }
+      case "ConditionalExpression": {
+        const test = truth(this.evaluate(node.test));
+        return test === undefined ? either(this.evaluate(node.consequent), this.evaluate(node.alternate)) : this.evaluate(test ? node.consequent : node.alternate);
+      }
+      case "LogicalExpression": {
+        const left = this.#takesLeft(node);
+        return left === undefined ? undefined : this.evaluate(left ? node.left : node.right);
+      }
+      case "BinaryExpression": return this.#compute(node.operator, this.evaluate(node.left), this.evaluate(node.right));
+      case "MemberExpression": {
+        const object = this.evaluate(node.object);
+        if (isNullish(object)) return node.optional || this.#endsEarly(node.object) ? absent : undefined;
+        return node.computed || node.property.type === "PrivateIdentifier" ? undefined : property(object, keyText(node.property));
+      }
+      case "CallExpression": {
+        if (isNullish(this.evaluate(node.callee))) return node.optional || this.#endsEarly(node.callee) ? absent : undefined;
+        const func = this.#plain(node.callee);
+        return func && this.#result(func);
+      }
+      default: return undefined;
+    }
+  }
+
+  /** Whether `?.` in a chain ends it. */
+  #endsEarly(node: Node): boolean {
+    if (node.type !== "MemberExpression" && node.type !== "CallExpression") return false;
+    const inner = node.type === "MemberExpression" ? node.object : node.callee;
+    return node.optional && isNullish(this.evaluate(inner)) || this.#endsEarly(inner);
+  }
+
+  /** Whether `&&`, `||` or `??` gives its left side. */
+  #takesLeft({ operator, left }: Node): boolean | undefined {
+    const value = this.evaluate(left), truthy = truth(value);
+    if (operator === "??") return value && !isNullish(value);
+    return truthy === undefined ? undefined : operator === "&&" ? !truthy : truthy;
+  }
+
+  #compute(operator: string, left: Value, right: Value): Value {
+    if (!left || !right) return undefined;
+    const equal = /^([!=])=(=?)$/.exec(operator);
+    if (equal) {
+      const same = this.#isSame(left, right, !!equal[2]);
+      return same === undefined ? undefined : { is: same === (equal[1] === "=") };
+    }
+    if (!isKnown(left) || !isKnown(right) || typeof left.is !== "number" || typeof right.is !== "number") return undefined;
+    const a = left.is, b = right.is;
+    switch (operator) {
+      case "<": return { is: a < b };
+      case ">": return { is: a > b };
+      case "<=": return { is: a <= b };
+      case ">=": return { is: a >= b };
+      case "+": return { is: a + b };
+      case "-": return { is: a - b };
+      case "*": return { is: a * b };
+      case "|": return { is: a | b };
+      case "&": return { is: a & b };
+      case "^": return { is: a ^ b };
+      case "<<": return { is: a << b };
+      default: return undefined;
+    }
+  }
+
+  #isSame(left: Value, right: Value, strict: boolean): boolean | undefined {
+    if (isKnown(left) && isKnown(right)) return strict || typeof left.is === typeof right.is ? left.is === right.is : isNullish(left) || isNullish(right) ? left.is == right.is : undefined;
+    // An object can be equal to a text, though not to `undefined` or in type.
+    return isKnown(left) || isKnown(right) ? strict || isNullish(left) || isNullish(right) ? false : undefined : undefined;
+  }
+
+  /** The properties that spreading a value gives. */
+  #spread(node: Node): Shape | undefined {
+    if (node.type === "ParenthesizedExpression") return this.#spread(node.expression);
+    if (node.type === "LogicalExpression" && node.operator === "&&" && truth(this.evaluate(node.left)) === undefined) {
+      const right = this.#spread(node.right);
+      return right && new Map([...right].map(([name, { value }]) => [name, { value, maybe: true }]));
+    }
+    if (node.type === "ConditionalExpression" && truth(this.evaluate(node.test)) === undefined) {
+      const consequent = this.#spread(node.consequent), alternate = this.#spread(node.alternate);
+      return consequent && alternate && shapeOf(either({ shape: consequent }, { shape: alternate }));
+    }
+    const value = this.evaluate(node);
+    return isKnown(value) ? typeof value.is === "string" ? undefined : new Map() : shapeOf(value);
+  }
+
+  /** What a function always returns. */
+  #result(func: Func): Value {
+    if (func.async || func.generator) return undefined;
+    return this.#once(func.node.body, () => {
+      const { body } = func.node, results: Value[] = [];
+      if (body.type !== "BlockStatement") return this.evaluate(body);
+      const search = (node: Node) => {
+        if (functionTypes.has(node.type)) return;
+        if (node.type === "ReturnStatement") results.push(node.argument ? this.evaluate(node.argument) : absent);
+        else for (const child of this.#remaining(node) ?? children(node)) search(child);
+      };
+      for (const node of body.body) {
+        search(node);
+        if (this.#ends(node)) return results.length ? results.reduce(either) : undefined;
+      }
+      return [...results, absent].reduce(either);
+    });
+  }
+
+  /** The one branch that an `if` takes. */
+  #remaining(node: Node): Node[] | undefined {
+    if (node.type !== "IfStatement") return undefined;
+    const test = truth(this.evaluate(node.test));
+    if (test === undefined) return undefined;
+    const taken = test ? node.consequent : node.alternate;
+    return taken ? [taken] : [];
+  }
+
+  /** Whether nothing after a statement runs. */
+  #ends(node: Node): boolean {
+    if (node.type === "ReturnStatement" || node.type === "ThrowStatement") return true;
+    if (node.type === "BlockStatement") return node.body.some((each: Node) => this.#ends(each));
+    if (node.type !== "IfStatement") return false;
+    const branches = this.#remaining(node) ?? [node.consequent, node.alternate];
+    return branches.length > 0 && branches.every(branch => branch && this.#ends(branch));
+  }
+
+  // Writing the program again
+
+  #render(node: Node): string {
+    const answer = this.#answer(node);
+    if (answer !== undefined) return answer;
+    switch (node.type) {
+      case "Property": return node.shorthand ? this.#shorthand(node) : this.#copy(node);
+      case "ObjectExpression": return this.#object(node);
+      case "ObjectPattern": return this.#pattern(node);
+      case "VariableDeclaration": return this.#declaration(node);
+      case "FunctionDeclaration": if (!this.top.has(node) && this.#isUnused(this.names.funcOf.get(node)!.binding, node) && this.#isStatement(node)) return ""; return this.#function(node);
+      case "FunctionExpression": case "ArrowFunctionExpression": return this.#function(node);
+      case "CallExpression": return this.#call(node);
+      case "ExpressionStatement": return !this.top.has(node) && this.#isStatement(node) && !node.directive && this.#isPure(node.expression) ? "" : this.#copy(node);
+      case "IfStatement": {
+        const taken = this.#remaining(node);
+        if (!taken || !this.#isPure(node.test) || [node.consequent, node.alternate].some(branch => branch && branch !== taken[0] && declaresVar(branch))) break;
+        return taken.length ? this.#render(taken[0]) : "{}";
+      }
+      case "ConditionalExpression": {
+        const test = truth(this.evaluate(node.test));
+        if (test === undefined || !this.#isPure(node.test)) break;
+        return this.#instead(node, test ? node.consequent : node.alternate);
+      }
+      case "LogicalExpression": {
+        const left = this.#takesLeft(node), right = truth(this.evaluate(node.right));
+        if (left === undefined && node.operator !== "??" && right === (node.operator === "&&") && this.#isPure(node.right) && (this.#isTest(node) || isBoolean(node.left))) {
+          if (this.#isTest(node) || typeof (this.evaluate(node.right) as { is?: Primitive }).is === "boolean") return this.#instead(node, node.left);
+        }
+        if (left === undefined || !left && !this.#isPure(node.left)) break;
+        return this.#instead(node, left ? node.left : node.right);
+      }
+    }
+    return this.#copy(node);
+  }
+
+  /** Whether it only matters if an expression is true. */
+  #isTest(node: Node): boolean {
+    const parent = this.parents.get(node);
+    switch (parent.type) {
+      case "IfStatement": case "ConditionalExpression": case "WhileStatement": case "DoWhileStatement": case "ForStatement": return parent.test === node;
+      case "UnaryExpression": return parent.operator === "!";
+      case "LogicalExpression": return parent.operator !== "??" && this.#isTest(parent);
+      case "ParenthesizedExpression": return this.#isTest(parent);
+      default: return false;
+    }
+  }
+
+  #copy(node: Node, from = node.start): string {
+    let text = "", at = from;
+    for (const child of children(node).sort((a, b) => a.start - b.start)) {
+      if (child.start < at) continue;
+      text += this.text.slice(at, child.start) + this.#render(child);
+      at = child.end;
+    }
+    return text + this.text.slice(at, node.end);
+  }
+
+  /** One side of an expression in its place. A method must not get `this` from being the only one left. */
+  #instead(node: Node, part: Node): string {
+    const parent = this.parents.get(node);
+    return `(${parent.type === "CallExpression" && parent.callee === node ? "0, " : ""}${this.#render(part)})`;
+  }
+
+  /** The constant to write for an expression. */
+  #answer(node: Node): string | undefined {
+    if (!/^(Identifier|(Member|Logical|Conditional|Binary|Unary|Chain|Call)Expression)$/.test(node.type)) return undefined;
+    if (node.type === "Identifier" ? !this.reads.get(node) : node.type === "MemberExpression" ? this.#isTarget(node) : node.type === "UnaryExpression" && node.argument.type === "Literal") return undefined;
+    // `x += 1` and `x++` read `x` as well.
+    const parent = this.parents.get(node);
+    if (parent.type === "UpdateExpression" || parent.type === "AssignmentExpression" && parent.left === node || parent.type === "UnaryExpression" && parent.operator === "delete") return undefined;
+    const value = this.evaluate(node);
+    if (!isKnown(value) || !this.#isPure(node)) return undefined;
+    if (typeof value.is === "string") return value.is.length <= TEXT_LIMIT ? `(${JSON.stringify(value.is)})` : undefined;
+    if (typeof value.is === "number") return Number.isFinite(value.is) ? Object.is(value.is, -0) ? "(-0)" : `(${value.is})` : undefined;
+    return value.is === undefined ? "(void 0)" : value.is === null ? "(null)" : value.is ? "(!0)" : "(!1)";
+  }
+
+  #shorthand(node: Node): string {
+    const text = this.#render(node.value), name = keyText(node.key);
+    return text === name || node.value.type === "AssignmentPattern" ? text : `${name}: ${text}`;
+  }
+
+  /** Whether a statement can be left out where it is. */
+  #isStatement(node: Node): boolean { return /^(Program|BlockStatement|SwitchCase)$/.test(this.parents.get(node).type); }
+
+  /** Whether nothing reads a name, or only what it names does. */
+  #isUnused(binding: Binding | undefined, itself?: Node): boolean {
+    return !!binding && !binding.writes && binding.uses.every(({ node, declares }) => declares || !!itself && this.#within(node, itself));
+  }
+
+  #declaration(node: Node): string {
+    const isTop = this.top.has(node);
+    if (!isTop && !this.#isStatement(node)) return this.#copy(node);
+    const kept = node.declarations.filter((each: Node) => isTop ? this.live.has(each)
+      : each.id.type === "Identifier" ? !this.#isUnused(this.#declared.get(each.id), each.init) || !this.#isPure(each.init)
+      : each.id.type !== "ObjectPattern" || each.id.properties.length > 0 || !this.#isPure(each.init) || !truth(this.evaluate(each.init)));
+    if (kept.length === node.declarations.length) return this.#copy(node);
+    return kept.length ? `${node.kind} ${kept.map((each: Node) => this.#render(each)).join(", ")};` : "";
+  }
+
+  /** A pattern without the names that nothing reads. */
+  #pattern(node: Node): string {
+    const parent = this.parents.get(node);
+    // Taking a property from what is not only data could run code.
+    const plain = !hasRest(node) && (functionTypes.has(parent.type) ? !!shapeOf(this.#argument(this.names.funcOf.get(parent)!, parent.params.indexOf(node)))
+      : parent.type === "VariableDeclarator" && !!shapeOf(this.evaluate(parent.init)));
+    if (!plain) return this.#copy(node);
+    const kept = node.properties.filter((each: Node) => {
+      const name = each.value.type === "AssignmentPattern" ? each.value.left : each.value;
+      return name.type !== "Identifier" || !this.#isUnused(this.#declared.get(name)) || each.value !== name && !this.#isPure(each.value.right);
+    });
+    return kept.length === node.properties.length ? this.#copy(node) : `{ ${kept.map((each: Node) => this.#render(each)).join(", ")} }`;
+  }
+
+  /** The parameters that a function does not use, when it can be called without them. */
+  #unneededOf(func: Func): Set<number> {
+    const found = this.#unneeded.get(func);
+    if (found) return found;
+    const unneeded = new Set<number>(), { open, sites } = this.#usesOf(func), { params } = func.node;
+    this.#unneeded.set(func, unneeded);
+    if (open || sites.some(site => site.element || site.shared || site.call.arguments.some((each: Node) => each.type === "SpreadElement"))) return unneeded;
+    if (params.some((each: Node) => each.type === "RestElement") || !/\(\s*$/.test(this.text.slice(func.node.start, params[0]?.start))) return unneeded;
+    params.forEach((parameter: Node, index: number) => {
+      const isEmpty = parameter.type === "ObjectPattern" && !parameter.properties.length;
+      if (!isEmpty && (parameter.type !== "Identifier" || !this.#isUnused(this.#declared.get(parameter)))) return;
+      if (sites.every(({ call }) => this.#isPure(call.arguments[index]) && (!isEmpty || call.arguments[index] && truth(this.evaluate(call.arguments[index]))))) unneeded.add(index);
+    });
+    return unneeded;
+  }
+
+  #function(node: Node): string {
+    const unneeded = this.#unneededOf(this.names.funcOf.get(node)!), { params } = node;
+    if (!unneeded.size) return this.#copy(node);
+    const kept = params.filter((_: Node, index: number) => !unneeded.has(index));
+    return this.text.slice(node.start, params[0].start) + kept.map((each: Node) => this.#render(each)).join(", ") + this.#copy(node, params.at(-1).end);
+  }
+
+  #call(node: Node): string {
+    const func = this.#plain(node.callee), unneeded = func && this.#unneededOf(func);
+    if (!unneeded || !node.arguments.some((_: Node, index: number) => unneeded.has(index))) return this.#copy(node);
+    const kept = node.arguments.filter((_: Node, index: number) => !unneeded.has(index));
+    return `${this.#render(node.callee)}${node.optional ? "?." : ""}(${kept.map((each: Node) => this.#render(each)).join(", ")})`;
+  }
+
+  /** An object without the properties that what it is for has no use for. */
+  #object(node: Node): string {
+    const reads = this.#readerOf(node);
+    if (!reads) return this.#copy(node);
+    const before = new Set<string>();
+    let open = false;
+    const kept = node.properties.filter((each: Node) => {
+      if (each.type === "SpreadElement") {
+        const more = this.#spread(each.argument);
+        if (more && !more.size && this.#isPure(each.argument)) return false;
+        if (more) for (const name of more.keys()) before.add(name); else open = true;
+        return true;
+      }
+      if (each.computed) { open = true; return true; }
+      const name = keyText(each.key);
+      if (each.kind === "init" && this.#isPure(each.value) && name !== "__proto__" && name !== "key"
+        && (!reads.all && !reads.names.has(name) || isAbsent(this.evaluate(each.value)) && !open && !before.has(name))) return false;
+      before.add(name);
+      return true;
+    });
+    return kept.length === node.properties.length ? this.#copy(node) : kept.length ? `{ ${kept.map((each: Node) => this.#render(each)).join(", ")} }` : "{}";
+  }
+
+  /** What reads an object that is written where it is passed on, if leaving out a property that is not set makes no difference to it. */
+  #readerOf(node: Node): Reads | undefined {
+    const call = this.parents.get(node), index = call.type === "CallExpression" ? call.arguments.indexOf(node) : -1;
+    if (index < 0 || call.arguments.slice(0, index).some((each: Node) => each.type === "SpreadElement")) return undefined;
+    const maker = this.#maker(call.callee);
+    if (maker === "jsx" || maker === "createElement") {
+      if (index !== 1) return undefined;
+      const type = this.evaluate(call.arguments[0]), func = this.#component(call.arguments[0]);
+      // The host does not tell a property that is not set from one that is not there.
+      if (isKnown(type) && typeof type.is === "string") return { names: new Set(), all: true };
+      const seen = this.#seenProps(), reads = func && this.#readsOf(func, 0);
+      return !reads || reads.all || seen === "any" ? undefined : { names: new Set([...reads.names, ...seen]), all: false };
+    }
+    const func = this.#plain(call.callee), reads = func && this.#readsOf(func, index);
+    return reads?.all ? undefined : reads;
+  }
+
+  /** The elements of the host that are left. */
+  elements(): Element[] {
+    const found: Element[] = [];
+    for (const statement of this.body) if (this.live.has(statement)) visit(statement, node => {
+      // `node` describes a row of a list that the host fills in.
+      if (node.type !== "CallExpression" || node.callee.type !== "Identifier" || !/^node\d*$/.test(node.callee.name) && !/^(jsx|createElement)$/.test(this.#maker(node.callee) ?? "")) return;
+      const [type, config, ...inside] = node.arguments, name = type && this.evaluate(type);
+      if (!isKnown(name) || typeof name.is !== "string") return;
+      const props = config ? this.evaluate(config) : absent, shape = isNullish(props) ? new Map() : shapeOf(props);
+      const given = shape && new Set([...shape].filter(([, { value }]) => !isAbsent(value)).map(([name]) => name));
+      if (inside.length) given?.add("children");
+      found.push({ type: name.is, props: given, module: this.moduleAt(node.start) });
+    });
+    return found;
+  }
+}
+
+/** Whether an expression is always `true` or `false`. */
+const isBoolean = (node: Node): boolean => node.type === "UnaryExpression" ? node.operator === "!" : node.type === "BinaryExpression" ? /^([!=]==?|[<>]=?|in|instanceof)$/.test(node.operator)
+  : node.type === "ParenthesizedExpression" ? isBoolean(node.expression) : node.type === "LogicalExpression" && isBoolean(node.left) && isBoolean(node.right);
+
+function children(node: Node): Node[] {
+  const found: Node[] = [];
+  for (const key in node) {
+    const value = node[key];
+    if (key === "type" || !value || typeof value !== "object") continue;
+    if (Array.isArray(value)) { for (const each of value) if (each?.type) found.push(each); }
+    else if (value.type) found.push(value);
+  }
+  return found;
+}
+
+function visit(node: Node, each: (node: Node) => void) {
+  each(node);
+  for (const child of children(node)) visit(child, each);
+}
+
+const hasRest = (pattern: Node): boolean => pattern.properties.some((each: Node) => each.type === "RestElement" || each.computed);
+
+function declaresVar(node: Node): boolean {
+  if (functionTypes.has(node.type)) return node.type === "FunctionDeclaration";
+  return node.type === "VariableDeclaration" && node.kind === "var" || children(node).some(declaresVar);
+}

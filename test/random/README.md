@@ -11,7 +11,14 @@ bun test/random/run.ts --release                # with the C flags of release ap
 bun test/random/run.ts --seed 42 --print        # print a program
 ```
 
-The suite is not part of the default suites, because each run is different. Add `--programs N` to run a fixed number of programs in place of `--seconds`.
+`components.ts` writes programs of components and functions instead, and checks that [`specialise.ts`](../../crates/ink-runtime/native/specialise.ts) does not change what they show. It takes a few seconds, because it needs no engine but Bun's:
+
+```sh
+bun test/random/components.ts                    # 20,000 programs, with a new seed
+bun test/random/components.ts --seed 7 --print   # print a program
+```
+
+The suites are not part of the default suites, because each run is different. Add `--programs N` to `run.ts` to run a fixed number of programs in place of `--seconds`.
 
 ## Read a failure
 

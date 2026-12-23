@@ -14,6 +14,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 
 | File | What it does |
 | --- | --- |
+| [`specialise.ts`](specialise.ts) | Leaves out of a bundle what its own calls show can never happen. `ink-compiler` runs it, and learns from it which native code the app needs |
 | [`compile.ts`](compile.ts) | Runs the steps below and writes one C file |
 | [`link.ts`](link.ts) | Joins the bundles, or the chunks that they share, and the globals in `modules/` into one script |
 | [`scope.ts`](scope.ts) | Finds what each name refers to, where its value lives and what each closure captures |
@@ -24,6 +25,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 | [`modules/`](modules) | The globals that Ink writes in JavaScript, such as `AbortController` |
 | [`runtime/`](runtime) | Values, memory, objects and built-in functions, in C |
 
+- A component or function whose every use is in sight is only given what is written there. A property that no element sets is `undefined`, so what depends on it goes, and with it the native code for a picture in a row or a link in a text.
 - A value is 64 bits: a double, or a tag and a pointer. See [`runtime/ink.h`](runtime/ink.h).
 - Objects made alike share a shape, which says where their properties are.
 - The heap does not move objects. It finds pointers on the stack by looking at every word, so C code can hold values in ordinary variables.
@@ -82,6 +84,7 @@ Prefer one shared function to several copies of the same steps. Size matters mos
 ```sh
 bun run test conformance --engine compiled --filter built-ins/Array
 bun test/random/run.ts --seconds 60
+bun test/random/components.ts
 ```
 
 Set `INK_COMPILER=porffor` to compile with the previous compiler in [`program/`](../program) instead.

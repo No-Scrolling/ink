@@ -36,6 +36,22 @@ Object.assign(environment, process.env);
 const publicEnvironment = Object.fromEntries(Object.entries(environment).filter(([key]) => key.startsWith("INK_PUBLIC_")));
 const capabilities = new Set();
 const moduleCapabilities = new Map();
+// What the elements of the host need, by their type.
+const elementCapabilities = {
+  Canvas: ["ui-canvas"], CanvasIcon: ["ui-canvas"], CanvasPath: ["ui-canvas"], CanvasRectangle: ["ui-canvas"], CanvasText: ["ui-canvas"],
+  List: ["ui-lists"], NativeList: ["ui-lists"], MediaGridRow: ["ui-lists"], MediaCell: ["ui-lists", "image", "network"],
+  PlayingScreen: ["ui-playing", "image", "network"], PlayingTransport: ["ui-playing"], PlayingLabel: ["ui-playing"],
+  PlayingLayout: ["ui-playing"], PlayingProgress: ["ui-playing"],
+  MessageContent: ["ui-messages", "image", "network"], Message: ["ui-messages"], MessageQuote: ["ui-messages"], ConversationComposer: ["ui-messages"],
+  CameraPreview: ["camera-permission"], VideoView: ["video"], MapView: ["maps"], TextInput: ["text-input"],
+  Image: ["image", "network"], Avatar: ["image", "network"], RowContent: ["image", "network"],
+};
+// `props` are the names of the properties which the element can have, if they are known.
+function capabilitiesOf(type, packageName, props) {
+  if ((type === "PlayingLayout" || type === "PlayingProgress") && packageName === "@ink/video") return [];
+  if (type === "RowContent" && props && !props.has("image")) return [];
+  return Object.hasOwn(elementCapabilities, type) ? elementCapabilities[type] : [];
+}
 const inspectedNativeModules = new Set();
 const assets = new Map();
 const icons = new Map();
@@ -224,13 +240,6 @@ function htmlDecoder(...args) {
         inspectedNativeModules.add(path);
         const source = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true);
         const requirements = new Set(moduleCapabilities.get(path) ?? []);
-        const families = {
-          Canvas: "ui-canvas", CanvasIcon: "ui-canvas", CanvasPath: "ui-canvas", CanvasRectangle: "ui-canvas", CanvasText: "ui-canvas",
-          List: "ui-lists", NativeList: "ui-lists", MediaGridRow: "ui-lists", MediaCell: "ui-lists",
-          PlayingScreen: "ui-playing", PlayingTransport: "ui-playing", PlayingLabel: "ui-playing",
-          MessageContent: "ui-messages", Message: "ui-messages", MessageQuote: "ui-messages", ConversationComposer: "ui-messages",
-          CameraPreview: "camera-permission", VideoView: "video", MapView: "maps",
-        };
         function visit(node) {
           // The web shim installs all globals lazily. Only consumers need the
           // optional socket transport; inspecting the shim itself would retain it.
@@ -250,12 +259,8 @@ function htmlDecoder(...args) {
             if (["node", "createElement", "jsx", "jsxs"].includes(name) && node.arguments[0]) {
               const kind = node.arguments[0];
               if (ts.isStringLiteral(kind)) {
-                if (Object.hasOwn(families, kind.text)) requirements.add(families[kind.text]);
-                if (["PlayingLayout", "PlayingProgress"].includes(kind.text) && packageName !== "@ink/video") requirements.add("ui-playing");
-                if (kind.text === "TextInput") requirements.add("text-input");
-                if (["Image", "Avatar", "RowContent", "PlayingScreen", "MessageContent", "MediaCell"].includes(kind.text)) {
-                  requirements.add("image"); requirements.add("network");
-                }
+                // A compiled program is asked which elements it still makes.
+                if (!native) for (const name of capabilitiesOf(kind.text, packageName)) requirements.add(name);
               } else if (!path.startsWith(frameworkDirectory + "/") && !path.includes("/.ink/")) {
                 // Dynamic host descriptions need every optional family.
                 requirements.add("every-element");
@@ -414,7 +419,24 @@ if (linking) {
   process.exit(0);
 }
 
-let result = await Bun.build(buildOptions());
+// Keeps the names that the code of each module is headed with, and those of functions.
+const readable = { whitespace: false, identifiers: false, syntax: true };
+let result = await Bun.build({ ...buildOptions(), ...native && { format: "esm", minify: readable } });
+let specialised;
+if (native && result.success) {
+  const { specialise } = await import(resolve(process.env.INK_RELEASE_ROOT ?? resolve(await realpath(frameworkDirectory), "../../.."), "crates/ink-runtime/native/specialise.ts"));
+  const modules = new Map(Object.keys(result.metafile.inputs).map(path => [path, inspectedPackages.get(resolve(bundleDirectory, path))]));
+  specialised = specialise(await result.outputs[0].text(), {
+    modules: new Set(modules.keys()),
+    own: module => /^(?:ink|@ink\/.*|ink-framework(?:-.*)?)$/.test(modules.get(module) ?? ""),
+  });
+  for (const { type, props, module } of specialised.elements) {
+    for (const name of capabilitiesOf(type, modules.get(module), props)) capabilities.add(name);
+  }
+  const { metafile } = result;
+  result = await Bun.build({ entrypoints: [entry], files: { [entry]: specialised.text }, target: "browser", format: "iife", minify: true });
+  result.metafile = metafile;
+}
 if (result.success && deferredDecoders.size) {
   const contributions = new Set();
   for (const { inputs } of Object.values(result.metafile.outputs)) {
@@ -476,7 +498,7 @@ if (!result.success) { for (const log of result.logs) console.error(log); proces
 if (!development) {
   for (const bundle of Object.values(result.metafile.outputs)) {
     for (const [path, contribution] of Object.entries(bundle.inputs)) {
-      if (contribution.bytesInOutput === 0) continue;
+      if (contribution.bytesInOutput === 0 || specialised && !specialised.modules.has(path)) continue;
       for (const name of moduleCapabilities.get(resolve(bundleDirectory, path)) ?? []) capabilities.add(name);
     }
   }

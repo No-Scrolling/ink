@@ -3,8 +3,9 @@
 import { parseArgs } from "node:util";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { specialise } from "../../crates/ink-runtime/native/specialise";
 import { programCompiler, programFlags } from "../native/program";
-import { Choices, program, script } from "./generate";
+import { Choices, program, script, smaller } from "./generate";
 
 const { values } = parseArgs({
   options: {
@@ -70,10 +71,12 @@ async function runBoth(cases: Case[]): Promise<{ expected: Result; actual: Resul
   await mkdir(directory, { recursive: true });
   const file = (extension: string) => join(directory, `random.${extension}`);
   try {
-    await writeFile(file("js"), transpiler.transformSync(script(cases.map((item, index) => ({ id: `t${index}`, source: sourceOf(item, `t${index}`) })))));
+    const text = transpiler.transformSync(script(cases.map((item, index) => ({ id: `t${index}`, source: sourceOf(item, `t${index}`) }))));
+    await writeFile(file("js"), text);
     const compile = async (): Promise<Result> => {
+      await writeFile(file("release.js"), specialise(text, { modules: new Set(), own: () => false }).text);
       for (const [step, argv] of [
-        ["compiler", [process.execPath, programCompiler, file("js"), file("c"), "random"]],
+        ["compiler", [process.execPath, programCompiler, file("release.js"), file("c"), "random"]],
         ["C compiler", ["/usr/bin/cc", ...programFlags, ...flags, "-w", "-fPIC", "-ffp-contract=off", "-shared", file("c"), "-o", file("dylib"), "-lm"]],
       ] as const) {
         const result = await spawn([...argv], 300_000);
@@ -106,17 +109,6 @@ function symptom({ expected, actual }: { expected: Result; actual: Result }): st
   if (typeof expected === "string") return `QuickJS ${expected.slice(0, 80)}`;
   if (expected[0].join("\n") === actual[0].join("\n")) return undefined;
   return "output";
-}
-
-/** Smaller lists of choices to try: without a run of them, or with one or a run of them lowered. */
-function* smaller(choices: number[]): Generator<number[]> {
-  for (let size = choices.length >> 1; size >= 1; size >>= 1) {
-    for (let start = 0; start < choices.length; start += size) {
-      yield [...choices.slice(0, start), ...choices.slice(start + size)];
-      if (choices.slice(start, start + size).some(Boolean)) yield choices.map((choice, index) => index >= start && index < start + size ? 0 : choice);
-    }
-  }
-  for (const [index, choice] of choices.entries()) if (choice > 1) for (const lower of new Set([1, choice >> 1, choice - 1])) yield choices.with(index, lower);
 }
 
 async function shrink(item: Case) {
