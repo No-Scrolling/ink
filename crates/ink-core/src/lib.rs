@@ -10,13 +10,54 @@ use std::{
 
 
 pub use ink_protocol::SmolStr;
-use ink_protocol::{Prop, prop};
+use ink_protocol::Prop;
 
 /// Whether the app can name an element or property of a group in `ink-compiler/src/elements.json`.
 macro_rules! uses {
     ($group:literal) => {
-        !cfg!(ink_without = $group)
+        !cfg!(ink_without = $group) && !crate::leave_out::has($group)
     };
+}
+
+/// Whether the app can give an element a property of this name.
+macro_rules! sets {
+    ($name:literal) => {
+        !cfg!(ink_without_prop = $name) && !crate::leave_out::has(concat!(".", $name))
+    };
+}
+
+/// The property of a name in `ink-protocol/src/props.json`, which no element has if the app cannot set it.
+macro_rules! prop {
+    ($name:literal) => {
+        if sets!($name) { const { Prop::known($name) } } else { Prop::NEVER }
+    };
+}
+
+/// What a test leaves out while it runs, as a release does for good, to compare the two.
+#[cfg(feature = "leave-out")]
+pub mod leave_out {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static NAMES: RefCell<std::collections::HashSet<String>> = RefCell::default();
+    }
+
+    /// Takes the names that `ink-capabilities-v1.json` lists as `without`.
+    pub fn set(names: impl IntoIterator<Item = String>) {
+        NAMES.with(|left_out| *left_out.borrow_mut() = names.into_iter().collect());
+    }
+
+    pub(crate) fn has(name: &str) -> bool {
+        NAMES.with(|left_out| left_out.borrow().contains(name))
+    }
+}
+
+#[cfg(not(feature = "leave-out"))]
+mod leave_out {
+    #[inline(always)]
+    pub(crate) const fn has(_name: &str) -> bool {
+        false
+    }
 }
 
 mod arabic;

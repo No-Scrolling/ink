@@ -22,11 +22,11 @@ export type ActionBarItem = { icon?: IconAsset; label?: string; onPress: () => v
 /** @internal Host props for a bottom action bar of up to three slots. */
 export function actionBarProps(items: readonly ActionBarItem[] | undefined) {
   if (!items) return {};
-  const props: Record<string, unknown> = {
+  const press = (index: number) => { const item = items[index]; return item && !item.disabled ? item.onPress : undefined; };
+  return {
     bottomActions: items.map(item => item && { icon: item.icon, label: item.label, disabled: item.disabled ?? false }),
+    onAction0: press(0), onAction1: press(1), onAction2: press(2),
   };
-  items.forEach((item, index) => { if (item && !item.disabled) props[`onAction${index}`] = item.onPress; });
-  return props;
 }
 
 export function Screen({ header, children, overlay, leftAction, rightAction, actionBar, ...props }: {

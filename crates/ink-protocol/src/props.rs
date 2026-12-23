@@ -61,6 +61,9 @@ impl Prop {
         panic!("the name is not in props.json")
     }
 
+    /// A property that no element of the app can have.
+    pub const NEVER: Self = Self(u8::MAX);
+
     pub(crate) fn numbered(number: u8) -> Option<Self> {
         (1..=Self::COUNT).contains(&number).then(|| Self(number - 1))
     }
@@ -114,13 +117,25 @@ impl Props {
         Self(Vec::new())
     }
 
+    #[inline(always)]
     pub fn get(&self, key: Prop) -> Option<&Value> {
+        if key == Prop::NEVER { return None; }
+        self.find(key)
+    }
+
+    fn find(&self, key: Prop) -> Option<&Value> {
         self.0.iter().find(|(name, _)| *name == key).map(|(_, value)| value)
     }
 
     /// Whether a boolean property is set, or `default` without one.
+    #[inline(always)]
     pub fn flag(&self, key: Prop, default: bool) -> bool {
-        self.get(key).and_then(Value::as_bool).unwrap_or(default)
+        if key == Prop::NEVER { return default; }
+        self.find_flag(key, default)
+    }
+
+    fn find_flag(&self, key: Prop, default: bool) -> bool {
+        self.find(key).and_then(Value::as_bool).unwrap_or(default)
     }
 
     pub fn contains_key(&self, key: Prop) -> bool {
