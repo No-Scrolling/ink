@@ -10,6 +10,7 @@ import { secureStore } from "@ink/secure-store";
 import { cancel, jobs, type JobState } from "@ink/background";
 import { overlays } from "@ink/overlays";
 import { callNative } from "ink/native";
+import { connectionLog, contract } from "../connection";
 import { panel } from "../overlays";
 import { origin, records } from "../records";
 import { echo, fail, later, retry, spin, upgraded, wait } from "../workers";
@@ -74,6 +75,67 @@ async function workerContracts(details: Record<string, unknown>) {
   await settled("later", "retrying");
 }
 
+/** Waits until the background handlers have recorded `entry` in the shared store. */
+function logged(entry: string, timeoutMs = 20_000): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    let unsubscribe = () => {};
+    const timer = setTimeout(() => { unsubscribe(); reject(new Error(`Connection log never recorded ${entry}`)); }, timeoutMs);
+    unsubscribe = connectionLog.subscribe(() => {
+      const snapshot = connectionLog.getSnapshot();
+      if (snapshot.status === "ready" && snapshot.data.includes(entry)) {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(snapshot.data);
+      }
+    });
+  });
+}
+
+async function exerciseConnection(details: Record<string, unknown>) {
+  await connectionLog.reset();
+  await secureStore.set("connection-token", "fixture-token");
+  const statuses: string[] = [];
+  const unsubscribe = contract.subscribe(() => {
+    const snapshot = contract.getSnapshot();
+    if (snapshot.status === "ready" && statuses.at(-1) !== snapshot.data.status) statuses.push(snapshot.data.status);
+  });
+  try {
+    await Promise.all([contract.start(), contract.start()]);
+    await contract.start();
+    await logged("welcome:1");
+    const open = await contract.get();
+    await contract.send({ kind: "echo", text: "café" });
+    await logged("echo:café");
+    await contract.send({ kind: "binary" });
+    await logged("binary:0,255,1,2");
+    await contract.send({ kind: "close" });
+    await logged("close:1012:Restarting");
+    await logged("welcome:2");
+    await contract.reconnect();
+    await logged("welcome:3");
+    await contract.stop();
+    const stopped = await contract.get();
+    const offlineSend = await contract.send({ kind: "echo", text: "lost" }).then(() => "sent", message);
+    await contract.start();
+    const log = await logged("welcome:4");
+    details.connection = {
+      open: { status: open.status, foreground: open.foreground, error: open.error },
+      stopped: stopped.status,
+      offlineSend,
+      log,
+      statuses,
+    };
+  } finally { unsubscribe(); }
+}
+
+async function restoredConnection(details: Record<string, unknown>) {
+  const expected = Number(await (await fetch(`${origin}/connection-expected`)).text());
+  const log = await logged(`welcome:${expected}`, 30_000);
+  const restored = await contract.get();
+  await contract.stop();
+  details.restoredConnection = { status: restored.status, push: log.includes("push:while away"), stopped: (await contract.get()).status };
+}
+
 async function observe() {
   const phase = Number(await (await fetch(`${origin}/phase`)).text());
   const details: Record<string, unknown> = {};
@@ -90,7 +152,12 @@ async function observe() {
       migrations++;
       return decode(value) + 1;
     } });
-    if (phase === 2) {
+    // Connections keep a foreground service, which Android does not kill, so they run after the worker contracts.
+    if (phase === 3) {
+      await exerciseConnection(details);
+    } else if (phase === 4) {
+      await restoredConnection(details);
+    } else if (phase === 2) {
       details.later = await records("later").get();
       details.upgraded = await records("upgraded").get();
       details.persisted = await current.get();

@@ -21,6 +21,8 @@ pub enum Capability {
     CameraPermission,
     Clipboard,
     CodeScanner,
+    Connections,
+    ConnectionsForeground,
     Connectivity,
     Contacts,
     Crypto,

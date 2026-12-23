@@ -110,6 +110,18 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeHasProgramWorker(
+    _env: Env<'_>,
+    _class: JClass<'_>,
+) -> jboolean {
+    #[cfg(feature = "compiled")]
+    let worker = unsafe { &ink_program_app }.has(ink_runtime::Entry::Worker);
+    #[cfg(not(feature = "compiled"))]
+    let worker = false;
+    worker as jboolean
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeReceive(
     env: Env<'_>,
     _class: JClass<'_>,
@@ -125,14 +137,12 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeNext<'local>(
     env: Env<'local>,
     _class: JClass<'local>,
     handle: jlong,
+    timeout_ms: jlong,
 ) -> JString<'local> {
+    // A long timeout lets an idle runtime sleep; stopping it wakes this wait with `Stopped`.
+    let timeout = Duration::from_millis(timeout_ms.clamp(1, 24 * 60 * 60 * 1000) as u64);
     let event = worker(handle).and_then(|worker| {
-        worker
-            .events
-            .lock()
-            .ok()?
-            .recv_timeout(Duration::from_secs(1))
-            .ok()
+        worker.events.lock().ok()?.recv_timeout(timeout).ok()
     });
     let failed = |message: &str| {
         json::write(&Value::object([("type", "worker-error".into()), ("message", message.into())]))
@@ -157,6 +167,9 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStop(
         .lock()
         .ok()
         .and_then(|mut workers| workers.active.remove(&handle));
+    if let Some(worker) = &worker {
+        worker.runtime.stop();
+    }
     drop(worker);
 }
 

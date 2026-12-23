@@ -136,11 +136,7 @@ internal object InkWorkerJobs {
 
     /** Keeps the development worker a job was queued with, so that a reload does not change it. */
     private fun pin(context: Context): String {
-        val selected = java.io.File(context.filesDir, "ink-dev/active-worker")
-        val generation = selected.takeIf { it.isFile }?.readText()
-        val candidate = generation?.takeIf { it.matches(Regex("[0-9]+")) }
-            ?.let { java.io.File(context.filesDir, "ink-dev/$it/worker.js") }
-        val workerBytes = candidate?.takeIf { it.isFile }?.readBytes() ?: InkWorker.installedBundle(context)
+        val workerBytes = requireNotNull(InkWorker.currentBundle(context))
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(workerBytes)
             .joinToString("") { "%02x".format(it) }
         val pinned = java.io.File(context.filesDir, "ink-workers/$digest.js")

@@ -1,4 +1,5 @@
 import "@ink/network";
+import "./connection";
 import { defineTask } from "@ink/background";
 import { origin, records } from "./records";
 
