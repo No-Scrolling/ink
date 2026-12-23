@@ -16,7 +16,7 @@ pub(super) struct Reuse {
     hits: usize,
 }
 
-pub(super) struct Entry {
+struct Entry {
     node: Node,
     measurements: Vec<(Rect, MeasuredSize)>,
     paint: Option<Paint>,
@@ -144,19 +144,9 @@ impl Reuse {
         }
     }
 
-    /// Takes out the entry that shares this node's content, so the content can change.
-    pub(super) fn unshare(&mut self, node: &Node) -> Option<Entry> {
-        if std::sync::Arc::strong_count(&node.kind) == 1 { return None; }
-        let mut entry = self.entries.remove(&node.identity)?;
-        // The entry must not go on sharing what is about to change.
-        entry.node.kind = NodeKind::LinkPreview { children: Vec::new() }.into();
-        Some(entry)
-    }
-
-    /// Puts an unshared entry back for a node whose content stayed the same.
-    pub(super) fn share(&mut self, node: &Node, mut entry: Entry) {
-        entry.node = node.clone();
-        self.entries.insert(node.identity, entry);
+    /// Drops the entry of a node whose content is about to change, which may share it.
+    pub(super) fn forget(&mut self, node: &Node) {
+        self.entries.remove(&node.identity);
     }
 
     fn prepare(&mut self, node: &Node) -> bool {
