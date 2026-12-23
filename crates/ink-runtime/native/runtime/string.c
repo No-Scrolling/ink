@@ -1,9 +1,6 @@
 // Strings.
 #define EMPTY_STRING ATOM_VALUE(EMPTY)
 
-// Text of any length, built a piece at a time.
-typedef struct Builder { Bytes* bytes; u32 length; bool wide; } Builder;
-
 static Str* str_alloc(u32 length, bool wide) {
   if (length > 0x1fffffff) js_error(PROTO_RANGE_ERROR, "Invalid string length");
   Str* s = gc_alloc(offsetof(Str, chars) + ((size_t)length << wide), K_STRING);
@@ -127,6 +124,16 @@ static i32 str_find(const Str* s, const Str* find, u32 from) {
   if (size > length) return -1;
   if (!size) return from <= length ? (i32)from : (i32)length;
   const u32 first = str_at(find, 0);
+  if (!((s->cell.flags | find->cell.flags) & STR_WIDE)) {
+    const u8 *chars = str_chars(s), *wanted = str_chars(find);
+    for (u32 i = from; i + size <= length; i++) {
+      const u8* found = memchr(chars + i, first, length - size + 1 - i);
+      if (!found) break;
+      i = found - chars;
+      if (!memcmp(found, wanted, size)) return i;
+    }
+    return -1;
+  }
   for (u32 i = from; i + size <= length; i++) if (str_at(s, i) == first && units_equal(s, i, find)) return i;
   return -1;
 }
