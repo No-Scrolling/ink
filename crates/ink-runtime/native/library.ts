@@ -176,6 +176,8 @@ export class Library {
         symbols.add(token.slice(4));
         names.add(`@${token.slice(4)}`);
         because(`.@${token.slice(4)}`, from);
+      } else if (token.startsWith("INSTANCE_OF_")) {
+        waiting.push({ needs: [token.slice(12)], tokens: ["js_inherits"], from });
       } else if (token.startsWith("B_")) {
         for (const builtin of this.builtins) if (builtin.id === token) takeBuiltin(builtin, from);
       } else {
@@ -256,6 +258,8 @@ export class Library {
     }
     const spaces = [...new Set([...holders.keys()].map(holder => /^HOLDER_(?!STATIC|GLOBAL)(\w+)$/.exec(holder)?.[1]).filter(Boolean) as string[])];
     const chunks = [...used].sort((a, b) => a.order - b.order);
+    // Asking whether something is a `Map` makes none, and without any the answer is known.
+    const questions = [...new Set(code.match(/\bINSTANCE_OF_\w+/g) ?? [])].map(name => `#define ${name}(v) ${here(name.slice(12)) ? `js_inherits(v, PROTO_${name.slice(12)})` : "((void)(v), false)"}`);
     const isDefine = (chunk: Chunk) => chunk.text.startsWith("#define");
     const isFunction = (chunk: Chunk) => !!chunk.prototype;
     const present = (text: string) => text.replace(/^.*\/\/\?\s+(.+)\n/gm, (line, list) => list.trim().split(" ").some(here) ? line : "");
@@ -269,7 +273,7 @@ export class Library {
       `#define SITE_COUNT (RUNTIME_SITES + ${program.sites})`,
       `#define GLOBAL_COUNT ${program.globals}`,
       ...spaces.length ? [`#define NAMESPACES ${spaces.map(space => `{ ${atoms.names.get(this.constants.concat(this.builtins as never).find(each => each.holder.toUpperCase() === space)!.holder)}, HOLDER_${space} }`).join(", ")}`] : [],
-      ...prototypes, "static void run_program(void);",
+      ...questions, ...prototypes, "static void run_program(void);",
       `static const Builtin builtins[] = {\n${[...functions.values()].map(each => `  { ${each.code}, ${keyFor(nameOf(each))}, ${each.length}, ${each.length}, ${each.kind === "new" ? `F_CONSTRUCTOR | F_BUILTIN | PROTO_${each.proto} << 8` : "F_BUILTIN"} },`).join("\n")}\n};`,
       `static const Install installs[] = {\n${[...holders].map(([holder, lines]) => `  { 0, INSTALL_HOLDER, ${holder} },\n${lines.map(line => `  ${line},`).join("\n")}`).join("\n")}\n  { 0, INSTALL_HOLDER, HOLDER_COUNT },\n};`,
       `static const u8 atom_text[] = {\n${strings.map(([text]) => bytesOf(text)).join("\n")}\n};`,

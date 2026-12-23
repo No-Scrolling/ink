@@ -25,6 +25,12 @@ static bool js_gt(Value a, Value b) { return is_number(a) && is_number(b) ? to_d
 static bool js_le(Value a, Value b) { return is_number(a) && is_number(b) ? to_double(a) <= to_double(b) : js_less(a, b, false, true); }
 static bool js_ge(Value a, Value b) { return is_number(a) && is_number(b) ? to_double(a) >= to_double(b) : js_less(b, a, true, true); }
 
+// The same with a number on the left.
+static bool js_below(double a, Value b) { return is_number(b) ? a < to_double(b) : js_less(number(a), b, false, false); }
+static bool js_above(double a, Value b) { return is_number(b) ? a > to_double(b) : js_less(b, number(a), true, false); }
+static bool js_at_most(double a, Value b) { return is_number(b) ? a <= to_double(b) : js_less(number(a), b, false, true); }
+static bool js_at_least(double a, Value b) { return is_number(b) ? a >= to_double(b) : js_less(b, number(a), true, true); }
+static bool js_below_length(double a, Value v) { return likely(has_length(v)) ? a < ARR(v)->obj.cell.length : js_below(a, js_length(v)); }
 static bool js_is_plain(Value v) { return v == JS_NULL || (is_object(v) && !is_callable(v)); }
 
 // Strings
