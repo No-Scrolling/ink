@@ -945,7 +945,6 @@ dependencies = [
  "libc",
  "ndk",
  "ndk-sys",
- "parking_lot",
  "serde_json",
 ]
 

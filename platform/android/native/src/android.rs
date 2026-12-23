@@ -597,7 +597,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCreate(
     if engines.next_id == jlong::MAX { return 0; }
     engines.next_id += 1;
     let id = engines.next_id;
-    engines.active.insert(id, Arc::new(parking_lot::Mutex::new(AndroidEngine::new(cache))));
+    engines.active.insert(id, Arc::new(Mutex::new(AndroidEngine::new(cache))));
     id
 }
 
@@ -668,7 +668,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCameraReviewReady(
 ) -> jboolean {
     if !cfg!(feature = "camera") { return true as jboolean; }
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .is_none_or(|engine| engine.engine.camera_review_ready()) as jboolean
 }
 
@@ -681,7 +681,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCameraPortal<'local>(
     if !cfg!(feature = "camera") {
         return env.new_string("");
     }
-    let Some(mut engine) = engine(handle).map(|engine| engine.lock_arc()) else {
+    let Some(mut engine) = engine(handle).map(locked) else {
         return JString::default();
     };
     let scene = engine.engine.scene();
@@ -723,7 +723,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMapPortal<'local>(
     if !cfg!(feature = "maps") {
         return env.new_string("");
     }
-    let Some(mut engine) = engine(handle).map(|engine| engine.lock_arc()) else {
+    let Some(mut engine) = engine(handle).map(locked) else {
         return JString::default();
     };
     let state = engine.engine.scene().map_portal;
@@ -752,7 +752,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeVideoPortal<'local>(
     if !cfg!(feature = "video") {
         return env.new_string("");
     }
-    let Some(mut engine) = engine(handle).map(|engine| engine.lock_arc()) else {
+    let Some(mut engine) = engine(handle).map(locked) else {
         return JString::default();
     };
     let state = engine.engine.scene().video_portal;
@@ -788,7 +788,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAttachSurface(
     let Some(engine) = engine(handle) else {
         return 0;
     };
-    let mut engine = engine.lock_arc();
+    let mut engine = locked(engine);
     if engine.attach(&env, &surface, dimension(width), dimension(height)) { 1 }
     else if engine.preparing_renderer.is_some() { 2 }
     else { 0 }
@@ -804,7 +804,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetKeyboardInset(
     let Some(engine) = engine(handle) else {
         return false;
     };
-    let mut engine = engine.lock_arc();
+    let mut engine = locked(engine);
     let changed = engine.engine.set_keyboard_inset(height.max(0) as u32);
     if changed {
         engine.notify_layout_inputs();
@@ -828,7 +828,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetDisplayCutouts(
     let Some(engine) = engine(handle) else {
         return false;
     };
-    let mut engine = engine.lock_arc();
+    let mut engine = locked(engine);
     let changed = engine.engine.set_display_cutouts(cutouts);
     if changed {
         engine.notify_layout_inputs();
@@ -847,7 +847,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeResize(
     let Some(engine) = engine(handle) else {
         return;
     };
-    let mut engine = engine.lock_arc();
+    let mut engine = locked(engine);
     engine.resize(dimension(width), dimension(height));
 }
 
@@ -859,7 +859,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetViewportScale(
     scale: jfloat,
 ) {
     if let Some(engine) = engine(handle) {
-        let mut engine = engine.lock_arc();
+        let mut engine = locked(engine);
         if engine.engine.set_viewport_scale(scale) {
             engine.notify_layout_inputs();
         }
@@ -870,7 +870,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetViewportScale(
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageWaitRemaining(
     _env: Env<'_>, _class: JClass<'_>, handle: jlong,
 ) -> jlong {
-    engine(handle).map(|engine| engine.lock_arc())
+    engine(handle).map(locked)
         .map_or(0, |engine| engine.engine.image_wait_remaining_ms() as jlong)
 }
 
@@ -878,7 +878,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageWaitRemaining(
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeHasSceneAnimations(
     _env: Env<'_>, _class: JClass<'_>, handle: jlong,
 ) -> jboolean {
-    engine(handle).map(|engine| engine.lock_arc())
+    engine(handle).map(locked)
         .is_some_and(|engine| engine.engine.has_scene_animations()) as jboolean
 }
 
@@ -886,7 +886,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeHasSceneAnimations(
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextSceneFrame(
     _env: Env<'_>, _class: JClass<'_>, handle: jlong,
 ) -> jlong {
-    engine(handle).map(|engine| engine.lock_arc())
+    engine(handle).map(locked)
         .and_then(|engine| engine.engine.next_scene_frame())
         .map_or(-1, |delay| delay.as_millis().min(jlong::MAX as u128) as jlong)
 }
@@ -895,7 +895,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextSceneFrame(
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAnimateScene(
     _env: Env<'_>, _class: JClass<'_>, handle: jlong,
 ) -> jboolean {
-    engine(handle).map(|engine| engine.lock_arc())
+    engine(handle).map(locked)
         .is_some_and(|mut engine| engine.engine.animate_scene()) as jboolean
 }
 
@@ -906,7 +906,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeFrameReady(
     handle: jlong,
 ) -> jboolean {
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .is_some_and(|engine| {
             engine
                 .surface
@@ -924,7 +924,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCanPresentPointerMove
     y: jfloat,
 ) -> jboolean {
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .is_some_and(|engine| engine.engine.can_present_pointer_move(id, y)) as jboolean
 }
 
@@ -939,7 +939,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePointer(
     y: jfloat,
 ) -> jint {
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .map_or(0, |mut engine| engine.pointer(action, id, x, y))
 }
 
@@ -953,7 +953,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchBegin(
     y: jfloat,
 ) -> jint {
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .map_or(0, |mut engine| engine.image_pinch_begin(x, y))
 }
 
@@ -968,7 +968,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchUpdate(
     y: jfloat,
 ) -> jint {
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .map_or(0, |mut engine| engine.image_pinch_update(scale, x, y))
 }
 
@@ -980,7 +980,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchEnd(
     handle: jlong,
 ) {
     if let Some(engine) = engine(handle)
-        && let mut engine = engine.lock_arc()
+        && let mut engine = locked(engine)
     {
         engine.engine.image_pinch_end();
     }
@@ -996,7 +996,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageZoomTarget(
     y: jfloat,
 ) -> jlong {
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .and_then(|engine| engine.image_zoom_target(x, y))
         .map_or(0, |target| target as jlong)
 }
@@ -1011,7 +1011,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageDoubleTap(
     y: jfloat,
 ) -> jint {
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .map_or(0, |mut engine| engine.image_double_tap(x, y))
 }
 
@@ -1023,7 +1023,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeScrollBy(
     delta: jfloat,
 ) -> jint {
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .map_or(0, |mut engine| engine.scroll_by(delta))
 }
 
@@ -1034,7 +1034,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRender<'local>(
     handle: jlong,
 ) -> JString<'local> {
     let outcome = if let Some(engine) = engine(handle)
-        && let mut engine = engine.lock_arc()
+        && let mut engine = locked(engine)
     {
         engine.render()
     } else {
@@ -1067,7 +1067,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeInstallSystemGlyph(
         .flat_map(|pixel| (pixel as u32).rotate_left(8).to_be_bytes())
         .collect();
     if let Some(engine) = engine(handle)
-        && let mut engine = engine.lock_arc()
+        && let mut engine = locked(engine)
     {
         return engine.install_system_glyph(request_id as u64, &pixels) as jboolean;
     }
@@ -1081,7 +1081,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeBack(
     handle: jlong,
 ) -> jboolean {
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .is_some_and(|mut engine| engine.back()) as jboolean
 }
 
@@ -1093,7 +1093,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInputState(
 ) -> jint {
     if !cfg!(feature = "text-input") { return 0; }
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .map(|engine| {
             let action = match engine.engine.text_input_action() {
                 TextInputAction::Return => 0,
@@ -1118,7 +1118,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInputContext<'loc
         return env.new_string("");
     }
     let value = engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .map(|engine| engine.engine.text_input_context())
         .unwrap_or_default();
     env.new_string(value)
@@ -1145,7 +1145,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInput(
         return false as jboolean;
     };
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .is_some_and(|mut engine| engine.edit_text(edit)) as jboolean
 }
 
@@ -1153,7 +1153,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInput(
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextRequest<'local>(
     env: Env<'local>, _class: JClass<'local>, handle: jlong,
 ) -> JString<'local> {
-    let value = engine(handle).map(|engine| engine.lock_arc()).and_then(|mut engine| {
+    let value = engine(handle).map(locked).and_then(|mut engine| {
         let started = std::time::Instant::now();
         for _ in 0..32 {
             let request = engine.engine.take_native_request()?;
@@ -1203,7 +1203,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompletePixels(
     }
     let pixels = env.bytes(rgba);
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .is_some_and(|mut engine| {
             engine.complete_native_image(request_id as u64, width as u32, height as u32, pixels)
         }) as jboolean
@@ -1224,7 +1224,7 @@ fn complete_encoded_image(handle: jlong, request_id: jlong, source: image::Sourc
         return 0;
     };
     let Some(((width, height, fit, looping), media)) = ({
-        let engine = engine.lock_arc();
+        let engine = locked(engine.clone());
         engine.engine.image_request_target(request_id as u64)
             .map(|target| (target, engine.engine.media_request_url(request_id as u64).and_then(ink_core::media_previews::media_key)))
     }) else {
@@ -1238,7 +1238,7 @@ fn complete_encoded_image(handle: jlong, request_id: jlong, source: image::Sourc
     {
         previews.insert(key, preview);
     }
-    let mut engine = engine.lock_arc();
+    let mut engine = locked(engine);
     let update = match decoded {
         Ok((width, height, pixels, animation)) => {
             #[cfg(feature = "bridge-timing")]
@@ -1368,7 +1368,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeFailRequest(
         _ => ResourceErrorKind::Unexpected,
     };
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .is_some_and(|mut engine| {
             engine.fail_native(
                 request_id as u64,
@@ -1385,7 +1385,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteAction(
     request_id: jlong,
 ) -> jboolean {
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .is_some_and(|mut engine| engine.engine.complete_native_action(request_id as u64))
         as jboolean
 }
@@ -1403,7 +1403,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioActivate(
     let kind = env.string(kind);
     let config = env.string(config);
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .is_some_and(|engine| {
             engine
                 .audio
@@ -1419,7 +1419,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioDeactivate(
     handle: jlong,
     controller: jlong,
 ) {
-    if let Some(engine) = engine(handle).map(|engine| engine.lock_arc()) {
+    if let Some(engine) = engine(handle).map(locked) {
         engine
             .audio
             .deactivate(ControllerId::new(controller as usize));
@@ -1436,7 +1436,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioSetEnabled(
     enabled: jboolean,
 ) -> jboolean {
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .is_some_and(|engine| {
             engine
                 .audio
@@ -1454,7 +1454,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioObserve(
     observed: jboolean,
 ) -> jboolean {
     engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .is_some_and(|engine| {
             engine.audio.observe(ControllerId::new(controller as usize), observed)
         }) as jboolean
@@ -1471,7 +1471,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioSamples(
 ) -> jboolean {
     let samples = env.shorts(samples).unwrap_or_default();
     if let Some(engine) = engine(handle) {
-        engine.lock_arc().audio.submit(samples, sample_rate as u32);
+        locked(engine).audio.submit(samples, sample_rate as u32);
         true as jboolean
     } else { false as jboolean }
 }
@@ -1485,7 +1485,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDetachSurface(
     let Some(engine) = engine(handle) else {
         return;
     };
-    let mut engine = engine.lock_arc();
+    let mut engine = locked(engine);
     engine.detach();
 }
 
@@ -1504,7 +1504,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDestroy(
 #[derive(Default)]
 struct Engines {
     next_id: jlong,
-    active: ink_protocol::SmallMap<jlong, Arc<parking_lot::Mutex<AndroidEngine>>>,
+    active: ink_protocol::SmallMap<jlong, Arc<Mutex<AndroidEngine>>>,
 }
 
 fn engines() -> &'static Mutex<Engines> {
@@ -1512,8 +1512,33 @@ fn engines() -> &'static Mutex<Engines> {
     ENGINES.get_or_init(Mutex::default)
 }
 
-fn engine(handle: jlong) -> Option<Arc<parking_lot::Mutex<AndroidEngine>>> {
+fn engine(handle: jlong) -> Option<Arc<Mutex<AndroidEngine>>> {
     engines().lock().ok()?.active.get(&handle).cloned()
+}
+
+/// A locked engine which keeps itself alive, so that a call can hold one while it is destroyed.
+/// The standard lock lets a thread take it again ahead of one that waits, which calls as short and
+/// as far apart as Android's do not turn into starvation.
+struct Locked {
+    // Dropped before the engine it borrows from.
+    guard: std::sync::MutexGuard<'static, AndroidEngine>,
+    _engine: Arc<Mutex<AndroidEngine>>,
+}
+
+impl std::ops::Deref for Locked {
+    type Target = AndroidEngine;
+    fn deref(&self) -> &AndroidEngine { &self.guard }
+}
+
+impl std::ops::DerefMut for Locked {
+    fn deref_mut(&mut self) -> &mut AndroidEngine { &mut self.guard }
+}
+
+fn locked(engine: Arc<Mutex<AndroidEngine>>) -> Locked {
+    // The lock stays where it is for as long as the `Arc` beside the guard holds it.
+    let lock: &'static Mutex<AndroidEngine> = unsafe { &*Arc::as_ptr(&engine) };
+    // A panic aborts the process, so no lock is left poisoned.
+    Locked { guard: lock.lock().unwrap_or_else(|error| error.into_inner()), _engine: engine }
 }
 
 fn dimension(value: jint) -> u32 {
