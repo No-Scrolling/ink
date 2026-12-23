@@ -11,12 +11,16 @@ export const programFlags = process.arch === "arm64" ? ["-ffixed-x27", "-ffixed-
 
 const releaseFlags = ["-Oz", "-mno-outline", "-fvisibility=hidden", "-fno-asynchronous-unwind-tables", "-fno-ident"];
 
+// INK_COMPILER=native selects the compiler in `crates/ink-runtime/native`.
+export const nativeCompiler = process.env.INK_COMPILER === "native";
+export const programCompiler = resolve(import.meta.dir, "../..", `crates/ink-runtime/${nativeCompiler ? "native/compile.ts" : "program/compile.js"}`);
+
 export async function compileProgram(bundle: string, library: string, options: string[] = []) {
   const root = resolve(import.meta.dir, "../..");
   const source = library.replace(/\.[^.]*$/, ".c");
   await mkdir(dirname(library), { recursive: true });
   for (const command of [
-    [process.execPath, resolve(root, "crates/ink-runtime/program/compile.js"), bundle, source, "app", ...options.filter(option => option !== "--release")],
+    [process.execPath, programCompiler, bundle, source, "app", ...options.filter(option => option !== "--release")],
     ["/usr/bin/cc", ...programFlags, ...options.includes("--release") ? releaseFlags : ["-O1"], "-w", "-fPIC", "-fno-unwind-tables", "-ffp-contract=off", "-shared", source, "-o", library, "-lm"],
   ]) {
     const code = await Bun.spawn(command, { cwd: root, stdout: "inherit", stderr: "inherit" }).exited;

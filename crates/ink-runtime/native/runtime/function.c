@@ -1,0 +1,187 @@
+// Functions, calls and classes.
+
+static bool is_callable(Value v) {
+  if (is_kind(v, K_PROXY)) return is_callable(((Proxy*)OBJ(v))->target);  //? PROXY
+  return is_function(v);
+}
+
+static Value js_closure(const FunctionInfo* info, u32 captured) {
+  Function* f = gc_alloc(sizeof(Function) + captured * 8, K_FUNCTION);
+  f->obj.cell.length = captured;
+  f->obj.shape = S->plain[PROTO_FUNCTION];
+  f->info = info;
+  return object(f);
+}
+
+COLD __attribute__((noreturn)) static void not_callable(Value v, Key key) {
+  Builder b = { 0 };
+  if (key) build_str(&b, is_symbol_key(key) ? str_latin("Symbol()", 8) : STR(S->atoms[key].value));
+  else build_str(&b, STR(js_typeof(v)));
+  build_text(&b, " is not a function");
+  throw_text(PROTO_TYPE_ERROR, build_end(&b));
+}
+
+static Value call_padded(const FunctionInfo* info, Function* f, Value self, u32 argc, const Value* argv) {
+  const u32 count = info->parameters > FEWEST_ARGUMENTS ? info->parameters : FEWEST_ARGUMENTS;
+  Value* padded = __builtin_alloca(count * 8);
+  for (u32 i = 0; i < count; i++) padded[i] = i < argc ? argv[i] : UNDEFINED;
+  return info->code(f, self, argc, padded);
+}
+
+INLINE Value call_info(const FunctionInfo* info, Function* f, Value self, u32 argc, const Value* argv) {
+  return likely(argc >= FEWEST_ARGUMENTS && argc >= info->parameters) ? info->code(f, self, argc, argv) : call_padded(info, f, self, argc, argv);
+}
+
+static Value js_call(Value callee, Value self, u32 argc, const Value* argv) {
+  if (likely(is_kind(callee, K_FUNCTION))) return call_info(FUNCTION(callee)->info, FUNCTION(callee), self, argc, argv);
+  if (is_builtin(callee)) return call_info(&builtins[(u32)callee], NULL, self, argc, argv);
+  if (is_kind(callee, K_PROXY)) return proxy_call(callee, self, argc, argv);  //? PROXY
+  not_callable(callee, 0);
+}
+
+INLINE Value js_call0(Value f, Value self) { return js_call(f, self, 0, NULL); }
+INLINE Value js_call1(Value f, Value self, Value a) { return js_call(f, self, 1, (Value[]){ a }); }
+
+// The property a constructor gives the objects it makes, or a built-in prototype.
+static Shape* shape_for(Value new_target, enum Proto fallback) {
+  if (!is_object(new_target)) return S->plain[fallback];
+  const Value proto = js_get(new_target, A_prototype);
+  return is_object(proto) ? shape_of_proto(proto) : S->plain[fallback];
+}
+
+// A constructor learns what `new` was called on from here, and takes it before it calls anything.
+static Value js_take_new_target(void) {
+  const Value v = S->new_target;
+  S->new_target = UNDEFINED;
+  return v;
+}
+
+static Value class_called(Function* f, Value self, u32 argc, const Value* argv) { js_type_error("Class constructor cannot be invoked without 'new'"); }
+
+static Value js_create_this(Value new_target) { return object(object_new(shape_for(new_target, PROTO_OBJECT), 4)); }
+
+static bool is_constructor(Value v) {
+  if (is_kind(v, K_PROXY)) return is_constructor(((Proxy*)OBJ(v))->target);  //? PROXY
+  return is_builtin(v) ? builtins[(u32)v].flags & F_CONSTRUCTOR : is_kind(v, K_FUNCTION) && FUNCTION(v)->info->flags & F_CONSTRUCTOR;
+}
+
+static Value js_construct(Value callee, u32 argc, const Value* argv, Value new_target) {
+  if (!is_constructor(callee)) js_type_error("Not a constructor");
+  if (is_kind(callee, K_PROXY)) return proxy_construct(callee, argc, argv, new_target);  //? PROXY
+  Function* f = is_builtin(callee) ? NULL : FUNCTION(callee);
+  const FunctionInfo* info = f ? f->info : &builtins[(u32)callee];
+  // A built-in one makes its object itself, and `new_target` only matters when a class extends it.
+  if (info->flags & F_BUILTIN) { S->new_target = new_target == callee ? UNDEFINED : new_target; return call_info(info, f, HOLE, argc, argv); }
+  if (info->flags & F_READS_TARGET) S->new_target = new_target;
+  FunctionInfo class;
+  if (info->flags & F_CLASS) { class = *info; class.code = ((const BodyInfo*)info)->body; info = &class; }
+  const Value self = info->flags & F_DERIVED ? HOLE : js_create_this(new_target);
+  const Value result = call_info(info, f, self, argc, argv);
+  return is_object(result) ? result : self;
+}
+
+// `super(...)`, called in the constructor of `class`.
+static Value js_super(Value class, Value new_target, u32 argc, const Value* argv) {
+  const Value parent = js_get_prototype(class);
+  if (!is_constructor(parent)) js_type_error("Super constructor is not a constructor");
+  return js_construct(parent, argc, argv, new_target);
+}
+
+// The prototype object of a new class. `parent` is HOLE without `extends`.
+static Value js_class(Value constructor, Value parent) {
+  Value proto = S->protos[PROTO_OBJECT];
+  if (parent != HOLE) {
+    if (parent != JS_NULL && !is_constructor(parent)) js_type_error("Class extends value is not a constructor or null");
+    proto = parent == JS_NULL ? JS_NULL : js_get(parent, A_prototype);
+    if (parent != JS_NULL) js_set_prototype(constructor, parent);
+  }
+  const Value made = object(object_new(shape_of_proto(proto), 4));
+  js_define(made, A_constructor, constructor, P_WRITABLE | P_CONFIGURABLE);
+  js_define(constructor, A_prototype, made, 0);
+  return made;
+}
+
+// `v instanceof` a built-in constructor.
+static bool js_inherits(Value v, enum Proto proto) {
+  if (!is_object(v)) return false;
+  for (Value at = js_get_prototype(v); is_object(at); at = js_get_prototype(at)) if (at == S->protos[proto]) return true;
+  return false;
+}
+
+static bool js_instanceof(Value v, Value constructor) {
+  if (!is_object(constructor)) js_type_error("Right-hand side of 'instanceof' is not an object");
+  const Value custom = js_get(constructor, SYM_hasInstance);
+  if (!is_nullish(custom)) return js_truthy(js_call1(custom, constructor, v));
+  if (!is_callable(constructor)) js_type_error("Right-hand side of 'instanceof' is not callable");
+  return ordinary_instance(v, constructor);
+}
+
+static bool ordinary_instance(Value v, Value constructor) {
+  if (is_kind(constructor, K_FUNCTION) && FUNCTION(constructor)->info->code == bound_call) return js_instanceof(v, FUNCTION(constructor)->captured[0]);
+  if (!is_object(v)) return false;
+  const Value proto = js_get(constructor, A_prototype);
+  if (!is_object(proto)) js_type_error("Function has non-object prototype in instanceof check");
+  for (Value at = js_get_prototype(v); is_object(at); at = js_get_prototype(at)) if (at == proto) return true;
+  return false;
+}
+
+// Function.prototype
+
+//: Function.prototype.call(1) *
+static Value function_call(Function* f, Value self, u32 argc, const Value* argv) {
+  return js_call(self, argv[0], argc ? argc - 1 : 0, argv + 1);
+}
+
+// The elements of an array-like object, borrowed when it is an array without holes.
+static const Value* list_of(Value v, u32* count) {
+  if (is_nullish(v)) { *count = 0; return NULL; }
+  if (!is_object(v)) js_type_error("CreateListFromArrayLike called on non-object");
+  if (!is_array(v)) {
+    const u32 length = array_like_length(v);
+    Array* a = array_new(length);
+    for (u32 i = 0; i < length; i++) array_push(a, js_elem(v, number(i)));
+    v = object(a);
+  }
+  const Array* a = ARR(v);
+  *count = a->obj.cell.length;
+  for (u32 i = 0; i < *count; i++) if (a->items->items[i] == HOLE) a->items->items[i] = UNDEFINED;
+  return a->items->items;
+}
+
+//: Function.prototype.apply(2) *
+static Value function_apply(Function* f, Value self, u32 argc, const Value* argv) {
+  u32 count;
+  const Value* list = list_of(argv[1], &count);
+  return js_call(self, argv[0], count, list);
+}
+
+// A bound function holds its target, `this` and arguments.
+static Value bound_call(Function* f, Value self, u32 argc, const Value* argv) {
+  const u32 held = f->obj.cell.length - 2;
+  Value* all = __builtin_alloca((held + argc) * 8 + 8);
+  memcpy(all, f->captured + 2, held * 8);
+  if (argc) memcpy(all + held, argv, argc * 8);
+  if (self == HOLE) { const Value target = js_take_new_target(); return js_construct(f->captured[0], held + argc, all, is_undefined(target) ? f->captured[0] : target); }
+  return js_call(f->captured[0], f->captured[1], held + argc, all);
+}
+static const FunctionInfo bound_info = { bound_call, A_bound, 0, 0, 0 };
+static const FunctionInfo bound_constructor = { bound_call, A_bound, 0, 0, F_CONSTRUCTOR | F_BUILTIN };
+
+//: Function.prototype.bind(1) F
+static Value function_bind(Function* f, Value self, u32 argc, const Value* argv) {
+  if (!is_callable(self)) js_type_error("Bind must be called on a function");
+  const u32 held = argc > 1 ? argc - 1 : 0;
+  const Value bound = js_closure(is_constructor(self) ? &bound_constructor : &bound_info, held + 2);
+  Function* b = FUNCTION(bound);
+  b->captured[0] = self;
+  b->captured[1] = argv[0];
+  if (held) memcpy(b->captured + 2, argv + 1, held * 8);
+  const double length = js_number(js_get(self, A_length)) - held;
+  js_define(bound, A_length, number(length > 0 ? length : 0), P_CONFIGURABLE);
+  const Value name = js_get(self, A_name);
+  js_define(bound, A_name, string(str_concat(str_latin("bound ", 6), is_string(name) ? STR(name) : STR(EMPTY_STRING))), P_CONFIGURABLE);
+  return bound;
+}
+
+//: new Function(1) FUNCTION
+static Value function_construct(Function* f, Value self, u32 argc, const Value* argv) { js_error(PROTO_EVAL_ERROR, "Code generation from strings disallowed for this context"); }

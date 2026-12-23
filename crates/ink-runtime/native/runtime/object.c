@@ -1,0 +1,609 @@
+// Atoms, shapes and properties.
+
+#define ATOM(key) (S->atoms[key])
+enum { KEYS_STRINGS = 1, KEYS_SYMBOLS = 2, KEYS_ENUMERABLE = 4 };
+
+// Atoms
+
+// The index a string names as a property key, or NOT_INDEX.
+static u32 str_index(const Str* s) {
+  const u32 length = s->cell.length;
+  if (!length || length > 10) return NOT_INDEX;
+  u64 index = 0;
+  for (u32 i = 0; i < length; i++) {
+    const u32 digit = str_at(s, i) - '0';
+    if (digit > 9 || (digit == 0 && i == 0 && length > 1)) return NOT_INDEX;
+    index = index * 10 + digit;
+  }
+  return index < NOT_INDEX ? (u32)index : NOT_INDEX;
+}
+
+static Key add_atom(Value v, u32 hash) {
+  if (S->atom_count >= S->atom_capacity) {
+    S->atom_capacity = S->atom_capacity ? S->atom_capacity * 2 : 1024;
+    S->atoms = realloc(S->atoms, S->atom_capacity * sizeof *S->atoms);
+    if (!S->atoms) out_of_memory();
+  }
+  const Key key = S->atom_count++;
+  S->atoms[key] = (Atom){ v, is_string(v) ? str_index(STR(v)) : NOT_INDEX, 0 };
+  if (is_string(v)) {
+    S->atoms[key].next = S->atom_table[hash & S->atom_mask];
+    S->atom_table[hash & S->atom_mask] = key;
+  }
+  return key;
+}
+
+static void rehash_atoms(u32 size) {
+  free(S->atom_table);
+  S->atom_mask = size - 1;
+  S->atom_table = calloc(size, sizeof *S->atom_table);
+  if (!S->atom_table) out_of_memory();
+  for (Key key = 1; key < S->atom_count; key++) {
+    if (!is_string(S->atoms[key].value)) continue;
+    u32* bucket = &S->atom_table[str_hash(STR(S->atoms[key].value)) & S->atom_mask];
+    S->atoms[key].next = *bucket;
+    *bucket = key;
+  }
+}
+
+static Key js_atom(Value v) {
+  if (is_symbol(v)) return (u32)v;
+  Str* s = STR(v);
+  if (s->atom) return s->atom;
+  const u32 hash = str_hash(s);
+  for (Key key = S->atom_table[hash & S->atom_mask]; key; key = S->atoms[key].next) {
+    if (!str_equal(STR(S->atoms[key].value), s)) continue;
+    return s->atom = key;
+  }
+  if (S->atom_count > S->atom_mask) rehash_atoms((S->atom_mask + 1) * 2);
+  // An atom outlives the longer string this may be part of.
+  if (s->cell.flags & STR_SLICE) {
+    Str* copy = str_alloc(s->cell.length, s->cell.flags & STR_WIDE);
+    memcpy(copy->chars, str_chars(s), (size_t)s->cell.length << (s->cell.flags & STR_WIDE));
+    v = string(copy);
+  }
+  const Key key = add_atom(v, hash);
+  return STR(v)->atom = s->atom = key;
+}
+
+static Value new_symbol(Value description) {
+  const Key key = add_atom(UNDEFINED, 0);
+  S->atoms[key].value = description;
+  return TAG(T_SYMBOL) | key;
+}
+INLINE bool is_symbol_key(Key key) { return S->atoms[key].next == NOT_INDEX; }
+// The name of a class's `#name` is a symbol that no program can hold.
+INLINE bool is_private(Key key) { return S->atoms[key].value == HOLE; }
+
+static Value key_value(Key key) { return is_symbol_key(key) ? TAG(T_SYMBOL) | key : S->atoms[key].value; }
+
+static Key js_key(Value v) {
+  if (is_string(v) || is_symbol(v)) return js_atom(v);
+  v = js_primitive(v, 2);
+  return js_atom(is_symbol(v) ? v : string(js_string(v)));
+}
+
+// Shapes
+
+static Shape* shape_new(Value proto) {
+  Shape* s = gc_alloc(sizeof(Shape), K_SHAPE);
+  s->proto = proto;
+  return s;
+}
+
+static void index_add(Shape* s, Key key, u32 slot) {
+  u32* table = (u32*)s->index->bytes;
+  const u32 mask = s->index->cell.length / 4 - 1;
+  u32 at = key * 0x9e3779b1u >> 7 & mask;
+  while (table[at]) at = (at + 1) & mask;
+  table[at] = slot + 1;
+}
+
+static void index_build(Shape* s, u32 count) {
+  u32 size = 32;
+  while (size < count * 2) size *= 2;
+  Bytes* index = gc_alloc(sizeof(Bytes) + size * 4, K_BYTES);
+  index->cell.length = size * 4;
+  s->index = index;
+  for (u32 i = 0; i < s->cell.length; i++) if (s->props->items[i].key) index_add(s, s->props->items[i].key, i);
+}
+
+// The slot of a property, or -1.
+static i32 shape_find(Shape* s, Key key) {
+  const u32 count = s->cell.length;
+  if (count <= 8) {
+    for (u32 i = 0; i < count; i++) if (s->props->items[i].key == key) return i;
+    return -1;
+  }
+  if (!s->index) index_build(s, count);
+  const u32* table = (u32*)s->index->bytes;
+  const u32 mask = s->index->cell.length / 4 - 1;
+  for (u32 at = key * 0x9e3779b1u >> 7 & mask; table[at]; at = (at + 1) & mask) {
+    if (s->props->items[table[at] - 1].key == key) return table[at] - 1;
+  }
+  return -1;
+}
+
+static void props_push(Shape* s, Prop prop) {
+  const u32 count = s->cell.length;
+  Props* props = s->props;
+  // Shapes along one line share their list, and only the longest may add to it.
+  if (!props || props->cell.aux == count || props->cell.length != count) {
+    u32 capacity = count < 4 ? 4 : count * 2;
+    if (capacity > 0xfff0) capacity = count + 1;
+    Props* larger = gc_alloc(sizeof(Props) + capacity * sizeof(Prop), K_PROPS);
+    larger->cell.aux = capacity > 0xffff ? 0xffff : capacity;
+    if (props) memcpy(larger->items, props->items, count * sizeof(Prop));
+    s->props = props = larger;
+  }
+  props->items[count] = prop;
+  props->cell.length = s->cell.length = count + 1;
+}
+
+static Shape* shape_unique(Shape* from) {
+  Shape* s = shape_new(from->proto);
+  s->cell.flags = SHAPE_UNIQUE | (from->cell.flags & SHAPE_CLOSED);
+  const u32 count = from->cell.length;
+  if (count) {
+    s->props = gc_alloc(sizeof(Props) + (count + 4) * sizeof(Prop), K_PROPS);
+    s->props->cell.aux = count + 4 > 0xffff ? 0xffff : count + 4;
+    s->props->cell.length = s->cell.length = count;
+    memcpy(s->props->items, from->props->items, count * sizeof(Prop));
+  }
+  return s;
+}
+
+#define MOST_SHARED 64
+
+static Shape* shape_add(Shape* from, Key key, u32 flags) {
+  if (from->cell.flags & SHAPE_UNIQUE) {
+    props_push(from, (Prop){ key, flags });
+    if (from->index) {
+      if (from->cell.length * 2 > from->index->cell.length / 4) index_build(from, from->cell.length);
+      else index_add(from, key, from->cell.length - 1);
+    }
+    return from;
+  }
+  for (Shape* child = from->children; child; child = child->sibling) {
+    if (child->added.key == key && child->added.flags == flags && child->cell.kind == K_SHAPE) return child;
+  }
+  if (from->cell.length >= MOST_SHARED) return shape_add(shape_unique(from), key, flags);
+  Shape* s = shape_new(from->proto);
+  s->props = from->props;
+  s->cell.length = from->cell.length;
+  props_push(s, (Prop){ key, flags });
+  s->added = (Prop){ key, flags };
+  s->sibling = from->children;
+  from->children = s;
+  return s;
+}
+
+// Shapes of objects with this prototype and no properties start from one place.
+static Shape* shape_of_proto(Value proto) {
+  for (Shape* s = S->empty->children; s; s = s->sibling) if (s->proto == proto) return s;
+  Shape* s = shape_new(proto);
+  s->sibling = S->empty->children;
+  S->empty->children = s;
+  if (is_object(proto)) OBJ(proto)->cell.flags |= SHAPE_PROTO;
+  return s;
+}
+
+static void flush_cache(void) { memset(S->cache, 0, sizeof S->cache); }
+// Lookups through a prototype are cached, so changing one forgets them.
+INLINE void touch(Obj* o) { if (unlikely(o->cell.flags & SHAPE_PROTO)) flush_cache(); }
+
+static Shape* own_shape(Obj* o) {
+  if (!(o->shape->cell.flags & SHAPE_UNIQUE)) o->shape = shape_unique(o->shape);
+  touch(o);
+  return o->shape;
+}
+
+// Objects
+
+static Obj* object_new(Shape* shape, u32 slots) {
+  Obj* o = gc_alloc(sizeof(Plain) + slots * 8, K_OBJECT);
+  o->cell.aux = slots;
+  o->shape = shape;
+  return o;
+}
+
+static Obj* object_alloc(size_t bytes, enum Kind kind, enum Proto proto) {
+  Obj* o = gc_alloc(bytes, kind);
+  o->shape = S->plain[proto];
+  return o;
+}
+
+// The object of a literal in the program. Its values follow in order.
+static Value js_object(u32 site, const Key* keys, u32 count) {
+  Shape* shape = pointer(S->sites[site]);
+  if (unlikely(!shape)) {
+    shape = S->plain[PROTO_OBJECT];
+    for (u32 i = 0; i < count; i++) shape = shape_add(shape, keys[i], P_PLAIN);
+    S->sites[site] = object(shape);
+  }
+  // Room for a few more, or for a literal that starts empty.
+  return object(object_new(shape, count < 4 ? 4 : count));
+}
+
+static void add_property(Obj* o, Key key, Value v, u32 flags) {
+  const u32 index = o->shape->cell.length;
+  if (index >= o->cell.aux) {
+    const u32 extra = index - o->cell.aux;
+    if (!o->more || extra >= o->more->cell.length) {
+      const u32 capacity = extra < 4 ? 4 : extra * 2;
+      Vector* more = gc_alloc(sizeof(Vector) + capacity * 8, K_VECTOR);
+      more->cell.length = capacity;
+      if (o->more) memcpy(more->items, o->more->items, extra * 8);
+      o->more = more;
+    }
+  }
+  o->shape = shape_add(o->shape, key, flags);
+  *slot(o, index) = v;
+  touch(o);
+}
+
+static Vector* vector_new(u32 length) {
+  Vector* v = gc_alloc(sizeof(Vector) + (size_t)length * 8, K_VECTOR);
+  v->cell.length = length;
+  return v;
+}
+
+// An accessor's value is a vector of its getter and setter.
+#define GETTER(v) (((Vector*)pointer(v))->items[0])
+#define SETTER(v) (((Vector*)pointer(v))->items[1])
+
+// Properties that some kinds of object hold outside their shapes.
+
+enum Exotic { EX_NONE, EX_VALUE, EX_ABSENT };
+INLINE bool is_exotic(const Obj* o) { return o->cell.kind != K_OBJECT && o->cell.kind != K_ERROR; }
+
+typedef struct Found { Value value; u32 flags; } Found;
+
+static bool own_property(Obj* o, Key key, Found* found) {
+  if (is_exotic(o)) {
+    const enum Exotic e = exotic_get(o, key, &found->value, &found->flags);
+    if (e != EX_NONE) return e == EX_VALUE;
+  }
+  const i32 at = shape_find(o->shape, key);
+  if (at < 0) return false;
+  *found = (Found){ *slot(o, at), o->shape->props->items[at].flags };
+  return true;
+}
+
+// Methods that no one has read as a value are numbers. Reading one makes the function.
+static Value reveal(Obj* holder, u32 at) {
+  Value* place = slot(holder, at);
+  if (is_builtin(*place)) *place = builtin_value((u32)*place);
+  return *place;
+}
+
+static Value proto_of(Value v) {
+  switch (tag(v)) {
+    case T_STRING: return S->protos[PROTO_STRING];
+    case T_BOOL: return S->protos[PROTO_BOOLEAN];
+    case T_SYMBOL: return S->protos[PROTO_SYMBOL];
+    case T_BIGINT: return S->protos[PROTO_BIGINT];  //? BIGINT
+    case T_OBJECT: return v;
+    case T_UNDEFINED: case T_NULL: return HOLE;
+    default: return S->protos[PROTO_NUMBER];
+  }
+}
+
+COLD __attribute__((noreturn)) static void nullish_error(Value v, Key key, const char* what) {
+  Builder b = { 0 };
+  build_text(&b, what);
+  build_text(&b, v == JS_NULL ? " null" : " undefined");
+  if (key) {
+    build_text(&b, " (");
+    build_str(&b, is_symbol_key(key) ? str_latin("a symbol", 8) : STR(S->atoms[key].value));
+    build_text(&b, ")");
+  }
+  throw_text(PROTO_TYPE_ERROR, build_end(&b));
+}
+
+// Finds a property on an object or its prototypes. `raw` leaves a built-in method as its number.
+static Value get_slow(Value v, Key key, Value receiver, bool raw) {
+  Value at = proto_of(v);
+  if (at == HOLE) nullish_error(v, key, "Cannot read properties of");
+  if (is_string(v)) {
+    Str* s = STR(v);
+    if (key == A_length) return integer(s->cell.length);
+    const u32 index = ATOM(key).index;
+    if (index < s->cell.length) return string(str_char(str_at(s, index)));
+  }
+  Obj* const first = OBJ(at);
+  for (; is_object(at); at = OBJ(at)->shape->proto) {
+    Obj* o = OBJ(at);
+    if (is_exotic(o)) {
+      if (o->cell.kind == K_PROXY) return proxy_get(at, key, receiver);  //? PROXY
+      Value value;
+      u32 flags;
+      const enum Exotic e = exotic_get(o, key, &value, &flags);
+      if (e == EX_VALUE) return value;
+      if (e == EX_ABSENT && o->cell.kind == K_TYPED) return UNDEFINED;
+    }
+    const i32 found = shape_find(o->shape, key);
+    if (found < 0) continue;
+    if (o->shape->props->items[found].flags & P_ACCESSOR) {
+      const Value getter = GETTER(*slot(o, found));
+      return is_undefined(getter) ? UNDEFINED : js_call0(getter, receiver);
+    }
+    if (is_object(v) && !(first->shape->cell.flags & SHAPE_UNIQUE) && !(o->shape->cell.flags & SHAPE_UNIQUE && o == first)) {
+      S->cache[((uintptr_t)first->shape >> 4 ^ key) % CACHE_SIZE] = (CacheEntry){ first->shape, key, found, o == first ? NULL : o };
+    }
+    return raw ? *slot(o, found) : reveal(o, found);
+  }
+  return UNDEFINED;
+}
+
+INLINE CacheEntry* cached(Obj* o, Key key) {
+  CacheEntry* c = &S->cache[((uintptr_t)o->shape >> 4 ^ key) % CACHE_SIZE];
+  return likely(c->shape == o->shape && c->key == key) ? c : NULL;
+}
+
+static Value js_get(Value v, Key key) {
+  if (likely(is_object(v))) {
+    Obj* o = OBJ(v);
+    const CacheEntry* c = cached(o, key);
+    // Elements and lengths are not in shapes, so an exotic object only hits on names.
+    if (likely(c)) {
+      const Value found = *slot(c->holder ? c->holder : o, c->slot);
+      if (likely(!is_builtin(found))) return found;
+    }
+  }
+  return get_slow(v, key, v, false);
+}
+
+static Value js_get_with(Value v, Key key, Value receiver) { return get_slow(v, key, receiver, false); }
+
+COLD __attribute__((noreturn)) static void read_only(Key key) {
+  Builder b = { 0 };
+  build_text(&b, "Cannot assign to read only property '");
+  build_str(&b, is_symbol_key(key) ? str_latin("symbol", 6) : STR(S->atoms[key].value));
+  build_text(&b, "'");
+  throw_text(PROTO_TYPE_ERROR, build_end(&b));
+}
+
+INLINE bool is_closed(const Obj* o) { return o->shape->cell.flags & SHAPE_CLOSED; }
+
+static bool js_try_set(Value target, Key key, Value value, Value receiver) {
+  Value at = proto_of(target);
+  if (at == HOLE) nullish_error(target, key, "Cannot set properties of");
+  for (; is_object(at); at = OBJ(at)->shape->proto) {
+    Obj* o = OBJ(at);
+    if (o->cell.kind == K_PROXY) return proxy_set(at, key, value, receiver);  //? PROXY
+    if (at == receiver && is_exotic(o) && !is_closed(o)) {
+      const enum Exotic e = exotic_set(o, key, value);
+      if (e != EX_NONE) return e == EX_VALUE;
+    }
+    Found found;
+    if (!own_property(o, key, &found)) continue;
+    if (found.flags & P_ACCESSOR) {
+      const Value setter = SETTER(found.value);
+      if (is_undefined(setter)) return false;
+      js_call1(setter, receiver, value);
+      return true;
+    }
+    if (!(found.flags & P_WRITABLE)) return false;
+    if (at == receiver) {
+      const i32 index = shape_find(o->shape, key);
+      if (index < 0) return exotic_set(o, key, value) == EX_VALUE;
+      *slot(o, index) = value;
+      touch(o);
+      return true;
+    }
+    break;
+  }
+  if (!is_object(receiver)) return false;
+  Obj* o = OBJ(receiver);
+  if (receiver != target) {
+    Found found;
+    if (own_property(o, key, &found)) {
+      if (found.flags & P_ACCESSOR || !(found.flags & P_WRITABLE)) return false;
+      js_define(receiver, key, value, found.flags);
+      return true;
+    }
+  }
+  if (is_closed(o)) return false;
+  if (is_exotic(o)) {
+    const enum Exotic e = exotic_set(o, key, value);
+    if (e != EX_NONE) return e == EX_VALUE;
+  }
+  add_property(o, key, value, P_PLAIN);
+  return true;
+}
+
+static void js_set(Value target, Key key, Value value) {
+  if (likely(is_object(target))) {
+    Obj* o = OBJ(target);
+    if (likely(o->cell.kind == K_OBJECT && !(o->cell.flags & SHAPE_PROTO))) {
+      const i32 at = shape_find(o->shape, key);
+      if (at >= 0 && (o->shape->props->items[at].flags & (P_WRITABLE | P_ACCESSOR)) == P_WRITABLE) { *slot(o, at) = value; return; }
+    }
+  }
+  if (!js_try_set(target, key, value, target)) read_only(key);
+}
+
+// Creates or replaces an own property without calling setters.
+static void js_define(Value target, Key key, Value value, u32 flags) {
+  Obj* o = OBJ(target);
+  if (o->cell.kind == K_PROXY) { proxy_define(target, key, value, flags); return; }  //? PROXY
+  if (o->cell.kind == K_FUNCTION) function_reveal(o);
+  if (is_exotic(o) && flags == P_PLAIN && !is_closed(o)) {
+    Found old;
+    if (shape_find(o->shape, key) < 0 || !own_property(o, key, &old)) {
+      const enum Exotic e = exotic_set(o, key, value);
+      if (e != EX_NONE) return;
+    }
+  } else if (o->cell.kind == K_ARRAY && ATOM(key).index != NOT_INDEX) {
+    array_vacate((Array*)o, ATOM(key).index);
+  }
+  const i32 at = shape_find(o->shape, key);
+  if (at < 0) { add_property(o, key, value, flags); return; }
+  if (o->shape->props->items[at].flags != flags) own_shape(o)->props->items[at].flags = flags;
+  *slot(o, at) = value;
+  touch(o);
+}
+
+static void js_define_accessor(Value target, Key key, Value getter, Value setter, u32 flags) {
+  Obj* o = OBJ(target);
+  const i32 at = shape_find(o->shape, key);
+  Vector* pair = vector_new(2);
+  pair->items[0] = pair->items[1] = UNDEFINED;
+  if (at >= 0 && o->shape->props->items[at].flags & P_ACCESSOR) memcpy(pair->items, ((Vector*)pointer(*slot(o, at)))->items, 16);
+  if (getter != HOLE) pair->items[0] = getter;
+  if (setter != HOLE) pair->items[1] = setter;
+  js_define(target, key, object(pair), (flags & ~P_WRITABLE) | P_ACCESSOR);
+}
+
+static bool js_delete(Value target, Key key) {
+  if (!is_object(target)) {
+    if (is_nullish(target)) nullish_error(target, key, "Cannot convert to object:");
+    return true;
+  }
+  Obj* o = OBJ(target);
+  if (o->cell.kind == K_PROXY) return proxy_delete(target, key);  //? PROXY
+  if (is_exotic(o)) {
+    const enum Exotic e = exotic_delete(o, key);
+    if (e != EX_NONE) return e == EX_VALUE;
+  }
+  i32 at = shape_find(o->shape, key);
+  if (at < 0) return true;
+  if (!(o->shape->props->items[at].flags & P_CONFIGURABLE)) return false;
+  Shape* s = own_shape(o);
+  // The last property takes no moving. Any other leaves a gap for `own_keys` to skip.
+  const u32 count = s->cell.length;
+  for (u32 i = at; i + 1 < count; i++) { s->props->items[i] = s->props->items[i + 1]; *slot(o, i) = *slot(o, i + 1); }
+  *slot(o, count - 1) = UNDEFINED;
+  s->cell.length = s->props->cell.length = count - 1;
+  s->index = NULL;
+  return true;
+}
+
+static bool js_has_own(Value target, Key key) {
+  if (is_string(target)) return key == A_length || ATOM(key).index < STR(target)->cell.length;
+  if (!is_object(target)) return false;
+  if (OBJ(target)->cell.kind == K_PROXY) return proxy_has(target, key);  //? PROXY
+  Found found;
+  return own_property(OBJ(target), key, &found);
+}
+
+static bool js_has(Value target, Key key) {
+  if (!is_object(target)) js_type_error("Cannot use 'in' operator to search in a primitive");
+  for (Value at = target; is_object(at); at = OBJ(at)->shape->proto) {
+    if (OBJ(at)->cell.kind == K_PROXY) return proxy_has(at, key);  //? PROXY
+    if (js_has_own(at, key)) return true;
+  }
+  return false;
+}
+
+static Value js_get_prototype(Value v) {
+  if (is_kind(v, K_PROXY)) return proxy_prototype(v);  //? PROXY
+  if (is_object(v)) return OBJ(v)->shape->proto;
+  const Value proto = proto_of(v);
+  if (proto == HOLE) js_type_error("Cannot convert undefined or null to object");
+  return proto;
+}
+
+static void js_set_prototype(Value target, Value proto) {
+  if (!is_object(target) || !(is_object(proto) || proto == JS_NULL)) return;
+  Obj* o = OBJ(target);
+  if (o->shape->proto == proto) return;
+  if (is_closed(o)) js_type_error("Object is not extensible");
+  for (Value at = proto; is_object(at); at = OBJ(at)->shape->proto) if (at == target) js_type_error("Cyclic prototype value");
+  if (is_object(proto)) OBJ(proto)->cell.flags |= SHAPE_PROTO;
+  if (o->shape->cell.length == 0 && !(o->shape->cell.flags & SHAPE_UNIQUE)) o->shape = shape_of_proto(proto);
+  else own_shape(o)->proto = proto;
+  flush_cache();
+}
+
+static int by_index(const void* a, const void* b) {
+  const u32 x = ATOM(*(const Key*)a).index, y = ATOM(*(const Key*)b).index;
+  return x < y ? -1 : x > y;
+}
+
+// Names in the order the language gives them: indices upwards, then the rest as they were added.
+static Value js_own_keys(Value target, u32 which) {
+  Array* keys = array_new(8);
+  if (is_string(target) || is_object(target)) {
+    if (is_kind(target, K_PROXY)) return proxy_keys(target);  //? PROXY
+    const u32 count = is_string(target) ? STR(target)->cell.length : exotic_length(OBJ(target));
+    if (which & KEYS_STRINGS) for (u32 i = 0; i < count; i++) {
+      if (is_array(target) && ARR(target)->items->items[i] == HOLE) continue;
+      array_push(keys, string(number_text(i)));
+    }
+  }
+  if (!is_object(target)) return object(keys);
+  Obj* o = OBJ(target);
+  if (which & KEYS_STRINGS && !(which & KEYS_ENUMERABLE)) {
+    if (o->cell.kind == K_ARRAY) array_push(keys, S->atoms[A_length].value);
+  }
+  Shape* s = o->shape;
+  u32 indices = 0;
+  for (u32 i = 0; i < s->cell.length; i++) indices += ATOM(s->props->items[i].key).index != NOT_INDEX;
+  if (indices && which & KEYS_STRINGS) {
+    Key* sorted = malloc(indices * sizeof(Key));
+    if (!sorted) out_of_memory();
+    u32 count = 0;
+    for (u32 i = 0; i < s->cell.length; i++) {
+      const Prop p = s->props->items[i];
+      if (ATOM(p.key).index != NOT_INDEX && !(which & KEYS_ENUMERABLE && !(p.flags & P_ENUMERABLE))) sorted[count++] = p.key;
+    }
+    qsort(sorted, count, sizeof(Key), by_index);
+    for (u32 i = 0; i < count; i++) array_push(keys, S->atoms[sorted[i]].value);
+    free(sorted);
+  }
+  for (u32 pass = KEYS_STRINGS; pass <= KEYS_SYMBOLS; pass <<= 1) {
+    if (!(which & pass)) continue;
+    for (u32 i = 0; i < s->cell.length; i++) {
+      const Prop p = s->props->items[i];
+      if (ATOM(p.key).index != NOT_INDEX || is_private(p.key) || is_symbol_key(p.key) != (pass == KEYS_SYMBOLS)) continue;
+      if ((which & KEYS_ENUMERABLE && !(p.flags & P_ENUMERABLE))) continue;
+      array_push(keys, key_value(p.key));
+    }
+  }
+  return object(keys);
+}
+
+// Elements
+
+INLINE bool as_index(Value v, u32* index) {
+  if (!is_number(v)) return false;
+  const double d = to_double(v);
+  if (!(d >= 0 && d < 4294967295.0)) return false;
+  *index = (u32)d;
+  return *index == d;
+}
+
+static Value js_elem(Value target, Value key) {
+  u32 index;
+  if (as_index(key, &index)) {
+    if (likely(is_array(target))) {
+      const Array* a = ARR(target);
+      if (likely(index < a->obj.cell.length)) {
+        const Value v = a->items->items[index];
+        if (likely(v != HOLE)) return v;
+      }
+    } else if (is_string(target)) {
+      Str* s = STR(target);
+      if (index < s->cell.length) return string(str_char(str_at(s, index)));
+    }
+    if (is_kind(target, K_TYPED)) return typed_get(OBJ(target), index);  //? TYPED
+  }
+  if (is_nullish(target)) nullish_error(target, is_string(key) ? js_atom(key) : 0, "Cannot read properties of");
+  return js_get(target, js_key(key));
+}
+
+static void js_set_elem(Value target, Value key, Value value) {
+  u32 index;
+  if (as_index(key, &index)) {
+    if (likely(is_array(target)) && !is_closed(OBJ(target))) {
+      Array* a = ARR(target);
+      if (likely(index < a->obj.cell.length && a->items->items[index] != HOLE)) { a->items->items[index] = value; return; }
+      if (index == a->obj.cell.length) { array_push(a, value); return; }
+    }
+    if (is_kind(target, K_TYPED)) { typed_set(OBJ(target), index, value); return; }  //? TYPED
+  }
+  if (is_nullish(target)) nullish_error(target, 0, "Cannot set properties of");
+  js_set(target, js_key(key), value);
+}

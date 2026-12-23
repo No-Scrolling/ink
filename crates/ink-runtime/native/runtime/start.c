@@ -1,0 +1,269 @@
+// An instance of a program: its built-in objects, and the calls the host makes.
+
+static void read_atoms(void) {
+  rehash_atoms(1024);
+  S->atom_count = 1;
+  const u8* at = atom_text;
+  for (u32 i = 0; i < STRING_COUNT; i++) {
+    u32 length = 0;
+    for (u32 shift = 0;; shift += 7) { length |= (*at & 127) << shift; if (!(*at++ & 128)) break; }
+    const bool wide = length & 1;
+    Str* s = str_alloc(length >> 1, wide);
+    memcpy(s->chars, at, (size_t)(length >> 1) << wide);
+    at += (size_t)(length >> 1) << wide;
+    if (S->atom_count > S->atom_mask) rehash_atoms((S->atom_mask + 1) * 2);
+    s->atom = add_atom(string(s), str_hash(s));
+  }
+  // Then symbols, whose names come from `Symbol`, and private names.
+  for (Key key = S->atom_count; key < ATOM_COUNT; key++) { add_atom(HOLE, 0); S->atoms[key].next = NOT_INDEX; }
+}
+
+// Adds what the program uses to a built-in object.
+static void install(Value target, u32 holder) {
+  const Install* entry = installs;
+  while (!(entry->kind == INSTALL_HOLDER && entry->value == holder)) if (entry++->value == HOLDER_COUNT && entry[-1].kind == INSTALL_HOLDER) return;
+  // One shape for this object alone, so that adding to it leaves nothing behind.
+  if (!(OBJ(target)->shape->cell.flags & SHAPE_UNIQUE)) OBJ(target)->shape = shape_unique(OBJ(target)->shape);
+  for (entry++; entry->kind != INSTALL_HOLDER; entry++) {
+    if (entry->kind == INSTALL_GET) js_define_accessor(target, entry->name, entry->value, HOLE, P_CONFIGURABLE);
+    else if (entry->kind == INSTALL_SET) js_define_accessor(target, entry->name, HOLE, entry->value, P_CONFIGURABLE);
+    else if (entry->kind == INSTALL_TEXT) js_define(target, entry->name, ATOM_VALUE(entry->value), P_WRITABLE | P_CONFIGURABLE);
+    else js_define(target, entry->name, entry->value, entry->kind == INSTALL_CONSTANT ? 0 : P_WRITABLE | P_CONFIGURABLE);
+  }
+}
+
+// Prototypes that inherit from another than `Object.prototype`.
+#define PARENT(child, parent) [PROTO_##child] = PROTO_##parent
+static const u8 parents[PROTO_COUNT] = {
+  PARENT(TYPE_ERROR, ERROR), PARENT(RANGE_ERROR, ERROR), PARENT(SYNTAX_ERROR, ERROR), PARENT(REFERENCE_ERROR, ERROR),
+  PARENT(URI_ERROR, ERROR), PARENT(EVAL_ERROR, ERROR), PARENT(AGGREGATE_ERROR, ERROR),
+  PARENT(ARRAY_ITERATOR, ITERATOR), PARENT(MAP_ITERATOR, ITERATOR), PARENT(SET_ITERATOR, ITERATOR), PARENT(STRING_ITERATOR, ITERATOR),
+  PARENT(REGEXP_ITERATOR, ITERATOR), PARENT(ITERATOR_HELPER, ITERATOR), PARENT(GENERATOR, ITERATOR), PARENT(ASYNC_GENERATOR, ASYNC_ITERATOR),
+  PARENT(INT8, TYPED), PARENT(UINT8, TYPED), PARENT(UINT8C, TYPED), PARENT(INT16, TYPED), PARENT(UINT16, TYPED), PARENT(INT32, TYPED),
+  PARENT(UINT32, TYPED), PARENT(FLOAT32, TYPED), PARENT(FLOAT64, TYPED), PARENT(BIGINT64, TYPED), PARENT(BIGUINT64, TYPED),
+};
+
+static void make_builtins(void) {
+  S->empty = shape_new(JS_NULL);
+  for (u32 i = 0; i < PROTO_COUNT; i++) S->protos[i] = object(object_new(S->empty, 0));
+  for (u32 i = 0; i < PROTO_COUNT; i++) {
+    Obj* o = OBJ(S->protos[i]);
+    o->shape = shape_new(i ? S->protos[parents[i]] : JS_NULL);
+    o->shape->cell.flags = SHAPE_UNIQUE;
+    o->cell.flags |= SHAPE_PROTO;
+    S->plain[i] = shape_of_proto(S->protos[i]);
+  }
+  for (u32 i = 0; i < PROTO_COUNT; i++) install(S->protos[i], i);
+  S->global = object(object_new(S->plain[PROTO_OBJECT], 0));
+  install(S->global, HOLDER_GLOBAL);
+#ifdef NAMESPACES
+  static const u32 namespaces[][2] = { NAMESPACES };
+  for (u32 i = 0; i < sizeof namespaces / sizeof *namespaces; i++) {
+    const Value space = js_plain();
+    install(space, namespaces[i][1]);
+    js_define(S->global, namespaces[i][0], space, P_WRITABLE | P_CONFIGURABLE);
+  }
+#endif
+}
+
+// The function object of a built-in, the same one each time.
+static Value builtin_value(u32 index) {
+  Value* made = &S->functions[index];
+  if (*made) return *made;
+  const Builtin* info = &builtins[index];
+  *made = js_closure(info, 0);
+  if (info->flags & F_CONSTRUCTOR) {
+    const enum Proto proto = info->flags >> 8;
+    if (parents[proto]) for (u32 i = 0; i < BUILTIN_COUNT; i++) if (builtins[i].flags & F_CONSTRUCTOR && builtins[i].flags >> 8 == parents[proto]) js_set_prototype(*made, builtin_value(i));
+    js_define(*made, A_prototype, S->protos[proto], 0);
+    install(*made, HOLDER_STATIC(proto));
+  }
+  return *made;
+}
+
+static void mark_program(void) {
+  mark_values(S->globals, GLOBAL_COUNT);
+  mark_values(S->sites, SITE_COUNT);
+  mark_values(S->protos, PROTO_COUNT);
+  mark_values(S->functions, BUILTIN_COUNT);
+  mark_values(S->hooks, HOOK_COUNT);
+  mark(S->global); mark(S->new_target); mark(S->exception); mark(S->rejected);
+  for (u32 i = 0; i < PROTO_COUNT; i++) mark_cell(S->plain[i]);
+  for (Key key = 1; key < S->atom_count; key++) mark(S->atoms[key].value);
+  mark_jobs();
+}
+
+// Ends the call in progress, whatever the program would do about it.
+__attribute__((noreturn)) static void die(const char* message) {
+  snprintf(S->message, sizeof S->message, "%s", message);
+  S->failed = true;
+  unwind_to(&S->guard);
+}
+static bool host_stopped(void) { return __atomic_load_n(S->host->stopped, __ATOMIC_SEQ_CST); }
+
+static void report(InkBytes message) {
+  S->failed = true;
+  S->host->fail(S->host->context, message);
+}
+
+static Str* describe(Value v, bool rejection) {
+  Builder b = { 0 };
+  if (is_kind(v, K_ERROR)) {
+    build_str(&b, js_string(js_get(v, A_name)));
+    build_text(&b, ": ");
+    build_str(&b, js_string(js_get(v, A_message)));
+    return build_end(&b);
+  }
+  build_text(&b, rejection ? "Unhandled promise rejection: " : "Exception generated by JavaScript: ");
+  if (is_undefined(v)) build_text(&b, "Undefined\"undefined\"");
+  else if (v == JS_NULL) build_text(&b, "Null\"null\"");
+  else if (is_object(v)) build_text(&b, is_function(v) ? "Function" : is_array(v) ? "Array" : "Object");
+  else if (is_symbol(v)) build_text(&b, "Symbol");
+  else {
+    const double d = is_number(v) ? to_double(v) : 0;
+    build_text(&b, is_string(v) ? "String(Ok(\"" : is_bool(v) ? "Bool(" : d == (i32)d && !(d == 0 && signbit(d)) ? "Int(" : "Float(");
+    build_str(&b, js_string(v));
+    build_text(&b, is_string(v) ? "\"))" : ")");
+  }
+  return build_end(&b);
+}
+
+// UTF-8 of a string for the host. The collector owns the memory, and nothing collects before the host is done.
+static InkBytes host_text(Str* s) {
+  const size_t length = str_to_utf8(s, NULL);
+  if (length == s->cell.length && !(s->cell.flags & STR_WIDE)) return (InkBytes){ str_chars(s), length };
+  Bytes* bytes = gc_alloc(sizeof(Bytes) + length, K_BYTES);
+  bytes->cell.length = length;
+  str_to_utf8(s, bytes->bytes);
+  return (InkBytes){ bytes->bytes, length };
+}
+
+static void report_value(Value v, bool rejection) {
+  Try frame;
+  if (js_try(&frame) == 0) { report(host_text(describe(v, rejection))); js_leave(&frame); }
+  else report((InkBytes){ (const u8*)"Uncaught exception", 18 });
+}
+
+#define MAIN_STACK (1024u * 1024u)
+
+typedef int32_t (*Body)(void* context);
+typedef struct Entering { Body body; void* context; } Entering;
+
+// Runs a call from the host, failing it on whatever the program does not catch.
+__attribute__((noinline)) static int32_t enter_guarded(const Entering* entering) {
+  if (S->failed) return INK_FAILED;
+  S->stack_top = S->main_top = (uintptr_t)__builtin_frame_address(0);
+  S->running = NULL;
+  S->iterators = NULL;
+  S->top = NULL;
+  set_limit(S->main_top - MAIN_STACK);
+  if (host_stopped()) { report((InkBytes){ (const u8*)"InternalError: interrupted", 26 }); return INK_FAILED; }
+  if (js_try(&S->guard)) {
+    S->running = NULL;
+    report((InkBytes){ (const u8*)S->message, strlen(S->message) });
+    return INK_FAILED;
+  }
+  Try frame;
+  if (js_try(&frame)) { report_value(S->exception, false); return INK_FAILED; }
+  return entering->body(entering->context);
+}
+
+// In assembly because C cannot say it: the compiler puts a register variable's register back when a
+// function that assigns it returns, and may read its old value after assigning the new one.
+__attribute__((naked, noinline)) static int32_t enter_with(Instance* instance, const Entering* entering) {
+  __asm__(
+    "stp x29, x30, [sp, #-32]!\n"
+    "mov x29, sp\n"
+    "str x28, [sp, #16]\n"
+    "mov x28, x0\n"
+    "mov x0, x1\n"
+    "bl %0\n"
+    "ldr x28, [sp, #16]\n"
+    "ldp x29, x30, [sp], #32\n"
+    "ret\n" : : "S"(enter_guarded));
+}
+static int32_t enter(InkInstance* instance, Body body, void* context) { return enter_with((Instance*)instance, &(Entering){ body, context }); }
+
+static InkInstance* program_create(const InkHost* host, uint32_t entry) {
+  Instance* instance = calloc(1, sizeof(Instance) + GLOBAL_COUNT * sizeof(Value));
+  if (!instance) return NULL;
+  instance->host = host;
+  instance->entry = entry;
+  instance->sites = calloc(SITE_COUNT + 1, sizeof(Value));
+  instance->functions = calloc(BUILTIN_COUNT + 1, sizeof(Value));
+  instance->heap = heap_create();
+  if (!instance->sites || !instance->functions || !instance->heap) return NULL;
+  return (InkInstance*)instance;
+}
+
+static int32_t start_body(void* context) {
+  S->rejected = S->new_target = UNDEFINED;
+  for (u32 i = 0; i < HOOK_COUNT; i++) S->hooks[i] = UNDEFINED;
+  read_atoms();
+  make_builtins();
+  S->started = true;
+  run_program();
+  return INK_DONE;
+}
+static int32_t program_start(InkInstance* instance) { return enter(instance, start_body, NULL); }
+
+typedef struct Delivery { InkBytes message; const InkBytes* bytes; } Delivery;
+static int32_t receive_body(void* context) {
+  const Delivery* input = context;
+  const Value message = string(str_utf8(input->message.data, input->message.length));
+  Value bytes = UNDEFINED;
+  if (input->bytes) bytes = typed_from_bytes(input->bytes->data, input->bytes->length);  //? UINT8
+  js_run2(is_undefined(S->hooks[HOOK_RECEIVE]) ? js_get(S->global, A___inkReceive) : S->hooks[HOOK_RECEIVE], message, bytes);
+  return INK_DONE;
+}
+static int32_t program_receive(InkInstance* instance, InkBytes message, const InkBytes* bytes) { return enter(instance, receive_body, &(Delivery){ message, bytes }); }
+
+typedef struct Settlement { double id; const InkBytes *value, *kind, *message; int32_t retryable; } Settlement;
+static Value optional_text(const InkBytes* text) { return text ? string(str_utf8(text->data, text->length)) : UNDEFINED; }
+static int32_t resolve_body(void* context) {
+  const Settlement* result = context;
+  Value argv[5] = { number(result->id), optional_text(result->value), optional_text(result->kind), optional_text(result->message), result->retryable < 0 ? UNDEFINED : boolean(result->retryable) };
+  const Value resolver = is_undefined(S->hooks[HOOK_RESOLVE]) ? js_get(S->global, A___inkResolveNativeResult) : S->hooks[HOOK_RESOLVE];
+  if (is_callable(resolver)) js_call(resolver, UNDEFINED, 5, argv);
+  return INK_DONE;
+}
+static int32_t program_resolve(InkInstance* instance, double id, const InkBytes* value, const InkBytes* kind, const InkBytes* message, int32_t retryable) {
+  return enter(instance, resolve_body, &(Settlement){ id, value, kind, message, retryable });
+}
+
+static int32_t timer_body(void* context) {
+  if (!is_undefined(S->hooks[HOOK_FIRE_TIMER])) js_run1(S->hooks[HOOK_FIRE_TIMER], number(*(uint32_t*)context));
+  return INK_DONE;
+}
+static int32_t program_fire_timer(InkInstance* instance, uint32_t id) { return enter(instance, timer_body, &id); }
+
+static int32_t jobs_body(void* context) {
+  if (run_jobs(*(uint32_t*)context)) return INK_PENDING;
+  if (is_undefined(S->rejected)) return INK_DONE;
+  const Array* all = ARR(S->rejected);
+  S->rejected = UNDEFINED;
+  for (u32 i = 0; i < all->obj.cell.length; i++) {
+    const Value promise = all->items->items[i];
+    if (is_undefined(promise)) continue;
+    report_value(PROMISE(promise)->result, true);
+    return INK_FAILED;
+  }
+  return INK_DONE;
+}
+static int32_t program_run_jobs(InkInstance* instance, uint32_t limit) { return enter(instance, jobs_body, &limit); }
+
+static int32_t collect_body(void* context) {
+  if (S->started) gc_collect();
+  return INK_DONE;
+}
+static void program_collect(InkInstance* instance) { enter(instance, collect_body, NULL); }
+static int64_t program_idle(InkInstance* instance) { return -1; }
+
+static void program_interrupt(InkInstance* instance) { __atomic_store_n(&((Instance*)instance)->stack_limit, UINTPTR_MAX, __ATOMIC_SEQ_CST); }
+
+static void program_stop(InkInstance* stopped) {
+  Instance* instance = (Instance*)stopped;
+  heap_destroy(instance->heap);
+  free(instance->atoms); free(instance->atom_table); free(instance->jobs.items); free(instance->sites); free(instance->functions);
+  free(instance);
+}

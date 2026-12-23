@@ -1,0 +1,216 @@
+// The values, objects and helpers that compiled programs use. See ../README.md.
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stddef.h>
+#include <sys/mman.h>
+#include "ink_program.h"
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef int32_t i32;
+typedef uint64_t u64;
+typedef int64_t i64;
+
+#define likely(x) __builtin_expect(!!(x), 1)
+#define unlikely(x) __builtin_expect(!!(x), 0)
+#define COLD __attribute__((cold, noinline))
+#define INLINE __attribute__((always_inline)) static inline
+
+// Values
+//
+// A value is 64 bits. A number is its double. Everything else has one of these in its top 16 bits,
+// which no arithmetic produces, and a pointer or a small payload in the rest.
+
+typedef u64 Value;
+#define TAG(tag) ((u64)(tag) << 48)
+enum { T_UNDEFINED = 0xfff9, T_NULL, T_BOOL, T_SYMBOL, T_BIGINT, T_STRING, T_OBJECT };
+#define UNDEFINED TAG(T_UNDEFINED)
+#define NULLISH_END TAG(T_BOOL)
+#define JS_NULL TAG(T_NULL)
+#define JS_FALSE TAG(T_BOOL)
+#define JS_TRUE (TAG(T_BOOL) | 1)
+// Never visible to a program: an array element or a variable without a value.
+#define HOLE (UNDEFINED | 1)
+// A built-in function that nothing has read as a value yet, only called. The rest is its number.
+#define BUILTIN(index) (UNDEFINED | 1ull << 32 | (u32)(index))
+#define POINTER_MASK 0xffffffffffffull
+
+INLINE u32 tag(Value v) { return v >> 48; }
+INLINE bool is_number(Value v) { return v < UNDEFINED; }
+INLINE bool is_undefined(Value v) { return v == UNDEFINED; }
+INLINE bool is_nullish(Value v) { return v == UNDEFINED || v == JS_NULL; }
+INLINE bool is_bool(Value v) { return tag(v) == T_BOOL; }
+INLINE bool is_string(Value v) { return tag(v) == T_STRING; }
+INLINE bool is_symbol(Value v) { return tag(v) == T_SYMBOL; }
+INLINE bool is_bigint(Value v) { return tag(v) == T_BIGINT; }
+INLINE bool is_object(Value v) { return v >= TAG(T_OBJECT); }
+INLINE bool is_builtin(Value v) { return v >> 32 == (UNDEFINED >> 32 | 1); }
+INLINE void* pointer(Value v) { return (void*)(v & POINTER_MASK); }
+INLINE Value number(double d) { Value v; memcpy(&v, &d, 8); return v; }
+INLINE double to_double(Value v) { double d; memcpy(&d, &v, 8); return d; }
+INLINE Value boolean(bool b) { return JS_FALSE | b; }
+INLINE Value integer(i32 i) { return number(i); }
+
+// Heap cells
+
+enum Kind {
+  K_FREE, K_STRING, K_BIGINT, K_CELL, K_VECTOR, K_BYTES, K_SHAPE, K_PROPS,
+  // Everything from here on is an object.
+  K_OBJECT, K_ARRAY, K_FUNCTION, K_ERROR, K_BOXED, K_DATE, K_REGEXP, K_MAP, K_SET, K_WEAKMAP, K_WEAKSET, K_WEAKREF,
+  K_ITERATOR, K_GENERATOR, K_COROUTINE, K_PROMISE, K_BUFFER, K_TYPED, K_VIEW, K_PROXY,
+};
+
+typedef struct Cell { u8 kind, flags; u16 aux; u32 length; } Cell;
+
+enum { STR_WIDE = 1, STR_SLICE = 2 };
+// Characters are Latin-1 bytes or, with STR_WIDE, UTF-16 units. They follow the header, or with
+// STR_SLICE are at `data` inside the string `owner`. `hash` is 0 until it is needed, and `atom` is
+// 0 until the string is used as a property key.
+typedef struct Str { Cell cell; u32 hash, atom; union { u8 chars[8]; struct { const u8* data; struct Str* owner; } slice; }; } Str;
+typedef struct Box { Cell cell; Value value; } Box;
+typedef struct Vector { Cell cell; Value items[]; } Vector;
+typedef struct Bytes { Cell cell; u8 bytes[]; } Bytes;
+
+// Property keys are atoms: numbers for each different string and symbol.
+typedef u32 Key;
+enum { P_WRITABLE = 1, P_ENUMERABLE = 2, P_CONFIGURABLE = 4, P_ACCESSOR = 8, P_PLAIN = 7 };
+typedef struct Prop { Key key; u32 flags; } Prop;
+typedef struct Props { Cell cell; Prop items[]; } Props;
+
+enum { SHAPE_UNIQUE = 1, SHAPE_CLOSED = 2, SHAPE_PROTO = 4 };
+// Where an object's properties are. Objects made alike share a shape, and adding a property moves
+// an object to the next shape. A unique shape belongs to one object and changes in place.
+typedef struct Shape {
+  Cell cell;  // `length` is the number of properties.
+  Value proto;
+  Props* props;
+  Bytes* index;  // Hash table from key to slot + 1, for more than 8 properties.
+  struct Shape *children, *sibling;
+  Prop added;
+} Shape;
+
+typedef struct Obj { Cell cell; Shape* shape; Vector* more; } Obj;  // `aux` is the number of slots that follow.
+typedef struct Plain { Obj obj; Value slots[]; } Plain;
+typedef struct Array { Obj obj; Vector* items; } Array;  // `obj.cell.length` is the length.
+
+typedef struct Function Function;
+typedef Value (*Code)(Function* self, Value this_value, u32 argc, const Value* argv);
+enum { F_CONSTRUCTOR = 1, F_CLASS = 2, F_DERIVED = 4, F_ARROW = 8, F_ASYNC = 16, F_GENERATOR = 32, F_READS_TARGET = 64, F_BUILTIN = 128 };
+// A function can read `parameters` arguments, and never fewer than four. Those a call leaves out are
+// undefined. A built-in constructor has the number of its prototype in the upper half of `flags`.
+#define FEWEST_ARGUMENTS 4
+typedef struct FunctionInfo { Code code; Key name; u8 parameters, length; u16 flags; } FunctionInfo;
+typedef FunctionInfo Builtin;
+// Calling a class, a generator or an async function first runs something else than its body.
+typedef struct BodyInfo { FunctionInfo info; Code body; } BodyInfo;
+struct Function { Obj obj; const FunctionInfo* info; Value captured[]; };
+#define INFO(i) ((const FunctionInfo*)&(i))
+
+typedef struct Boxed { Obj obj; Value value; } Boxed;
+typedef struct Proxy { Obj obj; Value target, handler; } Proxy;
+
+// Exceptions
+
+// Iterators that are open, so that throwing past one closes it.
+typedef struct Iterator { struct Iterator* up; Value source, next; u32 index; bool done; } Iterator;
+typedef struct Try { struct Try* up; Iterator* iterators; u64 registers[20]; } Try;
+
+
+// The running instance
+
+#define CACHE_SIZE 512
+typedef struct CacheEntry { Shape* shape; Key key; u32 slot; Obj* holder; } CacheEntry;
+typedef struct Atom { Value value; u32 index, next; } Atom;
+#define NOT_INDEX 0xffffffffu
+
+enum Proto {
+  PROTO_OBJECT, PROTO_FUNCTION, PROTO_ARRAY, PROTO_STRING, PROTO_NUMBER, PROTO_BOOLEAN, PROTO_SYMBOL, PROTO_BIGINT,
+  PROTO_ERROR, PROTO_TYPE_ERROR, PROTO_RANGE_ERROR, PROTO_SYNTAX_ERROR, PROTO_REFERENCE_ERROR, PROTO_URI_ERROR, PROTO_EVAL_ERROR, PROTO_AGGREGATE_ERROR,
+  PROTO_ITERATOR, PROTO_ARRAY_ITERATOR, PROTO_MAP_ITERATOR, PROTO_SET_ITERATOR, PROTO_STRING_ITERATOR, PROTO_REGEXP_ITERATOR, PROTO_ITERATOR_HELPER,
+  PROTO_GENERATOR, PROTO_ASYNC_GENERATOR, PROTO_ASYNC_ITERATOR,
+  PROTO_PROMISE, PROTO_DATE, PROTO_REGEXP, PROTO_MAP, PROTO_SET, PROTO_WEAKMAP, PROTO_WEAKSET, PROTO_WEAKREF,
+  PROTO_BUFFER, PROTO_VIEW, PROTO_TYPED,
+  PROTO_INT8, PROTO_UINT8, PROTO_UINT8C, PROTO_INT16, PROTO_UINT16, PROTO_INT32, PROTO_UINT32, PROTO_FLOAT32, PROTO_FLOAT64, PROTO_BIGINT64, PROTO_BIGUINT64,
+  PROTO_COUNT,
+};
+
+// Calls from the host into the program. The program's side sets them.
+enum { HOOK_RECEIVE, HOOK_RESOLVE, HOOK_FIRE_TIMER, HOOK_COUNT };
+
+typedef struct Instance {
+  Try* top;             // These two come first, for js_try.
+  Iterator* iterators;
+  uintptr_t stack_limit;
+  Value exception;
+  struct Heap* heap;
+  uintptr_t stack_top;
+  uintptr_t main_top;           // The end of the stack the host calls on.
+  struct Coroutine *running, *coroutines;
+  void* free_stacks;
+  Atom* atoms;
+  u32 atom_count, atom_capacity;
+  u32 *atom_table, atom_mask;
+  Shape* empty;                 // No properties and no prototype.
+  Shape* plain[PROTO_COUNT];    // No properties, with each built-in prototype.
+  Value protos[PROTO_COUNT];
+  Value statics[PROTO_COUNT];   // Constructors, once something has read them as values.
+  Value* functions;             // The same for every built-in function.
+  Value global;
+  Value new_target;             // For the function being constructed.
+  struct Jobs { Value* items; u32 first, count, capacity; } jobs;
+  Value rejected;               // An array of promises rejected with nothing to handle that, or undefined.
+  Value hooks[HOOK_COUNT];
+  const InkHost* host;
+  u32 entry;
+  bool failed, started;
+  Try guard;                    // Where a call from the host resumes after `die`.
+  char message[128];
+  CacheEntry cache[CACHE_SIZE];
+  Value* sites;                 // What each literal in the program keeps: a shape, a pattern, or a template's strings.
+  Value globals[];
+} Instance;
+
+#if defined(__aarch64__)
+register Instance* S __asm__("x28");
+#else
+static __thread Instance* S;
+#endif
+#define G(index) (S->globals[index])
+
+#define OBJ(v) ((Obj*)pointer(v))
+#define STR(v) ((Str*)pointer(v))
+#define ARR(v) ((Array*)pointer(v))
+#define FUNCTION(v) ((Function*)pointer(v))
+INLINE Value object(const void* o) { return TAG(T_OBJECT) | (u64)(uintptr_t)o; }
+INLINE Value string(const Str* s) { return TAG(T_STRING) | (u64)(uintptr_t)s; }
+INLINE bool is_kind(Value v, enum Kind kind) { return is_object(v) && OBJ(v)->cell.kind == kind; }
+INLINE bool is_array(Value v) { return is_kind(v, K_ARRAY); }
+INLINE bool is_function(Value v) { return is_kind(v, K_FUNCTION) || is_builtin(v); }
+
+#define ATOM_VALUE(key) (S->atoms[key].value)
+#define TEXT(name) ATOM_VALUE(A_##name)
+#define TEXT_OF(key) ATOM_VALUE(key)
+#define SYMBOL(key) (TAG(T_SYMBOL) | (u32)(key))
+#define SLOT(v, index) (((Plain*)pointer(v))->slots[index])
+#define CELL(v) (((Box*)pointer(v))->value)
+#define CAPTURED(index) (self->captured[index])
+// Code that runs once is worth keeping small, not fast.
+#define ONCE __attribute__((minsize, noinline))
+
+// Properties of built-in objects: a list for each object, after an entry that says which object.
+enum { INSTALL_HOLDER, INSTALL_VALUE, INSTALL_CONSTANT, INSTALL_TEXT, INSTALL_GET, INSTALL_SET };
+typedef struct Install { Key name; u32 kind; Value value; } Install;
+#define HOLDER_STATIC(proto) (PROTO_COUNT + (proto))
+#define js_leave(frame) (S->top = (frame)->up)
+
+INLINE const u8* str_chars(const Str* s) { return s->cell.flags & STR_SLICE ? s->slice.data : s->chars; }
+INLINE u32 str_at(const Str* s, u32 i) { const u8* c = str_chars(s); return s->cell.flags & STR_WIDE ? ((const u16*)c)[i] : c[i]; }
+
+INLINE Value* slot(Obj* o, u32 index) {
+  return index < o->cell.aux ? &((Plain*)o)->slots[index] : &o->more->items[index - o->cell.aux];
+}

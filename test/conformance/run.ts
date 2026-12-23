@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { checkout, fetched } from "./fetch";
 import { excludedCode, excludedDirectories, excludedFeatures, excludedFlags, excludedParse, included } from "./slice";
-import { programFlags } from "../native/program";
+import { nativeCompiler, programCompiler, programFlags } from "../native/program";
 
 const { values } = parseArgs({
   options: {
@@ -22,10 +22,14 @@ const engine = values.engine!;
 if (engine !== "quickjs" && engine !== "compiled") throw new Error("Engine must be quickjs or compiled.");
 if (!fetched()) throw new Error("test262 is missing. Run bun test/conformance/fetch.ts");
 
+// The two compilers have their own outcomes.
+const label = engine === "compiled" && nativeCompiler ? "native" : engine;
+
 const root = resolve(import.meta.dir, "../..");
 const output = resolve(root, "target/conformance");
 const work = join(output, "work", `${engine}-${process.pid}`);
-const runner = resolve(root, "target/ink-dev/ink-conformance");
+// INK_TEST_RUNNER names a runner that is already built, such as another checkout's.
+const runner = process.env.INK_TEST_RUNNER ?? resolve(root, "target/ink-dev/ink-conformance");
 const jobs = Number(values.jobs);
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a positive number.");
 // Compiled tests share a library in groups, because macOS takes a while to check each new one.
@@ -128,7 +132,7 @@ function judge(test: Test, kind: string, text: string): Outcome {
 // Outcomes of earlier runs, keyed by what was run: the runner, the C compiler and its flags,
 // and the script, or for a compiled test the C it compiles to.
 const cache = new Map<string, Outcome>();
-const cacheFile = join(output, `${engine}.cache`);
+const cacheFile = join(output, `${label}.cache`);
 let tools: string;
 
 async function openCache() {
@@ -169,7 +173,7 @@ const keyOf = (test: Test, flags: string[], program: string) =>
   sha(tools, flags.join(" "), String(test.async), test.negative ?? "", program);
 
 // A program's name is all that differs between the C of a test in one place in a group and in another.
-const programName = /(#define INK_PROGRAM )p\d+\b/g;
+const programName = /(#define INK_PROGRAM |\bink_program_)p\d+\b/g;
 
 async function execute(group: Test[], id: string, flags: string[]): Promise<Outcome[]> {
   const directory = join(work, id);
@@ -187,7 +191,7 @@ async function execute(group: Test[], id: string, flags: string[]): Promise<Outc
         continue;
       }
       const source = join(directory, `${name}.c`);
-      const compiled = await spawn([process.execPath, resolve(root, "crates/ink-runtime/program/compile.js"), script, source, name], 600_000);
+      const compiled = await spawn([process.execPath, programCompiler, script, source, name], 600_000);
       if (compiled.code !== 0) {
         outcomes[index] = failedStep("compiler", compiled);
         continue;
@@ -251,9 +255,9 @@ async function pool<T, R>(items: T[], run: (item: T, index: number) => Promise<R
   return results;
 }
 
-const cargo = Bun.spawnSync(["cargo", "build", "--quiet", "--profile", "ink-dev", "-p", "ink-test", "--bin", "ink-conformance"],
+const cargo = process.env.INK_TEST_RUNNER ? undefined : Bun.spawnSync(["cargo", "build", "--quiet", "--profile", "ink-dev", "-p", "ink-test", "--bin", "ink-conformance"],
   { cwd: root, stdout: "inherit", stderr: "inherit" });
-if (cargo.exitCode) throw new Error("Could not build the conformance runner.");
+if (cargo?.exitCode) throw new Error("Could not build the conformance runner.");
 await mkdir(work, { recursive: true });
 
 const paths = (await Promise.all(included.map(directory => files(join(checkout, directory))))).flat()
@@ -285,10 +289,10 @@ if (engine === "compiled" && !values.release) {
   }
 }
 await rm(work, { recursive: true, force: true });
-await writeFile(join(output, `${engine}-failures.json`), JSON.stringify(Object.fromEntries(failures), null, 1) + "\n");
+await writeFile(join(output, `${label}-failures.json`), JSON.stringify(Object.fromEntries(failures), null, 1) + "\n");
 
 // The expected failures: a `#` line names the reason for the tests under it.
-const expectedFile = resolve(import.meta.dir, "expected", `${engine}.txt`);
+const expectedFile = resolve(import.meta.dir, "expected", `${label}.txt`);
 const groups: { reason: string; paths: string[] }[] = [];
 if (existsSync(expectedFile)) {
   for (const line of (await readFile(expectedFile, "utf8")).split("\n")) {
@@ -316,12 +320,12 @@ if (values.update) {
     .map(group => `# ${group.reason}\n${group.paths.join("\n")}\n`).join("\n"));
 } else {
   for (const path of unexpectedFailures) console.log(`FAIL ${path}\n    ${failures.get(path)}`);
-  for (const path of unexpectedPasses) console.log(`PASSES, but listed in expected/${engine}.txt: ${path}`);
-  for (const path of stale) console.log(`NOT IN THE SLICE, but listed in expected/${engine}.txt: ${path}`);
+  for (const path of unexpectedPasses) console.log(`PASSES, but listed in expected/${label}.txt: ${path}`);
+  for (const path of stale) console.log(`NOT IN THE SLICE, but listed in expected/${label}.txt: ${path}`);
 }
 for (const difference of differences) console.log(`DIFFERS WHEN OPTIMISED ${difference}`);
 
 const unexpected = (values.update ? 0 : unexpectedFailures.length + unexpectedPasses.length + stale.length) + differences.length;
-console.log(`\n${tests.length - failures.size} of ${tests.length} tests pass on ${engine} (${failures.size} fail) in ${Math.round((Date.now() - started) / 1000)} s`);
+console.log(`\n${tests.length - failures.size} of ${tests.length} tests pass on ${label} (${failures.size} fail) in ${Math.round((Date.now() - started) / 1000)} s`);
 console.log(`${tests.length - unexpected} pass\n${unexpected} fail`);
 process.exitCode = unexpected ? 1 : 0;

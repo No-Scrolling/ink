@@ -1,0 +1,160 @@
+// Throwing, catching and running out of stack or memory.
+
+// `js_try` links a frame and saves the registers a function must keep, then returns 0. Throwing
+// returns from it again, with 1. It is assembly because the C library's version also encodes every
+// register and saves signals.
+#if defined(__aarch64__)
+__attribute__((naked, noinline, returns_twice)) static int js_try(Try* frame) {
+  __asm__(
+    "ldp x9, x10, [x28]\n"
+    "stp x9, x10, [x0]\n"
+    "str x0, [x28]\n"
+    "mov x9, sp\n"
+    "stp x19, x20, [x0, #16]\n"
+    "stp x21, x22, [x0, #32]\n"
+    "stp x23, x24, [x0, #48]\n"
+    "stp x25, x26, [x0, #64]\n"
+    "stp x27, x29, [x0, #80]\n"
+    "stp x30, x9, [x0, #96]\n"
+    "stp d8, d9, [x0, #112]\n"
+    "stp d10, d11, [x0, #128]\n"
+    "stp d12, d13, [x0, #144]\n"
+    "stp d14, d15, [x0, #160]\n"
+    "mov w0, #0\n"
+    "ret\n");
+}
+__attribute__((naked, noinline, noreturn)) static void unwind_to(Try* frame) {
+  __asm__(
+    "ldp x19, x20, [x0, #16]\n"
+    "ldp x21, x22, [x0, #32]\n"
+    "ldp x23, x24, [x0, #48]\n"
+    "ldp x25, x26, [x0, #64]\n"
+    "ldp x27, x29, [x0, #80]\n"
+    "ldp x30, x9, [x0, #96]\n"
+    "ldp d8, d9, [x0, #112]\n"
+    "ldp d10, d11, [x0, #128]\n"
+    "ldp d12, d13, [x0, #144]\n"
+    "ldp d14, d15, [x0, #160]\n"
+    "mov sp, x9\n"
+    "mov w0, #1\n"
+    "ret\n");
+}
+#else
+#error "Compiled programs need arm64"
+#endif
+
+__attribute__((noreturn)) static void js_throw(Value v) {
+  Try* frame = S->top;
+  // An iterator that a loop above was in the middle of hears that it is over.
+  while (S->iterators != frame->iterators) {
+    S->exception = v;
+    js_close_quietly(S->iterators);
+  }
+  S->exception = v;
+  S->top = frame->up;
+  unwind_to(frame);
+}
+
+static Value error_new(enum Proto type, Str* message) {
+  Obj* e = gc_alloc(sizeof(Plain) + 2 * 8, K_ERROR);
+  e->cell.aux = 2;
+  e->shape = S->plain[type];
+  const Value error = object(e);
+  if (message) js_define(error, A_message, string(message), P_WRITABLE | P_CONFIGURABLE);
+  return error;
+}
+
+COLD __attribute__((noreturn)) static void throw_text(enum Proto type, Str* message) { js_throw(error_new(type, message)); }
+COLD __attribute__((noreturn)) static void js_error(enum Proto type, const char* message) { throw_text(type, str_latin(message, strlen(message))); }
+COLD __attribute__((noreturn)) static void js_type_error(const char* message) { js_error(PROTO_TYPE_ERROR, message); }
+
+COLD __attribute__((noreturn)) static void out_of_memory(void) { die("InternalError: out of memory"); }
+
+COLD __attribute__((noreturn)) static void js_stack_overflow(void) {
+  __atomic_thread_fence(__ATOMIC_ACQUIRE);
+  if (host_stopped()) die("InternalError: interrupted");
+  // Room to make the error.
+  const uintptr_t limit = S->stack_limit;
+  __atomic_store_n(&S->stack_limit, limit - 64 * 1024, __ATOMIC_SEQ_CST);
+  const Value error = error_new(PROTO_RANGE_ERROR, str_latin("Maximum call stack size exceeded", 32));
+  __atomic_store_n(&S->stack_limit, limit, __ATOMIC_SEQ_CST);
+  // The host may have raised the limit meanwhile.
+  if (host_stopped()) die("InternalError: interrupted");
+  js_throw(error);
+}
+
+// Every function starts with this. The host raises the limit to stop a program.
+INLINE void js_enter(void) {
+  if (unlikely((uintptr_t)__builtin_frame_address(0) < __atomic_load_n(&S->stack_limit, __ATOMIC_RELAXED))) js_stack_overflow();
+}
+
+COLD __attribute__((noreturn)) static void js_uninitialised(Key name) {
+  Builder b = { 0 };
+  build_text(&b, "Cannot access '");
+  build_str(&b, STR(S->atoms[name].value));
+  build_text(&b, "' before initialization");
+  throw_text(PROTO_REFERENCE_ERROR, build_end(&b));
+}
+// A `let`, `const` or class that may not have a value yet.
+INLINE Value js_checked(Value v, Key name) {
+  if (unlikely(v == HOLE)) js_uninitialised(name);
+  return v;
+}
+COLD __attribute__((noreturn)) static void js_constant(Key name) {
+  Builder b = { 0 };
+  build_text(&b, "Assignment to constant variable '");
+  build_str(&b, STR(S->atoms[name].value));
+  build_text(&b, "'");
+  throw_text(PROTO_TYPE_ERROR, build_end(&b));
+}
+COLD __attribute__((noreturn)) static void js_undeclared(Key name) {
+  Builder b = { 0 };
+  build_str(&b, STR(S->atoms[name].value));
+  build_text(&b, " is not defined");
+  throw_text(PROTO_REFERENCE_ERROR, build_end(&b));
+}
+
+// Error and the constructors that extend it
+
+static Value error_construct(enum Proto type, Value message, Value options) {
+  const Value target = js_take_new_target();
+  const Value error = error_new(type, NULL);
+  OBJ(error)->shape = shape_for(target, type);
+  if (!is_undefined(message)) js_define(error, A_message, string(js_string(message)), P_WRITABLE | P_CONFIGURABLE);
+  if (is_object(options) && js_has(options, A_cause)) js_define(error, A_cause, js_get(options, A_cause), P_WRITABLE | P_CONFIGURABLE);
+  return error;
+}
+//: new Error(1) ERROR
+static Value error_error(Function* f, Value self, u32 argc, const Value* argv) { return error_construct(PROTO_ERROR, argv[0], argv[1]); }
+//: new TypeError(1) TYPE_ERROR
+static Value error_type(Function* f, Value self, u32 argc, const Value* argv) { return error_construct(PROTO_TYPE_ERROR, argv[0], argv[1]); }
+//: new RangeError(1) RANGE_ERROR
+static Value error_range(Function* f, Value self, u32 argc, const Value* argv) { return error_construct(PROTO_RANGE_ERROR, argv[0], argv[1]); }
+//: new SyntaxError(1) SYNTAX_ERROR
+static Value error_syntax(Function* f, Value self, u32 argc, const Value* argv) { return error_construct(PROTO_SYNTAX_ERROR, argv[0], argv[1]); }
+//: new ReferenceError(1) REFERENCE_ERROR
+static Value error_reference(Function* f, Value self, u32 argc, const Value* argv) { return error_construct(PROTO_REFERENCE_ERROR, argv[0], argv[1]); }
+//: new URIError(1) URI_ERROR
+static Value error_uri(Function* f, Value self, u32 argc, const Value* argv) { return error_construct(PROTO_URI_ERROR, argv[0], argv[1]); }
+//: new EvalError(1) EVAL_ERROR
+static Value error_eval(Function* f, Value self, u32 argc, const Value* argv) { return error_construct(PROTO_EVAL_ERROR, argv[0], argv[1]); }
+
+//= Error.prototype.message ""
+//= Error.prototype.name "Error"
+//= TypeError.prototype.name "TypeError"
+//= RangeError.prototype.name "RangeError"
+//= SyntaxError.prototype.name "SyntaxError"
+//= ReferenceError.prototype.name "ReferenceError"
+//= URIError.prototype.name "URIError"
+//= EvalError.prototype.name "EvalError"
+
+//: Error.prototype.toString(0) S
+static Value error_to_string(Function* f, Value self, u32 argc, const Value* argv) {
+  if (!is_object(self)) js_type_error("Error.prototype.toString requires that 'this' be an Object");
+  const Value name = js_get(self, A_name), message = js_get(self, A_message);
+  Str* first = is_undefined(name) ? str_latin("Error", 5) : js_string(name);
+  Str* second = is_undefined(message) ? STR(EMPTY_STRING) : js_string(message);
+  if (!first->cell.length) return string(second);
+  if (!second->cell.length) return string(first);
+  return string(str_concat(str_concat(first, str_latin(": ", 2)), second));
+}
