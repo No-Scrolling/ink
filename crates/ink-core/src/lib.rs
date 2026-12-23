@@ -4072,6 +4072,7 @@ impl Engine {
         self.layout_node(node, rect, true);
     }
 
+    #[inline]
     fn layout_node(&mut self, node: &Node, rect: Rect, screen_bottom_inset: bool) {
         let previous = std::mem::replace(&mut self.layout_owner, node.identity);
         self.layout_reused(node, rect, screen_bottom_inset);

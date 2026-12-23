@@ -93,6 +93,7 @@ impl Ranges {
     }
 }
 
+#[inline]
 fn children(node: &Node) -> &[Node] {
     match &*node.kind {
         NodeKind::Stack { children, .. }

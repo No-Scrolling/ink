@@ -533,6 +533,8 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
                 // The Light Phone's fast cores reorder instructions themselves. Left as they are chosen, the
                 // same steps come out as the same bytes, which compress better.
                 "-Cllvm-args=-enable-post-misched=false",
+                // Small functions which run often say themselves that they are worth copying into their callers.
+                "-Cllvm-args=-inline-threshold=10",
                 // Cargo rebuilds everything when its flags change, and does not know about the wrapper.
                 "--cfg=light_phone_${lightPhone.hashCode().toUInt()}",
             ).joinToString(" "),

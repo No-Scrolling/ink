@@ -117,6 +117,7 @@ impl<'a> Decoder<'a> {
         if self.at == self.bytes.len() { Ok(()) } else { Err(DecodeError::Malformed) }
     }
 
+    #[inline]
     fn byte(&mut self) -> Result<u8, DecodeError> {
         let byte = *self.bytes.get(self.at).ok_or(DecodeError::Malformed)?;
         self.at += 1;
@@ -156,6 +157,7 @@ impl<'a> Decoder<'a> {
         self.enter(OBJECT)
     }
 
+    #[inline]
     fn enter(&mut self, tag: u8) -> Result<bool, DecodeError> {
         if self.bytes.get(self.at) != Some(&tag) {
             return Ok(false);
