@@ -1787,10 +1787,10 @@ fn empty_screen() -> Node {
 }
 
 fn canvas_colour(props: &Props, key: Prop) -> Result<Option<super::Colour>> {
-    colour(props.get(key), key.name())
+    colour(props.get(key), key)
 }
 
-fn colour(value: Option<&Json>, key: &str) -> Result<Option<super::Colour>> {
+fn colour(value: Option<&Json>, key: impl Display) -> Result<Option<super::Colour>> {
     let Some(value) = value else { return Ok(None); };
     let hex = value.as_str().and_then(|value| value.strip_prefix('#'))
         .filter(|value| value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))

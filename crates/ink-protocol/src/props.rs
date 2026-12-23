@@ -67,21 +67,21 @@ impl Prop {
 
     /// Native code reads no other property.
     pub(crate) fn named(name: &str) -> Option<Self> {
-        names().position(|known| known == name).map(|index| Self(index as u8))
+        names().position(|known| known == name.as_bytes()).map(|index| Self(index as u8))
     }
 
     pub fn name(self) -> &'static str {
-        names().nth(self.0.into()).unwrap_or_default()
+        names().nth(self.0.into()).and_then(|name| std::str::from_utf8(name).ok()).unwrap_or_default()
     }
 }
 
-fn names() -> impl Iterator<Item = &'static str> {
+fn names() -> impl Iterator<Item = &'static [u8]> {
     let mut rest = &TEXT[..];
     std::iter::from_fn(move || {
         let (&length, text) = rest.split_first()?;
         let (name, after) = text.split_at_checked(length.into())?;
         rest = after;
-        std::str::from_utf8(name).ok()
+        Some(name)
     })
 }
 
