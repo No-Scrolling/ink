@@ -1,7 +1,7 @@
 //! Read-only query workers, shared by embedded and platform SQLite backends.
 use crate::{Cancellation, Connection, DatabaseBackend, Failure};
-use ink_runtime::{Jobs, NativeCall, Responder};
 use ink_protocol::SmallMap;
+use ink_runtime::{Jobs, NativeCall, Responder};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
