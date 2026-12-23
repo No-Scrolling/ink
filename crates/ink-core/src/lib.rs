@@ -16,6 +16,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub use ink_protocol::SmolStr;
 
+mod arabic;
 mod fonts;
 #[cfg(feature = "ui-canvas")]
 mod canvas;
