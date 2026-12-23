@@ -216,6 +216,8 @@ try {
   await adb(["shell", "am", "force-stop", packageName], "stop-between-phases");
   const reopened = await observe(2);
   contract("app Rust JNI exports load from the combined Ink library", () => equal(first.rustPackaging, "31415"));
+  contract("native adapters receive text as it is and other payloads as JSON", () =>
+    deepStrictEqual(first.nativePayloads, ["", 'a "quoted"\nline', '{"text":"é"}', "null"]));
   contract("store migration decodes and commits the upgraded value", () => {
     equal(first.migrated, 42); equal(first.migrations, 1); equal(first.committedMigration, 42);
   });

@@ -93,6 +93,8 @@ async function observe() {
       details.migrations = migrations;
     } else {
       details.rustPackaging = await callNative("packaging", "probe", {});
+      details.nativePayloads = await Promise.all(["", 'a "quoted"\nline', { text: "é" }, null]
+        .map(payload => callNative("packaging", "echo", payload)));
       const old = createStore({ key: "counter", version: 1, initial: 0, decode });
       await old.set(41);
       details.migrated = await current.get();
