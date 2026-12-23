@@ -123,9 +123,10 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeHasProgramWorker(
     _class: JClass<'_>,
 ) -> jboolean {
     #[cfg(feature = "compiled")]
-    return unsafe { &ink_program_app }.has(ink_runtime::Entry::Worker) as jboolean;
+    let worker = unsafe { &ink_program_app }.has(ink_runtime::Entry::Worker);
     #[cfg(not(feature = "compiled"))]
-    false as jboolean
+    let worker = false;
+    worker as jboolean
 }
 
 #[unsafe(no_mangle)]
