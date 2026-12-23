@@ -7,8 +7,10 @@ use std::time::Instant;
 use ink_core::PerfTraceSection;
 use ink_core::{
     CameraPortal, CameraPreviewKind, ControllerId, Engine, ImageUpdate, MapPortal, NativeRequestKind, primary_font_data,
-    PointerOutcome, Rect, ResourceError, ResourceErrorKind, TextEdit, TextInputAction,
+    PointerOutcome, Rect, ResourceError, ResourceErrorKind, TextEdit,
 };
+#[cfg(feature = "text-input")]
+use ink_core::TextInputAction;
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
 use crate::java::{Env, JByteArray, JByteBuffer, JClass, JIntArray, JObject, JString, jboolean, jfloat, jint, jlong};
 #[cfg(feature = "audio")]
@@ -637,14 +639,6 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrewarm(
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDiscardPrewarm(_env: Env<'_>, _class: JClass<'_>) {
-    if let Ok(mut prewarm) = PREWARMED_RENDERER.lock() {
-        prewarm.closed = true;
-        prewarm.preparation = None;
-    }
-}
-
 /// Ink's regular primary face: the system sans-serif when Ink draws it, otherwise Roboto.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrimaryFont<'local>(
@@ -653,26 +647,6 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrimaryFont<'local>(
 ) -> JByteBuffer<'local> {
     let (data, _) = primary_font_data();
     env.direct_buffer(data)
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrimaryFontIndex(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-) -> jint {
-    primary_font_data().1 as jint
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCameraReviewReady(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-) -> jboolean {
-    if !cfg!(feature = "camera") { return true as jboolean; }
-    engine(handle)
-        .map(locked)
-        .is_none_or(|engine| engine.engine.camera_review_ready()) as jboolean
 }
 
 #[unsafe(no_mangle)]
@@ -798,24 +772,6 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAttachSurface(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetKeyboardInset(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-    height: jint,
-) -> jboolean {
-    let Some(engine) = engine(handle) else {
-        return false;
-    };
-    let mut engine = locked(engine);
-    let changed = engine.engine.set_keyboard_inset(height.max(0) as u32);
-    if changed {
-        engine.notify_layout_inputs();
-    }
-    changed
-}
-
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetDisplayCutouts(
     env: Env<'_>,
     _class: JClass<'_>,
@@ -852,70 +808,6 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeResize(
     };
     let mut engine = locked(engine);
     engine.resize(dimension(width), dimension(height));
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetViewportScale(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-    scale: jfloat,
-) {
-    if let Some(engine) = engine(handle) {
-        let mut engine = locked(engine);
-        if engine.engine.set_viewport_scale(scale) {
-            engine.notify_layout_inputs();
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageWaitRemaining(
-    _env: Env<'_>, _class: JClass<'_>, handle: jlong,
-) -> jlong {
-    engine(handle).map(locked)
-        .map_or(0, |engine| engine.engine.image_wait_remaining_ms() as jlong)
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeHasSceneAnimations(
-    _env: Env<'_>, _class: JClass<'_>, handle: jlong,
-) -> jboolean {
-    engine(handle).map(locked)
-        .is_some_and(|engine| engine.engine.has_scene_animations()) as jboolean
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextSceneFrame(
-    _env: Env<'_>, _class: JClass<'_>, handle: jlong,
-) -> jlong {
-    engine(handle).map(locked)
-        .and_then(|engine| engine.engine.next_scene_frame())
-        .map_or(-1, |delay| delay.as_millis().min(jlong::MAX as u128) as jlong)
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAnimateScene(
-    _env: Env<'_>, _class: JClass<'_>, handle: jlong,
-) -> jboolean {
-    engine(handle).map(locked)
-        .is_some_and(|mut engine| engine.engine.animate_scene()) as jboolean
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeFrameReady(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-) -> jboolean {
-    engine(handle)
-        .map(locked)
-        .is_some_and(|engine| {
-            engine
-                .surface
-                .as_ref()
-                .is_none_or(|surface| surface.renderer.frame_ready())
-        }) as jboolean
 }
 
 #[unsafe(no_mangle)]
@@ -973,20 +865,6 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchUpdate(
     engine(handle)
         .map(locked)
         .map_or(0, |mut engine| engine.image_pinch_update(scale, x, y))
-}
-
-#[cfg(feature = "image")]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchEnd(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-) {
-    if let Some(engine) = engine(handle)
-        && let mut engine = locked(engine)
-    {
-        engine.engine.image_pinch_end();
-    }
 }
 
 #[cfg(feature = "image")]
@@ -1075,40 +953,6 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeInstallSystemGlyph(
         return engine.install_system_glyph(request_id as u64, &pixels) as jboolean;
     }
     false
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeBack(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-) -> jboolean {
-    engine(handle)
-        .map(locked)
-        .is_some_and(|mut engine| engine.back()) as jboolean
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInputState(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-) -> jint {
-    if !cfg!(feature = "text-input") { return 0; }
-    engine(handle)
-        .map(locked)
-        .map(|engine| {
-            let action = match engine.engine.text_input_action() {
-                TextInputAction::Return => 0,
-                TextInputAction::Search => 1,
-                TextInputAction::Done => 2,
-            };
-            // Match syncTextInput: active, numeric, then the keyboard action.
-            engine.engine.text_input_active() as jint
-                | ((engine.engine.text_input_numeric() as jint) << 1)
-                | (action << 2)
-        })
-        .unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
@@ -1380,19 +1224,6 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeFailRequest(
         }) as jboolean
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteAction(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-    request_id: jlong,
-) -> jboolean {
-    engine(handle)
-        .map(locked)
-        .is_some_and(|mut engine| engine.engine.complete_native_action(request_id as u64))
-        as jboolean
-}
-
 #[cfg(feature = "audio")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioActivate(
@@ -1416,55 +1247,6 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioActivate(
 
 #[cfg(feature = "audio")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioDeactivate(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-    controller: jlong,
-) {
-    if let Some(engine) = engine(handle).map(locked) {
-        engine
-            .audio
-            .deactivate(ControllerId::new(controller as usize));
-    }
-}
-
-#[cfg(feature = "audio")]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioSetEnabled(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-    controller: jlong,
-    enabled: jboolean,
-) -> jboolean {
-    engine(handle)
-        .map(locked)
-        .is_some_and(|engine| {
-            engine
-                .audio
-                .set_enabled(ControllerId::new(controller as usize), enabled)
-        }) as jboolean
-}
-
-#[cfg(feature = "audio")]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioObserve(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-    controller: jlong,
-    observed: jboolean,
-) -> jboolean {
-    engine(handle)
-        .map(locked)
-        .is_some_and(|engine| {
-            engine.audio.observe(ControllerId::new(controller as usize), observed)
-        }) as jboolean
-}
-
-#[cfg(feature = "audio")]
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioSamples(
     env: Env<'_>,
     _class: JClass<'_>,
@@ -1479,29 +1261,102 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioSamples(
     } else { false as jboolean }
 }
 
+/// Every call which takes at most one number and gives back at most one. As methods of their own,
+/// each would add an exported name, a lookup of the engine and a stub on both sides to every app.
+/// The numbers are those in `InkNative`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDetachSurface(
+pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCall(
     _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
-) {
+    method: jint,
+    argument: jlong,
+) -> jlong {
+    match method {
+        0 => {
+            if let Ok(mut prewarm) = PREWARMED_RENDERER.lock() {
+                prewarm.closed = true;
+                prewarm.preparation = None;
+            }
+            return 0;
+        }
+        1 => return primary_font_data().1 as jlong,
+        2 => {
+            let retired = engines().lock().ok().and_then(|mut engines| engines.active.remove(&handle));
+            if let Some(retired) = retired {
+                std::thread::spawn(move || drop(retired));
+            }
+            return 0;
+        }
+        _ => {}
+    }
     let Some(engine) = engine(handle) else {
-        return;
+        // An engine which is gone has nothing to wait for, and no next frame.
+        return match method { 3 => 1, 4 => -1, _ => 0 };
     };
     let mut engine = locked(engine);
-    engine.detach();
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDestroy(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-) {
-    let retired = engines().lock().ok().and_then(|mut engines| engines.active.remove(&handle));
-    if let Some(retired) = retired {
-        std::thread::spawn(move || drop(retired));
-    }
+    (match method {
+        3 => !cfg!(feature = "camera") || engine.engine.camera_review_ready(),
+        4 => return engine.engine.next_scene_frame()
+            .map_or(-1, |delay| delay.as_millis().min(jlong::MAX as u128) as jlong),
+        5 => return engine.engine.image_wait_remaining_ms() as jlong,
+        6 => engine.engine.has_scene_animations(),
+        7 => engine.engine.animate_scene(),
+        8 => engine.surface.as_ref().is_none_or(|surface| surface.renderer.frame_ready()),
+        9 => javascript::drain(&mut engine),
+        10 => engine.engine.scene().light,
+        11 => engine.back(),
+        12 => {
+            engine.detach();
+            false
+        }
+        13 => engine.engine.complete_native_action(argument as u64),
+        14 => {
+            let changed = engine.engine.set_keyboard_inset(argument.clamp(0, u32::MAX.into()) as u32);
+            if changed {
+                engine.notify_layout_inputs();
+            }
+            changed
+        }
+        15 => {
+            if engine.engine.set_viewport_scale(f32::from_bits(argument as u32)) {
+                engine.notify_layout_inputs();
+            }
+            false
+        }
+        16 => {
+            engine.engine.remove_playback_clock(argument as u64);
+            false
+        }
+        #[cfg(feature = "text-input")]
+        17 => {
+            let action = match engine.engine.text_input_action() {
+                TextInputAction::Return => 0,
+                TextInputAction::Search => 1,
+                TextInputAction::Done => 2,
+            };
+            // Match syncTextInput: active, numeric, then the keyboard action.
+            return jlong::from(engine.engine.text_input_active())
+                | (jlong::from(engine.engine.text_input_numeric()) << 1)
+                | (action << 2);
+        }
+        #[cfg(feature = "image")]
+        18 => {
+            engine.engine.image_pinch_end();
+            false
+        }
+        #[cfg(feature = "audio")]
+        19 => {
+            engine.audio.deactivate(ControllerId::new(argument as usize));
+            false
+        }
+        // The low bit of the argument is the setting, the rest the controller.
+        #[cfg(feature = "audio")]
+        20 => engine.audio.set_enabled(ControllerId::new((argument >> 1) as usize), argument & 1 != 0),
+        #[cfg(feature = "audio")]
+        21 => engine.audio.observe(ControllerId::new((argument >> 1) as usize), argument & 1 != 0),
+        _ => false,
+    }) as jlong
 }
 
 #[derive(Default)]

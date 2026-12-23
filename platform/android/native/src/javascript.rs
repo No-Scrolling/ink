@@ -333,40 +333,6 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDrainJavaScript(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-) -> jboolean {
-    let Some(engine) = engine(handle) else {
-        return false as jboolean;
-    };
-    let mut engine = locked(engine);
-    #[cfg(feature = "audio")]
-    let audio_changed = engine.publish_audio();
-    #[cfg(not(feature = "audio"))]
-    let audio_changed = false;
-    let Some(mut script) = engine.script.take() else {
-        return false as jboolean;
-    };
-    let _affinity = ink_runtime::cpu_affinity::prefer_performance();
-    match script.drain(&mut engine.engine) {
-        Ok(changed) => {
-            engine.script = Some(script);
-            (changed || audio_changed) as jboolean
-        }
-        Err(error) => {
-            android_log(
-                ANDROID_LOG_ERROR,
-                &format!("JavaScript app failed: {error:#}"),
-            );
-            engine.javascript_error = Some(format!("{error:#}"));
-            false as jboolean
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptCalls<'local>(
     env: Env<'local>,
     _class: JClass<'local>,
@@ -404,17 +370,6 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceive(
     {
         android_log(ANDROID_LOG_ERROR, &error.to_string());
     }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeIsLightAppearance(
-    _env: Env<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-) -> jboolean {
-    engine(handle)
-        .map(|engine| locked(engine).engine.scene().light)
-        .unwrap_or(false) as jboolean
 }
 
 #[unsafe(no_mangle)]
@@ -483,11 +438,23 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePlaybackClock(
         engine.engine.update_playback_clock(controller as u64, position, duration, playing, speed)) as jboolean
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRemovePlaybackClock(
-    _env: Env<'_>, _class: JClass<'_>, handle: jlong, controller: jlong,
-) {
-    if let Some(mut engine) = engine(handle).map(locked) {
-        engine.engine.remove_playback_clock(controller as u64);
+/// Handle what the script has sent, and whether that changed the screen.
+pub(super) fn drain(engine: &mut super::AndroidEngine) -> bool {
+    #[cfg(feature = "audio")]
+    let audio_changed = engine.publish_audio();
+    #[cfg(not(feature = "audio"))]
+    let audio_changed = false;
+    let Some(mut script) = engine.script.take() else { return false; };
+    let _affinity = ink_runtime::cpu_affinity::prefer_performance();
+    match script.drain(&mut engine.engine) {
+        Ok(changed) => {
+            engine.script = Some(script);
+            changed || audio_changed
+        }
+        Err(error) => {
+            android_log(ANDROID_LOG_ERROR, &format!("JavaScript app failed: {error:#}"));
+            engine.javascript_error = Some(format!("{error:#}"));
+            false
+        }
     }
 }
