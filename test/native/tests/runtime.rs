@@ -926,6 +926,14 @@ fn bigints_read_padded_strings_and_serialise_through_to_json() {
 }
 
 #[test]
+fn a_global_that_the_program_may_replace_is_there_until_it_does() {
+    let (_runtime, events) = spawn(source_script(
+        "if (typeof BigInt === 'undefined') BigInt = function () { return 'replaced'; };\n__inkPost(typeof BigInt(3));",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("bigint"));
+}
+
+#[test]
 fn a_bigint_literal_names_a_property() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost(Object.keys({ 999999999999999999n: 1, 1n() {}, 0x10n: 3 }).join());",
