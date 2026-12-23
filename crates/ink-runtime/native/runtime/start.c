@@ -51,6 +51,8 @@ static const u8 parents[PROTO_COUNT] = {
 
 static void make_builtins(void) {
   S->empty = shape_new(JS_NULL);
+  S->nothing = object_new(S->empty, 1);
+  SLOT(object(S->nothing), 0) = UNDEFINED;
   for (u32 i = 0; i < PROTO_COUNT; i++) S->protos[i] = object(object_new(S->empty, 0));
   for (u32 i = 0; i < PROTO_COUNT; i++) {
     Obj* o = OBJ(S->protos[i]);

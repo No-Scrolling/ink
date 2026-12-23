@@ -276,7 +276,7 @@ __attribute__((noinline)) static void collect_from(uintptr_t stack) {
   trace();
   collect_weak();  //? WEAKMAP WEAKSET WEAKREF FINALIZATION
   sweep_coroutines();
-  mark_cell(S->empty);
+  mark_cell(S->empty); mark_cell(S->nothing);
   prune(S->empty);
   trace();
   memset(S->cache, 0, sizeof S->cache);

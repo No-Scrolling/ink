@@ -134,7 +134,11 @@ typedef struct Try { struct Try* up; Iterator* iterators; u64 registers[20]; } T
 // The running instance
 
 #define CACHE_SIZE 512
-typedef struct CacheEntry { Shape* shape; Key key; u32 slot; Obj* holder; } CacheEntry;
+// Where looking for a property from an object of some shape ends: in the object itself if `holder` is NULL,
+// and in an object with an undefined value for this if there is no such property.
+typedef struct CacheEntry { Shape* shape; Key key; u16 slot; bool writable, absent; Obj* holder; } CacheEntry;
+// Added to the key of an accessor, so that only those who can call it find it.
+#define ACCESSOR_KEY 0x80000000u
 typedef struct Atom { Value value; u32 index, next; } Atom;
 #define NOT_INDEX 0xffffffffu
 
@@ -186,6 +190,7 @@ typedef struct Instance {
   Try guard;                    // Where a call from the host resumes after `die`.
   char message[128];
   CacheEntry cache[CACHE_SIZE];
+  Obj* nothing;                 // The holder of properties that are not there.
   Value* sites;                 // What each literal in the program keeps: a shape, a pattern, or a template's strings.
   Value globals[];
 } Instance;

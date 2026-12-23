@@ -88,7 +88,7 @@ static Value js_call_list(Value f, Value self, Value list) { return js_call(f, s
 
 INLINE Value find_method(Value target, Key key) {
   const CacheEntry* c;
-  if (likely(is_object(target) && (c = cached(OBJ(target), key)))) return *slot(c->holder ? c->holder : OBJ(target), c->slot);
+  if (likely(is_object(target) && (c = cached(OBJ(target), key)) && c->key == key && !c->absent)) return *cached_slot(OBJ(target), c);
   const Value method = get_slow(target, key, target, true);
   if (unlikely(!is_callable(method))) not_callable(method, key);
   return method;
