@@ -11,7 +11,7 @@ use std::{
 };
 
 use jni_sys as sys;
-#[cfg(feature = "store")]
+#[cfg(any(feature = "store", feature = "network"))]
 pub use sys::jvalue;
 pub use sys::{jfloat, jint, jlong};
 
@@ -192,12 +192,20 @@ impl<'local> Env<'local> {
         }
     }
 
-    #[cfg(feature = "store")]
+    #[cfg(any(feature = "store", feature = "network"))]
     pub fn new_object(self, class: &CStr, signature: &CStr, arguments: &[jvalue]) -> Option<JObject<'local>> {
         let class = self.created(jni!(self, FindClass, class.as_ptr()))?;
         let constructor = jni!(self, GetMethodID, class.0, c"<init>".as_ptr(), signature.as_ptr());
         self.check()?;
         self.created(jni!(self, NewObjectA, class.0, constructor, arguments.as_ptr()))
+    }
+
+    #[cfg(feature = "network")]
+    pub fn call_static_object(self, class: &CStr, name: &CStr, signature: &CStr, arguments: &[jvalue]) -> Option<JObject<'local>> {
+        let class = self.created(jni!(self, FindClass, class.as_ptr()))?;
+        let method = jni!(self, GetStaticMethodID, class.0, name.as_ptr(), signature.as_ptr());
+        self.check()?;
+        self.created(jni!(self, CallStaticObjectMethodA, class.0, method, arguments.as_ptr()))
     }
 
     fn method(self, object: sys::jobject, name: &CStr, signature: &CStr) -> Option<sys::jmethodID> {
@@ -208,7 +216,7 @@ impl<'local> Env<'local> {
         Some(method)
     }
 
-    #[cfg(feature = "store")]
+    #[cfg(any(feature = "store", feature = "network"))]
     pub fn call_object(self, object: JObject<'_>, name: &CStr, signature: &CStr, arguments: &[jvalue]) -> Option<JObject<'local>> {
         let method = self.method(object.0, name, signature)?;
         let result = jni!(self, CallObjectMethodA, object.0, method, arguments.as_ptr());
@@ -231,12 +239,14 @@ impl<'local> Env<'local> {
 
     /// Keep an object past the current call.
     pub fn global(self, object: JObject<'_>) -> Option<Global> {
-        let mut vm = null_mut();
-        if jni!(self, GetJavaVM, &mut vm) != sys::JNI_OK {
-            return None;
-        }
+        let vm = self.vm()?;
         let reference = jni!(self, NewGlobalRef, object.0);
-        (!reference.is_null()).then_some(Global { vm: Vm(vm), reference })
+        (!reference.is_null()).then_some(Global { vm, reference })
+    }
+
+    pub fn vm(self) -> Option<Vm> {
+        let mut vm = null_mut();
+        (jni!(self, GetJavaVM, &mut vm) == sys::JNI_OK).then_some(Vm(vm))
     }
 
     /// Clear the pending exception and describe it.

@@ -100,6 +100,11 @@ async function observe() {
       details.rustPackaging = await callNative("packaging", "probe", {});
       details.nativePayloads = await Promise.all(["", 'a "quoted"\nline', { text: "é" }, null]
         .map(payload => callNative("packaging", "echo", payload)));
+      details.hosts = ["MÜNCHEN.de", "faß.de", "ẞ.de", "ｌｏｏｋｏｕｔ。net", "-x.ß", `${"a".repeat(64)}.ß`, "a..ß.",
+        "a\u200Db.de", "0a.\u05D0", "xn--a.de"].map(host => {
+        try { return new URL(`https://${host}/`).hostname; }
+        catch (error) { if (error instanceof TypeError) return null; throw error; }
+      });
       const old = createStore({ key: "counter", version: 1, initial: 0, decode });
       await old.set(41);
       details.migrated = await current.get();
