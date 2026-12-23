@@ -7,7 +7,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Params = Record<string, Json>;
 export type Destination = string | { path: string; params?: Params };
 export type Entry = { key: number; path: string; params: Params; tabGroup?: object; unavailable?: boolean; page?: ReactElement };
-type NavigationAction = { type: "back" } | { type: "push" | "replace" | "open"; destination: Destination } | { type: "present"; page: ReactElement };
+type NavigationAction = { type: "back" } | { type: "push" | "swap" | "open"; destination: Destination } | { type: "present"; page: ReactElement };
 let dispatch: ((action: NavigationAction) => void) | undefined;
 let beforeBack: ((proceed: () => void) => void) | undefined;
 // Counts navigation requests, so a `proceed` from before a later navigation cannot pop its page.
@@ -52,7 +52,7 @@ export type CheckedDestination<D extends Destination> = D extends string
 
 export function navigate<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "push", destination }); }
 router.navigate = destination => send({ type: "push", destination });
-export function replace<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "replace", destination }); }
+export function replace<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "swap", destination }); }
 export function back() {
   const handler = beforeBack;
   const at = navigations;
@@ -119,7 +119,7 @@ export function NavigationStack({ routes, renderEntries, initialDestination }: {
         const next = router.place ? router.place(current, entry) : entry;
         if (Array.isArray(next)) return next;
         if (action.type === "open") return current[0].path === next.path ? [next] : [current[0], next];
-        return action.type === "replace" ? [...current.slice(0, -1), next] : [...current, next];
+        return action.type === "swap" ? [...current.slice(0, -1), next] : [...current, next];
       });
     };
     openNativeRoute = destination => {

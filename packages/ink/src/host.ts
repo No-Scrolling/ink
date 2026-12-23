@@ -241,13 +241,16 @@ let presentScheduled = false;
 export function present() {
   if (presentScheduled) return;
   presentScheduled = true;
-  queueMicrotask(() => queueMicrotask(() => {
-    const committed = operations;
-    operations = [];
-    textChanges = undefined;
-    presentScheduled = false;
-    if (committed.length) __inkCommit(committed);
-  }));
+  queueMicrotask(sendLater);
+}
+// Made once, not for each commit.
+const sendLater = () => queueMicrotask(send);
+function send() {
+  const committed = operations;
+  operations = [];
+  textChanges = undefined;
+  presentScheduled = false;
+  if (committed.length) __inkCommit(committed);
 }
 
 export function dispatchEvent(id: number, name: string, args: unknown[]) {
