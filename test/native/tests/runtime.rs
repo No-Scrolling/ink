@@ -934,6 +934,19 @@ fn a_global_that_the_program_may_replace_is_there_until_it_does() {
 }
 
 #[test]
+fn a_method_is_found_by_a_name_put_together_as_the_program_runs() {
+    let (_runtime, events) = spawn(source_script(
+        "const date = new Date(0), set = (utc, part, value) => date['set' + (utc ? 'UTC' : '') + part](value);
+        set(true, 'Hours', 5);
+        set(true, 'FullYear', 2001);
+        const read = part => date[`getUTC${part}`]();
+        const text = 'ab'['pad'.concat('Start')](4, '-');
+        __inkPost([read('Hours'), read('FullYear'), text, ...'indexOf at'.split(' ').map(name => [3, 4][name](1))].join());",
+    ));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("5,2001,--ab,-1,4"));
+}
+
+#[test]
 fn a_bigint_literal_names_a_property() {
     let (_runtime, events) = spawn(source_script(
         "__inkPost(Object.keys({ 999999999999999999n: 1, 1n() {}, 0x10n: 3 }).join());",

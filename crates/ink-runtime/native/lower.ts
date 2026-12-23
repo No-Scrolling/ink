@@ -45,6 +45,7 @@ export interface Program {
   atoms: Atoms;
   sites: number;
   globals: number;
+  ast: Node;
 }
 
 /** The strings and symbols of a program, by the C name of their number. */
@@ -1555,7 +1556,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
           "static const u16 literals[] = {", ...[...literals.values()].map(literal => literal.row), "0 };",
         ].join("\n"),
         code: [...data, ...[...pieces, ...kept].map(text => `${text.head} {\n${text.body}\n}`)].join("\n"),
-        atoms, sites, globals: names.globals,
+        atoms, sites, globals: names.globals, ast,
       };
     }
     if (round > 100) throw new Error("types did not settle");

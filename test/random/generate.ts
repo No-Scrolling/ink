@@ -294,6 +294,7 @@ class Generator {
         // ten digits of base 36 are still exact
         () => `parseInt((${inner(string)}).slice(0, 10), ${this.choices.pick(["2", "10", "16", "36"])})`,
         () => `Number(${inner(this.choices.pick([boolean, bigint, date]))})`,
+        () => `(${inner(date)} as any)["getUTC" + (${inner(boolean)} ? "Hours" : ${this.choices.pick(["\"Month\"", "\"FullYear\"", "\"Milli\" + \"seconds\""])})]()`,
         () => { const of = this.type(0); return `${inner(array(of))}.length`; },
         () => { const of = this.primitive(); return `${inner(array(of))}.${this.choices.pick(["indexOf", "lastIndexOf"])}(${inner(of)})`; },
         () => { const of = this.type(0); return `${inner(array(of))}.${this.choices.pick(["findIndex", "findLastIndex"])}(${this.callback([of], boolean, depth)})`; },
@@ -325,6 +326,7 @@ class Generator {
         () => { const of = this.printableType(); return `(JSON.stringify(${inner(of)}) ?? "none")`; },
         () => `${inner(array(this.primitive()))}.join(${inner(string)})`,
         () => `[...${inner(string)}].${this.choices.pick(["reverse", "sort"])}().join("")`,
+        () => `(${inner(string)} as any)[\`${this.choices.pick(["pad", "trim"])}\${${inner(boolean)} ? "Start" : "End"}\`](${this.choices.next(12)}, "-")`,
         () => `Object.${this.choices.pick(["keys", "entries"])}(${inner({ kind: "record", of: this.primitive() })}).join()`,
         () => `${inner(date)}.${this.choices.pick(["toISOString()", "toJSON()"])}`,
         () => `encodeURIComponent(${inner(string)})`,
