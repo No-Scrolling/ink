@@ -23,7 +23,7 @@ export type ActionBarItem = { icon?: IconAsset; label?: string; onPress: () => v
 export function actionBarProps(items: readonly ActionBarItem[] | undefined) {
   if (!items) return {};
   const props: Record<string, unknown> = {
-    actionBar: items.map(item => item && { icon: item.icon, label: item.label, disabled: item.disabled ?? false }),
+    bottomActions: items.map(item => item && { icon: item.icon, label: item.label, disabled: item.disabled ?? false }),
   };
   items.forEach((item, index) => { if (item && !item.disabled) props[`onAction${index}`] = item.onPress; });
   return props;

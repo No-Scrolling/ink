@@ -1283,7 +1283,7 @@ impl ReactTree {
                 let title_action = (props.get("onTitlePress") == Some(&Json::Bool(true))).then(|| -> Result<_> {
                     Ok((string(props, "titleIcon").map(|icon| self.icon(icon)).transpose()?, event(id, "onTitlePress", vec![])))
                 }).transpose()?;
-                let action_bar = match props.get("actionBar") {
+                let action_bar = match props.get("bottomActions").filter(|_| uses!("action-bar")) {
                     Some(Json::Array(items)) => {
                         ensure!(items.len() <= 3, "Action bars have at most three items");
                         items.iter().enumerate().map(|(index, item)| {

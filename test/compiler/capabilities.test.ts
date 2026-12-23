@@ -334,20 +334,21 @@ test("an unknown overlay host is rejected", async () => {
 }, 60_000);
 
 const everyElement = `import { useState } from "react";
-import { Button, Confirmation, ConversationScreen, ErrorState, Field, LinkPreview, Row, Screen, Tabs, Text, Toggle } from "ink";
+import { Button, Confirmation, ConversationScreen, ErrorState, Field, Image, LinkPreview, Row, Screen, Tabs, Text, Toggle } from "ink";
 export default function Page() {
   const [page, setPage] = useState(0);
   if (page === 1) return <ConversationScreen title="Chat" messages={[]} draft="" onDraftChange={() => {}} onSend={() => {}} />;
   if (page === 2) return <Confirmation title="Delete" confirmLabel="Delete" onConfirm={() => {}}>Sure?</Confirmation>;
   if (page === 3) return <Screen><ErrorState message="Failed" onRetry={() => {}} /></Screen>;
   if (page === 4) return <Tabs>{null}</Tabs>;
-  return <Screen title="All" overlayBars immersive scrollBar="auto" onTitlePress={() => {}}>
+  return <Screen title="All" overlayBars immersive scrollBar="auto" onTitlePress={() => {}} actionBar={[{ label: "Act", onPress: () => {} }]}>
     <Text scroll strikethrough align="justify" onDoubleTap={() => {}} onSwipe={() => {}}>Words</Text>
     <Button onPress={() => setPage(1)}>Next</Button>
     <Field label="Name" onPress={() => {}}>Ink</Field>
     <Toggle label="On" value={false} onChange={() => {}} />
     <Row title="Row" />
     <LinkPreview url="https://example.com" />
+    <Image src="https://example.com/a.jpg" width={4} height={3} zoomable horizontalGuides={[0.5]} />
   </Screen>;
 }
 `;
@@ -357,7 +358,7 @@ test("a release leaves out an element or property only when its program cannot n
   await withProject(async root => {
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
     expect((await manifest(root)).without).toEqual(expect.arrayContaining([
-      "field", "footer", "gestures", "justify", "link-preview", "marquee", "overlay-bars", "pinned-footer",
+      "action-bar", "field", "footer", "gestures", "justify", "link-preview", "marquee", "overlay-bars", "pinned-footer",
       "row", "strikethrough", "tabs", "title-action", "toggle",
     ]));
     await writeFile(resolve(root, "app/index.tsx"), everyElement);

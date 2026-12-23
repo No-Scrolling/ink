@@ -16,5 +16,8 @@
   "marquee": [".scroll", "PlayingScreen", "PlayingLabel"],
   "strikethrough": [".strikethrough"],
   "justify": ["=justify"],
-  "gestures": [".onDoubleTap", ".onSwipe"]
+  "gestures": [".onDoubleTap", ".onSwipe"],
+  "action-bar": [".actionBar"],
+  "image-zoom": [".zoomable"],
+  "image-guides": [".horizontalGuides"]
 }
