@@ -1720,6 +1720,16 @@ struct Marquee {
     visible: bool,
 }
 
+impl Marquee {
+    /// Seconds that the text rests at its start before every round.
+    const REST: f32 = 1.25;
+
+    /// Seconds since this round began.
+    fn elapsed(&self) -> f32 {
+        self.started.elapsed().as_secs_f32() % (Self::REST + self.distance / self.speed)
+    }
+}
+
 fn playback_time(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
@@ -3279,15 +3289,19 @@ impl Engine {
         self.image_animations.keys().any(|key| visible_image(&self.scene, image_id(key)))
     }
 
-    /// How long until the scene changes on its own: zero for continuous animations, or the next
-    /// visible step of slow playback progress.
+    /// How long until the scene changes on its own: zero for continuous animations, or the end
+    /// of a marquee's rest or the next visible step of slow playback progress.
     pub fn next_scene_frame(&self) -> Option<Duration> {
         let scroll_bar = (self.auto_scroll_bar && self.scene.scroll_bar_alpha > 0.0).then(|| {
             let elapsed = self.scroll_activity.map_or(Duration::MAX, |activity| activity.elapsed());
             Duration::from_secs_f32(SCROLL_BAR_HOLD).saturating_sub(elapsed)
         });
         if scroll_bar == Some(Duration::ZERO) { return scroll_bar; }
-        if uses!("marquee") && self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return Some(Duration::ZERO); }
+        let marquee = self.marquees.values().filter(|marquee| uses!("marquee") && self.marquee_on_screen(marquee))
+            .map(|marquee| Duration::from_secs_f32((Marquee::REST - marquee.elapsed()).max(0.0)))
+            .min();
+        if marquee == Some(Duration::ZERO) { return marquee; }
+        let waiting = scroll_bar.into_iter().chain(marquee);
         if self.image_animations.keys().any(|key| visible_image(&self.scene, image_id(key)))
         {
             return Some(Duration::ZERO);
@@ -3295,10 +3309,10 @@ impl Engine {
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
         return self.playback_progress.values().filter(|progress| progress.animating())
             .map(|progress| progress.next_change(self.scene.quads[progress.quad].rect.x))
-            .chain(scroll_bar)
+            .chain(waiting)
             .min();
         #[cfg(not(any(feature = "ui-playing", feature = "video", feature = "ui-canvas")))]
-        scroll_bar
+        waiting.min()
     }
 
     #[cfg(any(feature = "ui-playing", feature = "video"))]
@@ -3378,9 +3392,7 @@ impl Engine {
         });
         for marquee in self.marquees.values().filter(|_| uses!("marquee")) {
             if !marquee.visible || !marquee_on_screen(&self.scene, marquee) { continue; }
-            let cycle = 1.25 + marquee.distance / marquee.speed;
-            let elapsed = marquee.started.elapsed().as_secs_f32() % cycle;
-            let offset = (elapsed - 1.25).max(0.0) * marquee.speed;
+            let offset = (marquee.elapsed() - Marquee::REST).max(0.0) * marquee.speed;
             for copy in 0..2 {
                 let run = &mut self.scene.text[marquee.run + copy];
                 let x = marquee.x - offset + copy as f32 * marquee.distance;
