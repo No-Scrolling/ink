@@ -4,25 +4,13 @@ use std::time::{Duration, Instant};
 use ink_core::StateValue;
 use ink_core::{Engine, InvalidCanvasPathStyle, ReactCommit, ReactTree, TextEdit};
 use ink_runtime::{AppRuntime, Event, Script};
-use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString};
-use jni::sys::{jboolean, jlong};
-use jni::EnvUnowned;
+use crate::java::{Env, JByteArray, JClass, JObject, JObjectArray, JString, jboolean, jlong};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 #[cfg(any(feature = "audio", feature = "memory-diagnostics"))]
 use serde_json::Value;
 
 use super::{ANDROID_LOG_ERROR, ANDROID_LOG_INFO, android_log, engine};
-
-jni::bind_java_type! {
-    InkActivity => com.vandam.ink.InkJavaScriptHost,
-    methods {
-        fn on_javascript_ready {
-            sig = (),
-            name = "onJavaScriptReady",
-        },
-    },
-}
 
 pub(super) struct ScriptRuntime {
     runtime: AppRuntime,
@@ -240,6 +228,10 @@ pub(super) fn state_json(value: StateValue) -> Value {
     }
 }
 
+fn javascript_ready(host: &crate::java::Global) -> Result<(), String> {
+    host.vm().attach(|env| env.call_void(host.object(), c"onJavaScriptReady", c"()V", &[]))
+}
+
 #[cfg(feature = "compiled")]
 unsafe extern "C" {
     /// The app's bundles, which the app crate's build script links into this library.
@@ -248,7 +240,7 @@ unsafe extern "C" {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     source: JString<'_>,
@@ -259,31 +251,25 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
     activity: JObject<'_>,
     bundle: JString<'_>,
 ) -> jboolean {
-    let bundle = env.with_env(|env| bundle.try_to_string(env)).resolve::<jni::errors::LogErrorAndDefault>();
-    let result = env
-        .with_env(|env| -> jni::errors::Result<_> {
-            let assets = super::assets::BundleAssets::new(env, &assets)?;
-            #[cfg(any(feature = "store", feature = "crypto"))]
-            let host = Some(super::data::host(env, &assets, store_path.try_to_string(env)?, files_path.try_to_string(env)?)?);
-            #[cfg(not(any(feature = "store", feature = "crypto")))]
-            let host = { let _ = (store_path, files_path); None };
-            Ok(Some((
-                (!source.is_null()).then(|| source.try_to_string(env)).transpose()?,
-                (!icons.is_null()).then(|| env.convert_byte_array(&icons)).transpose()?,
-                assets,
-                host,
-                env.get_java_vm()?,
-                env.new_global_ref(env.cast_local::<InkActivity>(activity)?)?,
-            )))
-        })
-        .resolve::<jni::errors::LogErrorAndDefault>();
-    let Some((source, icons, assets, host, vm, activity)) = result else {
+    let bundle = env.string(bundle);
+    let result = (|| {
+        let assets = super::assets::BundleAssets::new(env, assets)?;
+        #[cfg(any(feature = "store", feature = "crypto"))]
+        let host = Some(super::data::host(env, &assets, env.read_string(store_path)?, env.read_string(files_path)?)?);
+        #[cfg(not(any(feature = "store", feature = "crypto")))]
+        let host = { let _ = (store_path, files_path); None };
+        let source = if source.is_null() { None } else { Some(env.read_string(source)?) };
+        let icons = if icons.is_null() { None } else { Some(env.read_bytes(icons)?) };
+        Some((source, icons, assets, host, env.global(activity)?))
+    })();
+    let Some((source, icons, assets, host, activity)) = result else {
+        super::android_log(ANDROID_LOG_ERROR, "could not read the app's Java objects");
         return false as jboolean;
     };
     let icon_assets = assets.clone();
     let activity = std::sync::Arc::new(activity);
     #[cfg(feature = "audio")]
-    let (audio_vm, audio_activity) = (vm.clone(), activity.clone());
+    let audio_activity = activity.clone();
     #[cfg(feature = "compiled")]
     let (script, load_web) = {
         // The programs are linked into this library, so there is no bundle to read.
@@ -311,7 +297,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
                 ANDROID_LOG_INFO,
                 &format!("ReactReady ns={}", super::benchmark_time_ns()),
             );
-            if let Err(error) = vm.attach_current_thread(|env| activity.on_javascript_ready(env)) {
+            if let Err(error) = javascript_ready(&activity) {
                 android_log(ANDROID_LOG_ERROR, &error.to_string());
             }
         },
@@ -344,7 +330,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
             {
                 engine.audio.reset();
                 engine.audio.set_waker(move || {
-                    let _ = audio_vm.attach_current_thread(|env| audio_activity.on_javascript_ready(env));
+                    let _ = javascript_ready(&audio_activity);
                 });
             }
             engine.script = Some(ScriptRuntime {
@@ -369,7 +355,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDrainJavaScript(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
 ) -> jboolean {
@@ -403,10 +389,10 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDrainJavaScript(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptCalls<'local>(
-    mut env: EnvUnowned<'local>,
+    env: Env<'local>,
     _class: JClass<'local>,
     handle: jlong,
-) -> JObjectArray<'local, JString<'local>> {
+) -> JObjectArray<'local> {
     let calls = engine(handle)
         .map(|engine| engine.lock_arc())
         .and_then(|mut engine| {
@@ -420,28 +406,18 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptCalls<'
         return JObjectArray::default();
     }
     // Envelopes and payloads alternate.
-    env.with_env(|env| -> jni::errors::Result<_> {
-        let array = JObjectArray::<JString>::new(env, calls.len() * 2, JString::default())?;
-        for (index, text) in calls.iter().flat_map(|call| [&call.envelope, &call.payload]).enumerate() {
-            let element = env.new_string(text)?;
-            array.set_element(env, index, &element)?;
-            env.delete_local_ref(element);
-        }
-        Ok(array)
-    })
-    .resolve::<jni::errors::LogErrorAndDefault>()
+    let texts: Vec<&str> = calls.iter().flat_map(|call| [call.envelope.as_str(), &call.payload]).collect();
+    env.string_array(&texts)
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceive(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     message: JString<'_>,
 ) {
-    let message = env
-        .with_env(|env| message.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let message = env.string(message);
     if let Some(engine) = engine(handle)
         && let engine = engine.lock_arc()
         && let Some(script) = &engine.script
@@ -453,7 +429,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceive(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeIsLightAppearance(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
 ) -> jboolean {
@@ -464,23 +440,22 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeIsLightAppearance(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptError<'local>(
-    mut env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong,
+    env: Env<'local>, _class: JClass<'local>, handle: jlong,
 ) -> JString<'local> {
     let Some(error) = engine(handle).map(|engine| engine.lock_arc())
         .and_then(|mut engine| engine.javascript_error.take())
     else {
         return JString::default();
     };
-    env.with_env(|env| env.new_string(error)).resolve::<jni::errors::LogErrorAndDefault>()
+    env.new_string(error)
 }
 
 #[cfg(debug_assertions)]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRefreshJavaScript(
-    mut env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong, source: JString<'_>,
+    env: Env<'_>, _class: JClass<'_>, handle: jlong, source: JString<'_>,
 ) -> jboolean {
-    let source = env.with_env(|env| source.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let source = env.string(source);
     let Some(engine) = engine(handle) else { return false as jboolean; };
     let engine = engine.lock_arc();
     engine.script.as_ref().is_some_and(|script| script.runtime.evaluate_development(source).is_ok()) as jboolean
@@ -488,30 +463,28 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRefreshJavaScript(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptBytes<'local>(
-    mut env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong, id: jlong,
+    env: Env<'local>, _class: JClass<'local>, handle: jlong, id: jlong,
 ) -> JByteArray<'local> {
     let bytes = engine(handle).map(|engine| engine.lock_arc()).and_then(|engine| engine.script.as_ref().and_then(|script| script.runtime.take_bytes(id as u64)));
     match bytes {
-        Some(bytes) => env.with_env(|env| env.byte_array_from_slice(&bytes)).resolve::<jni::errors::LogErrorAndDefault>(),
+        Some(bytes) => env.byte_array(&bytes),
         None => JByteArray::default(),
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceiveBytes(
-    mut env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong, message: JString<'_>, bytes: JByteArray<'_>,
+    env: Env<'_>, _class: JClass<'_>, handle: jlong, message: JString<'_>, bytes: JByteArray<'_>,
 ) -> jboolean {
-    let (message, bytes) = env.with_env(|env| -> jni::errors::Result<_> {
-        Ok((message.try_to_string(env)?, env.convert_byte_array(&bytes)?))
-    }).resolve::<jni::errors::LogErrorAndDefault>();
+    let (message, bytes) = (env.string(message), env.bytes(bytes));
     (engine(handle).map(|engine| engine.lock_arc()).is_some_and(|engine| engine.script.as_ref().is_some_and(|script| script.runtime.send_bytes(message, bytes).is_ok()))) as jboolean
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCaptureState(
-    mut env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong, controller: jlong, value: JString<'_>,
+    env: Env<'_>, _class: JClass<'_>, handle: jlong, controller: jlong, value: JString<'_>,
 ) -> jboolean {
-    let value = env.with_env(|env| value.try_to_string(env)).resolve::<jni::errors::LogErrorAndDefault>();
+    let value = env.string(value);
     engine(handle).map(|engine| engine.lock_arc()).is_some_and(|mut engine| {
         if value.is_empty() { engine.engine.remove_capture_state(controller as u64); return false; }
         serde_json::from_str(&value).ok().is_some_and(|value| engine.engine.update_capture_state(controller as u64, &value))
@@ -520,7 +493,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCaptureState(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativePlaybackClock(
-    _env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong, controller: jlong,
+    _env: Env<'_>, _class: JClass<'_>, handle: jlong, controller: jlong,
     position: f32, duration: f32, playing: jboolean, speed: f32,
 ) -> jboolean {
     engine(handle).map(|engine| engine.lock_arc()).is_some_and(|mut engine|
@@ -529,7 +502,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePlaybackClock(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRemovePlaybackClock(
-    _env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong, controller: jlong,
+    _env: Env<'_>, _class: JClass<'_>, handle: jlong, controller: jlong,
 ) {
     if let Some(mut engine) = engine(handle).map(|engine| engine.lock_arc()) {
         engine.engine.remove_playback_clock(controller as u64);

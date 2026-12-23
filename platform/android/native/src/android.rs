@@ -11,12 +11,9 @@ use ink_core::{
     PointerOutcome, Rect, ResourceError, ResourceErrorKind, TextEdit, TextInputAction,
 };
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
-use jni::EnvUnowned;
-use jni::objects::JByteArray;
+use crate::java::{Env, JByteArray, JByteBuffer, JClass, JIntArray, JObject, JString, jboolean, jfloat, jint, jlong};
 #[cfg(feature = "audio")]
-use jni::objects::JShortArray;
-use jni::objects::{JByteBuffer, JClass, JIntArray, JObject, JString};
-use jni::sys::{jboolean, jfloat, jint, jlong};
+use crate::java::JShortArray;
 use ndk::native_window::NativeWindow;
 
 #[path = "assets.rs"]
@@ -33,7 +30,7 @@ mod worker;
 
 const ANDROID_LOG_INFO: c_int = 4;
 const ANDROID_LOG_WARN: c_int = 5;
-const ANDROID_LOG_ERROR: c_int = 6;
+pub(crate) const ANDROID_LOG_ERROR: c_int = 6;
 const POINTER_CHANGED: jint = 1;
 const POINTER_ACTIVATED: jint = 1 << 1;
 const POINTER_CAPTURED: jint = 1 << 2;
@@ -212,7 +209,7 @@ impl AndroidEngine {
         }
     }
 
-    fn attach(&mut self, env: &EnvUnowned<'_>, surface: &JObject<'_>, width: u32, height: u32) -> bool {
+    fn attach(&mut self, env: &Env<'_>, surface: &JObject<'_>, width: u32, height: u32) -> bool {
         self.engine.set_viewport(width, height);
         if let Some(pending) = &self.preparing_renderer {
             let prepared = match pending.result.try_recv() {
@@ -234,7 +231,7 @@ impl AndroidEngine {
             }
         }
         if self.surface.is_none() {
-            let Some(window) = (unsafe { NativeWindow::from_surface(env.as_raw().cast(), surface.as_raw()) }) else {
+            let Some(window) = (unsafe { NativeWindow::from_surface(env.as_raw().cast(), surface.as_raw().cast()) }) else {
                 android_log(ANDROID_LOG_ERROR, "ANativeWindow_fromSurface returned null");
                 return false;
             };
@@ -577,14 +574,12 @@ impl AndroidEngine {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCreate(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     cache_directory: JString<'_>,
     media_previews: jboolean,
 ) -> jlong {
-    let cache = env
-        .with_env(|env| cache_directory.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let cache = env.string(cache_directory);
     if media_previews && !cache.is_empty() {
         ink_core::media_previews::open(&std::path::Path::new(&cache).join("ink-media-previews"));
     }
@@ -605,13 +600,11 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCreate(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrewarm(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     cache_directory: JString<'_>,
 ) {
-    let cache = env
-        .with_env(|env| cache_directory.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let cache = env.string(cache_directory);
     let cache = pipeline_cache_path(&cache);
     if let Ok(mut prewarm) = PREWARMED_RENDERER.lock()
         && !prewarm.closed
@@ -639,7 +632,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrewarm(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDiscardPrewarm(_env: EnvUnowned<'_>, _class: JClass<'_>) {
+pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDiscardPrewarm(_env: Env<'_>, _class: JClass<'_>) {
     if let Ok(mut prewarm) = PREWARMED_RENDERER.lock() {
         prewarm.closed = true;
         prewarm.preparation = None;
@@ -649,20 +642,16 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDiscardPrewarm(_env: 
 /// Ink's regular primary face: the system sans-serif when Ink draws it, otherwise Roboto.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrimaryFont<'local>(
-    mut env: EnvUnowned<'local>,
+    env: Env<'local>,
     _class: JClass<'local>,
 ) -> JByteBuffer<'local> {
     let (data, _) = primary_font_data();
-    env.with_env(|env| unsafe {
-        // The font data is static and read-only; Android only reads through this buffer.
-        env.new_direct_byte_buffer(data.as_ptr().cast_mut(), data.len())
-    })
-    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+    env.direct_buffer(data)
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrimaryFontIndex(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
 ) -> jint {
     primary_font_data().1 as jint
@@ -670,7 +659,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePrimaryFontIndex(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCameraReviewReady(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
 ) -> jboolean {
@@ -682,13 +671,12 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCameraReviewReady(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCameraPortal<'local>(
-    mut env: EnvUnowned<'local>,
+    env: Env<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> JString<'local> {
     if !cfg!(feature = "camera") {
-        return env.with_env(|env| env.new_string(""))
-            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+        return env.new_string("");
     }
     let Some(mut engine) = engine(handle).map(|engine| engine.lock_arc()) else {
         return JString::default();
@@ -720,19 +708,17 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCameraPortal<'local>(
             light,
         )
     });
-    env.with_env(|env| env.new_string(value))
-        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+    env.new_string(value)
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMapPortal<'local>(
-    mut env: EnvUnowned<'local>,
+    env: Env<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> JString<'local> {
     if !cfg!(feature = "maps") {
-        return env.with_env(|env| env.new_string(""))
-            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+        return env.new_string("");
     }
     let Some(mut engine) = engine(handle).map(|engine| engine.lock_arc()) else {
         return JString::default();
@@ -751,19 +737,17 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMapPortal<'local>(
             "height": portal.rect.height.round().max(1.0) as i32,
         }).to_string()
     });
-    env.with_env(|env| env.new_string(value))
-        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+    env.new_string(value)
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeVideoPortal<'local>(
-    mut env: EnvUnowned<'local>,
+    env: Env<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> JString<'local> {
     if !cfg!(feature = "video") {
-        return env.with_env(|env| env.new_string(""))
-            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+        return env.new_string("");
     }
     let Some(mut engine) = engine(handle).map(|engine| engine.lock_arc()) else {
         return JString::default();
@@ -786,13 +770,12 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeVideoPortal<'local>(
             "clipHeight": portal.clip.height.round().max(0.0) as i32,
         }).to_string()
     });
-    env.with_env(|env| env.new_string(value))
-        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+    env.new_string(value)
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAttachSurface(
-    env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     surface: JObject<'_>,
@@ -810,7 +793,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAttachSurface(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetKeyboardInset(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     height: jint,
@@ -828,21 +811,17 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetKeyboardInset(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetDisplayCutouts(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     bounds: JIntArray<'_>,
 ) -> jboolean {
-    let cutouts = env.with_env(|env| -> jni::errors::Result<Vec<Rect>> {
-        let mut bounds_data = vec![0; env.get_array_length(&bounds)? as usize];
-        env.get_int_array_region(&bounds, 0, &mut bounds_data)?;
-        Ok(bounds_data.chunks_exact(4).map(|bounds| Rect {
-            x: bounds[0] as f32,
-            y: bounds[1] as f32,
-            width: (bounds[2] - bounds[0]).max(0) as f32,
-            height: (bounds[3] - bounds[1]).max(0) as f32,
-        }).collect())
-    }).resolve::<jni::errors::LogErrorAndDefault>();
+    let cutouts = env.ints(bounds).unwrap_or_default().chunks_exact(4).map(|bounds| Rect {
+        x: bounds[0] as f32,
+        y: bounds[1] as f32,
+        width: (bounds[2] - bounds[0]).max(0) as f32,
+        height: (bounds[3] - bounds[1]).max(0) as f32,
+    }).collect();
     let Some(engine) = engine(handle) else {
         return false;
     };
@@ -856,7 +835,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetDisplayCutouts(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeResize(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     width: jint,
@@ -871,7 +850,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeResize(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetViewportScale(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     scale: jfloat,
@@ -886,7 +865,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeSetViewportScale(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageWaitRemaining(
-    _env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong,
+    _env: Env<'_>, _class: JClass<'_>, handle: jlong,
 ) -> jlong {
     engine(handle).map(|engine| engine.lock_arc())
         .map_or(0, |engine| engine.engine.image_wait_remaining_ms() as jlong)
@@ -894,7 +873,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageWaitRemaining(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeHasSceneAnimations(
-    _env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong,
+    _env: Env<'_>, _class: JClass<'_>, handle: jlong,
 ) -> jboolean {
     engine(handle).map(|engine| engine.lock_arc())
         .is_some_and(|engine| engine.engine.has_scene_animations()) as jboolean
@@ -902,7 +881,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeHasSceneAnimations(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextSceneFrame(
-    _env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong,
+    _env: Env<'_>, _class: JClass<'_>, handle: jlong,
 ) -> jlong {
     engine(handle).map(|engine| engine.lock_arc())
         .and_then(|engine| engine.engine.next_scene_frame())
@@ -911,7 +890,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextSceneFrame(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAnimateScene(
-    _env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong,
+    _env: Env<'_>, _class: JClass<'_>, handle: jlong,
 ) -> jboolean {
     engine(handle).map(|engine| engine.lock_arc())
         .is_some_and(|mut engine| engine.engine.animate_scene()) as jboolean
@@ -919,7 +898,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAnimateScene(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeFrameReady(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
 ) -> jboolean {
@@ -935,7 +914,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeFrameReady(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCanPresentPointerMove(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     id: jint,
@@ -948,7 +927,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCanPresentPointerMove
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativePointer(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     action: jint,
@@ -963,7 +942,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativePointer(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchBegin(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     x: jfloat,
@@ -976,7 +955,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchBegin(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchUpdate(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     scale: jfloat,
@@ -990,7 +969,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchUpdate(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchEnd(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
 ) {
@@ -1003,7 +982,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImagePinchEnd(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageZoomTarget(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     x: jfloat,
@@ -1017,7 +996,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageZoomTarget(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageDoubleTap(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     x: jfloat,
@@ -1030,7 +1009,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeImageDoubleTap(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeScrollBy(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     delta: jfloat,
@@ -1042,7 +1021,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeScrollBy(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRender<'local>(
-    mut env: EnvUnowned<'local>,
+    env: Env<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> JString<'local> {
@@ -1063,29 +1042,22 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRender<'local>(
         ),
         _ => String::new(),
     };
-    env.with_env(|env| env.new_string(value))
-        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+    env.new_string(value)
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeInstallSystemGlyph(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     request_id: jlong,
     pixels: JIntArray<'_>,
 ) -> jboolean {
-    let pixels = env
-        .with_env(|env| -> jni::errors::Result<Vec<u8>> {
-            let mut argb = vec![0; env.get_array_length(&pixels)? as usize];
-            env.get_int_array_region(&pixels, 0, &mut argb)?;
-            // Bitmap.getPixels returns straight-alpha ARGB; Vulkan samples RGBA.
-            Ok(argb
-                .into_iter()
-                .flat_map(|pixel| (pixel as u32).rotate_left(8).to_be_bytes())
-                .collect())
-        })
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    // Bitmap.getPixels returns straight-alpha ARGB; Vulkan samples RGBA.
+    let pixels: Vec<u8> = env.ints(pixels).unwrap_or_default()
+        .into_iter()
+        .flat_map(|pixel| (pixel as u32).rotate_left(8).to_be_bytes())
+        .collect();
     if let Some(engine) = engine(handle)
         && let mut engine = engine.lock_arc()
     {
@@ -1096,7 +1068,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeInstallSystemGlyph(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeBack(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
 ) -> jboolean {
@@ -1107,7 +1079,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeBack(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInputState(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
 ) -> jint {
@@ -1130,25 +1102,23 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInputState(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInputContext<'local>(
-    mut env: EnvUnowned<'local>,
+    env: Env<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> JString<'local> {
     if !cfg!(feature = "text-input") {
-        return env.with_env(|env| env.new_string(""))
-            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+        return env.new_string("");
     }
     let value = engine(handle)
         .map(|engine| engine.lock_arc())
         .map(|engine| engine.engine.text_input_context())
         .unwrap_or_default();
-    env.with_env(|env| env.new_string(value))
-        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+    env.new_string(value)
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInput(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     action: jint,
@@ -1159,8 +1129,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInput(
         2 => Some(TextEdit::Submit),
         3 => Some(TextEdit::Dismiss),
         4 if !value.is_null() => Some(TextEdit::Update(
-            env.with_env(|env| value.try_to_string(env))
-                .resolve::<jni::errors::LogErrorAndDefault>(),
+            env.string(value),
         )),
         _ => None,
     };
@@ -1174,7 +1143,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInput(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextRequest<'local>(
-    mut env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong,
+    env: Env<'local>, _class: JClass<'local>, handle: jlong,
 ) -> JString<'local> {
     let value = engine(handle).map(|engine| engine.lock_arc()).and_then(|mut engine| {
         let started = std::time::Instant::now();
@@ -1202,7 +1171,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextRequest<'local>(
         Some("{\"yield\":true}".to_owned())
     });
     match value {
-        Some(value) => env.with_env(|env| env.new_string(value)).resolve::<jni::errors::ThrowRuntimeExAndDefault>(),
+        Some(value) => env.new_string(value),
         None => JString::default(),
     }
 }
@@ -1210,7 +1179,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextRequest<'local>(
 #[cfg(feature = "image")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompletePixels(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     request_id: jlong,
@@ -1221,9 +1190,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompletePixels(
     if width <= 0 || height <= 0 {
         return false as jboolean;
     }
-    let pixels = env
-        .with_env(|env| env.convert_byte_array(&rgba))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let pixels = env.bytes(rgba);
     engine(handle)
         .map(|engine| engine.lock_arc())
         .is_some_and(|mut engine| {
@@ -1292,22 +1259,20 @@ fn complete_encoded_image(handle: jlong, request_id: jlong, source: image::Sourc
 #[cfg(feature = "image")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteFile(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     request_id: jlong,
     path: JString<'_>,
 ) -> jint {
-    let path = env
-        .with_env(|env| path.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let path = env.string(path);
     complete_encoded_image(handle, request_id, image::Source::File(&path))
 }
 
 #[cfg(feature = "image")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteAsset(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     request_id: jlong,
@@ -1315,40 +1280,33 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteAsset(
     path: JString<'_>,
 ) -> jint {
     let manager = unsafe { image::AAssetManager_fromJava(env.as_raw().cast(), assets.as_raw().cast()) };
-    let path = env
-        .with_env(|env| path.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let path = env.string(path);
     complete_encoded_image(handle, request_id, image::Source::Asset(manager, &path))
 }
 
 #[cfg(feature = "image")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteEncoded(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     request_id: jlong,
     bytes: JByteArray<'_>,
     size: jint,
 ) -> jint {
-    let bytes = env
-        .with_env(|env| -> jni::errors::Result<Vec<u8>> {
-            let mut buffer = env.convert_byte_array(&bytes)?;
-            buffer.truncate(size.max(0) as usize);
-            Ok(buffer)
-        })
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let mut bytes = env.bytes(bytes);
+    bytes.truncate(size.max(0) as usize);
     complete_encoded_image(handle, request_id, image::Source::Bytes(bytes))
 }
 
 #[cfg(feature = "image")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMediaPreviewNeeded(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     url: JString<'_>,
 ) -> jboolean {
-    let url = env.with_env(|env| url.try_to_string(env)).resolve::<jni::errors::LogErrorAndDefault>();
+    let url = env.string(url);
     let (Some(key), Some(previews)) = (ink_core::media_previews::media_key(&url), ink_core::media_previews::previews()) else {
         return false as jboolean;
     };
@@ -1358,16 +1316,12 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMediaPreviewNeeded(
 #[cfg(feature = "image")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMediaPreviewStore(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     url: JString<'_>,
     bytes: JByteArray<'_>,
 ) -> jboolean {
-    let (url, bytes) = env
-        .with_env(|env| -> jni::errors::Result<(String, Vec<u8>)> {
-            Ok((url.try_to_string(env)?, env.convert_byte_array(&bytes)?))
-        })
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let (url, bytes) = (env.string(url), env.bytes(bytes));
     let (Some(key), Some(previews)) = (ink_core::media_previews::media_key(&url), ink_core::media_previews::previews()) else {
         return false as jboolean;
     };
@@ -1382,7 +1336,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeMediaPreviewStore(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeFailRequest(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     request_id: jlong,
@@ -1390,9 +1344,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeFailRequest(
     message: JString<'_>,
     retryable: jboolean,
 ) -> jboolean {
-    let message = env
-        .with_env(|env| message.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let message = env.string(message);
     let kind = match kind {
         0 => ResourceErrorKind::Unavailable,
         1 => ResourceErrorKind::PermissionDenied,
@@ -1416,7 +1368,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeFailRequest(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteAction(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     request_id: jlong,
@@ -1430,19 +1382,15 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCompleteAction(
 #[cfg(feature = "audio")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioActivate(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     controller: jlong,
     kind: JString<'_>,
     config: JString<'_>,
 ) -> jboolean {
-    let kind = env
-        .with_env(|env| kind.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
-    let config = env
-        .with_env(|env| config.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let kind = env.string(kind);
+    let config = env.string(config);
     engine(handle)
         .map(|engine| engine.lock_arc())
         .is_some_and(|engine| {
@@ -1455,7 +1403,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioActivate(
 #[cfg(feature = "audio")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioDeactivate(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     controller: jlong,
@@ -1470,7 +1418,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioDeactivate(
 #[cfg(feature = "audio")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioSetEnabled(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     controller: jlong,
@@ -1488,7 +1436,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioSetEnabled(
 #[cfg(feature = "audio")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioObserve(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     controller: jlong,
@@ -1504,19 +1452,13 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioObserve(
 #[cfg(feature = "audio")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioSamples(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     samples: JShortArray<'_>,
     sample_rate: jint,
 ) -> jboolean {
-    let samples = env
-        .with_env(|env| {
-            let mut output = vec![0_i16; samples.len(env)?];
-            samples.get_region(env, 0, &mut output)?;
-            Ok::<_, jni::errors::Error>(output)
-        })
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let samples = env.shorts(samples).unwrap_or_default();
     if let Some(engine) = engine(handle) {
         engine.lock_arc().audio.submit(samples, sample_rate as u32);
         true as jboolean
@@ -1525,7 +1467,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeAudioSamples(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDetachSurface(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
 ) {
@@ -1538,7 +1480,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDetachSurface(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDestroy(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
 ) {
@@ -1567,7 +1509,7 @@ fn dimension(value: jint) -> u32 {
     value.max(0) as u32
 }
 
-fn android_log(priority: c_int, message: &str) {
+pub(crate) fn android_log(priority: c_int, message: &str) {
     let Ok(message) = CString::new(message.replace('\0', "�")) else {
         return;
     };

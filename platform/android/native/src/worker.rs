@@ -6,11 +6,7 @@ use std::{
 
 use ink_runtime::{AppRuntime, Event, Script};
 use anyhow::Context as _;
-use jni::{
-    EnvUnowned,
-    objects::{JByteArray, JClass, JObject, JString},
-    sys::{jboolean, jlong},
-};
+use crate::java::{Env, JByteArray, JClass, JObject, JString, jboolean, jlong};
 use serde_json::json;
 
 use super::{ANDROID_LOG_ERROR, android_log};
@@ -43,7 +39,7 @@ fn worker(handle: jlong) -> Option<Arc<Worker>> {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     bundle: JByteArray<'_>,
     assets: JObject<'_>,
@@ -51,21 +47,16 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
     files_path: JString<'_>,
 ) -> jlong {
     // A compiled release passes no bundle: its worker is linked into this library.
-    let Some((bundle, assets, host)) = env
-        .with_env(|env| -> jni::errors::Result<_> {
-            let assets = super::assets::BundleAssets::new(env, &assets)?;
-            #[cfg(any(feature = "store", feature = "crypto"))]
-            let host = Some(super::data::host(env, &assets, store_path.try_to_string(env)?, files_path.try_to_string(env)?)?);
-            #[cfg(not(any(feature = "store", feature = "crypto")))]
-            let host = { let _ = (store_path, files_path); None };
-            Ok(Some((
-                (!bundle.is_null()).then(|| env.convert_byte_array(&bundle)).transpose()?,
-                assets,
-                host,
-            )))
-        })
-        .resolve::<jni::errors::LogErrorAndDefault>()
-    else {
+    let Some((bundle, assets, host)) = (|| {
+        let assets = super::assets::BundleAssets::new(env, assets)?;
+        #[cfg(any(feature = "store", feature = "crypto"))]
+        let host = Some(super::data::host(env, &assets, env.read_string(store_path)?, env.read_string(files_path)?)?);
+        #[cfg(not(any(feature = "store", feature = "crypto")))]
+        let host = { let _ = (store_path, files_path); None };
+        let bundle = if bundle.is_null() { None } else { Some(env.read_bytes(bundle)?) };
+        Some((bundle, assets, host))
+    })() else {
+        android_log(ANDROID_LOG_ERROR, "could not read the worker's Java objects");
         return 0;
     };
     #[cfg(feature = "compiled")]
@@ -119,20 +110,18 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeReceive(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     message: JString<'_>,
 ) -> jboolean {
-    let message = env
-        .with_env(|env| message.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let message = env.string(message);
     worker(handle).is_some_and(|worker| worker.runtime.send(message).is_ok()) as jboolean
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeNext<'local>(
-    mut env: EnvUnowned<'local>,
+    env: Env<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) -> JString<'local> {
@@ -153,13 +142,12 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeNext<'local>(
         Some(Event::Stopped) => json!({ "type": "worker-stopped" }).to_string(),
         Some(Event::Ready) | None => String::new(),
     };
-    env.with_env(|env| env.new_string(message))
-        .resolve::<jni::errors::LogErrorAndDefault>()
+    env.new_string(message)
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStop(
-    _env: EnvUnowned<'_>,
+    _env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
 ) {
@@ -172,21 +160,19 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStop(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeTakeJavaScriptBytes<'local>(
-    mut env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong, id: jlong,
+    env: Env<'local>, _class: JClass<'local>, handle: jlong, id: jlong,
 ) -> JByteArray<'local> {
     let bytes = worker(handle).and_then(|worker| worker.runtime.take_bytes(id as u64));
     match bytes {
-        Some(bytes) => env.with_env(|env| env.byte_array_from_slice(&bytes)).resolve::<jni::errors::LogErrorAndDefault>(),
+        Some(bytes) => env.byte_array(&bytes),
         None => JByteArray::default(),
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeJavaScriptReceiveBytes(
-    mut env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong, message: JString<'_>, bytes: JByteArray<'_>,
+    env: Env<'_>, _class: JClass<'_>, handle: jlong, message: JString<'_>, bytes: JByteArray<'_>,
 ) -> jboolean {
-    let (message, bytes) = env.with_env(|env| -> jni::errors::Result<_> {
-        Ok((message.try_to_string(env)?, env.convert_byte_array(&bytes)?))
-    }).resolve::<jni::errors::LogErrorAndDefault>();
+    let (message, bytes) = (env.string(message), env.bytes(bytes));
     (worker(handle).is_some_and(|worker| worker.runtime.send_bytes(message, bytes).is_ok())) as jboolean
 }
