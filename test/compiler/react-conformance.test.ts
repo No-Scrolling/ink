@@ -457,6 +457,57 @@ conforms("Suspense and classes inside a hidden Activity", (R, log) => {
   return { app: h(App), steps: [() => resolve(), () => show(false), () => show(true)] };
 });
 
+conforms("boundaries nest: a failing fallback and a suspension inside a suspension", (R, log) => {
+  const h = R.createElement;
+  let step!: (value: number) => void;
+  let first!: () => void, second!: () => void;
+  const ready = new Set<number>();
+  const promises = [new Promise<void>(done => { first = () => { ready.add(1); done(); }; }),
+    new Promise<void>(done => { second = () => { ready.add(2); done(); }; })];
+  function Data({ n }: { n: 1 | 2 }) {
+    if (!ready.has(n)) throw promises[n - 1];
+    useLogged(R, log, "data", n);
+    return h("data", { n });
+  }
+  class Boundary extends R.Component<{ name: string; fallback: React.ReactNode; children?: React.ReactNode }, { failed: boolean }> {
+    state = { failed: false };
+    static getDerivedStateFromError() { return { failed: true }; }
+    componentDidCatch(error: Error) { log(`${this.props.name} caught ${error.message}`); }
+    render() { return this.state.failed ? this.props.fallback : this.props.children; }
+  }
+  function Throws({ message }: { message: string }): never { throw new Error(message); }
+  function App() {
+    const [value, setValue] = R.useState(0);
+    step = setValue;
+    return [
+      h(Boundary, { key: "outer", name: "outer", fallback: "outer failed" },
+        h(Boundary, { name: "inner", fallback: h(Throws, { message: "fallback" }) },
+          value === 1 ? h(Throws, { message: "child" }) : h("fine", null))),
+      h(R.Suspense, { key: "s", fallback: "one" }, h(Data, { n: 1 }),
+        h(R.Suspense, { fallback: "two" }, h(Data, { n: 2 }))),
+      value === 2 ? null : h(R.Suspense, { key: "gone", fallback: "gone soon" }, h(Data, { n: 2 })),
+    ];
+  }
+  return { app: h(App), steps: [() => step(1), () => step(2), () => first(), () => second()] };
+});
+
+conforms("keys keep their place when types change and fragments move", (R, log) => {
+  const h = R.createElement;
+  let set!: (value: number) => void;
+  function One() { useLogged(R, log, "one"); return h("one", null); }
+  function Two() { useLogged(R, log, "two"); return h("two", null); }
+  function App() {
+    const [value, setValue] = R.useState(0);
+    set = setValue;
+    R.useLayoutEffect(() => { if (value === 3) setValue(4); });
+    const pair = h(R.Fragment, { key: "pair" }, h("a", null), h("b", null));
+    const last = h(value % 2 ? Two : One, { key: "swapped" });
+    return h("view", null, value % 2 ? [last, h("middle", { key: "m" }), pair] : [pair, h("middle", { key: "m" }), last],
+      value > 3 && h("extra", null));
+  }
+  return { app: h(App), steps: [() => set(1), () => set(2), () => set(3)] };
+});
+
 // Random edits to nested keyed and unkeyed lists, so that reordering is tried in many shapes.
 for (let seed = 1; seed <= 40; seed++) conforms(`random tree edits ${seed}`, (R, log) => {
   const h = R.createElement;
