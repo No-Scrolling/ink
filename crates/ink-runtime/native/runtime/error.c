@@ -86,7 +86,15 @@ COLD __attribute__((noreturn)) static void js_stack_overflow(void) {
 
 // Every function starts with this. The host raises the limit to stop a program.
 INLINE void js_enter(void) {
-  if (unlikely((uintptr_t)__builtin_frame_address(0) < __atomic_load_n(&S->stack_limit, __ATOMIC_RELAXED))) js_stack_overflow();
+  const uintptr_t limit = __atomic_load_n(&S->stack_limit, __ATOMIC_RELAXED);
+#if defined(__aarch64__)
+  __asm__ goto("cmp sp, %0\nb.lo %l1" : : "r"(limit) : "cc" : past);
+  return;
+past:
+  js_stack_overflow();
+#else
+  if (unlikely((uintptr_t)__builtin_frame_address(0) < limit)) js_stack_overflow();
+#endif
 }
 
 COLD __attribute__((noreturn)) static void js_uninitialised(Key name) {
