@@ -1,5 +1,7 @@
+import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import com.android.build.gradle.internal.tasks.OptimizeResourcesTask
+import java.io.ByteArrayOutputStream
 import org.gradle.api.tasks.Exec
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
@@ -413,6 +415,44 @@ tasks.withType<KotlinCompile>().configureEach {
     inputs.property("inkCapabilityFingerprint", inkCapabilityFingerprint)
 }
 
+/**
+ * Rust's description of an arm64 Android phone suits the oldest ones: functions keep a frame pointer, which nothing
+ * reads, thread-local variables go through a library, and reference counts change in a loop. This describes the Light
+ * Phone III instead. cargo-ndk takes targets only by name, so a script between Cargo and rustc swaps them.
+ */
+val lightPhone = mapOf(
+    "features" to "+v8.2a,+rcpc,+neon",
+    "frame-pointer" to "may-omit",
+    "has-thread-local" to true,
+    "tls-model" to "global-dynamic",
+)
+
+fun writeRustWrapper(script: File) {
+    val target = script.resolveSibling("aarch64-linux-android.json")
+    val description = ByteArrayOutputStream()
+    project.exec {
+        workingDir(repositoryRoot)
+        environment("RUSTC_BOOTSTRAP", "1")
+        commandLine("rustc", "-Zunstable-options", "--print", "target-spec-json", "--target", target.nameWithoutExtension)
+        standardOutput = description
+    }
+    val known = JsonSlurper().parseText(description.toString()) as Map<*, *>
+    script.parentFile.mkdirs()
+    target.writeText(JsonOutput.toJson(known - "metadata" + lightPhone))
+    script.writeText(
+        """
+        #!/bin/sh
+        for argument do
+          shift
+          [ "${'$'}argument" = ${target.nameWithoutExtension} ] && argument='${target.absolutePath}'
+          set -- "${'$'}@" "${'$'}argument"
+        done
+        exec "${'$'}@"
+        """.trimIndent() + "\n",
+    )
+    script.setExecutable(true)
+}
+
 fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<Exec>(
     "cargoBuild" + variant.replaceFirstChar(Char::uppercaseChar),
 ) {
@@ -472,11 +512,13 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
             addAll(listOf("--features", "json-numbers"))
         }
     })
+    val rustWrapper = layout.buildDirectory.file("rust/rustc").get().asFile
     if (variant == "release") {
         inputs.property("inkWithout", inkWithout)
         environment("INK_WITHOUT", inkWithout.get())
         // The pinned toolchain is stable, and rebuilding std needs its unstable flags.
         environment("RUSTC_BOOTSTRAP", "1")
+        environment("RUSTC_WRAPPER", rustWrapper.absolutePath)
         environment(
             "RUSTFLAGS",
             listOfNotNull(
@@ -489,11 +531,14 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
                 // The Light Phone's fast cores reorder instructions themselves. Left as they are chosen, the
                 // same steps come out as the same bytes, which compress better.
                 "-Cllvm-args=-enable-post-misched=false",
+                // Cargo rebuilds everything when its flags change, and does not know about the wrapper.
+                "--cfg=light_phone_${lightPhone.hashCode().toUInt()}",
             ).joinToString(" "),
         )
     }
     doFirst {
         delete(generatedJniRoot.get().dir(variant))
+        if (variant == "release") writeRustWrapper(rustWrapper)
         val prebuilt = android.ndkDirectory.resolve("toolchains/llvm/prebuilt")
             .listFiles()!!.single { it.isDirectory }
         val sysroot = prebuilt.resolve("sysroot")
