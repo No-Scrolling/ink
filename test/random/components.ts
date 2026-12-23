@@ -55,7 +55,7 @@ function show(value, depth) {
   return "<" + [String(type) + "#" + key, ...fields(props, "=")].join(" ") + ">";
 }
 // app.js
-var Tag = "Tag", output = [];
+var Tag = "Tag", output = [], given = JSON.parse('{"a":"b","b":"size","c":null,"size":2}');
 function log(value) { output.push(show(value, 0)); return value; }
 `;
 const sources = {
@@ -96,7 +96,7 @@ class Generator {
 
   private variable() {
     const name = this.fresh("v");
-    this.lines.push(`${this.choices.pick(["const", "var", "let"])} ${name} = ${this.literal()};`);
+    this.lines.push(`${this.choices.pick(["const", "var", "let"])} ${name} = ${this.rarely(8) ? "() => () => " : ""}${this.literal()};`);
     this.variables.push(name);
     if (!this.rarely(3)) return;
     const next = this.fresh("set");
@@ -113,6 +113,8 @@ class Generator {
 
   private value(scope: Scope, depth: number): string {
     if (depth <= 0 || this.rarely(3)) {
+      // What comes from outside can be anything to the pass.
+      if (this.rarely(10)) return `given.${this.choices.pick(names)}`;
       const known = [...scope.values, ...this.variables];
       return known.length && this.rarely(2) ? this.choices.pick(known) : this.literal();
     }
@@ -128,11 +130,22 @@ class Generator {
       case 12: return `(${value()} ${this.choices.pick(["+", "-", "*", "<", ">", "|", "&"])} ${value()})`;
       case 13: return `!${value()}`;
       case 14: return `(typeof ${value()} === ${this.choices.pick(['"undefined"', '"string"', '"object"', '"number"', '"function"'])})`;
-      case 15: return `(${value()})?.${this.choices.pick(names)}${this.rarely(2) ? `?.${this.choices.pick(names)}` : ""}`;
-      case 16: return `(() => ${value()})`;
+      case 15: return `(${this.rarely(3) ? "{}" : value()})${this.choices.pick([`?.${this.choices.pick(names)}`, `?.[${value()}]`, `[${value()}]`])}${this.several(2, () => this.link(value)).join("")}`;
+      case 16: return `(${this.rarely(4) ? "() => " : ""}() => ${value()})`;
       case 17: return `[${this.several(2, value).join(", ")}]`;
       case 18: return `({ ${names.slice(0, this.choices.next(3)).map(name => `${name}: ${value()}`).join(", ")} })`;
       default: return `log(${value()})`;
+    }
+  }
+
+  /** What a chain goes on with. */
+  private link(value: () => string): string {
+    switch (this.choices.next(6)) {
+      case 0: return `.${this.choices.pick(names)}`;
+      case 1: return `?.(${value()})`;
+      case 2: return `(${value()})`;
+      case 3: return `?.[${value()}]`;
+      default: return `?.${this.choices.pick(names)}`;
     }
   }
 
@@ -272,7 +285,7 @@ function compare(choices: number[]): { text: string; next: string; before: strin
     next = left;
     after = run(next).shown;
     // A release leaves out what the host needs only for elements that are not there.
-    const missed = hosts.find(host => !elements.some(({ type = host.type, props }) => type === host.type && host.props.every(name => props?.has(name) ?? true)));
+    const missed = hosts.find(host => !host.type.startsWith("Symbol(") && !elements.some(({ type = host.type, props }) => type === host.type && host.props.every(name => props?.has(name) ?? true)));
     if (missed) after += `\nwithout ${JSON.stringify(missed)}`;
   } catch (error) { after = String(error); }
   return before === after ? undefined : { text, next, before, after };
