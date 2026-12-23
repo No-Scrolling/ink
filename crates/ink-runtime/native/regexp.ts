@@ -1,3 +1,4 @@
+import { emoji } from "./emoji.ts";
 // Compiles a regular expression to the program that runtime/regexp-match.c runs. runtime/regexp-compile.c
 // does the same for patterns made while the app runs, step for step: both must give the same words.
 //
@@ -303,6 +304,12 @@ export function compileRegExp(pattern: string, flags: string): number[] {
       if (!eat("{")) fail("Invalid property name");
       while (peek() >= 0 && peek() !== 125) name += String.fromCodePoint(source[at++]);
       if (!eat("}") || !/^[A-Za-z_]+(=[A-Za-z0-9_]+)?$/.test(name)) fail("Invalid property name");
+      const listed = vMode ? emoji(name) : undefined;
+      if (listed) {
+        if (negate) fail("Invalid property name");
+        // Those of one character are a set like any other.
+        return { ranges: normalise(listed.flatMap(string => string.length === 1 ? [string[0], string[0]] : [])), strings: listed.filter(string => string.length > 1) };
+      }
       try { ranges = property(name); }
       catch { return fail("Invalid property name"); }
       if (vMode && ignoreCase) ranges = closure(ranges, true);
@@ -613,6 +620,7 @@ export function compileRegExp(pattern: string, flags: string): number[] {
         } else {
           const set = classEscape();
           if (!set) emitCharacter(characterEscape(false), back);
+          else if (set.strings.length) emitClass(set, back);
           else emitSet(ignoreCase ? closure(set.ranges, unicode) : set.ranges, back);
         }
         break;
