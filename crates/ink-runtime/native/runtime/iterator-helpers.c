@@ -141,7 +141,7 @@ static Value helper_run(Iter* h) {
   }
   if (mode == MAKE_DROP) {
     for (; count > 0; count--) {
-      if (!skip_step(&source)) return HOLE;
+      if (!skip_step(&source)) return HOLE; //? iterator_drop
     }
     values[H_COUNT] = integer(0);
   }

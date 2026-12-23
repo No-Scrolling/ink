@@ -214,7 +214,10 @@ export class Library {
       const constructor = constructors.get(holder);
       return constructor ? needed.has(constructor) : names.has(holder);
     };
-    const wanted = (each: { holder: string; name: string }) => (each.holder === "" ? written : names).has(each.name) && live(each.holder);
+    /** Methods of iterators with names that much else has, which wait for a program that names `Iterator`, or has generators. */
+    const scarce = new Set(["constructor", "includes", "chunks", "windows"]);
+    const asked = /\b(B_iterator_construct|start_generator)\b/.test(program.code);
+    const wanted = (each: { holder: string; name: string }) => (each.holder === "" ? written : names).has(each.name) && live(each.holder) && !(each.holder === "Iterator.prototype" && scarce.has(each.name) && !asked);
     for (let again = true; again;) {
       again = false;
       for (const builtin of this.builtins) {
