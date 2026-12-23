@@ -14,8 +14,14 @@ ink-protocol = { path = "../ink-protocol" }
 miniz_oxide.workspace = true
 image = { workspace = true, optional = true }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Android links its Vulkan loader, which saves finding it at run time.
+[target.'cfg(target_os = "android")'.dependencies]
+ash = { version = "0.38.0", default-features = false, features = ["linked", "std", "debug"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 ash = { version = "0.38.0", default-features = false, features = ["loaded", "std", "debug"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 libloading = { version = "0.8.9", optional = true }
 
 [build-dependencies]

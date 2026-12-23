@@ -179,6 +179,13 @@ impl From<Entry> for VulkanEntry {
         }
     }
 }
+fn system_entry() -> Result<VulkanEntry> {
+    #[cfg(target_os = "android")]
+    let entry = Entry::linked();
+    #[cfg(not(target_os = "android"))]
+    let entry = unsafe { Entry::load() }.context("load Vulkan")?;
+    Ok(entry.into())
+}
 impl Drop for Core {
     fn drop(&mut self) {
         unsafe {
@@ -1319,14 +1326,14 @@ const PRESENT_FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
 impl Surface {
     pub fn prepare(pipeline_cache: &[u8]) -> Result<Self> {
         unsafe {
-            Self::create(Entry::load().context("load Vulkan")?.into(), Presentation::Detached, 1, 1, pipeline_cache)
+            Self::create(system_entry()?, Presentation::Detached, 1, 1, pipeline_cache)
         }
     }
 
     pub unsafe fn new(window: *mut c_void, width: u32, height: u32, pipeline_cache: &[u8]) -> Result<Self> {
         unsafe {
             Self::create(
-                Entry::load().context("load Vulkan")?.into(),
+                system_entry()?,
                 Presentation::Window(window),
                 width,
                 height,
