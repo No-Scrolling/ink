@@ -28,6 +28,8 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 - The heap does not move objects. It finds pointers on the stack by looking at every word, so C code can hold values in ordinary variables.
 - Generators and async functions run on stacks of their own, so their code is compiled like any other function. Calls to the host always run on the thread's own stack.
 - Types are worked out for the whole program from what the code does. TypeScript types are not used, because nothing checks them when the app runs.
+- A condition that the types settle, such as `typeof Map === "function"`, is answered by the compiler, and code that it rules out is not in the app.
+- A component compiled by React Compiler reads and writes its memo slots like variables. `__inkSlots` in [`compiler-runtime.ts`](../../../packages/ink/src/compiler-runtime.ts) promises that nothing else holds the array.
 - An app cannot compile code while it runs. `new Function` and `eval` throw an error when they are given source code.
 
 To see why a program contains something, set `INK_WHY` to a function of the runtime, a property such as `.normalize` or a prototype such as `PROTO_REGEXP`. The compiler prints the chain of references that leads to it. Set `INK_TIME=1` to print how long compiling took.

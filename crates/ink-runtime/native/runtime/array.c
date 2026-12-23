@@ -67,6 +67,12 @@ static Value js_length(Value v) {
 // An array that is nothing but its elements: no properties, the usual prototype, and not frozen.
 INLINE bool plain_array(Value v) { return is_array(v) && OBJ(v)->shape == S->plain[PROTO_ARRAY] && !OBJ(v)->cell.flags; }
 
+// Where the items of an array of `count` items are. They stay there for as long as nothing adds any.
+static Value* js_slots(Value v, u32 count) {
+  if (!is_array(v) || ARR(v)->obj.cell.length < count) js_type_error("Not an array of memo slots");
+  return ARR(v)->items->items;
+}
+
 // One with no holes either, whose elements can be moved about.
 static bool dense_array(Value v) {
   if (!plain_array(v)) return false;
