@@ -1,7 +1,7 @@
 //! Apps compiled to machine code. These declarations mirror `program/ink_program.h`.
 use std::{ffi::c_void, sync::atomic::AtomicBool};
 
-pub const ABI: u32 = 6;
+pub const ABI: u32 = 7;
 
 pub(crate) const FAILED: i32 = -1;
 pub(crate) const PENDING: i32 = 1;
@@ -24,7 +24,6 @@ pub struct Host {
 pub struct HostCalls {
     pub error: unsafe extern "C" fn(*mut c_void) -> Bytes,
     pub fail: unsafe extern "C" fn(*mut c_void, Bytes),
-    pub path: unsafe extern "C" fn(*mut c_void, *const f32, usize) -> i32,
     pub commit: unsafe extern "C" fn(*mut c_void, Bytes) -> i32,
     pub post: unsafe extern "C" fn(*mut c_void, Bytes) -> i32,
     pub post_bytes: unsafe extern "C" fn(*mut c_void, Bytes, Bytes) -> i32,

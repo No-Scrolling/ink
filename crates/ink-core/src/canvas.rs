@@ -2,6 +2,7 @@ use super::{
     Action, Colour, Engine, Line, Mask, MaskRun, NodeIdentity, Pointer, PointerOutcome,
     PlaybackProgress, PressTarget, Quad, Rect, TextAlign, TextRun, TextStyle,
 };
+use ink_protocol::{Prop, prop};
 use std::{sync::Arc, time::Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,7 +242,7 @@ impl Engine {
                     // A long press alone still needs a press region; see Pressable layout.
                     let taps = action.is_some() || double_action.is_some();
                     let tap = action.as_ref().or(double_action.as_ref()).cloned().or_else(|| match long_action {
-                        Some(Action::Native { operation }) => operation.event_target.map(|(id, _)| super::react::event(id, "onPress", Vec::new())),
+                        Some(Action::Event(event)) => Some(super::react::event(event.source, prop!("onPress"), Vec::new())),
                         _ => None,
                     });
                     if let Some(action) = tap.as_ref() {
@@ -356,20 +357,21 @@ impl Engine {
 
     pub(super) fn snapshot_canvas_ranges(&mut self) {
         let ids: Vec<_> = self.canvas_ranges.keys().copied().collect();
-        for id in ids { self.emit_canvas_range(id, "onRangeSnapshot"); }
+        for id in ids { self.emit_canvas_range(id, prop!("onRangeSnapshot")); }
     }
 
-    pub(super) fn emit_canvas_range(&mut self, id: NodeIdentity, event: &'static str) -> bool {
+    pub(super) fn emit_canvas_range(&mut self, id: NodeIdentity, event: Prop) -> bool {
         let Some(range) = self.canvas_ranges.get_mut(&id).filter(|range| range.visible) else { return false; };
-        let enabled = match event {
-            "onRangeStart" => range.start_event,
-            "onRangeCommit" => range.commit_event,
-            "onRangeSnapshot" => range.snapshot_event && range.reported != range.start,
-            _ => false,
+        let enabled = if event == prop!("onRangeStart") {
+            range.start_event
+        } else if event == prop!("onRangeCommit") {
+            range.commit_event
+        } else {
+            range.snapshot_event && range.reported != range.start
         };
         if !enabled { return false; }
         let start = range.start;
-        if event != "onRangeStart" { range.reported = start; }
+        if event != prop!("onRangeStart") { range.reported = start; }
         self.apply(super::react::event(id.0, event, vec![start.into()]))
     }
 
@@ -392,7 +394,7 @@ impl Engine {
         self.canvas_ranges.get_mut(&range).expect("range exists").snapped = None;
         self.pointers.insert(id, Pointer::CanvasRange(RangePointer { range, down_x: x, down_y: y, grab, dragging: false, selection_drag }));
         self.claim_pointer(id);
-        let activated = !deferred_start && self.emit_canvas_range(range, "onRangeStart");
+        let activated = !deferred_start && self.emit_canvas_range(range, prop!("onRangeStart"));
         PointerOutcome { activated, ..PointerOutcome::default().captured() }
     }
 
@@ -404,7 +406,7 @@ impl Engine {
         if !pointer.dragging || !pointer.selection_drag { return PointerOutcome::default().captured(); }
         let activated = !was_dragging
             && self.canvas_ranges.get(&pointer.range).is_some_and(|range| range.spec.drag_only)
-            && self.emit_canvas_range(pointer.range, "onRangeStart");
+            && self.emit_canvas_range(pointer.range, prop!("onRangeStart"));
         let Some(state) = self.canvas_ranges.get(&pointer.range) else { return PointerOutcome::default().captured(); };
         let raw = (range_position(state, x) - pointer.grab).clamp(0.0, state.spec.total - state.spec.span);
         let snapped = state.snapped.filter(|snap| *snap <= state.spec.total - state.spec.span
@@ -431,14 +433,14 @@ impl Engine {
                     outcome.changed |= self.set_canvas_range_start(pointer.range, start, Some(start));
                     self.pointers.remove(&id);
                     outcome.haptic = true;
-                    outcome.activated |= self.emit_canvas_range(pointer.range, "onRangeStart");
-                    outcome.activated |= self.emit_canvas_range(pointer.range, "onRangeCommit");
+                    outcome.activated |= self.emit_canvas_range(pointer.range, prop!("onRangeStart"));
+                    outcome.activated |= self.emit_canvas_range(pointer.range, prop!("onRangeCommit"));
                     return outcome;
                 }
                 let seek = state.seek_event && position >= state.start && position <= state.start + state.spec.span;
                 let relative = (position - state.start).round().clamp(0.0, state.spec.span);
                 self.pointers.remove(&id);
-                outcome.activated = seek && self.apply(super::react::event(pointer.range.0, "onRangeSeek", vec![relative.into()]));
+                outcome.activated = seek && self.apply(super::react::event(pointer.range.0, prop!("onRangeSeek"), vec![relative.into()]));
                 return outcome;
             }
             // A tap chooses its nearest line afresh; drag hysteresis and grab
@@ -452,7 +454,7 @@ impl Engine {
             }
         }
         self.pointers.remove(&id);
-        outcome.activated |= self.emit_canvas_range(pointer.range, "onRangeCommit");
+        outcome.activated |= self.emit_canvas_range(pointer.range, prop!("onRangeCommit"));
         outcome
     }
 
@@ -461,7 +463,7 @@ impl Engine {
         if !pointer.dragging && self.canvas_ranges.get(&pointer.range).is_some_and(|range| range.spec.drag_only) {
             return false;
         }
-        self.emit_canvas_range(pointer.range, "onRangeCommit")
+        self.emit_canvas_range(pointer.range, prop!("onRangeCommit"))
     }
 
     fn set_canvas_range_start(&mut self, id: NodeIdentity, start: f64, snapped: Option<f64>) -> bool {

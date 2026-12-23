@@ -247,6 +247,11 @@ export class Library {
     const descriptions = [...[...symbols].map(name => atoms.add(`Symbol.${name}`)), ...shared];
     const strings = [...atoms.names];
     const privates = [...new Set(code.match(/\bP_\d+_\w+/g) ?? [])];
+    // The properties of elements come first, so that a short table gives their numbers.
+    const props: string[] = here("host_commit") ? JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "../../ink-protocol/src/props.json"), "utf8")) : [];
+    const place = (text: string) => text === "" ? 0 : props.includes(text) ? 1 : 2;
+    strings.sort(([a], [b]) => place(a) - place(b));
+    const named = strings.filter(([text]) => place(text) === 1);
     const keys = ["NO_KEY", ...strings.map(([, name]) => name), ...[...symbols].map(name => `SYM_${name}`), ...[...shared].map(name => `FOR_${name}`), ...privates];
     const functions = new Map<string, Builtin>();
     for (const builtin of needed) if (!functions.has(builtin.code) || builtin.name.length < functions.get(builtin.code)!.name.length) functions.set(builtin.code, builtin);
@@ -291,6 +296,10 @@ export class Library {
       `enum { ${[...functions.keys()].map(code => `B_${code}`).join(", ")}${functions.size ? ", " : ""}BUILTIN_COUNT };`,
       `enum { HOLDER_GLOBAL = PROTO_COUNT * 2, ${spaces.map(space => `HOLDER_${space}, `).join("")}HOLDER_COUNT };`,
       ...spaces.length ? [`#define NAMESPACES ${spaces.map(space => `{ ${atoms.names.get(this.constants.concat(this.builtins as never).find(each => each.holder.toUpperCase() === space)!.holder)}, HOLDER_${space} }`).join(", ")}`] : [],
+      ...props.length ? [
+        `#define FIRST_PROP ${named[0]?.[1] ?? "NO_KEY"}`,
+        `static const u8 prop_numbers[] = { ${named.map(([text]) => props.indexOf(text) + 1).join(", ") || 0} };`,
+      ] : [],
       ...questions, ...prototypes, "static void run_program(void);", program.tables,
       `static const Builtin builtins[] = {\n${[...functions.values()].map(each => `  { ${each.code}, ${keyFor(calledBy(each))}, ${each.length}, ${each.length}, ${each.kind === "new" ? `F_CONSTRUCTOR | F_BUILTIN | PROTO_${each.proto} << 8` : "F_BUILTIN"} },`).join("\n")}\n};`,
       `static const Install installs[] = {\n${[...holders].map(([holder, lines]) => `  { 0, INSTALL_HOLDER, ${holder} },\n${lines.map(line => `  ${line},`).join("\n")}`).join("\n")}\n  { 0, INSTALL_HOLDER, HOLDER_COUNT },\n};`,

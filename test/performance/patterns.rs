@@ -96,7 +96,7 @@ impl App {
         assert_eq!(request.module(), "ink");
         let event = self
             .tree
-            .route_native_message(request.event().expect("an event").clone())
+            .route_native_message(request.event().expect("an event"))
             .unwrap();
         self.runtime.send(event).unwrap();
     }
@@ -578,7 +578,7 @@ fn input(samples: usize, warmup: usize) -> Value {
 
 fn input_value(commit: &ReactCommit) -> Option<&str> {
     commit.0.iter().find_map(|operation| match operation {
-        Operation::Update { props, .. } => props.get("value").and_then(ink_protocol::Value::as_str),
+        Operation::Update { props, .. } => props.get(ink_protocol::prop!("value")).and_then(ink_protocol::Value::as_str),
         _ => None,
     })
 }

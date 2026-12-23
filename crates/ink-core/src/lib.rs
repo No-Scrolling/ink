@@ -10,6 +10,7 @@ use std::{
 
 
 pub use ink_protocol::SmolStr;
+use ink_protocol::{Prop, prop};
 
 /// Whether the app can name an element or property of a group in `ink-compiler/src/elements.json`.
 macro_rules! uses {
@@ -221,34 +222,14 @@ impl fmt::Display for StateValue {
     }
 }
 
+/// What a control tells the app when it is used.
 #[derive(Clone, Debug, PartialEq)]
-pub struct NativeOperation {
-    module: String,
-    operation: String,
-    payload: String,
-    timeout_ms: u64,
-    /// An event for the app, which needs no payload.
-    event: Option<Arc<ink_protocol::Value>>,
-    // Event arguments can change while the same control is held.
-    event_target: Option<(usize, &'static str)>,
-}
-
-impl NativeOperation {
-    pub fn new(
-        module: impl Into<String>,
-        operation: impl Into<String>,
-        payload: impl Into<String>,
-        timeout_ms: u64,
-    ) -> Self {
-        Self {
-            module: module.into(),
-            operation: operation.into(),
-            payload: payload.into(),
-            timeout_ms,
-            event: None,
-            event_target: None,
-        }
-    }
+pub struct Event {
+    id: usize,
+    name: Prop,
+    args: Vec<ink_protocol::Value>,
+    /// The control that sends it, which can be a part of the element. Arguments can change while it is held.
+    source: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,7 +305,9 @@ pub enum NativeRequestKind {
 pub struct NativeRequest {
     id: u64,
     kind: NativeRequestKind,
-    operation: Option<NativeOperation>,
+    /// The kind of image to load, which names the module that does it.
+    module: String,
+    event: Option<Arc<Event>>,
     payload: String,
     controller: Option<ControllerId>,
 }
@@ -339,15 +322,15 @@ impl NativeRequest {
     }
 
     pub fn module(&self) -> &str {
-        self.operation
-            .as_ref()
-            .map_or("", |operation| &operation.module)
+        if self.event.is_some() { "ink" } else { &self.module }
     }
 
     pub fn operation(&self) -> &str {
-        self.operation
-            .as_ref()
-            .map_or("", |operation| &operation.operation)
+        match self.kind {
+            NativeRequestKind::Action => "event",
+            NativeRequestKind::Cancel => "",
+            NativeRequestKind::Image => "image",
+        }
     }
 
     pub fn payload(&self) -> &str {
@@ -355,8 +338,8 @@ impl NativeRequest {
     }
 
     /// The message of an `ink` `event` request.
-    pub fn event(&self) -> Option<&ink_protocol::Value> {
-        self.operation.as_ref()?.event.as_deref()
+    pub fn event(&self) -> Option<ink_protocol::Value> {
+        self.event.as_ref().map(|event| react::event_value(event.id, event.name, event.args.clone()))
     }
 
     pub const fn controller(&self) -> Option<ControllerId> {
@@ -364,9 +347,7 @@ impl NativeRequest {
     }
 
     pub fn timeout_ms(&self) -> u64 {
-        self.operation
-            .as_ref()
-            .map_or(0, |operation| operation.timeout_ms)
+        if self.kind == NativeRequestKind::Image { 20_000 } else { 0 }
     }
 }
 
@@ -392,9 +373,7 @@ pub enum Action {
     ClearInput {
         state: StateId,
     },
-    Native {
-        operation: Arc<NativeOperation>,
-    },
+    Event(Arc<Event>),
     FocusTextInput {
         state: StateId,
         action: TextInputAction,
@@ -406,7 +385,7 @@ impl Action {
     fn changes_layout(&self) -> bool {
         match self {
             Self::ClearInput { .. } | Self::FocusTextInput { .. } => true,
-            Self::Native { .. } | Self::Back | Self::Seek { .. } | Self::CanvasRange { .. } => false,
+            Self::Event(_) | Self::Back | Self::Seek { .. } | Self::CanvasRange { .. } => false,
         }
     }
 }
@@ -1359,8 +1338,7 @@ struct PressTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PressRole {
     CanvasRange,
-    Event(&'static str),
-    Native,
+    Event(Prop),
     Seek,
     Focus,
     Clear,
@@ -1771,7 +1749,7 @@ pub struct Engine {
     next_request_id: u64,
     next_image_generation: u64,
     back_icon: Option<Mask>,
-    navigation_handler: Option<(Mask, NativeOperation)>,
+    navigation_handler: Option<(Mask, Arc<Event>)>,
     font: &'static ink_font::Font<'static>,
     wrapped_text: ink_protocol::hash_map::HashMap<TextWrapKey, (WrappedLines, bool), ahash::RandomState>,
     #[cfg(feature = "perf")]
@@ -2055,13 +2033,13 @@ impl Engine {
         matches!(pending.owner, RequestOwner::Action)
     }
 
-    fn queue_native_action(&mut self, operation: NativeOperation) -> bool {
-        let payload = operation.payload.clone();
+    fn queue_event(&mut self, event: Arc<Event>) -> bool {
         let request = NativeRequest {
             id: self.next_request_id(),
             kind: NativeRequestKind::Action,
-            operation: Some(operation),
-            payload,
+            module: String::new(),
+            event: Some(event),
+            payload: String::new(),
             controller: None,
         };
         self.queued_requests
@@ -2091,7 +2069,8 @@ impl Engine {
                 .push_back(QueuedRequest::Cancel(NativeRequest {
                     id: request_id,
                     kind: NativeRequestKind::Cancel,
-                    operation: None,
+                    module: String::new(),
+                    event: None,
                     payload: String::new(),
                     controller: None,
                 }));
@@ -2118,12 +2097,8 @@ impl Engine {
         let request = NativeRequest {
             id: request_id,
             kind: NativeRequestKind::Image,
-            operation: Some(NativeOperation::new(
-                key.module.clone(),
-                "image",
-                "",
-                20_000,
-            )),
+            module: key.module.clone(),
+            event: None,
             payload,
             controller: None,
         };
@@ -2274,7 +2249,7 @@ impl Engine {
         for image in crops { self.emit_image_crop(image); }
         let action = self.hit_region_at(x, y)
             .map(|region| (match region.action.clone() {
-                Action::Seek { id, left, width, duration } => react::event(id, "onSeek", vec![f64::from(((x - left) / width).clamp(0.0, 1.0) * duration).into()]),
+                Action::Seek { id, left, width, duration } => react::event(id, prop!("onSeek"), vec![f64::from(((x - left) / width).clamp(0.0, 1.0) * duration).into()]),
                 action => action,
             }, region.preserve_input));
         let preserve_input = action.as_ref().is_some_and(|(_, preserve)| *preserve);
@@ -2558,7 +2533,7 @@ impl Engine {
                 };
                 if offset.abs() > self.scaled(SWIPE_DISTANCE) && allowed {
                     // Swipes page or dismiss; like LightOS, they never vibrate.
-                    let activated = self.apply(react::event(region.node.0, "onSwipe", vec![direction.into()]));
+                    let activated = self.apply(react::event(region.node.0, prop!("onSwipe"), vec![direction.into()]));
                     PointerOutcome { activated, ..PointerOutcome::default().captured() }
                 } else {
                     PointerOutcome::default().captured()
@@ -2831,7 +2806,7 @@ impl Engine {
         let transform = zoom.transform;
         let x = (((zoom.viewport.x + zoom.viewport.width / 2.0 - transform.translation_x) / transform.scale - zoom.content.x) / zoom.content.width).clamp(0.0, 1.0);
         let y = (((zoom.viewport.y + zoom.viewport.height / 2.0 - transform.translation_y) / transform.scale - zoom.content.y) / zoom.content.height).clamp(0.0, 1.0);
-        self.apply(react::event(image.0, "onCropChange", vec![ink_protocol::Value::object([("zoom", f64::from(transform.scale).into()), ("x", f64::from(x).into()), ("y", f64::from(y).into())])]));
+        self.apply(react::event(image.0, prop!("onCropChange"), vec![ink_protocol::Value::object([("zoom", f64::from(transform.scale).into()), ("x", f64::from(x).into()), ("y", f64::from(y).into())])]));
     }
 
     #[cfg(feature = "text-input")]
@@ -3395,7 +3370,7 @@ impl Engine {
                 self.focus_text_input_at_end(state, action);
                 true
             }
-            Action::Native { operation } => self.queue_native_action(Arc::unwrap_or_clone(operation)),
+            Action::Event(event) => self.queue_event(event),
             Action::Back => self.pop_route(),
         }
     }
@@ -3403,8 +3378,8 @@ impl Engine {
     fn pop_route(&mut self) -> bool {
         #[cfg(feature = "ui-canvas")]
         self.snapshot_canvas_ranges();
-        if let Some((_, operation)) = &self.navigation_handler {
-            return self.queue_native_action(operation.clone());
+        if let Some((_, event)) = &self.navigation_handler {
+            return self.queue_event(event.clone());
         }
         false
     }
@@ -4302,7 +4277,7 @@ impl Engine {
                 // onPress that JavaScript ignores and gives no haptic.
                 let taps = action.is_some() || gestures.double_action.is_some();
                 let tap = action.as_ref().or(gestures.double_action.as_ref()).cloned().or_else(|| match long_action {
-                    Some(Action::Native { operation }) => operation.event_target.map(|(id, _)| react::event(id, "onPress", Vec::new())),
+                    Some(Action::Event(event)) => Some(react::event(event.source, prop!("onPress"), Vec::new())),
                     _ => None,
                 });
                 if let Some(action) = tap.as_ref() {
@@ -5154,7 +5129,7 @@ impl Engine {
         let mut activated = false;
         if released || due {
             pointer.emitted = Some(Instant::now());
-            activated = self.apply(react::event(pointer.progress.0, "onSeek", vec![position.into(), released.into()]));
+            activated = self.apply(react::event(pointer.progress.0, prop!("onSeek"), vec![position.into(), released.into()]));
         }
         if !released { self.pointers.insert(id, Pointer::Scrub(pointer)); }
         self.relayout_scene();
@@ -6442,10 +6417,7 @@ impl Engine {
     fn press_target(&self, action: &Action) -> PressTarget {
         let (node, role) = match action {
             Action::CanvasRange { id } => (NodeIdentity(*id), PressRole::CanvasRange),
-            Action::Native { operation } => match operation.event_target {
-                Some((id, name)) => (NodeIdentity(id), PressRole::Event(name)),
-                None => (self.layout_owner, PressRole::Native),
-            },
+            Action::Event(event) => (NodeIdentity(event.source), PressRole::Event(event.name)),
             Action::Seek { id, .. } => (NodeIdentity(*id), PressRole::Seek),
             Action::FocusTextInput { .. } => (self.layout_owner, PressRole::Focus),
             Action::ClearInput { .. } => (self.layout_owner, PressRole::Clear),

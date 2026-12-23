@@ -76,7 +76,7 @@ static Value console_write(Value level, u32 argc, const Value* argv) {
   js_define(message, A_type, TEXT(log), P_PLAIN);
   js_define(message, A_level, level, P_PLAIN);
   js_define(message, A_message, string(build_end(&b)), P_PLAIN);
-  host_check(HOST(post, take_message(write_message(message))));
+  host_check(HOST(post, take_message(write_message(message, write_sent))));
   return UNDEFINED;
 }
 //: console.log(0) U

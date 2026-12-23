@@ -128,13 +128,13 @@ fn path_points<'js>(
     Ok(pairs)
 }
 
-fn props<'js>(ctx: &Ctx<'js>, item: &Object<'js>, key: &str, bytes: &mut usize) -> Result<ink_protocol::Map> {
+fn props<'js>(ctx: &Ctx<'js>, item: &Object<'js>, key: &str, bytes: &mut usize) -> Result<ink_protocol::Props> {
     let value: Value = item.get(key)?;
     let (value, length) = super::read(value)?;
     *bytes = bytes.saturating_add(length);
     check_size(ctx, *bytes)?;
     match value {
-        Json::Object(props) => Ok(props),
+        Json::Object(props) => Ok(props.into()),
         _ => Err(Exception::throw_type(ctx, "invalid React properties")),
     }
 }

@@ -5,12 +5,12 @@ fn value(json: Value) -> Json {
     ink_protocol::json::parse(&json.to_string()).unwrap()
 }
 
-fn props(items: Vec<Value>) -> Map {
+fn props(items: Vec<Value>) -> Props {
     value(json!({"key":"id", "items":items, "gap":12, "template":{
         "id":20,"type":"Stack","props":{"gap":0},"children":[
             {"id":21,"type":"Text","props":{"text":{"$value":0,"path":["label"]},"onPress":true},"children":[]}
         ]
-    }})).as_object().unwrap().clone()
+    }})).as_object().unwrap().clone().into()
 }
 
 fn fixture() -> (ReactTree, Engine, Vec<Value>) {
@@ -25,7 +25,7 @@ fn fixture() -> (ReactTree, Engine, Vec<Value>) {
             Operation::Create {
                 id: 1,
                 r#type: HostKind::Screen,
-                props: Map::new(),
+                props: Props::new(),
             },
             Operation::Create {
                 id: 2,
@@ -63,7 +63,8 @@ fn sparse_patch_remeasures_only_the_changed_row() {
             }))
             .as_object()
             .unwrap()
-            .clone(),
+            .clone()
+            .into(),
         }]),
         &mut engine,
     )
@@ -97,7 +98,7 @@ fn a_batch_can_insert_and_update_the_same_row_before_layout() {
     let (mut tree, mut engine, _) = fixture();
     let update = |props: Value| Operation::Update {
         id: 2,
-        props: value(props).as_object().unwrap().clone(),
+        props: value(props).as_object().unwrap().clone().into(),
     };
     tree.apply(
         ReactCommit(vec![
@@ -210,10 +211,10 @@ fn keyed_updates_preserve_anchor_identity_and_route_row_actions() {
 fn boundaries_request_once_and_empty_lists_release_rows() {
     let (mut tree, mut engine, items) = fixture();
     let mut properties = props(items.clone());
-    properties.insert("hasOlder", true.into());
-    properties.insert("onStartReached", true.into());
-    properties.insert("onEndReached", true.into());
-    properties.insert("followEnd", true.into());
+    properties.insert(prop!("hasOlder"), true.into());
+    properties.insert(prop!("onStartReached"), true.into());
+    properties.insert(prop!("onEndReached"), true.into());
+    properties.insert(prop!("followEnd"), true.into());
     tree.apply(
         ReactCommit(vec![Operation::Update {
             id: 2,
@@ -231,8 +232,9 @@ fn boundaries_request_once_and_empty_lists_release_rows() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["name"], "onEndReached");
     assert!(tree.viewport_events(&mut engine).unwrap().is_empty());
-    let Some(Json::Array(added)) = properties.get_mut("items") else { panic!("no items") };
+    let Some(Json::Array(mut added)) = properties.remove(prop!("items")) else { panic!("no items") };
     added.push(value(json!({"id":"last","label":"Last"})));
+    properties.insert(prop!("items"), Json::Array(added));
     tree.apply(
         ReactCommit(vec![Operation::Update {
             id: 2,
@@ -245,7 +247,7 @@ fn boundaries_request_once_and_empty_lists_release_rows() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["name"], "onEndReached");
     assert!((engine.scroll_offset - engine.scroll_max).abs() < 1.0);
-    properties.insert("items", Json::Array(Vec::new()));
+    properties.insert(prop!("items"), Json::Array(Vec::new()));
     tree.apply(
         ReactCommit(vec![Operation::Update {
             id: 2,

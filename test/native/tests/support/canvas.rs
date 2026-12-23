@@ -100,7 +100,7 @@ fn canvas_path_deltas_preserve_style_and_geometry_independently() {
     };
     assert_eq!(*updated, id);
     assert_eq!(points.as_ref(), &[[24.0, 80.0], [120.0, 80.0]]);
-    assert!(props.is_empty());
+    assert_eq!(props.iter().count(), 0);
     apply(&mut app, replacement);
     let moved = &app.engine.scene().lines[0];
     assert_eq!(moved.from, [initial.from[0], initial.from[1] + 48.0]);

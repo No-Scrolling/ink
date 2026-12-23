@@ -202,7 +202,7 @@ impl App {
         let request = self.engine.take_native_request().expect("native row press");
         let event = self
             .tree
-            .route_native_message(request.event().expect("an event").clone())
+            .route_native_message(request.event().expect("an event"))
             .unwrap();
         self.runtime.send(event).unwrap();
         self.wait(|app| app.label(&format!("Lists {key}:{index}:Generation {generation}")));
@@ -212,7 +212,7 @@ impl App {
 fn input_value(commit: &ReactCommit) -> Option<String> {
     commit.0.iter().find_map(|op| match op {
         Operation::Update { props, .. } => props
-            .get("value")
+            .get(ink_protocol::prop!("value"))
             .and_then(ink_protocol::Value::as_str)
             .map(str::to_owned),
         _ => None,

@@ -3,6 +3,7 @@
 
 enum { V_END, V_NULL, V_FALSE, V_TRUE, V_UNSIGNED, V_NEGATIVE, V_FLOAT, V_STRING, V_ARRAY, V_OBJECT };
 #define DEEPEST_VALUE 512
+#define PROP_NAMED 255
 
 // Room for `size` more bytes, which are then part of the message.
 static u8* out_space(size_t size) {
@@ -57,6 +58,43 @@ INLINE bool is_left_out(Value v) { return is_undefined(v) || is_symbol(v) || is_
 // The values around the one being written, to find a cycle.
 typedef struct Around { const struct Around* up; Value value; u32 depth; } Around;
 
+// An element's property goes by its number, and those which the host does not read stay behind.
+static bool write_prop(Key key) {
+  const u32 place = key - FIRST_PROP;
+  if (place < sizeof prop_numbers) out_byte(prop_numbers[place]);
+  else if (key < ATOM_COUNT) return false;
+  else { out_byte(PROP_NAMED); out_text(STR(ATOM_VALUE(key)), 0); }
+  return true;
+}
+static bool write_name(Key key, bool element) {
+  if (element) return write_prop(key);  //? host_commit
+  out_text(STR(ATOM_VALUE(key)), 1);
+  return true;
+}
+
+static void write_value(Value v, const Around* up);
+
+static void write_properties(Value v, const Around* here, bool element) {
+  Shape* s = OBJ(v)->shape;
+  bool plain = OBJ(v)->cell.kind == K_OBJECT;
+  for (u32 i = 0; i < s->cell.length && plain; i++) plain = ATOM(s->props->items[i].key).index == NOT_INDEX;
+  if (plain) for (u32 i = 0; i < s->cell.length; i++) {
+    const Prop p = s->props->items[i];
+    if (!(p.flags & P_ENUMERABLE) || is_symbol_key(p.key)) continue;
+    const Value item = sent_form(OBJ(v)->shape == s && !(p.flags & P_ACCESSOR) ? *slot(OBJ(v), i) : js_get(v, p.key), ATOM_VALUE(p.key));
+    if (!is_left_out(item) && write_name(p.key, element)) write_value(item, here);
+  }
+  else {
+    const Value names = js_own_keys(v, KEYS_STRINGS | KEYS_ENUMERABLE);
+    for (u32 i = 0; i < ARR(names)->obj.cell.length; i++) {
+      const Key key = js_atom(ARR(names)->items->items[i]);
+      const Value item = sent_form(js_get(v, key), ATOM_VALUE(key));
+      if (!is_left_out(item) && write_name(key, element)) write_value(item, here);
+    }
+  }
+  out_byte(V_END);
+}
+
 static void write_value(Value v, const Around* up) {
   if (is_string(v)) { out_byte(V_STRING); out_text(STR(v), 0); return; }
   if (is_number(v)) { out_number(to_double(v)); return; }
@@ -73,42 +111,26 @@ static void write_value(Value v, const Around* up) {
     for (u32 i = 0; i < length; i++) write_value(sent_form(js_elem(v, number(i)), number(i)), &here);
   } else {
     out_byte(V_OBJECT);
-    Shape* s = OBJ(v)->shape;
-    bool plain = OBJ(v)->cell.kind == K_OBJECT;
-    for (u32 i = 0; i < s->cell.length && plain; i++) plain = ATOM(s->props->items[i].key).index == NOT_INDEX;
-    if (plain) for (u32 i = 0; i < s->cell.length; i++) {
-      const Prop p = s->props->items[i];
-      if (!(p.flags & P_ENUMERABLE) || is_symbol_key(p.key)) continue;
-      const Value name = ATOM_VALUE(p.key);
-      const Value item = sent_form(OBJ(v)->shape == s && !(p.flags & P_ACCESSOR) ? *slot(OBJ(v), i) : js_get(v, p.key), name);
-      if (is_left_out(item)) continue;
-      out_text(STR(name), 1);
-      write_value(item, &here);
-    }
-    else {
-      const Value names = js_own_keys(v, KEYS_STRINGS | KEYS_ENUMERABLE);
-      for (u32 i = 0; i < ARR(names)->obj.cell.length; i++) {
-        const Value name = ARR(names)->items->items[i], item = sent_form(js_get(v, js_atom(name)), name);
-        if (is_left_out(item)) continue;
-        out_text(STR(name), 1);
-        write_value(item, &here);
-      }
-    }
+    write_properties(v, &here, false);
+    return;
   }
   out_byte(V_END);
 }
 
 // Appends a value to the outgoing bytes and returns where it starts. A message written while this one
 // is, as from a getter, goes in its place, so nothing is sent before its value is complete.
-static size_t write_message(Value v) {
+static size_t write_message(Value v, void (*write)(Value)) {
   const size_t from = S->out.length;
   Try frame;
   if (js_try(&frame)) { S->out.length = from; js_throw(S->exception); }
+  write(v);
+  js_leave(&frame);
+  return from;
+}
+static void write_sent(Value v) {
   v = sent_form(v, EMPTY_STRING);
   if (is_left_out(v)) js_type_error("the value has no JSON form");
   write_value(v, NULL);
-  js_leave(&frame);
-  return from;
 }
 // The bytes since `from`, which the host reads before anything else is written.
 static InkBytes take_message(size_t from) {

@@ -9,7 +9,7 @@ use std::{
 };
 
 use ink_error::{Error, Result, ensure};
-use ink_protocol::{Points, Value};
+use ink_protocol::Value;
 
 use crate::{
     Engine,
@@ -47,7 +47,6 @@ struct State {
     bridge: Rc<Bridge>,
     error: RefCell<Cow<'static, str>>,
     failure: RefCell<Option<String>>,
-    paths: RefCell<Vec<Points>>,
     #[cfg(feature = "network")]
     url: RefCell<String>,
 }
@@ -80,7 +79,6 @@ impl Compiled {
             bridge,
             error: RefCell::default(),
             failure: RefCell::default(),
-            paths: RefCell::default(),
             #[cfg(feature = "network")]
             url: RefCell::default(),
         });
@@ -172,7 +170,6 @@ fn borrow(bytes: &[u8]) -> Bytes {
 static CALLS: HostCalls = HostCalls {
     error: ink_host_error,
     fail: ink_host_fail,
-    path: ink_host_path,
     commit: ink_host_commit,
     post: ink_host_post,
     post_bytes: ink_host_post_bytes,
@@ -225,26 +222,10 @@ unsafe extern "C" fn ink_host_fail(context: *mut c_void, message: Bytes) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn ink_host_path(context: *mut c_void, points: *const f32, count: usize) -> i32 {
-    let state = unsafe { state(context) };
-    let coordinates = if count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(points, count) } };
-    let result = state.bridge.ensure_commits_open().and_then(|()| {
-        state.paths.borrow_mut().push(commit::points(coordinates)?);
-        Ok(())
-    });
-    // The batch these belonged to will not be committed.
-    if result.is_err() {
-        state.paths.borrow_mut().clear();
-    }
-    status(state, result)
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn ink_host_commit(context: *mut c_void, operations: Bytes) -> i32 {
     let state = unsafe { state(context) };
-    let paths = state.paths.take();
     let result = state.bridge.ensure_commits_open().and_then(|()| {
-        let (commit, bytes) = commit::decode(unsafe { slice(operations) }, paths)?;
+        let (commit, bytes) = commit::decode(unsafe { slice(operations) })?;
         state.bridge.commit(commit, bytes)
     });
     status(state, result)

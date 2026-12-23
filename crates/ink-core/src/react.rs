@@ -1,4 +1,5 @@
 use std::{
+    fmt::Display,
     num::NonZeroUsize,
     sync::{Arc, OnceLock},
 };
@@ -9,8 +10,8 @@ use crate::ReactIcon;
 use ink_error::{Context, Result, bail, ensure, error};
 
 use super::{
-    Action, Alignment, Axis, CaptureKind, ControllerId, Engine, ImageFit, ImageSource,
-    FontWeight, Justification, Mask, NativeOperation, Node, NodeIdentity, NodeKind, Tab,
+    Action, Alignment, Axis, CaptureKind, ControllerId, Engine, Event, ImageFit, ImageSource,
+    FontWeight, Justification, Mask, Node, NodeIdentity, NodeKind, Tab,
     TextAlign, TextStyle, Tone,
 };
 
@@ -22,7 +23,9 @@ use super::ProgressStyle;
 use super::{StateId, StateValue, TextInputAction};
 
 pub use ink_protocol::ReactCommit;
-use ink_protocol::{HostKind, Map, Operation, Value as Json};
+use ink_protocol::{HostKind, Operation, Prop, Props, Value as Json, prop};
+#[cfg(any(feature = "ui-lists", feature = "ui-messages"))]
+use ink_protocol::Map;
 #[cfg(feature = "ui-lists")]
 mod native_list;
 #[cfg(feature = "ui-lists")]
@@ -36,22 +39,22 @@ mod row;
 #[cfg(feature = "ui-lists")]
 #[derive(Clone, PartialEq)]
 struct ListProps {
-    props: Map,
+    props: Props,
     keys: Arc<[String]>,
     content_versions: Arc<[u64]>,
 }
 
 #[cfg(feature = "ui-lists")]
 impl ListProps {
-    fn new(mut props: Map, previous: Option<&Self>) -> Result<Self> {
-        let (keys, content_versions) = if !props.contains_key("keys") && !props.contains_key("contentVersions") {
+    fn new(mut props: Props, previous: Option<&Self>) -> Result<Self> {
+        let (keys, content_versions) = if !props.contains_key(prop!("keys")) && !props.contains_key(prop!("contentVersions")) {
             let previous = previous.context("List requires keys and contentVersions")?;
-            ensure!(props.get("revision") == previous.props.get("revision"), "List metadata revision changed without keys");
+            ensure!(props.get(prop!("revision")) == previous.props.get(prop!("revision")), "List metadata revision changed without keys");
             (previous.keys.clone(), previous.content_versions.clone())
         } else {
-            let keys = items(&props.remove("keys").context("List requires keys")?, |key| key.as_str().map(str::to_owned))
+            let keys = items(&props.remove(prop!("keys")).context("List requires keys")?, |key| key.as_str().map(str::to_owned))
                 .context("List keys must be strings")?;
-            let content_versions = items(&props.remove("contentVersions").context("List requires contentVersions")?, Json::as_u64)
+            let content_versions = items(&props.remove(prop!("contentVersions")).context("List requires contentVersions")?, Json::as_u64)
                 .context("invalid List content versions")?;
             ensure!(keys.len() <= 1_000_000 && keys.len() == content_versions.len(), "invalid List metadata length");
             ensure!(keys.iter().collect::<FxHashSet<_>>().len() == keys.len(), "List keys must be unique");
@@ -83,7 +86,7 @@ enum HostProps {
     #[cfg(feature = "ui-lists")]
     List(Box<ListProps>),
     CanvasPath(CanvasPathProps),
-    Other(Map),
+    Other(Props),
 }
 
 #[derive(Clone)]
@@ -122,19 +125,18 @@ impl PartialEq for CanvasPathProps {
 impl CanvasPathProps {
     fn new(
         points: Option<Arc<[[f32; 2]]>>,
-        props: Map,
+        props: Props,
         previous: Option<&Self>,
     ) -> Result<Self> {
         let points = points.or_else(|| previous.map(|path| path.points.clone()))
             .context("CanvasPath requires points")?;
-        let props = HostProps::Other(props);
-        let width = if props.get("strokeWidth").is_some() {
-            number(&props, "strokeWidth").ok().flatten()
+        let width = if props.get(prop!("strokeWidth")).is_some() {
+            number(&props, prop!("strokeWidth")).ok().flatten()
         } else {
             previous.map_or(Some(1.0), |path| path.width)
         };
-        let colour = if props.get("stroke").is_some() {
-            canvas_colour(&props, "stroke").ok().flatten()
+        let colour = if props.get(prop!("stroke")).is_some() {
+            canvas_colour(&props, prop!("stroke")).ok().flatten()
         } else {
             previous.map_or(Some(super::Colour::WHITE), |path| path.colour)
         };
@@ -144,24 +146,24 @@ impl CanvasPathProps {
 
 impl Default for HostProps {
     fn default() -> Self {
-        Self::Other(Map::new())
+        Self::Other(Props::default())
     }
 }
 
 impl HostProps {
-    fn new(kind: HostKind, mut props: Map) -> Result<Self> {
+    fn new(kind: HostKind, mut props: Props) -> Result<Self> {
         #[cfg(feature = "ui-lists")]
         if kind == HostKind::List {
             return Ok(Self::List(Box::new(ListProps::new(props, None)?)));
         }
         if kind == HostKind::RawText {
-            let Some(Json::String(text)) = props.remove("text") else {
+            let Some(Json::String(text)) = props.remove(prop!("text")) else {
                 bail!("invalid React text");
             };
             return Ok(Self::RawText(text.into()));
         }
         if kind == HostKind::CanvasPath {
-            let Some(Json::Array(coordinates)) = props.remove("points") else {
+            let Some(Json::Array(coordinates)) = props.remove(prop!("points")) else {
                 bail!("CanvasPath requires points");
             };
             let (pairs, rest) = coordinates.as_chunks::<2>();
@@ -173,21 +175,20 @@ impl HostProps {
             }).collect::<Result<Vec<_>>>()?;
             return Ok(Self::CanvasPath(CanvasPathProps::new(Some(points.into()), props, None)?));
         }
-        let props = Self::Other(props);
         if kind == HostKind::Text {
-            let align = match string(&props, "align").unwrap_or("start") {
+            let align = match string(&props, prop!("align")).unwrap_or("start") {
                 "start" => TextAlign::Start,
                 "center" => TextAlign::Centre,
                 "end" => TextAlign::End,
                 "justify" => TextAlign::Justify,
                 value => bail!("unsupported text alignment {value}"),
             };
-            let weight = match string(&props, "weight") {
+            let weight = match string(&props, prop!("weight")) {
                 None => FontWeight::Regular,
                 Some(value) => FontWeight::from_name(value).ok_or_else(|| error!("unsupported text weight {value}"))?,
             };
             let max_lines = props
-                .get("maxLines")
+                .get(prop!("maxLines"))
                 .map(|value| {
                     value
                         .as_u64()
@@ -196,39 +197,36 @@ impl HostProps {
                 })
                 .transpose()?;
             return Ok(Self::Text {
-                text: string(&props, "text").unwrap_or("").into(),
-                on_press: props.get("onPress") == Some(&Json::Bool(true)),
-                width: number(&props, "width")?,
-                size: number(&props, "size")?,
+                text: string(&props, prop!("text")).unwrap_or("").into(),
+                on_press: props.flag(prop!("onPress"), false),
+                width: number(&props, prop!("width"))?,
+                size: number(&props, prop!("size"))?,
                 align,
                 max_lines,
                 style: TextStyle {
                     weight,
-                    tabular_numbers: props.get("tabularNumbers") == Some(&Json::Bool(true)),
-                    letter_spacing: number(&props, "letterSpacing")?.unwrap_or_default(),
+                    tabular_numbers: props.flag(prop!("tabularNumbers"), false),
+                    letter_spacing: number(&props, prop!("letterSpacing"))?.unwrap_or_default(),
                 },
-                strikethrough: props.get("strikethrough") == Some(&Json::Bool(true)),
-                line_height: number(&props, "lineHeight")?,
-                scroll: props.get("scroll") == Some(&Json::Bool(true)),
-                double_tap: props.get("onDoubleTap") == Some(&Json::Bool(true)),
-                swipe: props.get("onSwipe") == Some(&Json::Bool(true)),
-                long_press: props.get("onLongPress") == Some(&Json::Bool(true)),
+                strikethrough: props.flag(prop!("strikethrough"), false),
+                line_height: number(&props, prop!("lineHeight"))?,
+                scroll: props.flag(prop!("scroll"), false),
+                double_tap: props.flag(prop!("onDoubleTap"), false),
+                swipe: props.flag(prop!("onSwipe"), false),
+                long_press: props.flag(prop!("onLongPress"), false),
             });
         }
-        Ok(props)
+        Ok(Self::Other(props))
     }
 
-    fn object(&self) -> Option<&Map> {
+    fn object(&self) -> &Props {
+        const NONE: &Props = &Props::new();
         match self {
-            Self::Other(props) => Some(props),
+            Self::Other(props) => props,
             #[cfg(feature = "ui-lists")]
-            Self::List(list) => Some(&list.props),
-            _ => None,
+            Self::List(list) => &list.props,
+            _ => NONE,
         }
-    }
-
-    fn get(&self, key: &str) -> Option<&Json> {
-        self.object()?.get(key)
     }
 }
 
@@ -496,10 +494,10 @@ impl ReactTree {
                     if self.node(id)?.kind == HostKind::MessageContent { self.prepare_message(id, &props)?; }
                     let node = self.node_mut(id)?;
                     inputs_changed |= node.kind == HostKind::TextInput;
-                    let dismiss_keyboard = node.kind == HostKind::Screen && props.get("dismissKeyboard").is_some()
-                        && props.get("dismissKeyboard") != node.props.get("dismissKeyboard");
-                    let scroll_to_end = node.kind == HostKind::Screen && props.get("scrollToEnd").is_some()
-                        && props.get("scrollToEnd") != node.props.get("scrollToEnd");
+                    let dismiss_keyboard = node.kind == HostKind::Screen && props.get(prop!("dismissKeyboard")).is_some()
+                        && props.get(prop!("dismissKeyboard")) != node.props.object().get(prop!("dismissKeyboard"));
+                    let scroll_to_end = node.kind == HostKind::Screen && props.get(prop!("scrollToEnd")).is_some()
+                        && props.get(prop!("scrollToEnd")) != node.props.object().get(prop!("scrollToEnd"));
                     let next = match &node.props {
                         #[cfg(feature = "ui-lists")]
                         HostProps::List(previous) => HostProps::List(Box::new(ListProps::new(props, Some(previous))?)),
@@ -597,11 +595,11 @@ impl ReactTree {
         engine.navigation_handler = match first_root {
             Some(id)
                 if self.node(id)?.kind == HostKind::Navigator
-                    && self.node(id)?.props.get("onBack") == Some(&Json::Bool(true)) =>
+                    && self.node(id)?.props.object().flag(prop!("onBack"), false) =>
             {
                 Some((
                     self.icon("arrow_back_ios")?,
-                    event_operation(id, "onBack", vec![]),
+                    Event { id, name: prop!("onBack"), args: vec![], source: id }.into(),
                 ))
             }
             _ => None,
@@ -626,7 +624,7 @@ impl ReactTree {
                 .scroll_positions
                 .get(&screen_id)
                 .copied()
-                .unwrap_or_else(|| if self.nodes.get(&screen_id).is_some_and(|node| node.props.get("initialEnd") == Some(&Json::Bool(true))) { f32::MAX } else { 0.0 });
+                .unwrap_or_else(|| if self.nodes.get(&screen_id).is_some_and(|node| node.props.object().flag(prop!("initialEnd"), false)) { f32::MAX } else { 0.0 });
             #[cfg(feature = "ui-lists")]
             engine.react_list_positions.clear();
             engine.pointer_screen_changed();
@@ -703,14 +701,15 @@ impl ReactTree {
                 continue;
             }
             let value =
-                string(&node.props, "value").context("TextInput requires a string value")?;
+                string(node.props.object(), prop!("value")).context("TextInput requires a string value")?;
             let count = node
                 .props
-                .get("eventCount")
+                .object()
+                .get(prop!("eventCount"))
                 .and_then(Json::as_u64)
                 .context("TextInput requires an event count")?;
             ensure!(
-                node.props.get("onChange") == Some(&Json::Bool(true)),
+                node.props.object().flag(prop!("onChange"), false),
                 "TextInput requires onChange"
             );
             let input = self.inputs.entry(*id).or_insert_with(|| {
@@ -743,7 +742,7 @@ impl ReactTree {
     #[cfg(feature = "ui-lists")]
     pub fn scroll_pending(&self, engine: &Engine) -> bool {
         engine.react_list_positions.keys().any(|id| self.nodes.get(id)
-            .is_some_and(|node| node.props.get("moreAvailable") == Some(&Json::Bool(true))))
+            .is_some_and(|node| node.props.object().flag(prop!("moreAvailable"), false)))
     }
 
     #[cfg(feature = "ui-lists")]
@@ -764,26 +763,26 @@ impl ReactTree {
             let near_end = offset + clip.height * ahead >= metrics.total()
                 && (!grid || offset > 0.0 || metrics.total() <= clip.height);
             let Some(node) = self.nodes.get(id) else { continue; };
-            let more = node.props.get("onEndReached") == Some(&Json::Bool(true))
-                && node.props.get("hasMore") != Some(&Json::Bool(false));
-            let older = node.props.get("onStartReached") == Some(&Json::Bool(true))
-                && node.props.get("hasOlder") == Some(&Json::Bool(true));
+            let more = node.props.object().flag(prop!("onEndReached"), false)
+                && node.props.object().flag(prop!("hasMore"), true);
+            let older = node.props.object().flag(prop!("onStartReached"), false)
+                && node.props.object().flag(prop!("hasOlder"), false);
             let (load_more, load_older) = self.list_pagination.entry(*id)
                 .or_insert_with(|| super::list::ListPagination::new(node.kind == HostKind::List))
                 .requests(&metrics.rows, start, near_end, more, older);
             if load_more {
                 let args = vec![metrics.rows.len().into(), metrics.rows.last().map_or(Json::Null, Json::from)];
-                events.push(event_value(*id, "onEndReached", args));
+                events.push(event_value(*id, prop!("onEndReached"), args));
             }
             if load_older {
                 let args = vec![metrics.rows.len().into(), metrics.rows.key(0).map_or(Json::Null, Json::from)];
-                events.push(event_value(*id, "onStartReached", args));
+                events.push(event_value(*id, prop!("onStartReached"), args));
             }
             if self.native_lists.contains_key(id) { continue; }
             let window = (start, end, metrics.revision);
             if self.list_windows.get(id) != Some(&window) {
                 self.list_windows.insert(*id, window);
-                events.push(event_value(*id, "onWindow", vec![start.into(), end.into(), metrics.revision.into()]));
+                events.push(event_value(*id, prop!("onWindow"), vec![start.into(), end.into(), metrics.revision.into()]));
             }
         }
         Ok(events)
@@ -799,7 +798,7 @@ impl ReactTree {
             if *value != input.value {
                 input.value.clone_from(value);
                 input.event_count += 1;
-                events.push(event_value(*id, "onChange", vec![value.as_str().into(), input.event_count.into()]));
+                events.push(event_value(*id, prop!("onChange"), vec![value.as_str().into(), input.event_count.into()]));
             }
         }
         events
@@ -809,8 +808,8 @@ impl ReactTree {
     pub fn submit_event(&self, engine: &Engine) -> Option<Json> {
         let state = engine.focused_input?;
         let (id, input) = self.inputs.iter().find(|(_, input)| input.state == state)?;
-        (self.nodes.get(id)?.props.get("onSubmit") == Some(&Json::Bool(true))).then(
-            || event_value(*id, "onSubmit", vec![input.value.as_str().into()]),
+        self.nodes.get(id)?.props.object().flag(prop!("onSubmit"), false).then(
+            || event_value(*id, prop!("onSubmit"), vec![input.value.as_str().into()]),
         )
     }
 
@@ -929,7 +928,7 @@ impl ReactTree {
                     self.append_text(id, child, depth + 1, text, links.as_deref_mut())?;
                 }
                 if *on_press && let Some(links) = links {
-                    links.push((start..text.len(), event(id, "onPress", vec![])));
+                    links.push((start..text.len(), event(id, prop!("onPress"), vec![])));
                 }
             }
             _ => bail!("text children must be strings or Text components"),
@@ -961,7 +960,7 @@ impl ReactTree {
             let mut text_links = Vec::new();
             let text = if host.children.first.is_none() {
                 if *on_press {
-                    text_links.push((0..content.len(), event(id, "onPress", vec![])));
+                    text_links.push((0..content.len(), event(id, prop!("onPress"), vec![])));
                 }
                 content.clone()
             } else {
@@ -984,17 +983,17 @@ impl ReactTree {
                 if let NodeKind::Text { links, .. } = node.kind_mut() { links.clear(); }
                 return Ok(Some(Node { identity: NodeIdentity(0), kind: NodeKind::Pressable {
                     children: vec![node], selected: false, haptic: true,
-                    long_action: long_press.then(|| event(id, "onLongPress", vec![])),
-                    action: on_press.then(|| event(id, "onPress", vec![])),
+                    long_action: long_press.then(|| event(id, prop!("onLongPress"), vec![])),
+                    action: on_press.then(|| event(id, prop!("onPress"), vec![])),
                     gestures: super::Gestures {
-                        double_action: double_tap.then(|| event(id, "onDoubleTap", vec![])),
+                        double_action: double_tap.then(|| event(id, prop!("onDoubleTap"), vec![])),
                         swipe: swipe.then_some(NodeIdentity(id)),
                     },
                 }.into() }));
             }
             return Ok(Some(node));
         }
-        let props = &host.props;
+        let props = host.props.object();
         let mut node = match host.kind {
             kind if !host_enabled(kind) => bail!("native component is not included in this build"),
             #[cfg(not(feature = "ui-canvas"))]
@@ -1002,14 +1001,13 @@ impl ReactTree {
             #[cfg(feature = "ui-canvas")]
             HostKind::Canvas => {
                 ensure!(cfg!(feature = "ui-canvas"), "native component is not included in this build");
-                let width = number(props, "width")?.context("Canvas requires width")?;
-                let height = number(props, "height")?.context("Canvas requires height")?;
+                let width = number(props, prop!("width"))?.context("Canvas requires width")?;
+                let height = number(props, prop!("height"))?.context("Canvas requires height")?;
                 ensure!(width > 0.0 && height > 0.0, "Canvas dimensions must be positive");
                 let mut drawings = Vec::with_capacity(host.children.len);
                 for (child_id, child) in self.child_nodes(host) {
                     if child.hidden { continue; }
-                    let props = &child.props;
-                    if let HostProps::CanvasPath(path) = props {
+                    if let HostProps::CanvasPath(path) = &child.props {
                         drawings.push(super::canvas::Drawing::Path {
                             points: path.points.clone(),
                             width: path.width.ok_or(InvalidCanvasPathStyle::Width)?,
@@ -1017,20 +1015,21 @@ impl ReactTree {
                         });
                         continue;
                     }
+                    let props = child.props.object();
                     let bounds = super::Rect {
-                        x: number(props, "x")?.context("Canvas item requires x")?,
-                        y: number(props, "y")?.context("Canvas item requires y")?,
-                        width: number(props, "width")?.context("Canvas item requires width")?,
-                        height: number(props, "height")?.context("Canvas item requires height")?,
+                        x: number(props, prop!("x"))?.context("Canvas item requires x")?,
+                        y: number(props, prop!("y"))?.context("Canvas item requires y")?,
+                        width: number(props, prop!("width"))?.context("Canvas item requires width")?,
+                        height: number(props, prop!("height"))?.context("Canvas item requires height")?,
                     };
                     let drawing = match child.kind {
                         HostKind::CanvasIcon => super::canvas::Drawing::Icon {
                             bounds,
-                            mask: self.icon(string(props, "name").context("CanvasIcon requires a name")?)?,
-                            colour: canvas_colour(props, "colour")?.unwrap_or(super::Colour::WHITE),
+                            mask: self.icon(string(props, prop!("name")).context("CanvasIcon requires a name")?)?,
+                            colour: canvas_colour(props, prop!("colour"))?.unwrap_or(super::Colour::WHITE),
                         },
-                        HostKind::CanvasRectangle if props.get("range").is_some() => {
-                            let range = props.get("range").context("CanvasRange requires range")?;
+                        HostKind::CanvasRectangle if props.get(prop!("range")).is_some() => {
+                            let range = props.get(prop!("range")).context("CanvasRange requires range")?;
                             let spec = super::canvas::RangeSpec::read(range)?;
                             ensure!(bounds.width > 0.0 && bounds.height > 0.0
                                 && spec.total.is_finite() && spec.total > 0.0
@@ -1041,45 +1040,38 @@ impl ReactTree {
                                 && spec.progress_duration_ms.is_finite() && spec.progress_duration_ms >= 0.0
                                 && spec.progress_duration_ms <= f64::from(f32::MAX)
                                 && spec.snap_points.iter().all(|n| n.is_finite()), "Invalid CanvasRange");
-                            let range_props = HostProps::Other(range.as_object().context("CanvasRange requires an object")?.clone());
                             super::canvas::Drawing::Range {
                                 id: NodeIdentity(child_id), bounds, spec,
-                                fill: canvas_colour(props, "fill")?.unwrap_or(super::Colour::WHITE),
-                                inner_fill: canvas_colour(&range_props, "innerFill")?.unwrap_or(super::Colour::WHITE),
-                                progress_fill: canvas_colour(&range_props, "progressFill")?.unwrap_or(super::Colour::WHITE),
-                                seek_event: props.get("onRangeSeek") == Some(&Json::Bool(true)),
-                                start_event: props.get("onRangeStart") == Some(&Json::Bool(true)),
-                                commit_event: props.get("onRangeCommit") == Some(&Json::Bool(true)),
-                                snapshot_event: props.get("onRangeSnapshot") == Some(&Json::Bool(true)),
+                                fill: canvas_colour(props, prop!("fill"))?.unwrap_or(super::Colour::WHITE),
+                                inner_fill: colour(range.get("innerFill"), "innerFill")?.unwrap_or(super::Colour::WHITE),
+                                progress_fill: colour(range.get("progressFill"), "progressFill")?.unwrap_or(super::Colour::WHITE),
+                                seek_event: props.flag(prop!("onRangeSeek"), false),
+                                start_event: props.flag(prop!("onRangeStart"), false),
+                                commit_event: props.flag(prop!("onRangeCommit"), false),
+                                snapshot_event: props.flag(prop!("onRangeSnapshot"), false),
                             }
                         },
                         HostKind::CanvasRectangle => super::canvas::Drawing::Rectangle {
                             bounds,
-                            fill: canvas_colour(props, "fill")?,
-                            stroke: canvas_colour(props, "stroke")?,
-                            stroke_width: number(props, "strokeWidth")?.unwrap_or(1.0),
-                            action: (props.get("onPress") == Some(&Json::Bool(true)))
-                                .then(|| event(child_id, "onPress", vec![])),
-                            long_action: (props.get("onLongPress") == Some(&Json::Bool(true)))
-                                .then(|| event(child_id, "onLongPress", vec![])),
-                            drag_action: (props.get("onDragEnter") == Some(&Json::Bool(true)))
-                                .then(|| event(child_id, "onDragEnter", vec![])),
-                            drag_start: (props.get("onDragStart") == Some(&Json::Bool(true)))
-                                .then(|| event(child_id, "onDragStart", vec![])),
-                            drag_end: (props.get("onDragEnd") == Some(&Json::Bool(true)))
-                                .then(|| event(child_id, "onDragEnd", vec![])),
-                            double_action: (props.get("onDoubleTap") == Some(&Json::Bool(true)))
-                                .then(|| event(child_id, "onDoubleTap", vec![])),
-                            swipe: (props.get("onSwipe") == Some(&Json::Bool(true))).then_some(NodeIdentity(child_id)),
-                            haptic: props.get("haptic") != Some(&Json::Bool(false)),
+                            fill: canvas_colour(props, prop!("fill"))?,
+                            stroke: canvas_colour(props, prop!("stroke"))?,
+                            stroke_width: number(props, prop!("strokeWidth"))?.unwrap_or(1.0),
+                            action: handler(child_id, props, prop!("onPress")),
+                            long_action: handler(child_id, props, prop!("onLongPress")),
+                            drag_action: handler(child_id, props, prop!("onDragEnter")),
+                            drag_start: handler(child_id, props, prop!("onDragStart")),
+                            drag_end: handler(child_id, props, prop!("onDragEnd")),
+                            double_action: handler(child_id, props, prop!("onDoubleTap")),
+                            swipe: props.flag(prop!("onSwipe"), false).then_some(NodeIdentity(child_id)),
+                            haptic: props.flag(prop!("haptic"), true),
                         },
                         HostKind::CanvasText => super::canvas::Drawing::Text {
                             bounds,
-                            text: string(props, "text").unwrap_or_default().to_owned(),
-                            size: number(props, "size")?.unwrap_or(26.0),
-                            tabular_numbers: props.get("tabularNumbers") == Some(&Json::Bool(true)),
-                            colour: canvas_colour(props, "colour")?.unwrap_or(super::Colour::WHITE),
-                            align: match string(props, "align").unwrap_or("center") {
+                            text: string(props, prop!("text")).unwrap_or_default().to_owned(),
+                            size: number(props, prop!("size"))?.unwrap_or(26.0),
+                            tabular_numbers: props.flag(prop!("tabularNumbers"), false),
+                            colour: canvas_colour(props, prop!("colour"))?.unwrap_or(super::Colour::WHITE),
+                            align: match string(props, prop!("align")).unwrap_or("center") {
                                 "start" => TextAlign::Start,
                                 "center" => TextAlign::Centre,
                                 "end" => TextAlign::End,
@@ -1104,12 +1096,12 @@ impl ReactTree {
             }
             #[cfg(feature = "ui-lists")]
             HostKind::List => {
-                let HostProps::List(list) = props else { bail!("List requires metadata"); };
+                let HostProps::List(list) = &host.props else { bail!("List requires metadata"); };
                 let count = list.keys.len();
                 let rows = super::list::ListRows::React { keys: list.keys.clone(), versions: list.content_versions.clone() };
-                let start = props.get("start").and_then(Json::as_u64).context("List requires start")? as usize;
-                let revision = props.get("revision").and_then(Json::as_u64).context("List requires revision")?;
-                let gap = number(props, "gap")?.unwrap_or(0.0);
+                let start = props.get(prop!("start")).and_then(Json::as_u64).context("List requires start")? as usize;
+                let revision = props.get(prop!("revision")).and_then(Json::as_u64).context("List requires revision")?;
+                let gap = number(props, prop!("gap"))?.unwrap_or(0.0);
                 ensure!(gap >= 0.0 && ((40.0 + gap) * count as f32).is_finite()
                     && count <= 1_000_000 && start <= count && host.children.len <= count - start,
                     "invalid List dimensions");
@@ -1117,7 +1109,7 @@ impl ReactTree {
                     identity: NodeIdentity(id),
                     kind: NodeKind::ReactList {
                         children: self.children(host, depth)?, start, rows, revision, gap,
-                        follow_end: props.get("followEnd") == Some(&Json::Bool(true)),
+                        follow_end: props.flag(prop!("followEnd"), false),
                     }.into(),
                 }
             },
@@ -1129,7 +1121,7 @@ impl ReactTree {
             }
             HostKind::Tabs => {
                 let active = props
-                    .get("active")
+                    .get(prop!("active"))
                     .and_then(Json::as_u64)
                     .context("Tabs requires an active index")?;
                 ensure!(
@@ -1140,8 +1132,8 @@ impl ReactTree {
                 for (id, tab) in self.child_nodes(host) {
                     ensure!(tab.kind == HostKind::Tab, "Tabs requires Tab children");
                     tabs.push(Tab::new(
-                        self.icon(string(&tab.props, "icon").context("Tab requires an icon")?)?,
-                        event(id, "onPress", vec![]),
+                        self.icon(string(tab.props.object(), prop!("icon")).context("Tab requires an icon")?)?,
+                        event(id, prop!("onPress"), vec![]),
                         self.render_node(id, tab, depth + 1)?
                             .unwrap_or_else(empty_screen),
                     ));
@@ -1149,9 +1141,9 @@ impl ReactTree {
                 Node::tabs_with_value(active as usize, tabs)
             }
             HostKind::Confirmation => {
-                let title = string(props, "title").context("Confirmation requires title")?;
-                let label = string(props, "confirmLabel").context("Confirmation requires confirmLabel")?;
-                ensure!(props.get("onConfirm") == Some(&Json::Bool(true)), "Confirmation requires onConfirm");
+                let title = string(props, prop!("title")).context("Confirmation requires title")?;
+                let label = string(props, prop!("confirmLabel")).context("Confirmation requires confirmLabel")?;
+                ensure!(props.flag(prop!("onConfirm"), false), "Confirmation requires onConfirm");
                 let mut screen = Node::screen(
                     self.children(host, depth)?,
                     Some(title.to_owned()),
@@ -1159,8 +1151,8 @@ impl ReactTree {
                 );
                 if let NodeKind::Screen(screen) = screen.kind_mut() {
                     screen.footer = Some((label.to_owned(),
-                        (props.get("pending") != Some(&Json::Bool(true)))
-                            .then(|| event(id, "onConfirm", vec![]))));
+                        (!props.flag(prop!("pending"), false))
+                            .then(|| event(id, prop!("onConfirm"), vec![]))));
                 }
                 screen
             }
@@ -1175,13 +1167,13 @@ impl ReactTree {
                 return self.render_message(id, host);
             }
             #[cfg(feature = "ui-messages")]
-            HostKind::Message => Node { identity: NodeIdentity(id), kind: NodeKind::Message { children: self.children(host, depth)?, outgoing: props.get("outgoing") == Some(&Json::Bool(true)) }.into() },
+            HostKind::Message => Node { identity: NodeIdentity(id), kind: NodeKind::Message { children: self.children(host, depth)?, outgoing: props.flag(prop!("outgoing"), false) }.into() },
             #[cfg(feature = "ui-messages")]
             HostKind::MessageQuote => Node { identity: NodeIdentity(id), kind: NodeKind::MessageQuote { children: self.children(host, depth)? }.into() },
             HostKind::LinkPreview => Node { identity: NodeIdentity(id), kind: NodeKind::LinkPreview { children: self.children(host, depth)? }.into() },
             #[cfg(feature = "ui-playing")]
             HostKind::PlayingTransport => {
-                let loading = props.get("loading") == Some(&Json::Bool(true));
+                let loading = props.flag(prop!("loading"), false);
                 ensure!(!loading || host.children.len == 3, "Loading transport requires three controls");
                 Node { identity: NodeIdentity(id), kind: NodeKind::PlayingTransport { children: self.children(host, depth)?, loading }.into() }
             },
@@ -1190,26 +1182,26 @@ impl ReactTree {
                 ensure!(host.children.len == 2, "Playing layout requires content and actions");
                 Node { identity: NodeIdentity(id), kind: NodeKind::PlayingLayout {
                     children: self.children(host, depth)?,
-                    centred: props.get("centered") == Some(&Json::Bool(true)),
-                    hide_controls: props.get("hideControls") == Some(&Json::Bool(true)),
-                    bleed: props.get("bleed") == Some(&Json::Bool(true)),
+                    centred: props.flag(prop!("centered"), false),
+                    hide_controls: props.flag(prop!("hideControls"), false),
+                    bleed: props.flag(prop!("bleed"), false),
                 }.into() }
             },
             #[cfg(feature = "ui-playing")]
             HostKind::PlayingLabel => Node { identity: NodeIdentity(id), kind: NodeKind::PlayingLabel {
-                text: string(&host.props, "text").unwrap_or_default().to_owned(),
-                size: number(&host.props, "size")?.unwrap_or(22.0),
+                text: string(props, prop!("text")).unwrap_or_default().to_owned(),
+                size: number(props, prop!("size"))?.unwrap_or(22.0),
             }.into() },
             HostKind::Pressable => Node { identity: NodeIdentity(id), kind: NodeKind::Pressable {
                 gestures: gestures(id, props),
-                haptic: props.get("haptic") != Some(&Json::Bool(false)),
-                selected: props.get("selected") == Some(&Json::Bool(true)),
-                long_action: (props.get("onLongPress") == Some(&Json::Bool(true))).then(|| event(id, "onLongPress", vec![])),
-                children: self.children(host, depth)?, action: (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![])),
+                haptic: props.flag(prop!("haptic"), true),
+                selected: props.flag(prop!("selected"), false),
+                long_action: handler(id, props, prop!("onLongPress")),
+                children: self.children(host, depth)?, action: handler(id, props, prop!("onPress")),
             }.into() },
             HostKind::CaptureReadout => Node { identity: NodeIdentity(id), kind: NodeKind::CaptureReadout {
-                controller: props.get("controller").and_then(Json::as_u64).filter(|id| *id > 0 && *id <= 9_007_199_254_740_991).context("Invalid capture controller")?,
-                kind: match string(props, "kind") {
+                controller: props.get(prop!("controller")).and_then(Json::as_u64).filter(|id| *id > 0 && *id <= 9_007_199_254_740_991).context("Invalid capture controller")?,
+                kind: match string(props, prop!("kind")) {
                     Some("recorder") => CaptureKind::Recording,
                     Some("level") => CaptureKind::Level,
                     Some("pitch") => CaptureKind::Pitch,
@@ -1217,7 +1209,7 @@ impl ReactTree {
                 },
             }.into() },
             HostKind::PitchIndicator => Node { identity: NodeIdentity(id), kind: NodeKind::PitchIndicator {
-                cents: props.get("cents").filter(|value| !value.is_null()).map(|value| {
+                cents: props.get(prop!("cents")).filter(|value| !value.is_null()).map(|value| {
                     let cents = value.as_f64().context("PitchIndicator requires numeric cents")?;
                     ensure!(cents.is_finite(), "PitchIndicator requires finite cents");
                     Ok(cents.clamp(-50.0, 50.0) as f32)
@@ -1225,27 +1217,25 @@ impl ReactTree {
             }.into() },
             #[cfg(any(feature = "ui-playing", feature = "video"))]
             HostKind::PlayingProgress => Node { identity: NodeIdentity(id), kind: NodeKind::PlayingProgress {
-                position: playback_seconds(props, "position", 1.0)?, duration: playback_seconds(props, "duration", 1.0)?, seek: props.get("onSeek") == Some(&Json::Bool(true)),
-                playing: props.get("playing") == Some(&Json::Bool(true)),
-                style: if props.get("showTimes") == Some(&Json::Bool(true)) { ProgressStyle::Times } else { ProgressStyle::Bar },
-                clock: props.get("clock").and_then(Json::as_u64), speed: playback_speed(props)?,
+                position: playback_seconds(props, prop!("position"), 1.0)?, duration: playback_seconds(props, prop!("duration"), 1.0)?, seek: props.flag(prop!("onSeek"), false),
+                playing: props.flag(prop!("playing"), false),
+                style: if props.flag(prop!("showTimes"), false) { ProgressStyle::Times } else { ProgressStyle::Bar },
+                clock: props.get(prop!("clock")).and_then(Json::as_u64), speed: playback_speed(props)?,
             }.into() },
             HostKind::RowTitle => Node { identity: NodeIdentity(id), kind: NodeKind::RowTitle {
-                size: number(props, "size")?.unwrap_or(26.0),
-                text: string(props, "text").unwrap_or_default().to_owned(),
-                max_lines: number(props, "maxLines")?.map(|value| value.max(1.0) as u32),
+                size: number(props, prop!("size"))?.unwrap_or(26.0),
+                text: string(props, prop!("text")).unwrap_or_default().to_owned(),
+                max_lines: number(props, prop!("maxLines"))?.map(|value| value.max(1.0) as u32),
                 children: self.children(host, depth)?,
             }.into() },
             HostKind::Row => Node {
                 identity: NodeIdentity(id),
                 kind: NodeKind::Row {
                     children: self.children(host, depth)?,
-                    has_image: props.get("hasImage") == Some(&Json::Bool(true)),
-                    selected: props.get("selected") == Some(&Json::Bool(true)),
-                    long_action: (props.get("onLongPress") == Some(&Json::Bool(true)))
-                        .then(|| event(id, "onLongPress", vec![])),
-                    action: (props.get("onPress") == Some(&Json::Bool(true)))
-                        .then(|| event(id, "onPress", vec![])),
+                    has_image: props.flag(prop!("hasImage"), false),
+                    selected: props.flag(prop!("selected"), false),
+                    long_action: handler(id, props, prop!("onLongPress")),
+                    action: handler(id, props, prop!("onPress")),
                 }.into(),
             },
             HostKind::RowContent => self.render_row(id, props)?,
@@ -1257,34 +1247,34 @@ impl ReactTree {
             },
             #[cfg(feature = "ui-lists")]
             HostKind::MediaCell => {
-                let src = string(props, "src").context("Media cell requires a source")?;
+                let src = string(props, prop!("src")).context("Media cell requires a source")?;
                 ensure!(src.starts_with("ink-media://") || src.starts_with("ink-file://"), "Media cells require a media or managed file source");
                 Node { identity: NodeIdentity(id), kind: NodeKind::MediaCell {
                     support: super::image_support()?,
                     source: ImageSource::Native("files".into(), src.to_owned()),
-                    selected: props.get("selected") == Some(&Json::Bool(true)),
-                    dimmed: props.get("dimmed") == Some(&Json::Bool(true)),
-                    video: props.get("video") == Some(&Json::Bool(true)),
-                    check: self.icon(string(props, "checkIcon").context("Media cell requires a check icon")?)?,
-                    play: self.icon(string(props, "videoIcon").context("Media cell requires a video icon")?)?,
-                    action: (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![])),
-                    long_action: (props.get("onLongPress") == Some(&Json::Bool(true))).then(|| event(id, "onLongPress", vec![])),
+                    selected: props.flag(prop!("selected"), false),
+                    dimmed: props.flag(prop!("dimmed"), false),
+                    video: props.flag(prop!("video"), false),
+                    check: self.icon(string(props, prop!("checkIcon")).context("Media cell requires a check icon")?)?,
+                    play: self.icon(string(props, prop!("videoIcon")).context("Media cell requires a video icon")?)?,
+                    action: handler(id, props, prop!("onPress")),
+                    long_action: handler(id, props, prop!("onLongPress")),
                 }.into() }
             },
             HostKind::Screen | HostKind::MediaPickerScreen => {
-                let left_action = string(props, "leftIcon").map(|icon| {
-                    ensure!(props.get("onLeftPress") == Some(&Json::Bool(true)), "Screen left action requires onPress");
-                    Ok((self.icon(icon)?, event(id, "onLeftPress", vec![])))
+                let left_action = string(props, prop!("leftIcon")).map(|icon| {
+                    ensure!(props.flag(prop!("onLeftPress"), false), "Screen left action requires onPress");
+                    Ok((self.icon(icon)?, event(id, prop!("onLeftPress"), vec![])))
                 }).transpose()?;
-                let right_action = string(props, "rightIcon").map(|icon| {
-                    ensure!(props.get("onRightPress") == Some(&Json::Bool(true)), "Screen right action requires onPress");
-                    Ok((self.icon(icon)?, event(id, "onRightPress", vec![])))
+                let right_action = string(props, prop!("rightIcon")).map(|icon| {
+                    ensure!(props.flag(prop!("onRightPress"), false), "Screen right action requires onPress");
+                    Ok((self.icon(icon)?, event(id, prop!("onRightPress"), vec![])))
                 }).transpose()?;
-                let background = canvas_colour(props, "background")?.map(super::Colour::to_linear);
-                let title_action = (props.get("onTitlePress") == Some(&Json::Bool(true))).then(|| -> Result<_> {
-                    Ok((string(props, "titleIcon").map(|icon| self.icon(icon)).transpose()?, event(id, "onTitlePress", vec![])))
+                let background = canvas_colour(props, prop!("background"))?.map(super::Colour::to_linear);
+                let title_action = props.flag(prop!("onTitlePress"), false).then(|| -> Result<_> {
+                    Ok((string(props, prop!("titleIcon")).map(|icon| self.icon(icon)).transpose()?, event(id, prop!("onTitlePress"), vec![])))
                 }).transpose()?;
-                let action_bar = match props.get("bottomActions").filter(|_| uses!("action-bar")) {
+                let action_bar = match props.get(prop!("bottomActions")).filter(|_| uses!("action-bar")) {
                     Some(Json::Array(items)) => {
                         ensure!(items.len() <= 3, "Action bars have at most three items");
                         items.iter().enumerate().map(|(index, item)| {
@@ -1292,8 +1282,8 @@ impl ReactTree {
                             let icon = item.get("icon").and_then(Json::as_str).map(|icon| self.icon(icon)).transpose()?;
                             let label = item.get("label").and_then(Json::as_str).map(str::to_owned);
                             ensure!(icon.is_some() || label.is_some(), "Action bar items need an icon or label");
-                            let name: &'static str = ["onAction0", "onAction1", "onAction2"][index];
-                            let action = (props.get(name) == Some(&Json::Bool(true)) && item.get("disabled") != Some(&Json::Bool(true)))
+                            let name = [prop!("onAction0"), prop!("onAction1"), prop!("onAction2")][index];
+                            let action = (props.flag(name, false) && item.get("disabled") != Some(&Json::Bool(true)))
                                 .then(|| event(id, name, vec![]));
                             Ok(Some(super::ActionBarItem { icon, label, action }))
                         }).collect::<Result<Vec<_>>>()?
@@ -1301,7 +1291,6 @@ impl ReactTree {
                     Some(Json::Null) | None => Vec::new(),
                     Some(_) => bail!("invalid action bar"),
                 };
-                let props = props.object().context("invalid Screen properties")?;
                 let props = ScreenProps::read(props)?;
                 let mut state = None;
                 for (child_id, child) in self.child_nodes(host) {
@@ -1311,17 +1300,18 @@ impl ReactTree {
                     }
                 }
                 let mut screen = if let Some((state_id, state)) = state {
-                    let message = string(&state.props, "message").context("Screen state requires a message")?;
+                    let state = state.props.object();
+                    let message = string(state, prop!("message")).context("Screen state requires a message")?;
                     let mut screen = Node::screen(
                         vec![Node::text(message.into(), Some(18.0), TextAlign::Centre, None, TextStyle::default())],
                         props.title,
                         true,
                     );
-                    if let Some(label) = string(&state.props, "retryLabel") {
-                        ensure!(state.props.get("onRetry") == Some(&Json::Bool(true)), "Error state requires onRetry");
+                    if let Some(label) = string(state, prop!("retryLabel")) {
+                        ensure!(state.flag(prop!("onRetry"), false), "Error state requires onRetry");
                         if let NodeKind::Screen(screen) = screen.kind_mut() {
-                            screen.footer = Some((label.to_owned(), (state.props.get("disabled") != Some(&Json::Bool(true)))
-                                .then(|| event(state_id, "onRetry", vec![]))));
+                            screen.footer = Some((label.to_owned(), (!state.flag(prop!("disabled"), false))
+                                .then(|| event(state_id, prop!("onRetry"), vec![]))));
                         }
                     }
                     screen
@@ -1363,19 +1353,19 @@ impl ReactTree {
             HostKind::ScreenState => bail!("LoadingState, EmptyState and ErrorState must be direct children of Screen"),
             HostKind::ScreenOverlay => bail!("Screen overlays must be direct children of Screen"),
             HostKind::Stack => {
-                let axis = match string(props, "axis").unwrap_or("vertical") {
+                let axis = match string(props, prop!("axis")).unwrap_or("vertical") {
                     "vertical" => Axis::Vertical,
                     "horizontal" => Axis::Horizontal,
                     value => bail!("unsupported stack axis {value}"),
                 };
-                let align = match string(props, "align").unwrap_or("start") {
+                let align = match string(props, prop!("align")).unwrap_or("start") {
                     "start" => Alignment::Start,
                     "center" => Alignment::Centre,
                     "end" => Alignment::End,
                     "stretch" => Alignment::Stretch,
                     value => bail!("unsupported stack alignment {value}"),
                 };
-                let justify = match string(props, "justify").unwrap_or("start") {
+                let justify = match string(props, prop!("justify")).unwrap_or("start") {
                     "start" => Justification::Start,
                     "center" => Justification::Centre,
                     "end" => Justification::End,
@@ -1385,18 +1375,18 @@ impl ReactTree {
                 let stack = Node::stack(
                     self.children(host, depth)?,
                     axis,
-                    number(props, "gap")?,
+                    number(props, prop!("gap"))?,
                     align,
                     justify,
                 );
                 let gestures = gestures(id, props);
-                let on_press = props.get("onPress") == Some(&Json::Bool(true));
-                let long_action = long_press(id, props);
+                let on_press = props.flag(prop!("onPress"), false);
+                let long_action = handler(id, props, prop!("onLongPress"));
                 if on_press || gestures != super::Gestures::default() || long_action.is_some() {
                     Node { identity: NodeIdentity(id), kind: NodeKind::Pressable {
-                        haptic: props.get("haptic") != Some(&Json::Bool(false)),
+                        haptic: props.flag(prop!("haptic"), true),
                         selected: false,
-                        action: on_press.then(|| event(id, "onPress", vec![])),
+                        action: on_press.then(|| event(id, prop!("onPress"), vec![])),
                         long_action,
                         children: vec![stack],
                         gestures,
@@ -1408,42 +1398,42 @@ impl ReactTree {
             #[cfg(feature = "text-input")]
             HostKind::TextInput => {
                 ensure!(cfg!(feature = "text-input"), "native component is not included in this build");
-                let action = match string(props, "action").unwrap_or("search") {
+                let action = match string(props, prop!("action")).unwrap_or("search") {
                     "return" => TextInputAction::Return,
                     "search" => TextInputAction::Search,
                     "done" => TextInputAction::Done,
                     value => bail!("unsupported input action {value}"),
                 };
-                let numeric = match string(props, "inputMode").unwrap_or("text") {
+                let numeric = match string(props, prop!("inputMode")).unwrap_or("text") {
                     "text" => false,
                     "numeric" => true,
                     value => bail!("unsupported input mode {value}"),
                 };
                 ensure!(!numeric || action != TextInputAction::Return, "numeric inputs require a search or done action");
                 Node::text_input(
-                    string(props, "placeholder").unwrap_or(""),
+                    string(props, prop!("placeholder")).unwrap_or(""),
                     self.inputs
                         .get(&id)
                         .context("TextInput has no native state")?
                         .state,
                     action,
-                    props.get("autoFocus") == Some(&Json::Bool(true)),
+                    props.flag(prop!("autoFocus"), false),
                     numeric,
-                    string(props, "prefix").unwrap_or("").to_owned(),
-                    string(props, "suffix").unwrap_or("").to_owned(),
+                    string(props, prop!("prefix")).unwrap_or("").to_owned(),
+                    string(props, prop!("suffix")).unwrap_or("").to_owned(),
                     self.icon("close")?,
                 )
             },
             HostKind::Barcode => {
-                let value = string(props, "value").context("Barcode requires a value")?;
-                let format = string(props, "format").context("Barcode requires a format")?;
-                let size = number(props, "size")?.context("Barcode requires a size")?;
+                let value = string(props, prop!("value")).context("Barcode requires a value")?;
+                let format = string(props, prop!("format")).context("Barcode requires a format")?;
+                let size = number(props, prop!("size"))?.context("Barcode requires a size")?;
                 ensure!(size > 0.0 && size <= 1080.0, "Invalid barcode size");
                 let source = ink_protocol::json::write(&Json::object([
                     ("value", value.into()),
                     ("format", format.into()),
                     ("size", f64::from(size).into()),
-                    ("showValue", (props.get("showValue") == Some(&Json::Bool(true))).into()),
+                    ("showValue", props.flag(prop!("showValue"), false).into()),
                 ]));
                 Node::image(
                     super::image_support()?,
@@ -1459,7 +1449,7 @@ impl ReactTree {
             #[cfg(feature = "video")]
             HostKind::VideoView => {
                 ensure!(cfg!(feature = "video"), "native component is not included in this build");
-                let controller = match props.get("controller") {
+                let controller = match props.get(prop!("controller")) {
                     None | Some(Json::Null) => None,
                     Some(value) => {
                         let id = value.as_i64().context("Invalid video controller")?;
@@ -1469,13 +1459,13 @@ impl ReactTree {
                 };
                 Node { identity: NodeIdentity(0), kind: NodeKind::VideoView {
                     controller,
-                    loading: props.get("loading").and_then(Json::as_bool).unwrap_or(false),
+                    loading: props.flag(prop!("loading"), false),
                 }.into() }
             },
             #[cfg(feature = "maps")]
             HostKind::MapView => {
                 ensure!(cfg!(feature = "maps"), "native component is not included in this build");
-                let id = props.get("controller").and_then(Json::as_i64)
+                let id = props.get(prop!("controller")).and_then(Json::as_i64)
                     .context("Map requires a controller")?;
                 ensure!((1..=9_007_199_254_740_991).contains(&id), "Invalid map controller");
                 Node::map_view(ControllerId::new((-id) as usize))
@@ -1484,14 +1474,14 @@ impl ReactTree {
             HostKind::CameraPreview => {
                 ensure!(cfg!(feature = "camera"), "native component is not included in this build");
                 let id = props
-                    .get("controller")
+                    .get(prop!("controller"))
                     .and_then(Json::as_i64)
                     .context("Camera preview requires a controller")?;
                 ensure!(
                     (1..=9_007_199_254_740_991).contains(&id),
                     "Invalid camera controller"
                 );
-                let kind = match string(props, "kind") {
+                let kind = match string(props, prop!("kind")) {
                     Some("photo") => CameraPreviewKind::Photo,
                     Some("scanner") => CameraPreviewKind::Scanner,
                     _ => bail!("Invalid camera preview kind"),
@@ -1499,20 +1489,20 @@ impl ReactTree {
                 Node::camera_preview(ControllerId::new((-id) as usize), kind)
             },
             HostKind::Image => {
-                let src = string(props, "src").context("Image requires a source")?;
-                let avatar = (props.get("avatar") == Some(&Json::Bool(true)))
-                    .then(|| props.get("unread") == Some(&Json::Bool(true)));
+                let src = string(props, prop!("src")).context("Image requires a source")?;
+                let avatar = props.flag(prop!("avatar"), false)
+                    .then(|| props.flag(prop!("unread"), false));
                 let fallback = match avatar { Some(_) => Some(super::ImageAsset::new(super::image_support()?, u64::MAX - 1, 256, 256, include_bytes!("avatar.rgba.zlib"))), None => None };
                 let source = if src.is_empty() && avatar.is_some() {
                     ImageSource::Asset(fallback.clone().unwrap())
                 } else { image_source(src)? };
-                let width = number(props, "width")?.context("Image requires a width")?;
-                let height = number(props, "height")?.context("Image requires a height")?;
+                let width = number(props, prop!("width"))?.context("Image requires a width")?;
+                let height = number(props, prop!("height"))?.context("Image requires a height")?;
                 ensure!(
                     width > 0.0 && height > 0.0,
                     "Image dimensions must be positive"
                 );
-                let fit = match string(props, "fit").unwrap_or("contain") {
+                let fit = match string(props, prop!("fit")).unwrap_or("contain") {
                     "contain" => ImageFit::Contain,
                     "cover" => ImageFit::Cover,
                     value => bail!("unsupported image fit {value}"),
@@ -1521,16 +1511,16 @@ impl ReactTree {
                     super::image_support()?,
                     source,
                     fallback,
-                    props.get("bleed") == Some(&Json::Bool(true)),
-                    props.get("zoomable") == Some(&Json::Bool(true)),
+                    props.flag(prop!("bleed"), false),
+                    props.flag(prop!("zoomable"), false),
                     width,
                     height,
                     fit,
                 );
                 if let NodeKind::Image { preload, retain_while_loading, looping, fill_width, avatar: image_avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } = node.kind_mut() {
-                    *play_icon = props.get("playIcon") == Some(&Json::Bool(true));
-                    *press = (props.get("onPress") == Some(&Json::Bool(true))).then(|| event(id, "onPress", vec![]));
-                    *video = match props.get("videoController") {
+                    *play_icon = props.flag(prop!("playIcon"), false);
+                    *press = handler(id, props, prop!("onPress"));
+                    *video = match props.get(prop!("videoController")) {
                         None | Some(Json::Null) => None,
                         Some(value) => {
                             ensure!(cfg!(feature = "video"), "native component is not included in this build");
@@ -1539,11 +1529,11 @@ impl ReactTree {
                             Some(ControllerId::new((-id) as usize))
                         }
                     };
-                    *swipe = (props.get("onSwipe") == Some(&Json::Bool(true))).then(|| (
-                        props.get("hasNext") != Some(&Json::Bool(false)),
-                        props.get("hasPrevious") != Some(&Json::Bool(false)),
+                    *swipe = props.flag(prop!("onSwipe"), false).then(|| (
+                        props.flag(prop!("hasNext"), true),
+                        props.flag(prop!("hasPrevious"), true),
                     ));
-                    if let Some(value) = props.get("overlay") {
+                    if let Some(value) = props.get(prop!("overlay")) {
                         let props = value.as_object().context("Image overlay requires an object")?;
                         let source = image_source(props.get("src").and_then(Json::as_str).context("Image overlay requires a source")?)?;
                         let coordinate = |key| -> Result<f32> {
@@ -1555,31 +1545,31 @@ impl ReactTree {
                         ensure!(bounds.width > 0.0 && bounds.height > 0.0 && bounds.x + bounds.width <= 1.0001 && bounds.y + bounds.height <= 1.0001, "Image overlay must fit inside the frame");
                         *overlay = Some((source, bounds));
                     }
-                    if let Some(value) = props.get("horizontalGuides") {
+                    if let Some(value) = props.get(prop!("horizontalGuides")) {
                         *horizontal_guides = items(value, |guide| guide.as_f64().map(|guide| guide as f32))
                             .context("Image guides require an array of numbers")?.into();
                         ensure!(horizontal_guides.iter().all(|position| (0.0..=1.0).contains(position)), "Image guide positions must be between 0 and 1");
                     }
-                    *crop_events = props.get("onCropChange") == Some(&Json::Bool(true));
-                    if let Some(value) = props.get("crop") {
+                    *crop_events = props.flag(prop!("onCropChange"), false);
+                    if let Some(value) = props.get(prop!("crop")) {
                         let value = value.as_object().context("Image crop requires an object")?;
                         let zoom = value.get("zoom").and_then(Json::as_f64).context("Image crop requires zoom")? as f32;
                         let x = value.get("x").and_then(Json::as_f64).context("Image crop requires x")? as f32;
                         let y = value.get("y").and_then(Json::as_f64).context("Image crop requires y")? as f32;
                         ensure!((1.0..=4.0).contains(&zoom) && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y), "Invalid image crop");
-                        ensure!(fit == ImageFit::Cover && props.get("zoomable") == Some(&Json::Bool(true)), "Image crop requires zoomable cover");
+                        ensure!(fit == ImageFit::Cover && props.flag(prop!("zoomable"), false), "Image crop requires zoomable cover");
                         *crop = Some(super::ImageCrop { zoom, x, y });
                     }
-                    *rotation = number(props, "rotation")?.map(|value| {
+                    *rotation = number(props, prop!("rotation"))?.map(|value| {
                         ensure!([0.0, 90.0, 180.0, 270.0].contains(&value), "Image rotation must be 0, 90, 180 or 270");
                         Ok(value as u16)
                     }).transpose()?;
-                    *background = canvas_colour(props, "background")?.map(super::Colour::to_linear);
+                    *background = canvas_colour(props, prop!("background"))?.map(super::Colour::to_linear);
                     *image_avatar = avatar;
-                    *fill_width = props.get("fillWidth") == Some(&Json::Bool(true));
-                    *looping = props.get("loop") == Some(&Json::Bool(true));
-                    *retain_while_loading = props.get("retainWhileLoading") == Some(&Json::Bool(true));
-                    if let Some(sources) = props.get("preload").and_then(Json::as_array) {
+                    *fill_width = props.flag(prop!("fillWidth"), false);
+                    *looping = props.flag(prop!("loop"), false);
+                    *retain_while_loading = props.flag(prop!("retainWhileLoading"), false);
+                    if let Some(sources) = props.get(prop!("preload")).and_then(Json::as_array) {
                         *preload = sources.iter().take(2).map(|source| {
                             image_source(source.as_str().context("Preloaded images require a source")?)
                         }).collect::<Result<_>>()?;
@@ -1588,42 +1578,42 @@ impl ReactTree {
                 node
             }
             HostKind::Icon => {
-                let tone = match string(props, "tone").unwrap_or("primary") {
+                let tone = match string(props, prop!("tone")).unwrap_or("primary") {
                     "primary" => Tone::Primary,
                     "muted" => Tone::Muted,
                     value => bail!("unsupported icon tone {value}"),
                 };
-                let name = string(props, "name").context("Icon requires a name")?;
+                let name = string(props, prop!("name")).context("Icon requires a name")?;
                 let mask = self.icon(name)?;
                 let (name, filled) = icon_reference(name);
-                let bounds = if props.get("tight") == Some(&Json::Bool(true)) {
+                let bounds = if props.flag(prop!("tight"), false) {
                     let variants = self.icons.get(name).context("missing icon variants")?;
                     let cache = if filled { &variants.filled_bounds } else { &variants.outlined_bounds };
                     *cache.get_or_init(|| mask.content_bounds())
                 } else { None };
                 Node { identity: NodeIdentity(id), kind: NodeKind::Icon {
-                    mask, size: number(props, "size")?.unwrap_or(28.0), tone, bounds,
+                    mask, size: number(props, prop!("size"))?.unwrap_or(28.0), tone, bounds,
                 }.into() }
             }
             HostKind::Toggle => {
                 let value = props
-                    .get("value")
+                    .get(prop!("value"))
                     .and_then(Json::as_bool)
                     .context("Toggle requires a boolean value")?;
                 ensure!(
-                    props.get("onChange") == Some(&Json::Bool(true)),
+                    props.flag(prop!("onChange"), false),
                     "Toggle requires onChange"
                 );
                 Node {
                     identity: NodeIdentity(id),
                     kind: NodeKind::Toggle {
-                        subtitle: string(props, "subtitle").map(str::to_owned),
-                        label: string(props, "label")
+                        subtitle: string(props, prop!("subtitle")).map(str::to_owned),
+                        label: string(props, prop!("label"))
                             .context("Toggle requires a label")?
                             .to_owned(),
                         value,
-                        action: (props.get("disabled") != Some(&Json::Bool(true)))
-                            .then(|| event(id, "onChange", vec![Json::Bool(!value)])),
+                        action: (!props.flag(prop!("disabled"), false))
+                            .then(|| event(id, prop!("onChange"), vec![Json::Bool(!value)])),
                         off: Mask::toggle_circle(false),
                         on: Mask::toggle_circle(true),
                     }.into(),
@@ -1634,31 +1624,31 @@ impl ReactTree {
                 for (id, child) in self.child_nodes(host) {
                     self.append_text(id, child, depth + 1, &mut label, None)?;
                 }
-                let action = (props.get("onPress") == Some(&Json::Bool(true))
-                    && props.get("disabled") != Some(&Json::Bool(true)))
-                .then(|| event(id, "onPress", vec![]));
+                let action = (props.flag(prop!("onPress"), false)
+                    && !props.flag(prop!("disabled"), false))
+                .then(|| event(id, prop!("onPress"), vec![]));
                 if host.kind == HostKind::Field {
                     let mut field = Node::field(
-                        string(props, "label").context("Field requires a label")?,
+                        string(props, prop!("label")).context("Field requires a label")?,
                         label,
                         action,
                     );
                     if let NodeKind::Field { disabled, .. } = field.kind_mut() {
-                        *disabled = props.get("disabled") == Some(&Json::Bool(true));
+                        *disabled = props.flag(prop!("disabled"), false);
                     }
                     field
                 } else {
                     let mut button = Node::button(
                         label,
-                        string(props, "icon")
+                        string(props, prop!("icon"))
                             .map(|name| self.icon(name))
                             .transpose()?,
-                        props.get("selected") == Some(&Json::Bool(true)),
+                        props.flag(prop!("selected"), false),
                         action,
                     );
                     if let NodeKind::Button { action, long_action, .. } = button.kind_mut() {
-                        *long_action = (action.is_some() && props.get("onLongPress") == Some(&Json::Bool(true)))
-                            .then(|| event(id, "onLongPress", vec![]));
+                        *long_action = (action.is_some() && props.flag(prop!("onLongPress"), false))
+                            .then(|| event(id, prop!("onLongPress"), vec![]));
                     }
                     button
                 }
@@ -1710,33 +1700,51 @@ struct ScreenProps {
 }
 
 impl ScreenProps {
-    fn read(props: &Map) -> Result<Self> {
+    fn read(props: &Props) -> Result<Self> {
         let flag = |key| optional(props, key, Json::as_bool).map(Option::unwrap_or_default);
         Ok(Self {
-            bottom_inset: optional(props, "bottomInset", Json::as_bool)?,
-            title: optional(props, "title", |value| value.as_str().map(str::to_owned))?,
-            wide: flag("wide")?,
-            centered: flag("centered")?,
-            pinned_header: flag("pinnedHeader")?,
-            pinned_footer: flag("pinnedFooter")?,
-            scroll_bar: optional(props, "scrollBar", |value| value.as_str().map(str::to_owned))?,
-            immersive: flag("immersive")?,
-            overlay_bars: flag("overlayBars")?,
+            bottom_inset: optional(props, prop!("bottomInset"), Json::as_bool)?,
+            title: optional(props, prop!("title"), |value| value.as_str().map(str::to_owned))?,
+            wide: flag(prop!("wide"))?,
+            centered: flag(prop!("centered"))?,
+            pinned_header: flag(prop!("pinnedHeader"))?,
+            pinned_footer: flag(prop!("pinnedFooter"))?,
+            scroll_bar: optional(props, prop!("scrollBar"), |value| value.as_str().map(str::to_owned))?,
+            immersive: flag(prop!("immersive"))?,
+            overlay_bars: flag(prop!("overlayBars"))?,
         })
     }
 }
 
+/// An element's properties, or those of an object within one.
+trait Named<K> {
+    fn named(&self, key: K) -> Option<&Json>;
+}
+
+impl Named<Prop> for Props {
+    fn named(&self, key: Prop) -> Option<&Json> { self.get(key) }
+}
+
+#[cfg(any(feature = "ui-lists", feature = "ui-messages"))]
+impl Named<&str> for Map {
+    fn named(&self, key: &str) -> Option<&Json> { self.get(key) }
+}
+
 /// An absent or null property is None, and one of another kind is an error.
-fn optional<'a, T>(props: &'a Map, key: &str, read: impl FnOnce(&'a Json) -> Option<T>) -> Result<Option<T>> {
-    match props.get(key) {
+fn optional<'a, K: Copy + Display, T>(
+    props: &'a impl Named<K>, key: K, read: impl FnOnce(&'a Json) -> Option<T>,
+) -> Result<Option<T>> {
+    match props.named(key) {
         None | Some(Json::Null) => Ok(None),
         Some(value) => read(value).map(Some).ok_or_else(|| error!("invalid {key}")),
     }
 }
 
 #[cfg(any(feature = "ui-lists", feature = "ui-messages"))]
-fn required<'a, T>(props: &'a Map, key: &str, read: impl FnOnce(&'a Json) -> Option<T>) -> Result<T> {
-    props.get(key).and_then(read).ok_or_else(|| error!("invalid {key}"))
+fn required<'a, K: Copy + Display, T>(
+    props: &'a impl Named<K>, key: K, read: impl FnOnce(&'a Json) -> Option<T>,
+) -> Result<T> {
+    props.named(key).and_then(read).ok_or_else(|| error!("invalid {key}"))
 }
 
 /// An array whose every item `read` accepts.
@@ -1744,23 +1752,23 @@ fn items<T>(value: &Json, read: impl FnMut(&Json) -> Option<T>) -> Option<Vec<T>
     value.as_array()?.iter().map(read).collect()
 }
 
-fn event_value(id: usize, name: &'static str, args: Vec<Json>) -> Json {
-    Json::object([("type", "event".into()), ("id", id.into()), ("name", name.into()), ("args", args.into())])
+pub(super) fn event_value(id: usize, name: Prop, args: Vec<Json>) -> Json {
+    Json::object([("type", "event".into()), ("id", id.into()), ("name", name.name().into()), ("args", args.into())])
 }
 
-fn string<'a>(props: &'a HostProps, key: &str) -> Option<&'a str> {
+fn string(props: &Props, key: Prop) -> Option<&str> {
     props.get(key).and_then(Json::as_str)
 }
 
 #[cfg(any(feature = "ui-playing", feature = "video"))]
-fn playback_seconds(props: &HostProps, key: &str, units_per_second: f64) -> Result<f32> {
+fn playback_seconds(props: &Props, key: Prop, units_per_second: f64) -> Result<f32> {
     let Some(value) = props.get(key) else { return Ok(0.0); };
     let value = value.as_f64().ok_or_else(|| error!("invalid playback {key}"))? / units_per_second;
     ensure!(value.is_finite() && value >= 0.0 && value <= f32::MAX as f64, "invalid playback {key}");
     Ok(value as f32)
 }
 
-fn number(props: &HostProps, key: &str) -> Result<Option<f32>> {
+fn number(props: &Props, key: Prop) -> Result<Option<f32>> {
     props
         .get(key)
         .map(|value| {
@@ -1778,8 +1786,12 @@ fn empty_screen() -> Node {
     Node::screen(vec![], None, false)
 }
 
-fn canvas_colour(props: &HostProps, key: &str) -> Result<Option<super::Colour>> {
-    let Some(value) = props.get(key) else { return Ok(None); };
+fn canvas_colour(props: &Props, key: Prop) -> Result<Option<super::Colour>> {
+    colour(props.get(key), key.name())
+}
+
+fn colour(value: Option<&Json>, key: &str) -> Result<Option<super::Colour>> {
+    let Some(value) = value else { return Ok(None); };
     let hex = value.as_str().and_then(|value| value.strip_prefix('#'))
         .filter(|value| value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or_else(|| error!("{key} must be a #RRGGBB colour"))?;
@@ -1791,17 +1803,8 @@ fn canvas_colour(props: &HostProps, key: &str) -> Result<Option<super::Colour>> 
     )))
 }
 
-pub(super) fn event(id: usize, name: &'static str, args: Vec<Json>) -> Action {
-    Action::Native {
-        operation: event_operation(id, name, args).into(),
-    }
-}
-
-fn event_operation(id: usize, name: &'static str, args: Vec<Json>) -> NativeOperation {
-    let mut operation = NativeOperation::new("ink", "event", "", 0);
-    operation.event = Some(event_value(id, name, args).into());
-    operation.event_target = Some((id, name));
-    operation
+pub(super) fn event(id: usize, name: Prop, args: Vec<Json>) -> Action {
+    Action::Event(Event { id, name, args, source: id }.into())
 }
 
 /// Whether the node or one beneath it is to be replaced.
@@ -1886,8 +1889,8 @@ fn image_source(src: &str) -> Result<ImageSource> {
 }
 
 #[cfg(any(feature = "ui-playing", feature = "video"))]
-fn playback_speed(props: &HostProps) -> Result<f32> {
-    let speed = props.get("speed").map(|value| value.as_f64().context("invalid playback speed")).transpose()?.unwrap_or(1.0);
+fn playback_speed(props: &Props) -> Result<f32> {
+    let speed = props.get(prop!("speed")).map(|value| value.as_f64().context("invalid playback speed")).transpose()?.unwrap_or(1.0);
     ensure!(speed.is_finite() && (0.25..=4.0).contains(&speed), "invalid playback speed");
     Ok(speed as f32)
 }
@@ -1918,16 +1921,16 @@ fn host_enabled(kind: HostKind) -> bool {
     }
 }
 
-/// The long-press handler from a host's `onLongPress` prop.
-fn long_press(id: usize, props: &HostProps) -> Option<super::Action> {
-    (props.get("onLongPress") == Some(&Json::Bool(true))).then(|| event(id, "onLongPress", vec![]))
+/// The event a control sends when the app handles it.
+fn handler(id: usize, props: &Props, name: Prop) -> Option<Action> {
+    props.flag(name, false).then(|| event(id, name, vec![]))
 }
 
 /// Double-tap and swipe handlers from a host's `onDoubleTap` and `onSwipe` props.
-fn gestures(id: usize, props: &HostProps) -> super::Gestures {
+fn gestures(id: usize, props: &Props) -> super::Gestures {
     if !uses!("gestures") { return Default::default(); }
     super::Gestures {
-        double_action: (props.get("onDoubleTap") == Some(&Json::Bool(true))).then(|| event(id, "onDoubleTap", vec![])),
-        swipe: (props.get("onSwipe") == Some(&Json::Bool(true))).then_some(NodeIdentity(id)),
+        double_action: handler(id, props, prop!("onDoubleTap")),
+        swipe: props.flag(prop!("onSwipe"), false).then_some(NodeIdentity(id)),
     }
 }

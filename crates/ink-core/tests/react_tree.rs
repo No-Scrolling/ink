@@ -31,7 +31,7 @@ fn assert_event(engine: &mut Engine, id: usize, name: &str) {
     let request = engine.take_native_request().expect("missing React event");
     assert_eq!(request.module(), "ink");
     assert_eq!(
-        serde_json::from_str::<Value>(&ink_protocol::json::write(request.event().unwrap())).unwrap(),
+        serde_json::from_str::<Value>(&ink_protocol::json::write(&request.event().unwrap())).unwrap(),
         json!({"type":"event","id":id,"name":name,"args":[]}),
     );
 }

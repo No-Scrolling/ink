@@ -1008,7 +1008,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeNextRequest<'local>(
             if request.module() == "ink" && request.operation() == "event" {
                 #[cfg(feature = "bridge-timing")]
                 android_log(ANDROID_LOG_INFO, &format!("ReactDispatch ns={}", benchmark_time_ns()));
-                if let Some(script) = &engine.script && let Err(error) = script.send(request.event().cloned().unwrap_or_default()) {
+                if let Some(script) = &engine.script && let Err(error) = script.send(request.event().unwrap_or_default()) {
                     android_log(ANDROID_LOG_ERROR, &error.to_string());
                 }
                 engine.engine.complete_native_action(request.id());

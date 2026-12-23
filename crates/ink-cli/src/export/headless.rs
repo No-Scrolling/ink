@@ -142,7 +142,7 @@ pub(super) fn capture(project: &Project, marker: &str, args: &ExportArgs) -> Res
                 );
             } else if request.kind() == NativeRequestKind::Action {
                 let event = request.event().context("preview action has no event")?;
-                runtime.send(tree.route_native_message(event.clone())?)?;
+                runtime.send(tree.route_native_message(event)?)?;
                 engine.complete_native_action(request.id());
             }
         }

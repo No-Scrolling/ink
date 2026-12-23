@@ -12,7 +12,7 @@ A release compiles the app, its worker and its overlay into one program, so that
 
 ## Values
 
-Commits, events, native calls and every other message between a program and the Rust runtime are values in a binary form. [`ink-protocol`](../../ink-protocol/src/binary.rs) reads and writes it, and so does the native compiler's [`values.c`](../native/runtime/values.c). A value is a tag byte, then:
+Events, native calls and every other message between a program and the Rust runtime, except a commit, are values in a binary form. [`ink-protocol`](../../ink-protocol/src/binary.rs) reads and writes it, and so does the native compiler's [`values.c`](../native/runtime/values.c). A value is a tag byte, then:
 
 | Tag | Value | What follows |
 | --- | --- | --- |
@@ -27,6 +27,24 @@ Commits, events, native calls and every other message between a program and the 
 A varint holds seven bits in each byte, lowest first, and sets the top bit of every byte but the last. Values nest at most 512 deep.
 
 A value holds what `JSON.stringify` followed by `JSON.parse` would give. A writer applies `toJSON`, leaves out properties which are `undefined`, functions or symbols, writes them as `null` in arrays, writes non-finite numbers as `null` and replaces unpaired surrogates with U+FFFD. A BigInt or a cycle throws a `TypeError`.
+
+## Commits
+
+A React commit is a list of operations and then a 0 byte. An operation is a byte for its kind, and then its fields in this order:
+
+| Kind | Operation | Fields |
+| --- | --- | --- |
+| 1 | Create an element | Its ID, its type as a string and its properties |
+| 2 | Update an element | Its ID and its properties |
+| 3 | Create or change a canvas path | Its ID, a byte that is 1 to create it, its points and its properties |
+| 4 | Change texts | Their number, then the ID and string of each |
+| 5 | Insert an element | Its ID, the ID of its parent and that of the sibling to put it before, or 0 to put it last |
+| 6 | Remove an element | Its ID and the ID of its parent |
+| 7 | Show or hide an element | Its ID and a byte that is 1 to hide it |
+
+IDs and numbers are varints. A string is its length in bytes as a varint, then UTF-8, without a tag. Points are one more than the number of pairs as a varint, then each pair as two little-endian f32s. A varint of 0 keeps the points that the path has.
+
+Properties are a byte for the name and then a value, for each property, and then a 0 byte. The byte is the name's place in [`props.json`](../../ink-protocol/src/props.json), counted from 1. The compiler numbers the names that a program contains, and a program leaves out those that are not in the list. A name that a program makes while it runs, such as a key of parsed JSON, is the byte 255 and then a string.
 
 ## Shared code
 

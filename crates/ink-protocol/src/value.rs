@@ -65,6 +65,10 @@ impl Map {
         self.0.iter().map(|(key, value)| (key, value))
     }
 
+    pub(crate) fn into_iter(self) -> impl Iterator<Item = (SmolStr, Value)> {
+        self.0.into_iter()
+    }
+
     pub fn values(&self) -> impl Iterator<Item = &Value> {
         self.0.iter().map(|(_, value)| value)
     }

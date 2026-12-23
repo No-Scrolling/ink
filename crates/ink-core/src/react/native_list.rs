@@ -7,7 +7,7 @@ const MAX_ROWS: usize = 100_000;
 struct Template {
     id: usize,
     kind: HostKind,
-    props: Map,
+    props: Props,
     children: Vec<Template>,
 }
 
@@ -17,7 +17,7 @@ impl Template {
         Ok(Self {
             id: required(fields, "id", Json::as_u64)? as usize,
             kind: required(fields, "type", |value| value.as_str().and_then(HostKind::from_name))?,
-            props: required(fields, "props", Json::as_object)?.clone(),
+            props: required(fields, "props", Json::as_object)?.clone().into(),
             children: required(fields, "children", Json::as_array)?.iter().map(Self::read).collect::<Result<_>>()?,
         })
     }
@@ -73,12 +73,12 @@ impl NativeList {
 
     fn rebuild(
         &mut self,
-        props: &Map,
+        props: &Props,
         key_field: &str,
         anchor_key: Option<&str>,
     ) -> Result<Option<usize>> {
         let mut changes = FxHashMap::default();
-        let keys = if let Some(data) = props.get("items") {
+        let keys = if let Some(data) = props.get(prop!("items")) {
             let data = data
                 .as_array()
                 .context("NativeList requires an items array")?;
@@ -94,7 +94,7 @@ impl NativeList {
                 })
                 .collect::<Result<Vec<_>>>()?
         } else {
-            let keys = props["itemKeys"]
+            let keys = props[prop!("itemKeys")]
                 .as_array()
                 .context("NativeList requires an itemKeys array")?;
             ensure!(keys.len() <= MAX_ROWS, "native list is too large");
@@ -161,13 +161,13 @@ impl NativeList {
 
     fn patch(
         &mut self,
-        props: &Map,
+        props: &Props,
         key_field: &str,
     ) -> Result<ListEdit> {
         let revision = self.revision + 1;
         let mut removed = Vec::new();
         let mut inserted = Vec::new();
-        let splice = if let Some(value) = props.get("itemSplice") {
+        let splice = if let Some(value) = props.get(prop!("itemSplice")) {
             let index = list_index(&value["index"])?;
             let remove = list_index(&value["remove"])?;
             let rows = value["items"]
@@ -212,7 +212,7 @@ impl NativeList {
             "native list splice cannot include replacements"
         );
         let indices = props
-            .get("itemIndices")
+            .get(prop!("itemIndices"))
             .map(|value| {
                 value
                     .as_array()
@@ -299,9 +299,9 @@ fn item_key<'a>(item: &'a Json, key_field: &str) -> Result<&'a str> {
         .context("native list keys must be strings")
 }
 
-fn item_changes(props: &Map) -> Result<&[Json]> {
+fn item_changes(props: &Props) -> Result<&[Json]> {
     let changes = props
-        .get("itemChanges")
+        .get(prop!("itemChanges"))
         .map(|value| {
             value
                 .as_array()
@@ -424,20 +424,20 @@ impl ReactTree {
         let mut props = template
             .props
             .iter()
-            .map(|(name, value)| Ok((name.clone(), resolve(value, item)?)))
-            .collect::<Result<Map>>()?;
+            .map(|(name, value)| Ok((name, resolve(value, item)?)))
+            .collect::<Result<Props>>()?;
         if event_list.is_some() {
-            props.retain(|_, value| !value.is_null());
+            props.retain(|value| !value.is_null());
         }
         let hidden = props
-            .remove("hidden")
+            .remove(prop!("hidden"))
             .map(|value| value.as_bool().context("hidden must be a boolean"))
             .transpose()?
             .unwrap_or(false);
         if let Some(previous) = previous {
             let before = template
                 .props
-                .get("hidden")
+                .get(prop!("hidden"))
                 .map(|value| resolve(value, &previous.item))
                 .transpose()?
                 .and_then(|value| value.as_bool())
@@ -613,22 +613,22 @@ impl ReactTree {
                 }
             };
             let key_field = props
-                .get("keyField")
-                .or_else(|| props.get("key"))
+                .get(prop!("keyField"))
+                .or_else(|| props.get(prop!("key")))
                 .and_then(Json::as_str)
                 .context("NativeList requires a key field")?;
             let template: Option<Template> = props
-                .get("template")
+                .get(prop!("template"))
                 .map(Template::read)
                 .transpose()?;
-            let gap = props.get("gap").and_then(Json::as_f64).unwrap_or(47.0) as f32;
+            let gap = props.get(prop!("gap")).and_then(Json::as_f64).unwrap_or(47.0) as f32;
             ensure!(
                 gap.is_finite() && gap >= 0.0,
                 "native list gap must be finite and non-negative"
             );
-            let full = props.contains_key("items") || props.contains_key("itemKeys");
+            let full = props.contains_key(prop!("items")) || props.contains_key(prop!("itemKeys"));
             ensure!(
-                !full || !props.contains_key("itemSplice"),
+                !full || !props.contains_key(prop!("itemSplice")),
                 "native list splice requires a delta update"
             );
             let batch = batches.get_mut(&id).unwrap();
@@ -636,13 +636,13 @@ impl ReactTree {
                 list
             } else {
                 ensure!(
-                    props.contains_key("items"),
+                    props.contains_key(prop!("items")),
                     "NativeList requires an items array on mount"
                 );
                 NativeList {
                     template: template.clone().context("NativeList requires a template")?,
-                    event_list: (props.get("onRowEvent") == Some(&Json::Bool(true))).then_some(id),
-                    indexed_events: props.get("indexedRowEvents") == Some(&Json::Bool(true)),
+                    event_list: props.flag(prop!("onRowEvent"), false).then_some(id),
+                    indexed_events: props.flag(prop!("indexedRowEvents"), false),
                     items: FxHashMap::default(),
                     order: NativeOrder::default(),
                     legacy_positions: None,
@@ -660,7 +660,7 @@ impl ReactTree {
                         .is_none_or(|template| list.template == *template),
                     "native list templates cannot change after mount"
                 );
-                if (full || props.contains_key("itemSplice")) && batch.window.is_none() {
+                if (full || props.contains_key(prop!("itemSplice"))) && batch.window.is_none() {
                     let visible = engine.list_metrics.get(&id)
                         .zip(engine.react_list_positions.get(&id))
                         .zip(engine.scene.scroll_clip)
@@ -700,16 +700,16 @@ impl ReactTree {
                 }
             };
             list.gap = gap;
-            list.follow_end = props.get("followEnd") == Some(&Json::Bool(true));
-            let initial_end = props.get("initialEnd") == Some(&Json::Bool(true));
+            list.follow_end = props.flag(prop!("followEnd"), false);
+            let initial_end = props.flag(prop!("initialEnd"), false);
             for field in [
-                "items",
-                "itemChanges",
-                "itemIndices",
-                "itemSplice",
-                "itemKeys",
-                "template",
-                "indexedRowEvents",
+                prop!("items"),
+                prop!("itemChanges"),
+                prop!("itemIndices"),
+                prop!("itemSplice"),
+                prop!("itemKeys"),
+                prop!("template"),
+                prop!("indexedRowEvents"),
             ] {
                 props.remove(field);
             }

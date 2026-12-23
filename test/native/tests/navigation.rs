@@ -15,7 +15,7 @@ fn dispatch_request(app: &mut SceneApp) {
     assert_eq!(request.module(), "ink");
     let event = app
         .tree
-        .route_native_message(request.event().expect("an event").clone())
+        .route_native_message(request.event().expect("an event"))
         .unwrap();
     app.runtime.send(event).unwrap();
 }

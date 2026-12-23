@@ -186,8 +186,8 @@ pub fn json_value(value: &ink_runtime::Value) -> Value {
 }
 
 /// Commit properties, for assertions written against JSON.
-pub fn object(map: &ink_protocol::Map) -> serde_json::Map<String, Value> {
-    map.iter().map(|(key, value)| (key.to_string(), json_value(value))).collect()
+pub fn object(props: &ink_protocol::Props) -> serde_json::Map<String, Value> {
+    props.iter().map(|(key, value)| (key.to_string(), json_value(value))).collect()
 }
 
 /// A message the app posted. Fixtures post objects, or JSON text of their own.
@@ -339,7 +339,7 @@ impl SceneApp {
         assert_eq!(request.module(), "ink");
         let routed = self
             .tree
-            .route_native_message(request.event().expect("an event").clone())
+            .route_native_message(request.event().expect("an event"))
             .unwrap();
         self.runtime.send(routed).unwrap();
         message(&self.events, |value| value["type"] == "selected")

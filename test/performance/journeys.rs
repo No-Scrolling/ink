@@ -360,7 +360,7 @@ impl App {
         for operation in &commit.0 {
             if let Operation::Create { props, .. } | Operation::Update { props, .. } = operation {
                 if let Some(sequence) = props
-                    .get("text")
+                    .get(ink_protocol::prop!("text"))
                     .and_then(ink_protocol::Value::as_str)
                     .and_then(|text| text.strip_prefix("Requested "))
                     .and_then(|number| number.parse::<usize>().ok())
@@ -394,7 +394,7 @@ impl App {
                         list.update(&ink_test::object(props), self.serial);
                         self.preparing_commits += usize::from(!list.complete);
                     }
-                    if let Some(value) = props.get("value").and_then(ink_protocol::Value::as_str) {
+                    if let Some(value) = props.get(ink_protocol::prop!("value")).and_then(ink_protocol::Value::as_str) {
                         self.input_ack = Some(value.to_owned());
                     }
                 }
@@ -565,7 +565,7 @@ impl App {
         assert_eq!(request.module(), "ink");
         let message = self
             .tree
-            .route_native_message(request.event().expect("an event").clone())
+            .route_native_message(request.event().expect("an event"))
             .unwrap();
         self.runtime().send(message).unwrap();
     }
