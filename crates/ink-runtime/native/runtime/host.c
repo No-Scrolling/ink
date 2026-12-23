@@ -15,6 +15,15 @@ static Str* host_string(Value v) {
   throw_text(PROTO_TYPE_ERROR, build_end(&b));
 }
 
+// The bytes of a typed array of one kind.
+static bool typed_bytes(Value v, enum Proto proto, InkBytes* bytes) {
+  if (!is_kind(v, K_TYPED) || ((View*)OBJ(v))->type != proto - PROTO_INT8) return false;
+  const i64 length = view_length((View*)OBJ(v));
+  if (length < 0) return false;
+  *bytes = (InkBytes){ element_at((View*)OBJ(v), 0), (size_t)length << element_shifts[proto - PROTO_INT8] };
+  return true;
+}
+
 //: __inkPost(1) U
 static Value host_post(Function* f, Value self, u32 argc, const Value* argv) {
   host_check(S->host->post(S->host->context, take_message(write_message(argv[0]))));
@@ -99,3 +108,5 @@ static Value host_hook(Function* f, Value self, u32 argc, const Value* argv) {
   S->hooks[(u32)js_number(argv[0])] = argv[1];
   return UNDEFINED;
 }
+//: __inkEntry(0) I
+static Value host_entry(Function* f, Value self, u32 argc, const Value* argv) { return integer(S->entry); }

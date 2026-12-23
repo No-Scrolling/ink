@@ -6,6 +6,7 @@
 
 import type { Binding, Func, Node, Resolution, Scope } from "./scope.ts";
 import type { Builtin, Library } from "./library.ts";
+import type { Segments } from "./link.ts";
 
 export const T = { undefined: 1, null: 2, bool: 4, int: 8, double: 16, string: 32, symbol: 64, bigint: 128, array: 256, function: 512, object: 1024 };
 const NUMBER = T.int | T.double, NULLISH = T.undefined | T.null, OBJECT = T.array | T.function | T.object, EVERY = 2047;
@@ -50,7 +51,7 @@ export class Atoms {
   }
 }
 
-export function lower(ast: Node, names: Resolution, library: Library): Program {
+export function lower(ast: Node, names: Resolution, library: Library, segments?: Segments): Program {
   const atoms = new Atoms();
   const types = new Map<Binding, number>(), results = new Map<Func, number>(), parameters = new Map<Func, number[]>();
   let changed = false;
@@ -943,6 +944,21 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
 
   function statements(nodes: Node[]) { for (const node of nodes) statement(node); }
 
+  function programStatements(nodes: Node[]) {
+    if (!segments) return statements(nodes);
+    const { places, entries } = segments;
+    statements(nodes.filter(node => !places.some(place => node.start >= place.start && node.start < place.end)));
+    data.push(...entries.map((list, entry) => `static const u16 segments_${entry}[] = { ${[...list.map(segment => segment + 1), 0].join(", ")} };`),
+      `static const u16* const segments_of[] = { ${entries.map((_, entry) => `segments_${entry}`).join(", ")} };`);
+    emit("for (const u16* next = segments_of[S->entry]; *next; next++) switch (*next) {");
+    places.forEach(({ start, end }, index) => {
+      emit(`case ${index + 1}: {`);
+      statements(nodes.filter(node => node.start >= start && node.start < end));
+      emit("break; }");
+    });
+    emit("}");
+  }
+
   function statement(node: Node, labels: string[] = []): void {
     switch (node.type) {
       case "EmptyStatement": case "FunctionDeclaration": case "DebuggerStatement": return;
@@ -1297,7 +1313,7 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
       enter({ ...target.scope, names: new Map([...target.scope.names].filter(([, binding]) => binding.kind !== "var")) }, () => {
         if (target.kind === "constructor" && node.fieldsUse) runFields(names.bindingOf.get(node.fieldsUse)!, special(target.special.get("this")!));
         if (node.body.type === "BlockStatement") statements(node.body.body);
-        else if (target.kind === "program") statements(node.body);
+        else if (target.kind === "program") programStatements(node.body);
         else leave(expression(node.body));
       });
       if (node.body.type === "BlockStatement" || target.kind === "program") {
