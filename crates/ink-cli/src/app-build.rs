@@ -55,6 +55,8 @@ fn main() {
         ])
         .compile("ink_program");
     println!("cargo:rustc-link-lib=icu");
+    // Named before Rust's own copies of these functions, which are larger and slower.
+    println!("cargo:rustc-link-lib=m");
 }
 
 /// The linker which comes with `rustc`, unless whoever packaged it left that out.
