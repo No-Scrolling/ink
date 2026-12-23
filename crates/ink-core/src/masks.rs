@@ -1,17 +1,48 @@
 use std::sync::OnceLock;
 
-use crate::{LP3_REFERENCE_SCALE, Mask};
+use crate::{LP3_REFERENCE_SCALE, Mask, MaskArt};
 
 const TOGGLE_CIRCLE_SIZE: f32 = 9.8;
 const TOGGLE_CIRCLE_BORDER: f32 = 2.5;
 const TOGGLE_MASK_PADDING: u32 = 1;
 const TOGGLE_SAMPLES: u32 = 4;
+/// Larger icons stretch. The phone's screen is 1,080 pixels wide.
+const MAX_ICON_PIXELS: f32 = 1080.0;
+const BOUNDS_PIXELS: f32 = 256.0;
 
 impl Mask {
-    pub(crate) fn cropped(id: u64, width: u16, height: u16, pixels: Vec<u8>) -> Self {
-        let mut mask = Self::owned(id, width, height, pixels);
+    pub(crate) fn icon(shape: crate::IconShape) -> Self {
+        // An edited SVG keeps its name, so what is drawn identifies the icon.
+        Self { id: hash(shape.as_bytes()), art: MaskArt::Icon(shape) }
+    }
+
+    /// The pixels to draw across `width` pixels of the screen.
+    pub fn size(&self, width: f32) -> (u16, u16) {
+        match &self.art {
+            MaskArt::Pixels { width, height, .. } => (*width, *height),
+            MaskArt::Icon(_) => {
+                let side = width.round().clamp(1.0, MAX_ICON_PIXELS) as u16;
+                (side, side)
+            }
+        }
+    }
+
+    pub fn pixels(&self, width: f32) -> std::borrow::Cow<'_, [u8]> {
+        match &self.art {
+            MaskArt::Pixels { pixels, .. } => pixels.as_ref().into(),
+            MaskArt::Icon(shape) => shape.draw(self.size(width).0).into(),
+        }
+    }
+
+    pub(crate) fn solid() -> Self {
+        Self::new(hash(b"ink_solid"), 1, 1, &[255])
+    }
+
+    /// The part of an icon's square that its artwork fills, as fractions of the square.
+    pub(crate) fn content_bounds(&self) -> Option<crate::Rect> {
+        let (width, height) = self.size(BOUNDS_PIXELS);
         let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
-        for (index, &alpha) in mask.pixels.as_ref().iter().enumerate() {
+        for (index, &alpha) in self.pixels(BOUNDS_PIXELS).iter().enumerate() {
             if alpha == 0 { continue; }
             let (x, y) = ((index % usize::from(width)) as u16, (index / usize::from(width)) as u16);
             left = left.min(x);
@@ -19,58 +50,11 @@ impl Mask {
             right = right.max(x + 1);
             bottom = bottom.max(y + 1);
         }
-        if right == 0 { left = 0; top = 0; }
-        let crop = crate::MaskCrop { left, top, width: right - left, height: bottom - top };
-        if crop.width == width && crop.height == height { return mask; }
-        let mut pixels = Vec::with_capacity(usize::from(crop.width) * usize::from(crop.height));
-        for y in top..bottom {
-            let start = usize::from(y) * usize::from(width) + usize::from(left);
-            pixels.extend_from_slice(&mask.pixels.as_ref()[start..start + usize::from(crop.width)]);
-        }
-        mask.pixels = crate::AssetBytes::Owned(pixels.into());
-        mask.crop = Some(crop);
-        mask
-    }
-
-    /// Restore transparent borders only for the renderer's first atlas upload.
-    pub fn raster_pixels(&self) -> std::borrow::Cow<'_, [u8]> {
-        let Some(crop) = self.crop else { return self.pixels.as_ref().into(); };
-        let mut pixels = vec![0; usize::from(self.width) * usize::from(self.height)];
-        for (row, source) in self.pixels.as_ref().chunks(usize::from(crop.width).max(1)).enumerate() {
-            let start = (usize::from(crop.top) + row) * usize::from(self.width) + usize::from(crop.left);
-            pixels[start..start + source.len()].copy_from_slice(source);
-        }
-        pixels.into()
-    }
-
-    pub(crate) fn solid() -> Self {
-        Self::new(hash("ink_solid", 1), 1, 1, &[255])
-    }
-
-    pub(crate) fn content_bounds(&self) -> Option<crate::Rect> {
-        if let Some(crop) = self.crop {
-            return (crop.width > 0 && crop.height > 0).then(|| crate::Rect {
-                x: crop.left as f32 / self.width as f32,
-                y: crop.top as f32 / self.height as f32,
-                width: crop.width as f32 / self.width as f32,
-                height: crop.height as f32 / self.height as f32,
-            });
-        }
-        let (mut left, mut top, mut right, mut bottom) = (self.width as usize, self.height as usize, 0, 0);
-        for (index, alpha) in self.pixels.as_ref().iter().enumerate() {
-            if *alpha == 0 { continue; }
-            let x = index % self.width as usize;
-            let y = index / self.width as usize;
-            left = left.min(x);
-            top = top.min(y);
-            right = right.max(x + 1);
-            bottom = bottom.max(y + 1);
-        }
         (right > left && bottom > top).then(|| crate::Rect {
-            x: left as f32 / self.width as f32,
-            y: top as f32 / self.height as f32,
-            width: (right - left) as f32 / self.width as f32,
-            height: (bottom - top) as f32 / self.height as f32,
+            x: f32::from(left) / f32::from(width),
+            y: f32::from(top) / f32::from(height),
+            width: f32::from(right - left) / f32::from(width),
+            height: f32::from(bottom - top) / f32::from(height),
         })
     }
 
@@ -109,26 +93,18 @@ fn raster_toggle(filled: bool) -> Mask {
         }
     }
 
-    Mask {
-        id: hash(
-            if filled {
-                "ink_toggle_on"
-            } else {
-                "ink_toggle_off"
-            },
-            dimension,
-        ),
-        width: dimension as u16,
-        height: dimension as u16,
-        pixels: crate::AssetBytes::Owned(pixels.into()),
-        crop: None,
-    }
+    Mask::owned(
+        hash(if filled { "ink_toggle_on" } else { "ink_toggle_off" }.as_bytes()),
+        dimension as u16,
+        dimension as u16,
+        pixels,
+    )
 }
 
-fn hash(name: &str, dimension: u32) -> u64 {
+fn hash(bytes: &[u8]) -> u64 {
     let mut value = 0xcbf29ce484222325_u64;
-    for byte in name.bytes().chain(dimension.to_le_bytes()) {
-        value ^= u64::from(byte);
+    for byte in bytes {
+        value ^= u64::from(*byte);
         value = value.wrapping_mul(0x100000001b3);
     }
     value

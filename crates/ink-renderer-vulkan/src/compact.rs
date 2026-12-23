@@ -193,8 +193,6 @@ impl TextPlan {
 #[derive(Clone, Copy, PartialEq)]
 struct PreparedMaskRun {
     id: u64,
-    width: u16,
-    height: u16,
     rect: Rect,
     clip: Rect,
     colour: Colour,
@@ -205,8 +203,6 @@ impl From<&ink_core::MaskRun> for PreparedMaskRun {
     fn from(run: &ink_core::MaskRun) -> Self {
         Self {
             id: run.mask.id,
-            width: run.mask.width,
-            height: run.mask.height,
             rect: run.rect,
             clip: run.clip,
             colour: run.colour,
@@ -1352,7 +1348,7 @@ impl Renderer {
                 }
             }
             for run in scene.masks.iter().filter(|run| run.scrolling == scrolling) {
-                let mask = self.glyph_atlas.mask(&self.queue, &run.mask)?;
+                let mask = self.glyph_atlas.mask(&self.queue, &run.mask, run.rect.width)?;
                 if let Some(instance) =
                     mask_quad(scene, run.rect, run.clip, mask, run.colour, self.glyph_atlas.size)
                 {

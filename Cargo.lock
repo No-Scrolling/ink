@@ -972,7 +972,6 @@ dependencies = [
  "ink-core",
  "ink-renderer-vulkan",
  "ink-runtime",
- "miniz_oxide 0.8.9",
  "owo-colors",
  "roxmltree",
  "semver",
@@ -1003,6 +1002,7 @@ name = "ink-core"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "ab_glyph_rasterizer",
  "ahash",
  "anyhow",
  "arabic_reshaper",

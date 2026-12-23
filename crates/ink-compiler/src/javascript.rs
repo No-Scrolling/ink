@@ -24,7 +24,6 @@ pub(super) struct Asset {
 #[derive(Deserialize)]
 struct IconUse {
     name: String,
-    size: f32,
     filled: bool,
     svg: Option<std::path::PathBuf>,
 }
@@ -79,7 +78,6 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     write_if_changed(&entry, entry_source.unwrap_or(&source).as_bytes())?;
     let builder = project.work_path().join("build.js");
     write_if_changed(&builder, include_bytes!("bundle-javascript.js"))?;
-    write_if_changed(&project.work_path().join("icon-usage.js"), include_bytes!("icon-usage.js"))?;
     write_if_changed(&project.work_path().join("data-views.js"), include_bytes!("data-views.js"))?;
     write_if_changed(&project.work_path().join("native-lists.js"), include_bytes!("native-lists.js"))?;
     write_if_changed(&project.work_path().join("web-usage.js"), include_bytes!("web-usage.js"))?;
@@ -211,45 +209,19 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     if capabilities.iter().any(|capability| capability == Capability::LightSdkToolManager) && project.config.tool_manager.is_none() {
         anyhow::bail!("Tool Manager support requires a [tool_manager] manifest in ink.toml");
     }
-    let mut icons = BTreeMap::<(String, bool), f32>::new();
-    let mut add = |name: String, size: f32, filled| -> Result<()> {
-        anyhow::ensure!(
-            size.is_finite() && size > 0.0,
-            "invalid size for icon {name:?}"
-        );
-        icons
-            .entry((name, filled))
-            .and_modify(|existing| *existing = existing.max(size))
-            .or_insert(size);
-        Ok(())
-    };
-    add("arrow_back_ios".into(), 52.0, false)?;
-    add("close".into(), 52.0, false)?;
-    let mut svg_icons = BTreeMap::new();
-    for icon in uses.icons {
-        if let Some(path) = icon.svg {
-            svg_icons.insert(icon.name.clone(), path);
-        }
-        add(icon.name, icon.size, icon.filled)?;
-    }
+    let mut icons = BTreeMap::from([
+        (("arrow_back_ios".to_owned(), false), None),
+        (("close".to_owned(), false), None),
+    ]);
+    icons.extend(uses.icons.into_iter().map(|icon| ((icon.name, icon.filled), icon.svg)));
     let icons = icons
         .into_iter()
-        .map(|((name, filled), size)| {
-            let mask = if let Some(path) = svg_icons.get(&name) {
-                crate::icons::raster_svg(path, &name, size)
-            } else if filled {
-                crate::icons::raster_filled(&name, size)
-            } else {
-                crate::icons::raster(&name, size)
+        .map(|((name, filled), svg)| {
+            let shape = match svg {
+                Some(path) => crate::icons::svg(&path),
+                None => crate::icons::material(&name, filled),
             }?;
-            Ok(ink_core::ReactIcon {
-                name,
-                filled,
-                id: mask.id,
-                width: mask.width,
-                height: mask.height,
-                pixels: mask.pixels,
-            })
+            Ok(ink_core::ReactIcon { name, filled, shape })
         })
         .collect::<Result<Vec<_>>>()?;
     uses.inputs.push(project.config_path().to_path_buf());
@@ -266,7 +238,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     let manifest = serde_json::to_vec_pretty(&serde_json::json!({
         "version": 1, "frameworkVersion": env!("CARGO_PKG_VERSION"), "protocolVersion": 1,
         "inputs": uses.inputs, "assets": uses.assets, "javascriptBytes": source.len(),
-        "icons": icons.iter().map(|icon| serde_json::json!({"name": icon.name, "filled": icon.filled, "width": icon.width, "height": icon.height})).collect::<Vec<_>>(),
+        "icons": icons.iter().map(|icon| serde_json::json!({"name": icon.name, "filled": icon.filled})).collect::<Vec<_>>(),
         "capabilities": capabilities.iter().collect::<Vec<_>>(), "worker": worker.is_some(),
         "devRuntimeHash": uses.dev_runtime_hash,
         "refreshCompatibilityHash": uses.refresh_compatibility_hash,

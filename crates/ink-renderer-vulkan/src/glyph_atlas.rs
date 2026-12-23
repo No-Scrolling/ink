@@ -141,7 +141,7 @@ pub(crate) struct GlyphAtlas {
     pub characters: FxHashMap<(char, FontWeight, u16), CachedCharacter>,
     pages: Vec<Page>,
     glyphs: FxHashMap<(usize, GlyphId, u16), CachedGlyph>,
-    masks: FxHashMap<u64, CachedMask>,
+    masks: FxHashMap<(u64, (u16, u16)), CachedMask>,
     frame: u64,
     next_generation: u64,
     stream: Option<GlyphStream>,
@@ -475,20 +475,20 @@ impl GlyphAtlas {
         Ok(Some(glyph))
     }
 
-    pub fn mask(&mut self, queue: &gpu::Queue, mask: &Mask) -> Result<CachedMask> {
-        if let Some(&cached) = self.masks.get(&mask.id) {
+    pub fn mask(&mut self, queue: &gpu::Queue, mask: &Mask, width: f32) -> Result<CachedMask> {
+        let size = mask.size(width);
+        if let Some(&cached) = self.masks.get(&(mask.id, size)) {
             self.pages[cached.location.page].last_used = self.frame;
             return Ok(cached);
         }
 
-        let width = u32::from(mask.width);
-        let height = u32::from(mask.height);
+        let pixels = mask.pixels(width);
+        let (width, height) = (u32::from(size.0), u32::from(size.1));
         self.check_size(width, height)?;
-        let pixels = mask.raster_pixels();
         if pixels.len() != (width * height) as usize {
             return Err(anyhow!("an Ink mask has invalid dimensions"));
         }
-        let (location, [x, y]) = self.upload(queue, [width, height], pixels.as_ref())?;
+        let (location, [x, y]) = self.upload(queue, [width, height], &pixels)?;
         let cached = CachedMask {
             location,
             atlas_x: x + PADDING,
@@ -496,7 +496,7 @@ impl GlyphAtlas {
             width,
             height,
         };
-        self.masks.insert(mask.id, cached);
+        self.masks.insert((mask.id, size), cached);
         Ok(cached)
     }
 

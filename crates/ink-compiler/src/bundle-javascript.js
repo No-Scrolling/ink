@@ -2,7 +2,6 @@ import { basename, dirname, resolve, relative, extname } from "node:path";
 import { realpath } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { parseEnv } from "node:util";
-import { collectIconSizes } from "./icon-usage.js";
 import { compileDataViews } from "./data-views.js";
 import { compileNativeLists } from "./native-lists.js";
 import { webEntry } from "./web-usage.js";
@@ -99,8 +98,6 @@ const assets = new Map();
 const icons = new Map();
 const svgIcons = new Map();
 const svgReferences = new Map();
-const iconSizes = new Map();
-const inspectedIconModules = new Set();
 const declarations = new Map();
 const inspectedPackages = new Map();
 const shared = new Map();
@@ -110,11 +107,6 @@ const sourceMaps = new Map();
 const bundleDirectory = await realpath(process.cwd());
 const ts = await import(Bun.resolveSync("typescript", root));
 const iconPath = await realpath(Bun.resolveSync("ink/icons", root));
-const iconSource = await Bun.file(iconPath).text();
-const materialIcons = new Map(Array.from(
-  iconSource.matchAll(/export const (\w+) = "((?:outlined|filled):[a-z0-9_]+)"/g),
-  ([, name, reference]) => [name, reference],
-));
 ts.getParsedCommandLineOfConfigFile(resolve(root, "tsconfig.json"), {}, {
   ...ts.sys,
   readFile(path) {
@@ -271,7 +263,7 @@ function buildOptions(bootstrap = false) { return {
     });
     build.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, async ({ path }) => {
       const packageName = await inspect(path);
-      if (path === iconPath) return { contents: iconSource, loader: "ts" };
+      if (path === iconPath) return { contents: await Bun.file(path).text(), loader: "ts" };
       const extension = extname(path).slice(1);
       let contents = await Bun.file(path).text();
       if (packageName === "preact" && path.endsWith("/dist/preact.mjs")) contents = nativePreact(contents);
@@ -337,12 +329,6 @@ function htmlDecoder(...args) {
         visit(source);
         moduleCapabilities.set(path, [...requirements]);
         if (development) for (const name of requirements) capabilities.add(name);
-      }
-      if (!inspectedIconModules.has(path) && (contents.includes("ink/icons") || contents.includes(".svg"))) {
-        inspectedIconModules.add(path);
-        const sizes = await collectIconSizes(ts, path, contents, materialIcons,
-          module => svgReference(Bun.resolveSync(module, dirname(path))));
-        for (const [reference, size] of sizes) iconSizes.set(reference, Math.max(iconSizes.get(reference) ?? 0, size));
       }
       let compilerMap;
       const appSource = path.startsWith(root + "/") && !path.includes("/node_modules/") && !path.includes("/.ink/");
@@ -598,7 +584,7 @@ function collectIcons(node) {
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
     const reference = node.text;
     const match = /^(outlined|filled):([a-z0-9_]+)$/.exec(reference);
-    if (match) icons.set(reference, { name: match[2], filled: match[1] === "filled", reference, size: iconSizes.get(reference) ?? 56, svg: svgIcons.get(match[2]) });
+    if (match) icons.set(reference, { name: match[2], filled: match[1] === "filled", svg: svgIcons.get(match[2]) });
   }
   ts.forEachChild(node, collectIcons);
 }
