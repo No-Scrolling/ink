@@ -315,4 +315,3 @@ static Value host_same_range(Function* f, Value self, u32 argc, const Value* arg
   }
   return JS_TRUE;
 }
-

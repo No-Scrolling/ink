@@ -1,8 +1,9 @@
 // WeakMap, WeakSet, WeakRef and FinalizationRegistry, and the step of the collector that they need.
 
 static void check_weak_key(Value key) {
-  // A symbol from `Symbol.for` would have to be refused too, but lasts as long as the program anyway.
   if (!is_object(key) && !is_symbol(key)) js_type_error("Invalid value used as a weak key");
+  // A symbol from `Symbol.for` lasts as long as the program.
+  if (is_symbol(key) && !is_undefined(symbol_registered(key))) js_type_error("Invalid value used as a weak key");
 }
 #define CAN_BE_WEAK(v) (is_object(v) || is_symbol(v))
 
