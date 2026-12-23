@@ -187,19 +187,27 @@ static void sweep_coroutines(void) {
 
 typedef struct Generator { Obj obj; Coroutine* co; } Generator;
 
-static Value start_generator(Function* f, Value self, u32 argc, const Value* argv) {
+static Value generator_new(Function* f, Value self, u32 argc, const Value* argv, enum Proto usual, u8 flags) {
   Coroutine* co = coroutine_new(f, self, argc, argv);
-  Generator* g = (Generator*)object_alloc(sizeof(Generator), K_GENERATOR, PROTO_GENERATOR);
+  co->cell.flags = flags;
+  // Parameters with patterns and defaults get their values now, not at the first `next`.
+  if (f->info->flags & F_PREPARES) {
+    coroutine_resume(co, UNDEFINED, MODE_NEXT);
+    if (co->state == CO_FAILED) js_throw(co->sent);
+  }
+  Generator* g = (Generator*)object_alloc(sizeof(Generator), K_GENERATOR, usual);
   const Value proto = js_get(object(f), A_prototype);
   if (is_object(proto)) g->obj.shape = shape_of_proto(proto);
   g->co = co;
   return object(g);
 }
+static Value start_generator(Function* f, Value self, u32 argc, const Value* argv) { return generator_new(f, self, argc, argv, PROTO_GENERATOR, 0); }
+static void js_ready(void) { coroutine_pause(UNDEFINED); }
 static void mark_generator(Obj* o) { mark_cell(((Generator*)o)->co); }
 
 static Value generator_resume(Value self, Value sent, enum Mode mode) {
-  if (!is_kind(self, K_GENERATOR)) js_type_error("next method called on incompatible receiver");
-  Coroutine* co = ((Generator*)OBJ(self))->co;
+  Coroutine* co = is_kind(self, K_GENERATOR) ? ((Generator*)OBJ(self))->co : NULL;
+  if (!co || co->cell.flags) js_type_error("next method called on incompatible receiver");
   if (co->state == CO_RUNNING) js_type_error("Generator is already running");
   if (co->state == CO_NEW && mode != MODE_NEXT) co->state = CO_DONE;
   if (co->state >= CO_DONE) {

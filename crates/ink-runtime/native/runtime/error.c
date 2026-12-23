@@ -48,6 +48,7 @@ __attribute__((noreturn)) static void js_throw(Value v) {
   // An iterator that a loop above was in the middle of hears that it is over.
   while (S->iterators != frame->iterators) {
     S->exception = v;
+    if (v == RETURNING) { js_close(S->iterators); continue; }  //? GENERATOR ASYNC_GENERATOR
     js_close_quietly(S->iterators);
   }
   S->exception = v;

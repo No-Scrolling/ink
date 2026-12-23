@@ -261,7 +261,7 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
       case "SequenceExpression": return node.expressions.map(expression).at(-1)!;
       case "YieldExpression": {
         const o = node.argument ? expression(node.argument) : undefinedOp;
-        return value(`${node.delegate ? "js_yield_all" : func.async ? "js_yield_async" : "js_yield"}(${val(o)})`);
+        return value(`js_yield${node.delegate ? "_all" : ""}${func.async ? "_async" : ""}(${val(o)})`);
       }
       case "AwaitExpression": return value(`js_await(${val(expression(node.argument))})`);
       case "MetaProperty":
@@ -955,7 +955,10 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
         branch(condition, () => statement(node.consequent), node.alternate ? () => statement(node.alternate) : undefined);
         return;
       }
-      case "ReturnStatement": return leave(node.argument ? expression(node.argument) : undefinedOp);
+      case "ReturnStatement": {
+        const o = node.argument ? expression(node.argument) : undefinedOp;
+        return leave(node.argument && func.async && func.generator ? value(`js_await(${val(o)})`) : o);
+      }
       case "ThrowStatement": emit(`js_throw(${val(expression(node.argument))});`); return;
       case "LabeledStatement": return statement(node.body, [...labels, node.label.name]);
       case "BreakStatement": case "ContinueStatement": return jump(node);
@@ -1097,7 +1100,7 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
       statement(node.body);
     }));
     contexts.pop();
-    emit(`js_close${node.await ? "_async" : ""}(&${it});`);
+    emit(`js_close(&${it});`);
     emit("}");
   }
   function bindLoop(left: Node, o: Op) {
@@ -1235,6 +1238,9 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
 
   const texts = new Map<Func, { head: string; body: string; info: string; prototype: string }>();
 
+  /** Whether giving a generator's parameters their values can run code. */
+  const prepares = (target: Func) => target.generator && target.node.params.some((param: Node) => param.type !== "Identifier" && !(param.type === "RestElement" && param.argument.type === "Identifier"));
+
   function lowerFunction(target: Func) {
     func = target;
     contexts = [];
@@ -1268,6 +1274,7 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
         return op(`p${index}`, t, rep);
       });
       (node.params ?? []).forEach((param: Node, index: number) => destructure(param.type === "RestElement" ? param.argument : param, incoming[index], bindName));
+      if (prepares(target)) emit(`js_ready${target.async ? "_async" : ""}();`);
       for (const binding of target.scope.names.values()) {
         if (binding.kind !== "var" || !binding.uses.length) continue;
         if (binding.storage === "cell") declareLocal(binding);
@@ -1296,7 +1303,7 @@ export function lower(ast: Node, names: Resolution, library: Library): Program {
     const flags = [
       target.kind === "function" && !target.async && !target.generator ? "F_CONSTRUCTOR" : "",
       target.kind === "constructor" ? "F_CONSTRUCTOR | F_CLASS" : target.kind === "derived" ? "F_CONSTRUCTOR | F_CLASS | F_DERIVED" : "",
-      target.special.has("new.target") || target.kind === "derived" ? "F_READS_TARGET" : "", target.async ? "F_ASYNC" : "", target.generator ? "F_GENERATOR" : "", target.arrow ? "F_ARROW" : "",
+      target.special.has("new.target") || target.kind === "derived" ? "F_READS_TARGET" : "", target.async ? "F_ASYNC" : "", target.generator ? "F_GENERATOR" : "", prepares(target) ? "F_PREPARES" : "", target.arrow ? "F_ARROW" : "",
     ].filter(Boolean).join(" | ") || "0";
     const needsArgv = node.params?.length ?? 0;
     const split = target.async || target.generator || target.kind === "constructor" || target.kind === "derived";
