@@ -484,6 +484,8 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceiveByte
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCaptureState(
     env: Env<'_>, _class: JClass<'_>, handle: jlong, controller: jlong, value: JString<'_>,
 ) -> jboolean {
+    // Only an app which captures audio has readings to show.
+    if !cfg!(feature = "audio-capture") { return false as jboolean; }
     let value = env.string(value);
     engine(handle).map(|engine| engine.lock_arc()).is_some_and(|mut engine| {
         if value.is_empty() { engine.engine.remove_capture_state(controller as u64); return false; }

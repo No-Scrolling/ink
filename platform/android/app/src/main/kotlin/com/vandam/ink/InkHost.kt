@@ -248,7 +248,7 @@ internal class InkHost(
         private val doubleTapSlop = viewConfiguration.scaledDoubleTapSlop
         private val doubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
         private val fling = SplineFling(resources.displayMetrics.density, ViewConfiguration.getScrollFriction())
-        private val scaleGestureDetector = ScaleGestureDetector(
+        private val scaleGestureDetector = if (!BuildConfig.INK_IMAGE_ENABLED) null else ScaleGestureDetector(
             context,
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
@@ -393,7 +393,7 @@ internal class InkHost(
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> touchActive = false
             }
             val wasPinching = pinchActive
-            scaleGestureDetector.onTouchEvent(event)
+            scaleGestureDetector?.onTouchEvent(event)
             if (event.pointerCount > 1) {
                 resetImageTap()
                 velocityTracker?.recycle()
@@ -416,7 +416,7 @@ internal class InkHost(
                         downY = y
                         imageTapDownX = x
                         imageTapDownY = y
-                        imageTapTarget = if (handle != 0L && surfaceAttached) {
+                        imageTapTarget = if (BuildConfig.INK_IMAGE_ENABLED && handle != 0L && surfaceAttached) {
                             InkNative.nativeImageZoomTarget(handle, x, y)
                         } else {
                             0L
@@ -450,7 +450,7 @@ internal class InkHost(
                     longPresses.remove(id)?.let(::removeCallbacks)
                     touchStarts.remove(id)
                     if (action == MotionEvent.ACTION_UP) {
-                        if (imageTapTarget != 0L) {
+                        if (BuildConfig.INK_IMAGE_ENABLED && imageTapTarget != 0L) {
                             val isSecondTap = previousImageTapTime != 0L &&
                                 previousImageTapTarget == imageTapTarget &&
                                 event.eventTime - previousImageTapTime <= doubleTapTimeout &&
