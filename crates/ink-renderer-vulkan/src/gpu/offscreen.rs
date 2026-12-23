@@ -107,7 +107,7 @@ impl Surface {
 
     pub(super) fn recreate_offscreen(&mut self) -> Result<()> {
         unsafe {
-            self.core.device.device_wait_idle()?;
+            self.core.device.device_wait_idle().vk()?;
             self.clear_chain();
             self.target = None;
             let device = &self.core.device;
@@ -136,7 +136,7 @@ impl Surface {
                         vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
                     ),
                 None,
-            )?;
+            ).vk()?;
             let cleanup_image = Cleanup(Some(|| device.destroy_image(image, None)));
             let requirements = device.get_image_memory_requirements(image);
             let memory = device.allocate_memory(
@@ -147,9 +147,9 @@ impl Surface {
                         vk::MemoryPropertyFlags::DEVICE_LOCAL,
                     )),
                 None,
-            )?;
+            ).vk()?;
             let cleanup_memory = Cleanup(Some(|| device.free_memory(memory, None)));
-            device.bind_image_memory(image, memory, 0)?;
+            device.bind_image_memory(image, memory, 0).vk()?;
             let view = device.create_image_view(
                 &vk::ImageViewCreateInfo::default()
                     .image(image)
@@ -157,7 +157,7 @@ impl Surface {
                     .format(self.format)
                     .subresource_range(colour_range()),
                 None,
-            )?;
+            ).vk()?;
             self.views.push(view);
             self.frames.push(
                 device.create_framebuffer(
@@ -168,7 +168,7 @@ impl Surface {
                         .height(extent.height)
                         .layers(1),
                     None,
-                )?,
+                ).vk()?,
             );
             let length = extent.width as usize * extent.height as usize * 4;
             let buffer = device.create_buffer(
@@ -176,7 +176,7 @@ impl Surface {
                     .size(length as u64)
                     .usage(vk::BufferUsageFlags::TRANSFER_DST),
                 None,
-            )?;
+            ).vk()?;
             let cleanup_buffer = Cleanup(Some(|| device.destroy_buffer(buffer, None)));
             let requirements = device.get_buffer_memory_requirements(buffer);
             let buffer_memory = device.allocate_memory(
@@ -188,16 +188,16 @@ impl Surface {
                             | vk::MemoryPropertyFlags::HOST_COHERENT,
                     )),
                 None,
-            )?;
+            ).vk()?;
             let cleanup_buffer_memory = Cleanup(Some(|| device.free_memory(buffer_memory, None)));
-            device.bind_buffer_memory(buffer, buffer_memory, 0)?;
+            device.bind_buffer_memory(buffer, buffer_memory, 0).vk()?;
             let mapped = device
                 .map_memory(
                     buffer_memory,
                     0,
                     vk::WHOLE_SIZE,
                     vk::MemoryMapFlags::empty(),
-                )?
+                ).vk()?
                 .cast();
             self.target = Some(Target {
                 core: self.core.clone(),
