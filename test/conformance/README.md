@@ -32,6 +32,16 @@ Most compiled tests build with `-O0` to save time. One test in 20 also builds wi
 bun test/conformance/run.ts --engine compiled --release
 ```
 
+## Check what a release leaves out
+
+[`specialise.ts`](../../crates/ink-runtime/native/specialise.ts) leaves out of a bundle what its own calls show can never happen. Run the same slice in Bun before and after that pass, which takes under a minute:
+
+```sh
+bun test/conformance/specialise.ts
+```
+
+Every test that Bun passes must still pass after it.
+
 ## Change the expected failures
 
 After you fix a rule, or change the pinned commit, update the lists:
@@ -46,4 +56,4 @@ Do not exclude a test from the slice because it fails.
 
 ## Treat the tests as untrusted
 
-Git ignores `test262/`. Do not commit the tests, and only run them through the runner.
+Git ignores `test262/`. Do not commit the tests, and only run them through the scripts in this folder.
