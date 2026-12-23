@@ -2,10 +2,10 @@
 // Usage: bun compile.ts <app.js> <output.c> <name> [worker=<bundle.js>] [overlay=<bundle.js>]
 import fs from "node:fs";
 import path from "node:path";
-import parse from "../../../vendor/porffor/compiler/parser/index.js";
 import { Library } from "./library.ts";
 import { link } from "./link.ts";
 import { lower } from "./lower.ts";
+import { parse } from "./parse.ts";
 import { resolve } from "./scope.ts";
 
 const [input, output, name, ...others] = process.argv.slice(2);
@@ -17,7 +17,7 @@ if (!name || !/^[A-Za-z][A-Za-z0-9_]{0,10}$/.test(name) || others.length !== bun
 
 const directory = import.meta.dirname, started = performance.now();
 const { text, places, entries, mask } = link(input, bundles);
-const names = resolve(parse(text, {}), places);
+const names = resolve(parse(text, "script"), places);
 const library = new Library(path.join(directory, "runtime"));
 for (const [global, uses] of names.undeclared) if (uses.some(use => use.write)) library.replaced.add(global);
 const program = lower(names.program.node, names, library, places.length ? entries : undefined);

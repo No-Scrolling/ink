@@ -13,9 +13,9 @@
 //
 // This takes for granted what React does: that nothing changes an element's `props`.
 
-import parse from "../../../vendor/porffor/compiler/parser/index.js";
 import { Flow } from "./flow.ts";
 import { reads } from "./members.ts";
+import { parse } from "./parse.ts";
 import { keyText, resolve, type Binding, type Func, type Node, type Resolution } from "./scope.ts";
 
 type Primitive = string | number | boolean | null | undefined;
@@ -140,7 +140,7 @@ class Pass {
   #seen?: Set<string> | "any";
 
   constructor(readonly text: string, readonly sources: Sources, readonly answers: Record<string, boolean>, follow = false) {
-    const tree = parse(text, { module: true });
+    const tree = parse(text, "module");
     this.names = resolve(tree);
     this.body = tree.body;
     this.top = new Set(this.body);

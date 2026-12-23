@@ -5,8 +5,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { parse } from "../../crates/ink-runtime/native/parse.ts";
 import { compileRegExp } from "../../crates/ink-runtime/native/regexp.ts";
-import parse from "../../vendor/porffor/compiler/parser/index.js";
 
 const repository = resolve(import.meta.dir, "../..");
 const suite = resolve(repository, "test/conformance/test262/test");
@@ -26,7 +26,7 @@ function patterns() {
     for (const file of readdirSync(`${suite}/${directory}`, { recursive: true }) as string[]) {
       // The generated property tests differ only in the property, and there are hundreds.
       if (!file.endsWith(".js") || file.startsWith("property-escapes/generated/")) continue;
-      try { walk(parse(readFileSync(`${suite}/${directory}/${file}`, "utf8"), {})); }
+      try { walk(parse(readFileSync(`${suite}/${directory}/${file}`, "utf8"), "script")); }
       catch { /* Tests of syntax errors do not parse. */ }
     }
   }

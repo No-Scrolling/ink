@@ -6,7 +6,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import parse from "../../../vendor/porffor/compiler/parser/index.js";
+import { parse } from "./parse.ts";
 import { resolve, type Binding, type Node, type Resolution } from "./scope.ts";
 
 // In the order of `InkEntry` in `ink_program.h`.
@@ -68,12 +68,12 @@ const single = (node: Node, type: string) => node?.type === type ? node : undefi
 
 /** A classic script. A bundle is one call of a function around everything, which is left out. */
 function script(source: string): Chunk {
-  let text = source.replace(/^#!.*/, ""), tree = parse(text, {});
+  let text = source.replace(/^#!.*/, ""), tree = parse(text, "script");
   const [statement, ...others] = tree.body.filter((node: Node) => node.type !== "EmptyStatement" && node.directive === undefined);
   const call = single(single(statement, "ExpressionStatement")?.expression, "CallExpression"), around = single(call?.callee, "ArrowFunctionExpression");
   if (!others.length && around && !around.async && !around.params.length && !call.arguments.length && around.body.type === "BlockStatement" && !around.body.body.some(returns)) {
     text = text.slice(around.body.start + 1, around.body.end - 1);
-    tree = parse(text, {});
+    tree = parse(text, "script");
   }
   return { text, names: resolve(tree), exports: new Map(), imports: new Map() };
 }
@@ -87,7 +87,7 @@ function returns(node: Node): boolean {
 function readModule(directory: string, file: string, chunks: Map<string, Chunk>) {
   if (chunks.has(file)) return;
   let text = fs.readFileSync(path.join(directory, file), "utf8");
-  const tree = parse(text, { module: true }), exports: Chunk["exports"] = new Map(), imports: Chunk["imports"] = new Map();
+  const tree = parse(text, "module"), exports: Chunk["exports"] = new Map(), imports: Chunk["imports"] = new Map();
   tree.body = tree.body.filter((statement: Node) => {
     if (statement.type === "ImportDeclaration") {
       const from = path.join(path.dirname(file), statement.source.value);

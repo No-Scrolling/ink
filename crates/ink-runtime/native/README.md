@@ -23,7 +23,8 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 | [`lower.ts`](lower.ts) | Finds the types of variables, parameters and results, and writes the C of each function |
 | [`library.ts`](library.ts) | Links the parts of the runtime that the program uses |
 | [`regexp.ts`](regexp.ts) | Compiles each regular expression literal to a program which the app holds as constant data |
-| [`emoji.ts`](emoji.ts) | Lists the strings of properties such as `\p{RGI_Emoji}`, from the previous compiler's data |
+| [`parse.ts`](parse.ts) | Parses JavaScript with [Oxc](https://oxc.rs) |
+| [`emoji.ts`](emoji.ts) | Lists the strings of properties such as `\p{RGI_Emoji}`, from [`emoji.json`](emoji.json) |
 | [`modules/`](modules) | The globals that Ink writes in JavaScript, such as `AbortController` |
 | [`runtime/`](runtime) | Values, memory, objects and built-in functions, in C |
 
@@ -90,5 +91,3 @@ bun test/random/run.ts --seconds 60
 bun test/random/components.ts
 bun test/random/members.ts
 ```
-
-Set `INK_COMPILER=porffor` to compile with the previous compiler in [`program/`](../program) instead.
