@@ -440,6 +440,20 @@ export default function Page() { return <Screen><Part Text={Text} wide={Date.now
   });
 }, 90_000);
 
+test("only an app that takes photos asks for image support to scan codes", async () => {
+  await withProject(async root => {
+    for (const [hook, needed] of [['useCodeScanner } from "@ink/barcode/scan', false], ['useCamera } from "@ink/camera', true]] as const) {
+      const name = hook.split(" ")[0];
+      await writeFile(resolve(root, "app/index.tsx"), `import { Screen } from "ink";
+import { CameraPreview, ${hook}";
+export default function Page() { const controller = ${name}(); return <Screen><CameraPreview controller={controller} /></Screen>; }
+`);
+      expect(await compile(root, true, "native")).toMatchObject({ exitCode: 0 });
+      expect({ name, needed: (await manifest(root)).capabilities.includes("image") }).toEqual({ name, needed });
+    }
+  });
+}, 60_000);
+
 // Android leaves out the readers and writers of the formats which are not listed, so a missed one cannot be used.
 test("an app keeps only the barcode formats it and its packages name, or all when a format comes from data", async () => {
   await withProject(async root => {
