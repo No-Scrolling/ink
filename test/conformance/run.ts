@@ -35,7 +35,7 @@ const groupSize = 10;
 // Most tests compile without optimisation to save time.
 const quickFlags = ["-O0"];
 // The flags of release apps, as in `crates/ink-cli/src/app-build.rs`.
-const releaseFlags = ["-Os", "-fvisibility=hidden", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-mno-outline", "-fno-ident"];
+const releaseFlags = ["-Os", "-mllvm", "-inline-threshold=10", "-fvisibility=hidden", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-mno-outline", "-fno-ident"];
 // One test in this many also runs with the release flags.
 const sampleInterval = 20;
 

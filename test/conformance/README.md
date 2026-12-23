@@ -12,16 +12,16 @@ bun run test conformance --engine quickjs
 bun run test conformance --engine compiled
 ```
 
-The suite is not part of the default suites. On a 12-core Mac, QuickJS takes under a minute. The compiled engine takes about 80 minutes the first time. Later runs take about 20 minutes, because only tests whose generated C changed are built and run again.
+The suite is not part of the default suites. On a 12-core Mac, QuickJS takes under a minute. The compiled engine takes about 18 minutes with nine jobs. Later runs are faster, because only tests whose generated C changed are built and run again.
 
 Add `--filter TEXT` to run the tests whose path contains the text.
 
-The runner uses five jobs. Add `--jobs N` to `bun test/conformance/run.ts` to change that. Compiled tests share a library in groups of ten, because macOS takes a while to check each new library. Each test still compiles on its own, the way an app does, and runs its own program in its own process.
+The runner uses five jobs. To change that, add `--jobs N` to `bun test/conformance/run.ts`. Compiled tests share a library in groups of ten, because macOS takes a while to check each new library. Each test still compiles on its own, the way an app does, and runs its own program in its own process.
 
 ## What the suite checks
 
 - [`slice.ts`](slice.ts) lists what is in the slice, and gives a reason for every exclusion.
-- [`expected/`](expected) lists the tests that fail on each engine, under a `#` line that gives the reason.
+- [`expected/`](expected) lists the tests that fail, under a `#` line that gives the reason. `native.txt` is for Ink's compiler, `compiled.txt` for the previous one (`INK_COMPILER=porffor`) and `quickjs.txt` for QuickJS.
 - A run fails when a test that is not listed fails, or when a listed test passes. The lists only change on purpose.
 
 Each test runs in its own process, so a crash or a hang fails only that test. Both engines run tests as strict code, which is how they run apps.
