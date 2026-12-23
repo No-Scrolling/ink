@@ -15,6 +15,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 | File | What it does |
 | --- | --- |
 | [`specialise.ts`](specialise.ts) | Leaves out of a bundle what its own calls show can never happen. `ink-compiler` runs it, and learns from it which native code the app needs |
+| [`members.ts`](members.ts) | Finds the names that a script reads, so that `specialise.ts` can leave out the members of Ink's own classes that none of them names. A method that is only called by a name made at run time is left out |
 | [`compile.ts`](compile.ts) | Runs the steps below and writes one C file |
 | [`link.ts`](link.ts) | Joins the bundles, or the chunks that they share, and the globals in `modules/` into one script |
 | [`scope.ts`](scope.ts) | Finds what each name refers to, where its value lives and what each closure captures |
@@ -85,6 +86,7 @@ Prefer one shared function to several copies of the same steps. Size matters mos
 bun run test conformance --engine compiled --filter built-ins/Array
 bun test/random/run.ts --seconds 60
 bun test/random/components.ts
+bun test/random/members.ts
 ```
 
 Set `INK_COMPILER=porffor` to compile with the previous compiler in [`program/`](../program) instead.
