@@ -24,7 +24,7 @@ android {
     buildFeatures { buildConfig = true }
     sourceSets.getByName("main") {
         manifest.srcFile("AndroidManifest.xml")
-        assets.srcDir("assets")
+        assets.srcDirs("assets", "audio")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -47,10 +47,11 @@ kotlin {
             "**/PermissionsAdapter.kt", "**/LightSdkAdapter.kt", "**/PermissionContracts.kt",
             "**/NativeRequests.kt", "**/InkFetchStreams.kt", "**/InkManagedFiles.kt", "**/SecureStoreAdapter.kt",
             "**/SplineFling.kt", "**/SplineFlingContracts.kt",
-            "**/AudioUsage.kt", "**/AudioQueue.kt", "**/AudioQueuePersistence.kt", "**/AudioEffects.kt", "**/AudioContracts.kt", "**/AudioPlaybackContracts.kt",
+            "**/AudioItem.kt", "**/AudioPlayer.kt", "**/AudioEngine.kt", "**/AudioLoader.kt", "**/AudioSession.kt", "**/AudioCache.kt", "**/AudioDash.kt",
+            "**/AudioSources.kt", "**/AudioQueuePersistence.kt", "**/AudioEffects.kt", "**/AudioContracts.kt", "**/AudioHarness.kt", "**/AudioPlaybackContracts.kt",
             "**/InkAudioPlayback.kt", "**/AudioPlayback.kt", "**/AudioAdapter.kt", "**/InkBundle.kt",
-            "**/InkAudioService.kt", "**/AudioReadiness.kt", "**/AudioMediaButtons.kt", "**/InkAudioRenderersFactory.kt", "**/VoiceAudioProcessor.kt", "**/QuietAudioProcessor.kt",
-            "**/AudioSource.kt", "**/InkAudioMediaSource.kt", "**/InkMediaSources.kt", "**/AudioContractProvider.kt",
+            "**/InkAudioService.kt", "**/VoiceAudioProcessor.kt", "**/QuietAudioProcessor.kt",
+            "**/AudioSource.kt", "**/InkMediaSources.kt", "**/AudioContractProvider.kt",
             "**/PushContracts.kt", "**/InkLightPushAdapter.kt", "**/LightPushAdapter.kt",
             "**/InkNotificationsAdapter.kt", "**/NotificationsAdapter.kt", "**/InkCipher.kt",
             "**/ToolManagerContracts.kt", "**/ToolManagerAdapter.kt", "**/InkSharedFiles.kt", "**/InkToolManagerAdapter.kt",
@@ -68,6 +69,4 @@ kotlin {
 dependencies {
     implementation("com.google.zxing:core:3.5.4")
     implementation("org.unifiedpush.android:connector:3.3.2")
-    implementation("androidx.media3:media3-exoplayer:1.10.1")
-    implementation("androidx.media3:media3-session:1.10.1")
 }

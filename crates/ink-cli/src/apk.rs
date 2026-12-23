@@ -113,7 +113,7 @@ pub fn verify(project: &Project, apk: &Path, sdk: &Path, signer: &Path) -> Resul
         .filter(|n| n.has_tag_name("uses-permission"))
         .filter_map(|n| attribute(n, "name").map(str::to_owned))
         .collect();
-    // Added by Media3 and AndroidX, independently of Ink's capability manifest.
+    // Added by the UnifiedPush connector and AndroidX, independently of Ink's capability manifest.
     permissions.insert("android.permission.WAKE_LOCK".into());
     permissions.insert(format!(
         "{}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",

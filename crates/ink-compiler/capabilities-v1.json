@@ -41,7 +41,7 @@
       }
     },
     "audio-playback": {
-      "cost": "Media3 playback",
+      "cost": "Audio playback",
       "dependencies": [
         "audio"
       ],
