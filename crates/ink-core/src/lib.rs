@@ -26,6 +26,13 @@ macro_rules! sets {
     };
 }
 
+/// Whether the app has a capability that is a feature of this crate, for what that sets without a property.
+macro_rules! has {
+    ($feature:literal) => {
+        cfg!(feature = $feature) && !crate::leave_out::has(concat!("+", $feature))
+    };
+}
+
 /// The property of a name in `ink-protocol/src/props.json`, which no element has if the app cannot set it.
 macro_rules! prop {
     ($name:literal) => {
@@ -76,7 +83,7 @@ pub mod leave_out {
         static NAMES: RefCell<std::collections::HashSet<String>> = RefCell::default();
     }
 
-    /// Takes the names that `ink-capabilities-v1.json` lists as `without`.
+    /// Takes the names that `ink-capabilities-v1.json` lists as `without`, and behind a plus the capabilities it lacks.
     pub fn set(names: impl IntoIterator<Item = String>) {
         NAMES.with(|left_out| *left_out.borrow_mut() = names.into_iter().collect());
     }
@@ -102,7 +109,7 @@ fn long_presses() -> bool {
 
 #[inline(always)]
 fn horizontal_stacks() -> bool {
-    sets!("axis") || uses!("row") || cfg!(feature = "ui-messages")
+    sets!("axis") || uses!("row") || has!("ui-messages")
 }
 
 /// Whether the app can draw a path, which is all that a scene has lines for.
@@ -4667,9 +4674,9 @@ impl Engine {
                 let (video, background) = (video.filter(|_| sets!("videoController")), background.filter(|_| sets!("background")));
                 let rotation = rotation.filter(|_| sets!("rotation"));
                 let overlay = overlay.as_ref().filter(|_| sets!("overlay"));
-                let looping = *looping && sets!("loop");
-                let retain_while_loading = *retain_while_loading && sets!("retainWhileLoading");
-                let preload = if sets!("preload") || cfg!(feature = "ui-playing") { preload.as_slice() } else { &[] };
+                let looping = *looping && (sets!("loop") || has!("ui-messages"));
+                let retain_while_loading = *retain_while_loading && (sets!("retainWhileLoading") || has!("ui-playing"));
+                let preload = if sets!("preload") || has!("ui-playing") { preload.as_slice() } else { &[] };
                 if let Some(controller) = video && rect.intersection(self.clip).width > 0.0 {
                     self.scene.video_portal = Some(MapPortal { controller, rect, clip: rect.intersection(self.clip) });
                 }
@@ -6327,8 +6334,8 @@ impl Engine {
         links: &[(std::ops::Range<usize>, Action)],
         first_line_inset: f32,
     ) -> WrappedLines {
-        let max_lines = max_lines.filter(|_| sets!("maxLines") || uses!("row") || uses!("toggle")
-            || cfg!(any(feature = "ui-messages", feature = "ui-playing", feature = "video"))).map_or(usize::MAX, |value| value as usize);
+        let max_lines = max_lines.filter(|_| sets!("maxLines") || uses!("row") || uses!("toggle") || uses!("image-zoom")
+            || has!("ui-messages") || has!("ui-playing") || has!("video")).map_or(usize::MAX, |value| value as usize);
         if max_lines == 0 {
             return Vec::new().into();
         }

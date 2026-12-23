@@ -2,7 +2,7 @@
 //! everything, and compares all that they draw and do.
 use std::{collections::BTreeSet, path::PathBuf, time::Instant};
 
-use ink_core::{Engine, ReactTree, Scene, leave_out};
+use ink_core::{Engine, ReactTree, ResourceError, ResourceErrorKind, Scene, leave_out};
 use ink_runtime::{AppRuntime, Event, EventReceiver, Script};
 use ink_test::{WAIT, command, next_event, posted, spawn};
 use serde_json::Value;
@@ -12,6 +12,7 @@ struct App {
     events: EventReceiver,
     tree: ReactTree,
     engine: Engine,
+    pictures: Vec<(u64, bool)>,
 }
 
 impl App {
@@ -21,7 +22,7 @@ impl App {
         let (runtime, events) = spawn(Script::Source(source));
         let mut engine = Engine::new();
         engine.set_viewport(1080, 1240);
-        Self { runtime, events, tree: ReactTree::with_icons(&icons).unwrap(), engine }
+        Self { runtime, events, tree: ReactTree::with_icons(&icons).unwrap(), engine, pictures: Vec::new() }
     }
 
     /// Lets the app answer everything it was sent, and gives the calls that its handlers had.
@@ -81,7 +82,9 @@ impl App {
                 requests.push(format!("{routed:?}"));
                 self.runtime.send(routed).unwrap();
             } else {
-                requests.push(format!("{} {}", request.module(), request.payload()));
+                let picture = self.engine.image_request_target(request.id());
+                if picture.is_some() { self.pictures.push((request.id(), request.payload().contains("missing"))); }
+                requests.push(format!("{} {} {picture:?}", request.module(), request.payload()));
             }
         }
         requests
@@ -107,7 +110,16 @@ fn run(directory: &std::path::Path) -> Result<Vec<Step>, String> {
         let calls = app.settle()?;
         let scene = app.engine.scene().clone();
         let keyboard = (app.engine.text_input_context(), app.engine.text_input_numeric());
-        steps.push(Step { gesture, activated, requests, calls, scene, keyboard });
+        steps.push(Step { gesture: gesture.clone(), activated, requests, calls, scene, keyboard });
+        let pictures = std::mem::take(&mut app.pictures);
+        if !pictures.is_empty() {
+            for (id, missing) in pictures {
+                if missing { app.engine.fail_native(id, ResourceError::new(ResourceErrorKind::Unavailable, "missing", false)); }
+                else { app.engine.complete_native_image(id, 2, 1, vec![128; 8], None); }
+            }
+            let scene = app.engine.scene().clone();
+            steps.push(Step { gesture: format!("pictures after {gesture}"), activated: false, requests: Vec::new(), calls: Value::Null, scene, keyboard: Default::default() });
+        }
         Ok(())
     };
     take(&mut app, "start".into(), false)?;
@@ -137,7 +149,10 @@ fn directories() -> Vec<PathBuf> {
 
 fn left_out(directory: &std::path::Path) -> Vec<String> {
     let manifest: Value = serde_json::from_slice(&std::fs::read(directory.join(".ink/android/assets/ink-capabilities-v1.json")).unwrap()).unwrap();
-    manifest["without"].as_array().unwrap().iter().map(|name| name.as_str().unwrap().to_owned()).collect()
+    let names = |key: &str| -> Vec<String> { manifest[key].as_array().unwrap().iter().map(|name| name.as_str().unwrap().to_owned()).collect() };
+    let capabilities = names("capabilities");
+    let lacks = ["ui-messages", "ui-playing", "video"].into_iter().filter(|name| !capabilities.iter().any(|has| has == name));
+    names("without").into_iter().chain(lacks.map(|name| format!("+{name}"))).collect()
 }
 
 #[test]
