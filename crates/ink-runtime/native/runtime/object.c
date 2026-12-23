@@ -190,7 +190,7 @@ static Shape* shape_of_proto(Value proto) {
   if (likely(c->shape == pointer(proto) && !c->key)) return (Shape*)c->holder;
   Shape* s = S->empty->children;
   while (s && s->proto != proto) s = s->sibling;
-  if (s) { *c = (CacheEntry){ pointer(proto), 0, 0, false, false, (Obj*)s }; return s; }
+  if (s) { *c = (CacheEntry){ .shape = pointer(proto), .holder = (Obj*)s }; return s; }
   s = shape_new(proto);
   s->sibling = S->empty->children;
   S->empty->children = s;
@@ -235,10 +235,21 @@ static Value js_object(u32 site, const Key* keys, u32 count) {
   return object(object_new(shape, count < 4 ? 4 : count));
 }
 
+// Objects that a constructor makes get room for as many properties as earlier ones came to have. The first shape
+// of its prototype, which nothing was added to make, remembers how many.
+#define MOST_ROOM 32
+static u32 room_for(const Shape* first) { return first->added.key < 4 ? 4 : first->added.key; }
+static void ask_for_room(Value proto, u32 count) {
+  if (proto == JS_NULL || proto == S->protos[PROTO_OBJECT] || count > MOST_ROOM) return;
+  Shape* first = shape_of_proto(proto);
+  if (first->added.key < count) first->added.key = count;
+}
+
 static void add_property(Obj* o, Key key, Value v, u32 flags) {
   const u32 index = o->shape->cell.length;
   if (index >= o->cell.aux) {
     const u32 extra = index - o->cell.aux;
+    ask_for_room(o->shape->proto, index + 1);
     if (!o->more || extra >= o->more->cell.length) {
       const u32 capacity = extra < 4 ? 4 : extra * 2;
       Vector* more = gc_alloc(sizeof(Vector) + capacity * 8, K_VECTOR);
@@ -250,6 +261,20 @@ static void add_property(Obj* o, Key key, Value v, u32 flags) {
   o->shape = shape_add(o->shape, key, flags);
   *slot(o, index) = v;
   touch(o);
+}
+
+// Adds a plain property that `c` says is absent.
+static void add_absent(Obj* o, CacheEntry* c, Value v) {
+  Shape *const from = o->shape, *const next = c->next;
+  if (likely(next && next->cell.length <= o->cell.aux)) {
+    o->shape = next;
+    ((Plain*)o)->slots[next->cell.length - 1] = v;
+    touch(o);
+    return;
+  }
+  const Key key = c->key;
+  add_property(o, key, v, P_PLAIN);
+  if (c->shape == from && c->key == key && !(o->shape->cell.flags & SHAPE_UNIQUE)) c->next = o->shape;
 }
 
 static Vector* vector_new(u32 length) {
@@ -343,7 +368,7 @@ static Value get_slow(Value v, Key key, Value receiver, bool raw) {
 }
 
 // Looks for a property and keeps where it is. NULL if that depends on more than the object's shape.
-static const CacheEntry* look_up(Obj* first, Key key) {
+static CacheEntry* look_up(Obj* first, Key key) {
   Shape* const shape = first->shape;
   CacheEntry* c = CACHE_AT(shape, key);
   if (c->shape == shape && c->key == (key | ACCESSOR_KEY)) return c;
@@ -361,17 +386,17 @@ static const CacheEntry* look_up(Obj* first, Key key) {
     const i32 found = shape_find(o->shape, key);
     if (found >= 0) {
       const u32 flags = o->shape->props->items[found].flags;
-      *c = (CacheEntry){ shape, flags & P_ACCESSOR ? key | ACCESSOR_KEY : key, found, o == first && flags & P_WRITABLE && !(flags & P_ACCESSOR), false, o == first ? NULL : o };
+      *c = (CacheEntry){ shape, flags & P_ACCESSOR ? key | ACCESSOR_KEY : key, found, o == first && flags & P_WRITABLE && !(flags & P_ACCESSOR), false, o == first ? NULL : o, NULL };
       return c;
     }
     if (!is_object(o->shape->proto)) break;
   }
   if (!ordinary) return NULL;
-  *c = (CacheEntry){ shape, key, 0, false, true, S->nothing };
+  *c = (CacheEntry){ shape, key, 0, false, true, S->nothing, NULL };
   return c;
 }
-INLINE const CacheEntry* cached(Obj* o, Key key) {
-  const CacheEntry* c = CACHE_AT(o->shape, key);
+INLINE CacheEntry* cached(Obj* o, Key key) {
+  CacheEntry* c = CACHE_AT(o->shape, key);
   return likely(c->shape == o->shape && c->key == key) ? c : look_up(o, key);
 }
 INLINE Value* cached_slot(Obj* o, const CacheEntry* c) { return slot(c->holder ? c->holder : o, c->slot); }
@@ -457,10 +482,10 @@ static bool js_try_set(Value target, Key key, Value value, Value receiver) {
 static void js_set(Value target, Key key, Value value) {
   if (likely(is_object(target))) {
     Obj* o = OBJ(target);
-    const CacheEntry* c = cached(o, key);
+    CacheEntry* c = cached(o, key);
     if (likely(c)) {
       if (likely(c->writable)) { *slot(o, c->slot) = value; touch(o); return; }
-      if (c->absent) { add_property(o, key, value, P_PLAIN); return; }
+      if (c->absent) { add_absent(o, c, value); return; }
     } else if (o->cell.kind == K_OBJECT) {
       const i32 at = shape_find(o->shape, key);
       if (at >= 0 && (o->shape->props->items[at].flags & (P_WRITABLE | P_ACCESSOR)) == P_WRITABLE) { *slot(o, at) = value; touch(o); return; }
