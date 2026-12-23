@@ -99,6 +99,14 @@ Changes marked "library" apply only with `Prefs.library`, which `compile.js` set
   source position, or its index without one, so two functions could share a cache and one
   was read as the other. mobx's decorators failed with `Target is a non-object` when the
   layout of the program changed.
+- A class or lexical binding in a loop which a closure reads before its declaration is
+  boxed when its block is entered. Before, a constructor which used its class's name,
+  or a function which used a later `const`, class or function-captured binding of the
+  loop body, saw undefined and threw a `TypeError`.
+- A class generated twice, as `for`-`in` does with its body, adds its field
+  initialisers to the constructor once. Before, a class with private members threw.
+- A private method of a class in a loop is filled into the snapshots which its
+  constructor and other private methods took before it existed.
 - `Set` and `Map` store a `-0` key as `+0`. Before, it could be read back as `-0`.
 
 ### Smaller programs

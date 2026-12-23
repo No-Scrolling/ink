@@ -813,7 +813,7 @@ const annotate = (node, parent = null, key = null) => {
             (beforeInit || scopes[scopes.lastFuncs[1]].type === 'FunctionDeclaration')) node._tdzCheck = variable.node._tdzCheck = true;
         }
         variable.node._refs = (variable.node._refs ?? 0) + 1;
-        if (boxRefs !== null && (variable.loopBody ??= variable.kind !== 'var' && !!(variable.node._declarator || variable.node.decorators?.length) && !isLoopScope(variable.scope) && bindingHasLoopScope(variable)))
+        if (boxRefs !== null && (variable.loopBody ??= variable.kind !== 'var' && !!(variable.node._declarator || variable.node.type === 'ClassDeclaration') && !isLoopScope(variable.scope) && bindingHasLoopScope(variable)))
           (variable.refs ??= []).push([ node, parent, key ]);
         // reads from other funcs or before the dominating init can see undefined
         if (variable.func !== currentFunc || !variable.node._storageInitSeen) {
@@ -1144,6 +1144,7 @@ const boxLoopBindings = variables => {
     if (variable.refs.some(([ ref ]) => ref._withs)) continue;
 
     node._boxed = true;
+    node._preBoxed = variable.capturedEarly;
     node._writes = 0;
     node._storageType = null;
     node._valueRefs = (node._valueRefs ?? 0) + (node._directCallRefs ?? 0);
