@@ -115,7 +115,7 @@ static bool host_stopped(void) { return __atomic_load_n(S->host->stopped, __ATOM
 
 static void report(InkBytes message) {
   S->failed = true;
-  S->host->fail(S->host->context, message);
+  HOST_CALL(fail)(S->host->context, message);
 }
 
 static Str* describe(Value v, bool rejection) {
@@ -287,7 +287,7 @@ static void program_collect(InkInstance* instance) { enter(instance, collect_bod
 static int32_t idle_body(void* context) {
   int64_t* wait = context;
   if (!S->started || !H->allocated) return INK_DONE;
-  const double now = S->host->now(S->host->context);
+  const double now = HOST_CALL(now)(S->host->context);
   if (H->allocated != H->seen) {
     if (H->allocated > IDLE_LIMIT && H->allocated > H->live) gc_collect();
     H->seen = H->allocated;

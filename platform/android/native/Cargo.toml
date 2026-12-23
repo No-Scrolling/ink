@@ -23,7 +23,7 @@ audio = ["dep:ink-audio"]
 audio-capture = []
 background = []
 overlays = []
-compiled = []
+compiled = ["ink-runtime/linked"]
 # Fractional numbers in the JSON that Kotlin reads and writes.
 json-numbers = ["ink-protocol/json-numbers"]
 quickjs = ["ink-runtime/quickjs"]

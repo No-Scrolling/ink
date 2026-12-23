@@ -489,6 +489,17 @@ fun writeRustWrapper(script: File) {
     script.setExecutable(true)
 }
 
+val removedKotlin = layout.buildDirectory.file("outputs/mapping/release/usage.txt")
+
+/** The Rust functions whose Kotlin declarations are gone, from R8's list of each class and what it lost. */
+fun removedNativeFunctions(usage: File): List<String> {
+    var type = ""
+    return usage.readLines().mapNotNull { line ->
+        if (!line.startsWith(" ")) type = line.removeSuffix(":")
+        Regex(" native .* (\\w+)\\(").find(line)?.let { "Java_${type.replace('.', '_')}_${it.groupValues[1]}" }
+    }
+}
+
 fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<Exec>(
     "cargoBuild" + variant.replaceFirstChar(Char::uppercaseChar),
 ) {
@@ -553,6 +564,7 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
     if (variant == "release") {
         inputs.property("inkWithout", inkWithout)
         environment("INK_WITHOUT", inkWithout.get())
+        inputs.file(removedKotlin).withPathSensitivity(PathSensitivity.NONE)
         // The pinned toolchain is stable, and rebuilding std needs its unstable flags.
         environment("RUSTC_BOOTSTRAP", "1")
         environment("RUSTC_WRAPPER", rustWrapper.absolutePath)
@@ -577,7 +589,10 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
     }
     doFirst {
         delete(generatedJniRoot.get().dir(variant))
-        if (variant == "release") writeRustWrapper(rustWrapper)
+        if (variant == "release") {
+            writeRustWrapper(rustWrapper)
+            environment("INK_REMOVED_NATIVE", removedNativeFunctions(removedKotlin.get().asFile).joinToString(" "))
+        }
         val prebuilt = android.ndkDirectory.resolve("toolchains/llvm/prebuilt")
             .listFiles()!!.single { it.isDirectory }
         val sysroot = prebuilt.resolve("sysroot")
@@ -607,6 +622,7 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
 
 val cargoBuildDebug = registerCargoBuild("debug", listOf("--profile", "ink-dev"))
 val cargoBuildRelease = registerCargoBuild("release", listOf("--profile", "ink-release"))
+cargoBuildRelease.configure { dependsOn("minifyReleaseWithR8") }
 
 tasks.configureEach {
     when (name) {

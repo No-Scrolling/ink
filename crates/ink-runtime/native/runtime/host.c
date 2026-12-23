@@ -28,11 +28,11 @@ static uintptr_t host_stack(void) {
   return sp;
 }
 // Android refuses calls from any stack but the thread's own, and a coroutine's is small for the host.
-#define HOST(name, ...) ((__typeof__(S->host->name(S->host->context, __VA_ARGS__)) (*)())call_on)((void*)S->host->name, host_stack(), S->host->context, __VA_ARGS__)
+#define HOST(name, ...) ((__typeof__(S->host->calls->name(NULL, __VA_ARGS__)) (*)())call_on)((void*)HOST_CALL(name), host_stack(), S->host->context, __VA_ARGS__)
 
 static void host_check(int32_t status) {
   if (status == INK_OK) return;
-  const InkBytes message = S->host->error(S->host->context);
+  const InkBytes message = HOST_CALL(error)(S->host->context);
   throw_text(status == INK_TYPE_ERROR ? PROTO_TYPE_ERROR : status == INK_RANGE_ERROR ? PROTO_RANGE_ERROR : PROTO_ERROR, str_utf8(message.data, message.length));
 }
 
@@ -107,11 +107,11 @@ static Value host_commit(Function* f, Value self, u32 argc, const Value* argv) {
   return UNDEFINED;
 }
 //: __inkNow(0) D
-static Value host_now(Function* f, Value self, u32 argc, const Value* argv) { return number(S->host->now(S->host->context)); }
+static Value host_now(Function* f, Value self, u32 argc, const Value* argv) { return number(HOST_CALL(now)(S->host->context)); }
 //: __inkNextId(0) D
 static Value host_next_id(Function* f, Value self, u32 argc, const Value* argv) {
   double id = 0;
-  host_check(S->host->next_id(S->host->context, &id));
+  host_check(HOST_CALL(next_id)(S->host->context, &id));
   return number(id);
 }
 //: __inkSchedule(2) U

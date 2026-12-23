@@ -16,7 +16,7 @@ use crate::{
     bridge::{Bridge, Thrown},
     commit,
     host::NativeResult,
-    program::{ABI, Bytes, Entry, FAILED, Host, Instance, PENDING, Program},
+    program::{ABI, Bytes, Entry, FAILED, Host, HostCalls, Instance, PENDING, Program},
 };
 
 /// The instance a runtime is running, which other threads may interrupt.
@@ -87,17 +87,7 @@ impl Compiled {
         let host = Box::new(Host {
             context: std::ptr::from_ref::<State>(&state).cast_mut().cast(),
             stopped: std::ptr::from_ref(stopped),
-            error,
-            fail,
-            path,
-            commit,
-            post,
-            post_bytes,
-            next_id,
-            schedule,
-            cancel,
-            now,
-            url,
+            calls: if cfg!(feature = "linked") { std::ptr::null() } else { &CALLS },
         });
         let instance = unsafe { (program.create)(&*host, entry as u32) };
         ensure!(!instance.is_null(), "there is no memory to run the compiled app");
@@ -178,7 +168,23 @@ fn borrow(bytes: &[u8]) -> Bytes {
     Bytes { data: bytes.as_ptr(), length: bytes.len() }
 }
 
-// The host callbacks. Each `context` is the `State` of a live `Compiled`.
+/// For programs in a library of their own.
+static CALLS: HostCalls = HostCalls {
+    error: ink_host_error,
+    fail: ink_host_fail,
+    path: ink_host_path,
+    commit: ink_host_commit,
+    post: ink_host_post,
+    post_bytes: ink_host_post_bytes,
+    next_id: ink_host_next_id,
+    schedule: ink_host_schedule,
+    cancel: ink_host_cancel,
+    now: ink_host_now,
+    url: ink_host_url,
+};
+
+// The host calls. Each `context` is the `State` of a live `Compiled`. A program linked with the
+// runtime finds them by name.
 
 unsafe fn state<'a>(context: *mut c_void) -> &'a State {
     unsafe { &*context.cast::<State>() }
@@ -207,16 +213,19 @@ fn status(state: &State, result: Result<(), Thrown>) -> i32 {
     status
 }
 
-unsafe extern "C" fn error(context: *mut c_void) -> Bytes {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_error(context: *mut c_void) -> Bytes {
     borrow(unsafe { state(context) }.error.borrow().as_bytes())
 }
 
-unsafe extern "C" fn fail(context: *mut c_void, message: Bytes) {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_fail(context: *mut c_void, message: Bytes) {
     let message = String::from_utf8_lossy(unsafe { slice(message) }).into_owned();
     *unsafe { state(context) }.failure.borrow_mut() = Some(message);
 }
 
-unsafe extern "C" fn path(context: *mut c_void, points: *const f32, count: usize) -> i32 {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_path(context: *mut c_void, points: *const f32, count: usize) -> i32 {
     let state = unsafe { state(context) };
     let coordinates = if count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(points, count) } };
     let result = state.bridge.ensure_commits_open().and_then(|()| {
@@ -230,7 +239,8 @@ unsafe extern "C" fn path(context: *mut c_void, points: *const f32, count: usize
     status(state, result)
 }
 
-unsafe extern "C" fn commit(context: *mut c_void, operations: Bytes) -> i32 {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_commit(context: *mut c_void, operations: Bytes) -> i32 {
     let state = unsafe { state(context) };
     let paths = state.paths.take();
     let result = state.bridge.ensure_commits_open().and_then(|()| {
@@ -246,14 +256,16 @@ fn message(bytes: &[u8]) -> Result<Value, Thrown> {
     ink_protocol::decode(bytes).map_err(commit::refused)
 }
 
-unsafe extern "C" fn post(context: *mut c_void, value: Bytes) -> i32 {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_post(context: *mut c_void, value: Bytes) -> i32 {
     let state = unsafe { state(context) };
     let bytes = unsafe { slice(value) };
     let result = message(bytes).and_then(|value| state.bridge.post(value, bytes.len()));
     status(state, result)
 }
 
-unsafe extern "C" fn post_bytes(context: *mut c_void, value: Bytes, payload: Bytes) -> i32 {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_post_bytes(context: *mut c_void, value: Bytes, payload: Bytes) -> i32 {
     let state = unsafe { state(context) };
     let bytes = unsafe { slice(value) };
     let result = message(bytes)
@@ -261,25 +273,30 @@ unsafe extern "C" fn post_bytes(context: *mut c_void, value: Bytes, payload: Byt
     status(state, result)
 }
 
-unsafe extern "C" fn next_id(context: *mut c_void, id: *mut f64) -> i32 {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_next_id(context: *mut c_void, id: *mut f64) -> i32 {
     let state = unsafe { state(context) };
     let result = state.bridge.next_id().map(|next| unsafe { *id = next });
     status(state, result)
 }
 
-unsafe extern "C" fn schedule(context: *mut c_void, id: u32, delay: u32) {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_schedule(context: *mut c_void, id: u32, delay: u32) {
     unsafe { state(context) }.bridge.schedule(id, delay);
 }
 
-unsafe extern "C" fn cancel(context: *mut c_void, id: u32) {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_cancel(context: *mut c_void, id: u32) {
     unsafe { state(context) }.bridge.cancel(id);
 }
 
-unsafe extern "C" fn now(context: *mut c_void) -> f64 {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_now(context: *mut c_void) -> f64 {
     unsafe { state(context) }.bridge.now()
 }
 
-unsafe extern "C" fn url(context: *mut c_void, operation: u32, input: Bytes, base: *const Bytes) -> Bytes {
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_url(context: *mut c_void, operation: u32, input: Bytes, base: *const Bytes) -> Bytes {
     let invalid = Bytes { data: std::ptr::null(), length: 0 };
     #[cfg(feature = "network")]
     {

@@ -4,6 +4,8 @@ A release app contains no JavaScript engine. Ink compiles its JavaScript to C wi
 
 This directory defines what a program must provide. The compiler's output is one self-contained C file which exports `const InkProgram ink_program_<name>` and nothing else. [`ink_program.h`](ink_program.h) defines the calls between it and the Rust runtime, and [`src/program.rs`](../src/program.rs) mirrors them.
 
+A program finds the host's functions in a table. A release links the program and the runtime into one library, so it compiles the program with `INK_LINKED`. The program then calls `ink_host_<name>` directly, and the linker leaves out the functions that no program calls.
+
 The host compiles the output with one C compiler and no extra libraries but `libm`. On arm64 it must pass `-ffixed-x27 -ffixed-x28`. A program uses at most 128 MiB of heap and 1 MiB of stack below the frame that entered it. It runs in strict mode, as the modules it comes from do.
 
 A release compiles the app, its worker and its overlay into one program, so that they share the runtime and the built-ins. `create` takes the entry to evaluate, and each instance evaluates only that entry's code, with its own heap and globals. A patch to a built-in prototype in one bundle costs the others the fast paths that depend on it, but they do not see the patch.

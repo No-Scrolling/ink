@@ -65,9 +65,9 @@ static Value queue_microtask(Function* f, Value self, u32 argc, const Value* arg
 }
 
 //: performance.now(0) D
-static Value performance_now(Function* f, Value self, u32 argc, const Value* argv) { return number(S->host->now(S->host->context)); }
+static Value performance_now(Function* f, Value self, u32 argc, const Value* argv) { return number(HOST_CALL(now)(S->host->context)); }
 //: get performance.timeOrigin(0) D
-static Value performance_origin(Function* f, Value self, u32 argc, const Value* argv) { return number(date_now_ms() - S->host->now(S->host->context)); }
+static Value performance_origin(Function* f, Value self, u32 argc, const Value* argv) { return number(date_now_ms() - HOST_CALL(now)(S->host->context)); }
 
 static Value console_write(Value level, u32 argc, const Value* argv) {
   Builder b = { 0 };
