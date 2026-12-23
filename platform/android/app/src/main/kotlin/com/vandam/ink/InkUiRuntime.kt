@@ -193,7 +193,7 @@ internal class InkUiRuntime(
         pendingJavaScriptCalls = null
         sceneRequests.close()
         handler.removeCallbacks(drainNativeRequestsLater)
-        javascriptControllers.toMap().forEach { (controller, module) ->
+        LinkedHashMap(javascriptControllers).forEach { (controller, module) ->
             modules.controller(0, -controller, module, "deactivate", "{}") { disposeNativeResult(it) }
         }
         javascriptControllers.clear()

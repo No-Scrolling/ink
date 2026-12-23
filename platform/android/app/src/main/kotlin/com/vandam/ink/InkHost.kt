@@ -2,6 +2,7 @@ package com.vandam.ink
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.PointF
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -54,8 +55,13 @@ internal class InkHost(
     private val systemGlyphRasterizer by lazy(LazyThreadSafetyMode.NONE) { SystemGlyphRasterizer() }
     val view = InkView(context).apply {
         setOnApplyWindowInsetsListener { _, insets ->
-            val bounds = insets.displayCutout?.boundingRects.orEmpty()
-                .flatMap { listOf(it.left, it.top, it.right, it.bottom) }.toIntArray()
+            val cutouts = insets.displayCutout?.boundingRects
+            val bounds = IntArray((cutouts?.size ?: 0) * 4)
+            var next = 0
+            if (cutouts != null) for (cutout in cutouts) {
+                bounds[next++] = cutout.left; bounds[next++] = cutout.top
+                bounds[next++] = cutout.right; bounds[next++] = cutout.bottom
+            }
             if (handle != 0L && InkNative.nativeSetDisplayCutouts(handle, bounds)) {
                 requestFrame()
                 callbacks.changed()
@@ -229,7 +235,7 @@ internal class InkHost(
         init { setWillNotDraw(true) }
 
         private val longPresses = mutableMapOf<Int, Runnable>()
-        private val touchStarts = mutableMapOf<Int, Pair<Float, Float>>()
+        private val touchStarts = mutableMapOf<Int, PointF>()
 
         override fun onDetachedFromWindow() {
             cancelLongPresses()
@@ -312,7 +318,7 @@ internal class InkHost(
                 }
             }
         }
-        private val pendingMoves = mutableMapOf<Int, Pair<Float, Float>>()
+        private val pendingMoves = mutableMapOf<Int, PointF>()
         private val hasPendingMove: Boolean get() = pendingMoves.isNotEmpty()
         private var lastFlingY = 0f
         private var waitingFlingVelocity = 0
@@ -345,7 +351,7 @@ internal class InkHost(
             val pending = renderPending
             renderPending = false
             val presentBeforeMove = pending && hasPendingMove && pendingMoves.any { (id, position) ->
-                !InkNative.nativeCanPresentPointerMove(handle, id, position.second)
+                !InkNative.nativeCanPresentPointerMove(handle, id, position.y)
             }
             if (presentBeforeMove) presentFrame()
             var changed = InkNative.nativeAnimateScene(handle) || (pending && !presentBeforeMove)
@@ -425,7 +431,7 @@ internal class InkHost(
                         velocityTracker?.recycle()
                         velocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
                     }
-                    touchStarts[id] = x to y
+                    touchStarts[id] = PointF(x, y)
                     val longPress = Runnable {
                         if (handle != 0L && surfaceAttached) {
                             if (processPointerResult(InkNative.nativePointer(handle, POINTER_LONG_PRESS, id, x, y))) requestFrame()
@@ -440,7 +446,7 @@ internal class InkHost(
                     for (pointerIndex in 0 until event.pointerCount) {
                         val pointerId = event.getPointerId(pointerIndex)
                         val start = touchStarts[pointerId] ?: continue
-                        if (movedBeyond(event.getX(pointerIndex), event.getY(pointerIndex), start.first, start.second, touchSlop)) {
+                        if (movedBeyond(event.getX(pointerIndex), event.getY(pointerIndex), start.x, start.y, touchSlop)) {
                             longPresses.remove(pointerId)?.let { removeCallbacks(it) }
                             resetImageTap()
                         }
@@ -492,7 +498,7 @@ internal class InkHost(
                     processPointerResult(imageDoubleTap)
                 } else if (action == MotionEvent.ACTION_MOVE) {
                     for (pointerIndex in 0 until event.pointerCount) {
-                        pendingMoves[event.getPointerId(pointerIndex)] = event.getX(pointerIndex) to event.getY(pointerIndex)
+                        pendingMoves[event.getPointerId(pointerIndex)] = PointF(event.getX(pointerIndex), event.getY(pointerIndex))
                     }
                     false
                 } else {
@@ -517,11 +523,12 @@ internal class InkHost(
 
         private fun flushPointerMoves(): Boolean {
             var changed = false
-            val moves = pendingMoves.toList()
+            // Handling a move can clear the pending ones.
+            val moves = LinkedHashMap(pendingMoves)
             pendingMoves.clear()
             for ((id, position) in moves) {
                 changed = processPointerResult(InkNative.nativePointer(
-                    handle, MotionEvent.ACTION_MOVE, id, position.first, position.second,
+                    handle, MotionEvent.ACTION_MOVE, id, position.x, position.y,
                 )) || changed
             }
             return changed
