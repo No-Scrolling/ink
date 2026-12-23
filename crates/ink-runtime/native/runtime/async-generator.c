@@ -218,6 +218,10 @@ static void open_async(Iterator* it, Value iterable) {
   Value method = js_get(iterable, SYM_asyncIterator);
   const bool waits = !is_nullish(method);
   if (!waits) method = js_get(iterable, SYM_iterator);
+  open_async_with(it, iterable, method, waits);
+}
+// The same for a method that is already read: of `Symbol.asyncIterator` if it `waits`.
+static void open_async_with(Iterator* it, Value iterable, Value method, bool waits) {
   if (!is_callable(method)) js_type_error("Object is not async iterable");
   it->source = js_call0(method, iterable);
   if (!is_object(it->source)) js_type_error("Result of the Symbol.asyncIterator method is not an object");

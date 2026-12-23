@@ -220,6 +220,42 @@ static Value array_of(Function* f, Value self, u32 argc, const Value* argv) {
   return a;
 }
 
+static Value from_async_body(Function* f, Value self, u32 argc, const Value* argv) {
+  const Value items = argv[0], map = argv[1];
+  if (!is_undefined(map)) check_callable(map);
+  if (is_nullish(items)) js_type_error("Array.fromAsync requires an array-like object");
+  double k = 0;
+  Value a;
+  Value method = js_get(items, SYM_asyncIterator);
+  const bool waits = !is_nullish(method);
+  if (!waits) method = js_get(items, SYM_iterator);
+  if (!is_nullish(method)) {
+    (void)PROTO_ASYNC_ITERATOR; // So that closing the iterator waits for it.
+    a = made_by(self, 0, false);
+    Iterator it;
+    open_async_with(&it, items, method, waits);
+    open_iterator(&it);
+    for (Value v; (v = js_step_async(&it)) != HOLE; k++) {
+      if (!is_undefined(map)) v = js_await(call_short(map, argv[2], 2, ARGUMENTS(v, number(k), UNDEFINED, UNDEFINED)));
+      create_at(a, k, v);
+    }
+  } else {
+    const Value o = js_object_of(items);
+    const double length = length_of(o);
+    a = made_by(self, length, true);
+    for (; k < length; k++) {
+      Value v = js_await(get_at(o, k));
+      if (!is_undefined(map)) v = js_await(call_short(map, argv[2], 2, ARGUMENTS(v, number(k), UNDEFINED, UNDEFINED)));
+      create_at(a, k, v);
+    }
+  }
+  set_length(a, k);
+  return a;
+}
+static const BodyInfo from_async_info = { { start_async, 0, 3, 1, F_ASYNC }, from_async_body };
+//: Array.fromAsync(1) O
+static Value array_from_async(Function* f, Value self, u32 argc, const Value* argv) { return run_async(&from_async_info, self, argc, argv); }
+
 //: Array.from(1) *
 static Value array_from(Function* f, Value self, u32 argc, const Value* argv) {
   const Value items = argv[0], map = argv[1];

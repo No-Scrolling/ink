@@ -137,6 +137,9 @@ static Value start_async(Function* f, Value self, u32 argc, const Value* argv) {
   return promise;
 }
 
+// Runs a built-in function that waits, as an async function does: what it throws rejects its promise.
+static Value run_async(const BodyInfo* body, Value self, u32 argc, const Value* argv) { return start_async(FUNCTION(js_closure(&body->info, 0)), self, argc, argv); }
+
 static Value js_await(Value v) {
   Coroutine* co = S->running;
   promise_react(promise_of(v), object(co), UNDEFINED, UNDEFINED, UNDEFINED, UNDEFINED);

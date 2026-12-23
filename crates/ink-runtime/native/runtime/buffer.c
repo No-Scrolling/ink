@@ -9,8 +9,8 @@ typedef struct Buffer { Obj obj; Bytes* data; u32 length, most; bool resizable, 
 typedef struct View { Obj obj; Buffer* buffer; u32 offset, length; u8 type; } View;
 
 // In the order of their prototypes.
-enum Element { E_INT8, E_UINT8, E_UINT8C, E_INT16, E_UINT16, E_INT32, E_UINT32, E_FLOAT32, E_FLOAT64, E_BIGINT64, E_BIGUINT64 };
-static const u8 element_shifts[] = { 0, 0, 0, 1, 1, 2, 2, 2, 3, 3, 3 };
+enum Element { E_INT8, E_UINT8, E_UINT8C, E_INT16, E_UINT16, E_INT32, E_UINT32, E_FLOAT16, E_FLOAT32, E_FLOAT64, E_BIGINT64, E_BIGUINT64 };
+static const u8 element_shifts[] = { 0, 0, 0, 1, 1, 2, 2, 1, 2, 3, 3, 3 };
 INLINE bool holds_bigints(u32 type) { return type >= E_BIGINT64; }
 
 static void mark_buffer(Obj* o) { mark_cell(((Buffer*)o)->data); }
@@ -157,6 +157,7 @@ static Value element_read(const u8* at, u32 type) {
     case E_UINT16: { uint16_t v; memcpy(&v, at, 2); return integer(v); }
     case E_INT32: { i32 v; memcpy(&v, at, 4); return integer(v); }
     case E_UINT32: { u32 v; memcpy(&v, at, 4); return number(v); }
+    case E_FLOAT16: { __fp16 v; memcpy(&v, at, 2); return number(isnan((double)v) ? NAN : (double)v); } //? float16_construct get_float16 set_float16
     case E_FLOAT32: { float v; memcpy(&v, at, 4); return number(isnan(v) ? NAN : v); }
     default: {
       u64 v;
@@ -181,6 +182,7 @@ static void element_write(u8* at, u32 type, Value v) {
   const double d = to_double(v);
   switch (type) {
     case E_UINT8C: *at = d > 0 ? d < 255 ? nearbyint(d) : 255 : 0; return;
+    case E_FLOAT16: { const __fp16 h = d; memcpy(at, &h, 2); return; } //? float16_construct get_float16 set_float16
     case E_FLOAT32: { const float f = d; memcpy(at, &f, 4); return; }
     case E_FLOAT64: memcpy(at, &d, 8); return;
     default: { const i32 i = to_int32(d); memcpy(at, &i, 1u << element_shifts[type]); }
@@ -370,6 +372,8 @@ static Value uint16_construct(Function* f, Value self, u32 argc, const Value* ar
 static Value int32_construct(Function* f, Value self, u32 argc, const Value* argv) { return typed_construct(self, argv, PROTO_INT32); }
 //: new Uint32Array(3) UINT32
 static Value uint32_construct(Function* f, Value self, u32 argc, const Value* argv) { return typed_construct(self, argv, PROTO_UINT32); }
+//: new Float16Array(3) FLOAT16
+static Value float16_construct(Function* f, Value self, u32 argc, const Value* argv) { return typed_construct(self, argv, PROTO_FLOAT16); }
 //: new Float32Array(3) FLOAT32
 static Value float32_construct(Function* f, Value self, u32 argc, const Value* argv) { return typed_construct(self, argv, PROTO_FLOAT32); }
 //: new Float64Array(3) FLOAT64
@@ -393,6 +397,8 @@ static Value biguint64_construct(Function* f, Value self, u32 argc, const Value*
 //= Int32Array.prototype.BYTES_PER_ELEMENT 4
 //= Uint32Array.BYTES_PER_ELEMENT 4
 //= Uint32Array.prototype.BYTES_PER_ELEMENT 4
+//= Float16Array.BYTES_PER_ELEMENT 2
+//= Float16Array.prototype.BYTES_PER_ELEMENT 2
 //= Float32Array.BYTES_PER_ELEMENT 4
 //= Float32Array.prototype.BYTES_PER_ELEMENT 4
 //= Float64Array.BYTES_PER_ELEMENT 8
@@ -767,6 +773,8 @@ static Value get_uint16(Function* f, Value self, u32 argc, const Value* argv) { 
 static Value get_int32(Function* f, Value self, u32 argc, const Value* argv) { return dataview_access(self, argv, E_INT32, false); }
 //: DataView.prototype.getUint32(1) D
 static Value get_uint32(Function* f, Value self, u32 argc, const Value* argv) { return dataview_access(self, argv, E_UINT32, false); }
+//: DataView.prototype.getFloat16(1) D
+static Value get_float16(Function* f, Value self, u32 argc, const Value* argv) { return dataview_access(self, argv, E_FLOAT16, false); }
 //: DataView.prototype.getFloat32(1) D
 static Value get_float32(Function* f, Value self, u32 argc, const Value* argv) { return dataview_access(self, argv, E_FLOAT32, false); }
 //: DataView.prototype.getFloat64(1) D
@@ -787,6 +795,8 @@ static Value set_uint16(Function* f, Value self, u32 argc, const Value* argv) { 
 static Value set_int32(Function* f, Value self, u32 argc, const Value* argv) { return dataview_access(self, argv, E_INT32, true); }
 //: DataView.prototype.setUint32(2) U
 static Value set_uint32(Function* f, Value self, u32 argc, const Value* argv) { return dataview_access(self, argv, E_UINT32, true); }
+//: DataView.prototype.setFloat16(2) U
+static Value set_float16(Function* f, Value self, u32 argc, const Value* argv) { return dataview_access(self, argv, E_FLOAT16, true); }
 //: DataView.prototype.setFloat32(2) U
 static Value set_float32(Function* f, Value self, u32 argc, const Value* argv) { return dataview_access(self, argv, E_FLOAT32, true); }
 //: DataView.prototype.setFloat64(2) U
