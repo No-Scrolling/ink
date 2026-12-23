@@ -1,5 +1,4 @@
 {
-  "button": ["Button"],
   "field": ["Field"],
   "toggle": ["Toggle"],
   "tabs": ["Tabs"],

@@ -1893,7 +1893,6 @@ fn playback_speed(props: &HostProps) -> Result<f32> {
 
 fn host_enabled(kind: HostKind) -> bool {
     match kind {
-        HostKind::Button => uses!("button"),
         HostKind::Field => uses!("field"),
         HostKind::Toggle => uses!("toggle"),
         HostKind::Tabs => uses!("tabs"),
