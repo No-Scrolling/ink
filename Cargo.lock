@@ -1009,6 +1009,7 @@ dependencies = [
  "ink-error",
  "ink-font",
  "ink-protocol",
+ "libc",
  "memmap2",
  "serde_json",
  "unicode-bidi",

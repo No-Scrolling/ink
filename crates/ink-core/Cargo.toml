@@ -34,6 +34,9 @@ ab_glyph_rasterizer = "0.1.10"
 ink-error = { path = "../ink-error" }
 memmap2 = "0.9.11"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Android has the bidirectional algorithm in ICU.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["std"] }

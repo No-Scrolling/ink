@@ -1,4 +1,4 @@
-use std::{path::Path, sync::{OnceLock, RwLock}};
+use std::{os::fd::AsRawFd, path::Path, sync::{OnceLock, RwLock}};
 
 use ink_font::{Font, GlyphId};
 use ink_protocol::hash_map::FxHashMap;
@@ -89,7 +89,7 @@ impl SystemFamily {
             let face = faces.iter().min_by_key(|node| font_weight(node).abs_diff(weight.value()))?;
             let font = font_file(face, directory)?;
             slots[weight.slot()] = fonts.iter()
-                .position(|known| known.path == font.path && known.index == font.index)
+                .position(|known| known.path.as_os_str() == font.path.as_os_str() && known.index == font.index)
                 .unwrap_or_else(|| { fonts.push(font); fonts.len() - 1 });
         }
         Some(Self { fonts, slots, config: None })
@@ -137,12 +137,14 @@ impl SystemFont {
     fn open(&'static self) -> Option<&'static (&'static [u8], Font<'static>)> {
         self.opened.get_or_init(|| {
             let file = std::fs::File::open(&self.path).ok()?;
-            // SAFETY: system fonts are read-only, and the OS pages in only what is used.
-            let mapped = unsafe { memmap2::Mmap::map(&file).ok()? };
-            // A file which holds no face here stays mapped, so that the face found can borrow it.
-            let data = std::mem::ManuallyDrop::new(mapped);
-            // SAFETY: the mapping is never dropped.
-            let data: &'static [u8] = unsafe { std::slice::from_raw_parts(data.as_ptr(), data.len()) };
+            let length = file.metadata().ok()?.len() as usize;
+            // The OS pages in only what is used. Even a file which holds no face here stays mapped.
+            let mapped = unsafe {
+                libc::mmap(std::ptr::null_mut(), length, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0)
+            };
+            if mapped == libc::MAP_FAILED { return None; }
+            // SAFETY: system fonts are read-only, and the mapping stays.
+            let data: &'static [u8] = unsafe { std::slice::from_raw_parts(mapped.cast(), length) };
             Some((data, Font::parse(data, self.index)?))
         }).as_ref()
     }
@@ -198,7 +200,7 @@ impl SystemFonts {
             let Some(font) = font else { continue; };
             if font.attribute("index").is_some_and(|index| index.parse::<u32>().is_err()) { return None; }
             let Some(font) = font_file(font, directory) else { continue; };
-            if fonts.iter().any(|known: &SystemFont| known.path == font.path && known.index == font.index) { continue; }
+            if fonts.iter().any(|known: &SystemFont| known.path.as_os_str() == font.path.as_os_str() && known.index == font.index) { continue; }
             fonts.push(font);
         }
         Some(Self { fonts, characters: RwLock::new(FxHashMap::default()) })
