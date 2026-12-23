@@ -17,6 +17,7 @@ type Rep = "val" | "num" | "int" | "bool";
 /** A C expression without side effects. `mutable` names a variable whose later writes would change it. */
 interface Op { c: string; t: number; rep: Rep; constant?: unknown; mutable?: Binding; /** It may be the symbol of an empty memo slot instead. */ slot?: boolean }
 
+const disposes = (node: Node) => node.kind === "using" || node.kind === "await using";
 const within = (t: number, set: number) => t !== 0 && (t & ~set) === 0;
 const repOf = (t: number): Rep => within(t, T.int) ? "int" : within(t, NUMBER) ? "num" : within(t, T.bool) ? "bool" : "val";
 const cType = { val: "Value", num: "double", int: "i32", bool: "bool" };
@@ -1023,7 +1024,20 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     for (const [target, o] of made) fill(target, o);
   }
 
-  function statements(nodes: Node[]) { for (const node of nodes) statement(node); }
+  function statements(nodes: Node[]) {
+    if (nodes.some(disposes)) using(nodes, () => { for (const node of nodes) statement(node); });
+    else for (const node of nodes) statement(node);
+  }
+  /** Runs what declares with `using`, then disposes of the resources however it ends. */
+  function using(declarations: Node[], body: () => void) {
+    const outer = resources, wait = declarations.some(node => node.kind === "await using") ? "js_await" : "NULL";
+    emit("{");
+    const stack = resources = value("js_array(0, NULL)", T.array).c;
+    protect(body, id => emit(`js_dispose(${stack}, exit${id} == 1u << 31 ? thrown${id} : HOLE, ${wait});`));
+    emit("}");
+    resources = outer;
+  }
+  let resources = "";
 
   /** Calls the parts of the program, which are functions of their own if there are several. */
   function programStatements() {
@@ -1089,6 +1103,12 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
 
   function declaration(node: Node) {
     for (const { id, init } of node.declarations) {
+      if (disposes(node)) {
+        const o = value(val(expression(init)));
+        use(node, o);
+        bindName(id, o);
+        continue;
+      }
       if (id.type === "Identifier") {
         const binding = names.bindingOf.get(id)!;
         if (!init) { if (node.kind !== "var" && binding.uses.length) write(binding, undefinedOp); continue; }
@@ -1104,6 +1124,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       } else destructure(id, expression(init), (each, o) => bindName(each, o));
     }
   }
+  const use = (node: Node, o: Op) => emit(`js_use${node.kind === "using" ? "" : "_async"}(${resources}, ${val(o)});`);
   /** Gives a declared name its first value. */
   const bindName = (node: Node, o: Op) => { const binding = names.bindingOf.get(node)!; write(binding, o); };
 
@@ -1177,7 +1198,8 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     if (context.breaks) emit(`break${context.id}:;`);
   }
 
-  function loopFor(node: Node, labels: string[]) {
+  function loopFor(node: Node, labels: string[], disposing = false) {
+    if (!disposing && node.init && disposes(node.init)) return using([node.init], () => loopFor(node, labels, true));
     const scope = names.scopeOf.get(node)!;
     emit("{");
     enter(scope, () => {
@@ -1222,14 +1244,15 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       emit(`const Value ${item} = ${node.await ? "js_step_async" : "js_step"}(&${it});`);
       emit(`if (${item} == HOLE) break;`);
     }, () => enter(names.scopeOf.get(node), () => {
-      bindLoop(node.left, op(item, ANY));
-      statement(node.body);
+      const turn = () => { bindLoop(node.left, op(item, ANY)); statement(node.body); };
+      if (disposes(node.left)) using([node.left], turn); else turn();
     }));
     contexts.pop();
     emit(`js_close(&${it});`);
     emit("}");
   }
   function bindLoop(left: Node, o: Op) {
+    if (disposes(left)) use(left, o);
     if (left.type === "VariableDeclaration") destructure(left.declarations[0].id, o, bindName);
     else if (left.type === "ObjectPattern" || left.type === "ArrayPattern") destructure(left, o, (each, o) => target(each).write(o));
     else target(left).write(o);
@@ -1289,21 +1312,28 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
 
   function tryStatement(node: Node) {
     if (!node.finalizer) return tryCatch(node);
+    emit("{");
+    protect(() => { if (node.handler) tryCatch(node); else statement(node.block); }, id => {
+      statement(node.finalizer);
+      emit(`if (exit${id} == 1u << 31) js_throw(thrown${id});`);
+    });
+    emit("}");
+  }
+
+  /** Runs `after` however `body` is left, then goes on the way it was going. */
+  function protect(body: () => void, after: (id: number) => void) {
     const context: Context = { kind: "finally", labels: [], id: ++counter, exits: [] };
     const { id } = context;
-    emit("{");
     emit(`Try try${id}; u32 exit${id}; Value thrown${id} = UNDEFINED;`);
     emit(`if (js_try(&try${id}) == 0) {`);
     contexts.push(context);
-    if (node.handler) tryCatch(node); else statement(node.block);
+    body();
     contexts.pop();
     emit(`js_leave(&try${id}); exit${id} = 0;`);
     emit(`} else { exit${id} = 1u << 31; thrown${id} = S->exception; }`);
     emit(`finally${id}:;`);
-    statement(node.finalizer);
-    emit(`if (exit${id} == 1u << 31) js_throw(thrown${id});`);
+    after(id);
     context.exits!.forEach(({ jump }, index) => { emit(`if (exit${id} == ${index + 1}) {`); jump(); emit("}"); });
-    emit("}");
   }
 
   function tryCatch(node: Node) {

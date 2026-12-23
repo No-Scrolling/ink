@@ -109,6 +109,8 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
   }
 
   function declare(scope: Scope, name: string, kind: Binding["kind"], ready: number): Binding {
+    // What `using` declares is a constant that its block also disposes of.
+    if ((kind as string) === "using" || (kind as string) === "await using") kind = "const";
     const old = scope.names.get(name);
     if (old) {
       if (kind === "var" || kind === "function") {

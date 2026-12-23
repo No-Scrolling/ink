@@ -223,6 +223,12 @@ export class Library {
         if (installed.has(builtin) || !reachable) continue;
         installed.set(builtin, true); takeBuiltin(builtin, `.${builtin.name}`); drain(); again = true;
       }
+      // A symbol that the program can read off `Symbol` needs a number.
+      for (const constant of this.constants) {
+        const symbol = constant.value.slice(1);
+        if (!constant.value.startsWith("@") || symbols.has(symbol) || !wanted(constant)) continue;
+        read(`SYM_${symbol}`, `.${constant.name}`); drain(); again = true;
+      }
     }
     if (process.env.INK_WHY) for (const wanted of process.env.INK_WHY.split(",")) {
       const path = [wanted];
