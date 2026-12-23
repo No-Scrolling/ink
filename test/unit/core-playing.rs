@@ -37,7 +37,7 @@ fn native_clock_updates_time_speed_pause_and_seek_without_a_commit() {
 }
 
 #[test]
-fn playing_progress_waits_for_its_next_visible_step() {
+fn playing_progress_moves_and_waits_by_whole_pixels() {
     let mut engine = Engine::new();
     engine.set_viewport(1080, 1240);
     let mut tree = ReactTree::default();
@@ -51,14 +51,20 @@ fn playing_progress_waits_for_its_next_visible_step() {
     assert!(engine.update_playback_clock(7, 10.0, 186.0, true, 1.0));
     engine.animate_scene();
     let progress = &engine.playback_progress[&NodeIdentity(2)];
-    let step = progress.duration / progress.width / crate::PROGRESS_EDGE_STEPS;
-    let alpha = engine.scene.quads[progress.quad + 1].colour.alpha;
-    assert_eq!((alpha * crate::PROGRESS_EDGE_STEPS).fract(), 0.0);
+    let bar = progress.quad;
+    let track = engine.scene.quads[bar - 1].rect;
+    let step = 186.0 / track.width;
     let delay = engine.next_scene_frame().unwrap();
     assert!(delay > std::time::Duration::ZERO && delay.as_secs_f32() <= step + 0.002);
     assert!(!engine.update_playback_clock(7, 10.05, 186.0, true, 1.0));
     assert!(engine.update_playback_clock(7, 60.0, 186.0, true, 1.0));
-    assert!(engine.update_playback_clock(7, 60.0, 186.0, false, 1.0));
+    for seconds in [60.0, 60.1, 186.0] {
+        assert!(engine.update_playback_clock(7, seconds, 186.0, false, 1.0));
+        engine.animate_scene();
+        let bar = engine.scene.quads[bar].rect;
+        assert_eq!(bar.x, track.x);
+        assert_eq!(bar.x + bar.width, (track.x + track.width * seconds / 186.0).floor());
+    }
     assert_eq!(engine.next_scene_frame(), None);
 }
 

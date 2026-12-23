@@ -171,13 +171,9 @@ impl Engine {
                         let quad = self.scene.quads.len();
                         self.scene.quads.push(Quad { rect: Rect { x, y, width: 0.0, height },
                             clip: self.clip, colour: self.canvas_colour(*progress_fill), scrolling: self.scrolling });
-                        let mut edge = self.scene.quads[quad].clone();
-                        edge.rect.width = 1.0;
-                        edge.colour.alpha = 0.0;
-                        self.scene.quads.push(edge);
                         let duration = (spec.progress_duration_ms / 1000.0) as f32;
                         let position = spec.progress as f32 * duration;
-                        // Share Playing's clock interpolation and shaded subpixel edge.
+                        // Share Playing's clock interpolation and whole-pixel steps.
                         let progress = self.playback_progress.entry(*id).or_insert_with(|| PlaybackProgress {
                             clock: None, speed: 1.0, position, duration, playing: spec.progress_playing,
                             looping: spec.progress_loop, started: Instant::now(), quad, width,
@@ -487,8 +483,6 @@ impl Engine {
             progress.playing = false;
             self.scene.quads[progress.quad].rect.x = x;
             self.scene.quads[progress.quad].rect.width = 0.0;
-            self.scene.quads[progress.quad + 1].rect.x = x;
-            self.scene.quads[progress.quad + 1].colour.alpha = 0.0;
         }
         self.scene.revision = self.scene.revision.wrapping_add(1);
         true
