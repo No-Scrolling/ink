@@ -36,8 +36,8 @@ const FALLBACK: &str = "/system/fonts/RobotoStatic-Regular.ttf";
 /// Android's default sans-serif family: the first family in the font configuration, or a
 /// single fallback face when Ink cannot draw that.
 ///
-/// Ink draws static faces only. a variable font renders at its default instance, so
-/// it cannot honour the weights that `<axis>` settings select; such families are left out.
+/// Ink draws static faces only. It draws a variable font at its default instance, so it
+/// cannot honour the weights that `<axis>` settings select; such families are left out.
 pub(super) struct SystemFamily {
     /// Distinct faces chosen for Ink's weights. The regular face comes first.
     fonts: Vec<SystemFont>,
