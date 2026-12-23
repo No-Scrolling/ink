@@ -22,4 +22,5 @@
     static void checkNotNullParameter(java.lang.Object, java.lang.String);
     static void checkNotNullExpressionValue(java.lang.Object, java.lang.String);
     static void checkNotNull(java.lang.Object, java.lang.String);
+    static void throwUninitializedPropertyAccessException(java.lang.String);
 }

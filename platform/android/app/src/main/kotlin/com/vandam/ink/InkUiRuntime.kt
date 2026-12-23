@@ -21,7 +21,7 @@ internal class InkSceneRequest(
     val payload: String,
 )
 
-internal interface InkUiModules : AutoCloseable {
+internal interface InkUiModules {
     val presentation: InkHost.Callbacks? get() = null
     fun adapter(module: String): NativeAdapter?
     fun controller(requestId: Long, controller: Long, module: String, operation: String, payload: String, complete: NativeResultHandler) {
@@ -33,6 +33,8 @@ internal interface InkUiModules : AutoCloseable {
     fun cancelScene(requestId: Long)
     fun resetSession() {}
     fun appearanceChanged(light: Boolean) {}
+    // Not AutoCloseable: R8 would add the closing of executors to every call of an interface which is.
+    fun close()
 }
 
 internal class InkUiRuntime(
