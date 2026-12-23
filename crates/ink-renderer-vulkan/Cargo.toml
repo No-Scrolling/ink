@@ -31,6 +31,7 @@ naga = { version = "30.0.1", features = ["spv-out", "wgsl-in"] }
 
 [features]
 image = ["ink-core/image"]
+text-input = ["ink-core/text-input"]
 offscreen = ["dep:image", "dep:libloading"]
 perf = ["ink-core/perf"]
 presentation-timing = ["perf"]

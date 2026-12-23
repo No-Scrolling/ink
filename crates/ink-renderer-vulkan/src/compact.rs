@@ -579,6 +579,10 @@ pub struct Renderer {
     prepared: PreparedScene,
     /// How the frame on the screen was drawn, or none when the next one must be drawn.
     shown: Option<Vec<u32>>,
+    #[cfg(feature = "text-input")]
+    editor: Option<crate::editor::EditorTexture>,
+    #[cfg(feature = "text-input")]
+    editor_buffer: InstanceBuffer,
     #[cfg(feature = "perf")]
     perf: RenderPerfMetrics,
 }
@@ -712,6 +716,10 @@ impl Renderer {
             glyph_atlas,
             prepared: PreparedScene::default(),
             shown: None,
+            #[cfg(feature = "text-input")]
+            editor: None,
+            #[cfg(feature = "text-input")]
+            editor_buffer: InstanceBuffer::lazy::<TextInstance>(),
             #[cfg(feature = "perf")]
             perf: RenderPerfMetrics::default(),
         })
@@ -731,6 +739,30 @@ impl Renderer {
     /// lost that one or waits for a new buffer.
     pub fn invalidate(&mut self) {
         self.shown = None;
+    }
+
+    /// Show `image` over the frames of `scene` that follow, or nothing.
+    #[cfg(feature = "text-input")]
+    pub fn set_editor(&mut self, image: Option<&crate::EditorImage>, scene: &Scene) -> Result<()> {
+        let look = image.map(|image| image.look(scene));
+        if self.editor.as_ref().map(|editor| editor.look) == look {
+            return Ok(());
+        }
+        self.surface.wait_for_frame()?;
+        self.shown = None;
+        self.editor = image.zip(look).map(|(image, look)| {
+            let rect = image.rect();
+            let [left, top] = position(scene, rect.x, rect.y);
+            let [right, bottom] = position(scene, rect.x + rect.width, rect.y + rect.height);
+            self.editor_buffer.write(&self.device, &self.queue, &[TextInstance {
+                rect: [left, top, right, bottom],
+                uv: [0.0, 0.0, 1.0, 1.0],
+                colour: [1.0; 4],
+                atlas_transform: [0.0; 4],
+            }]);
+            crate::editor::EditorTexture::prepare(self.editor.take(), &self.device, image, look)
+        });
+        Ok(())
     }
 
     pub fn frame_ready(&self) -> bool {
@@ -1001,6 +1033,14 @@ impl Renderer {
                 pass.set_bind_group(0, &self.fixed_transform);
                 pass.set_vertex_buffer(0, self.overlay_buffer.buffer());
                 pass.draw(0..6, 0..overlay_end);
+            }
+            #[cfg(feature = "text-input")]
+            if let Some(editor) = &self.editor {
+                pass.set_pipeline(&self.text_pipeline);
+                pass.set_bind_group(0, &self.fixed_transform);
+                pass.set_bind_group(1, &editor.bind_group);
+                pass.set_vertex_buffer(0, self.editor_buffer.buffer());
+                pass.draw(0..6, 0..1);
             }
         }
 

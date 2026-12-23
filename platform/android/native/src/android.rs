@@ -83,6 +83,8 @@ struct AndroidEngine {
     sent_camera_portal: Option<(Option<CameraPortal>, bool)>,
     sent_map_portal: Option<Option<MapPortal>>,
     sent_video_portal: Option<Option<MapPortal>>,
+    #[cfg(feature = "text-input")]
+    editor: Option<ink_renderer_vulkan::EditorImage>,
     #[cfg(feature = "audio")]
     audio: crate::audio::AudioRuntime,
     #[cfg(feature = "benchmark")]
@@ -197,6 +199,8 @@ impl AndroidEngine {
             sent_camera_portal: None,
             sent_map_portal: None,
             sent_video_portal: None,
+            #[cfg(feature = "text-input")]
+            editor: None,
             #[cfg(feature = "audio")]
             audio: crate::audio::AudioRuntime::default(),
             #[cfg(feature = "benchmark")]
@@ -432,7 +436,12 @@ impl AndroidEngine {
         let mut surface_lost = false;
         let mut presented = false;
         let mut deferred = false;
-        match surface.renderer.render(self.engine.scene()) {
+        #[cfg(feature = "text-input")]
+        let rendered = surface.renderer.set_editor(self.editor.as_ref(), self.engine.scene())
+            .and_then(|()| surface.renderer.render(self.engine.scene()));
+        #[cfg(not(feature = "text-input"))]
+        let rendered = surface.renderer.render(self.engine.scene());
+        match rendered {
             // Whoever waits for this scene has it on the screen, also when nothing had to be drawn.
             Ok(RenderOutcome::Presented | RenderOutcome::Unchanged) => {
                 presented = true;
@@ -996,6 +1005,35 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextInput(
     engine(handle)
         .map(locked)
         .is_some_and(|mut engine| engine.edit_text(edit)) as jboolean
+}
+
+/// Take the text field's premultiplied pixels for the frames that follow, or nothing once it has closed.
+#[cfg(feature = "text-input")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextEditor(
+    env: Env<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    x: jint,
+    y: jint,
+    width: jint,
+    height: jint,
+    pixels: JByteBuffer<'_>,
+) {
+    let Some(engine) = engine(handle) else { return; };
+    let mut engine = locked(engine);
+    let [width, height] = [width, height].map(dimension);
+    let size = width as usize * height as usize * 4;
+    let Some((pixels, _)) = env.buffer(pixels).filter(|(_, capacity)| size > 0 && *capacity >= size) else {
+        engine.editor = None;
+        return;
+    };
+    // Kotlin keeps the buffer, which holds at least `size` bytes, for the length of this call.
+    let pixels = unsafe { std::slice::from_raw_parts(pixels, size) };
+    let (generation, mut kept) = engine.editor.take().map_or((0, Vec::new()), |editor| (editor.generation, editor.pixels));
+    kept.clear();
+    kept.extend_from_slice(pixels);
+    engine.editor = Some(ink_renderer_vulkan::EditorImage { generation: generation + 1, x, y, width, height, pixels: kept });
 }
 
 #[unsafe(no_mangle)]

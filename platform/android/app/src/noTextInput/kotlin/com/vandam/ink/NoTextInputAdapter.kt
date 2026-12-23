@@ -10,4 +10,6 @@ internal fun createTextInputAdapter(
     _onEdit: TextEditHandler,
     _typeface: () -> Typeface,
     _onInset: (Int) -> Unit,
+    _requestFrame: () -> Unit,
+    _onPixels: EditorPixelsHandler,
 ): TextInputAdapter? = null

@@ -15,6 +15,7 @@ android {
         buildConfigField("boolean", "INK_CLEARTEXT_NETWORK_ENABLED", "false")
         buildConfigField("boolean", "INK_IMAGE_ENABLED", "true")
         buildConfigField("boolean", "INK_LIGHT_SDK_ENABLED", "true")
+        buildConfigField("boolean", "INK_WINDOW_SURFACE", "true")
         for (name in listOf("QR", "AZTEC", "DATA_MATRIX", "PDF417", "CODABAR", "CODE_39", "CODE_93", "CODE_128", "EAN_8", "EAN_13", "ITF", "UPC_A", "UPC_E")) {
             buildConfigField("boolean", "INK_DRAW_$name", "true")
             buildConfigField("boolean", "INK_SCAN_$name", "true")
@@ -26,6 +27,7 @@ android {
     sourceSets.getByName("main") {
         manifest.srcFile("AndroidManifest.xml")
         assets.srcDirs("assets", "audio")
+        res.srcDir("../../../platform/android/app/src/main/res")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -43,7 +45,7 @@ kotlin {
             "../../../platform/android/app/src/noLightSdkRingtone/kotlin", "../../../platform/android/app/src/contacts/kotlin",
             "../../../platform/android/app/src/webSockets/kotlin", "../../../platform/android/app/src/overlays/kotlin",
             "../../../platform/android/app/src/barcode/kotlin", "../../../platform/android/app/src/codeScanner/kotlin",
-            "../../../platform/android/app/src/files/kotlin"))
+            "../../../platform/android/app/src/files/kotlin", "../../../platform/android/app/src/textInput/kotlin"))
         include(
             "**/ContractInstrumentation.kt", "**/ContractTests.kt", "**/NativeAdapter.kt",
             "**/PermissionsAdapter.kt", "**/LightSdkAdapter.kt", "**/PermissionContracts.kt",
@@ -62,6 +64,7 @@ kotlin {
             "**/InkLightSdkAdapter.kt", "**/RingtoneFiles.kt", "**/NoRingtoneFiles.kt",
             "**/ContactsContracts.kt", "**/ContactsAdapter.kt", "**/InkContactsAdapter.kt",
             "**/CodeContracts.kt", "**/InkCodeDecoder.kt", "**/InkBarcodeAdapter.kt", "**/BarcodeAdapter.kt",
+            "**/TextEditorContracts.kt", "**/TextInputAdapter.kt", "**/SystemKeyboardAdapter.kt", "**/EditorPixels.kt",
             "**/OverlayWindowContracts.kt", "**/OverlayWindowOptions.kt",
             "**/OfflineImageContracts.kt", "**/InkOfflineImages.kt", "**/InkNetworkAdapter.kt", "**/NetworkAdapter.kt", "**/InkWebSockets.kt", "**/WebSocketClient.kt", "**/WebSocketContracts.kt",
         )
