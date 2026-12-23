@@ -11,7 +11,7 @@ crypto = ["dep:aes-gcm", "dep:base64", "dep:getrandom"]
 
 [dependencies]
 ink-runtime = { path = "../ink-runtime", default-features = false }
-anyhow.workspace = true
+ink-error = { path = "../ink-error" }
 ink-protocol = { path = "../ink-protocol" }
 aes-gcm = { version = "0.10.3", optional = true }
 base64 = { version = "0.22.1", optional = true }

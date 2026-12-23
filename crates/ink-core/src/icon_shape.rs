@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ab_glyph_rasterizer::{Point, Rasterizer, point};
-use anyhow::{Result, ensure};
+use ink_error::{Result, ensure};
 
 // The first byte of each step. `EVEN_ODD` and `SHADED` are flags on a path.
 const PATH: u8 = 0;

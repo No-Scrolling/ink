@@ -50,13 +50,13 @@ pub(super) struct RangeSpec {
 }
 
 impl RangeSpec {
-    pub(super) fn read(value: &ink_protocol::Value) -> anyhow::Result<Self> {
-        use anyhow::Context;
+    pub(super) fn read(value: &ink_protocol::Value) -> ink_error::Result<Self> {
+        use ink_error::{Context, error};
         use ink_protocol::Value;
-        let number = |key| value.get(key).and_then(Value::as_f64).with_context(|| format!("invalid CanvasRange {key}"));
+        let number = |key| value.get(key).and_then(Value::as_f64).ok_or_else(|| error!("invalid CanvasRange {key}"));
         let size = |key| number(key).map(|value| value as f32);
         // Absent properties keep their defaults.
-        let flag = |key| value.get(key).map(|flag| flag.as_bool().with_context(|| format!("invalid CanvasRange {key}"))).transpose()
+        let flag = |key| value.get(key).map(|flag| flag.as_bool().ok_or_else(|| error!("invalid CanvasRange {key}"))).transpose()
             .map(Option::unwrap_or_default);
         let amount = |key| if value.get(key).is_some() { number(key) } else { Ok(0.0) };
         Ok(Self {

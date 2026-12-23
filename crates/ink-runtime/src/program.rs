@@ -74,12 +74,12 @@ impl Program {
 impl Program {
     /// Load the program named `app` from a shared library, for host tools and tests. The library
     /// stays loaded, and opening the same file again returns the same program.
-    pub fn open(path: impl AsRef<std::path::Path>) -> anyhow::Result<&'static Program> {
+    pub fn open(path: impl AsRef<std::path::Path>) -> ink_error::Result<&'static Program> {
         Self::open_named(path, "app")
     }
 
     /// `open` for a library that holds programs compiled under other names.
-    pub fn open_named(path: impl AsRef<std::path::Path>, name: &str) -> anyhow::Result<&'static Program> {
+    pub fn open_named(path: impl AsRef<std::path::Path>, name: &str) -> ink_error::Result<&'static Program> {
         use std::{
             ffi::{CStr, CString, c_char, c_int},
             os::unix::ffi::OsStringExt,
@@ -100,7 +100,7 @@ impl Program {
             } else {
                 unsafe { CStr::from_ptr(error) }.to_string_lossy()
             };
-            anyhow::anyhow!("could not load {}: {reason}", path.display())
+            ink_error::error!("could not load {}: {reason}", path.display())
         };
         let handle = unsafe { dlopen(library.as_ptr(), RTLD_NOW) };
         if handle.is_null() {

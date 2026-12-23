@@ -1,6 +1,6 @@
 //! Vulkan resources and presentation. Frames complete before shared resources are reused.
-use anyhow::{Context, Result, ensure};
 use ash::{Entry, vk};
+use ink_error::{Context, Error, Result, ensure};
 
 use crate::glyph_atlas::MaskUpload;
 
@@ -49,7 +49,7 @@ pub struct UploadPerf {
     pub staging_buffer_capacity_bytes: u64,
 }
 
-pub fn surface_lost(error: &anyhow::Error) -> bool {
+pub fn surface_lost(error: &ink_error::Error) -> bool {
     error.downcast_ref::<VulkanError>().is_some_and(|error| error.0 == vk::Result::ERROR_SURFACE_LOST_KHR)
 }
 
@@ -67,6 +67,7 @@ impl std::fmt::Debug for VulkanError {
     }
 }
 impl std::error::Error for VulkanError {}
+ink_error::causes!(VulkanError);
 trait Checked<T> {
     fn vk(self) -> Result<T, VulkanError>;
 }
@@ -209,7 +210,7 @@ fn system_entry() -> Result<VulkanEntry> {
     #[cfg(target_os = "android")]
     let entry = Entry::linked();
     #[cfg(not(target_os = "android"))]
-    let entry = unsafe { Entry::load() }.context("load Vulkan")?;
+    let entry = unsafe { Entry::load() }.map_err(|error| ink_error::error!("load Vulkan: {error}"))?;
     Ok(entry.into())
 }
 impl Drop for Core {
@@ -1146,7 +1147,7 @@ impl Device {
                 for pipeline in pipelines {
                     d.destroy_pipeline(pipeline, None);
                 }
-                anyhow::Error::new(VulkanError(error)).context("graphics pipeline")
+                Error::from(VulkanError(error)).context("graphics pipeline")
             })?[0];
             Ok(RenderPipeline {
                 core: self.0.clone(),
@@ -1639,7 +1640,7 @@ impl Surface {
             if self.windowless {
                 return self.recreate_offscreen();
             }
-            anyhow::bail!("Vulkan surface is detached");
+            ink_error::bail!("Vulkan surface is detached");
         }
         unsafe {
             self.core.wait_idle().vk()?;
@@ -1792,7 +1793,7 @@ impl Surface {
                         self.dirty = true;
                         return Ok(None);
                     }
-                    Err(e) => return Err(anyhow::Error::new(VulkanError(e)).context("acquire surface")),
+                    Err(e) => return Err(Error::from(VulkanError(e)).context("acquire surface")),
                 }
             };
             self.dirty = suboptimal;
@@ -2073,7 +2074,7 @@ impl RenderPass<'_> {
                     s.dirty = true;
                     Ok(false)
                 }
-                Err(e) => Err(anyhow::Error::new(VulkanError(e)).context("present surface")),
+                Err(e) => Err(Error::from(VulkanError(e)).context("present surface")),
             }
         }
     }

@@ -286,7 +286,7 @@ impl App {
         let (runtime, events) = AppRuntime::spawn_script(
             assets.script(&boot),
             || {},
-            None::<fn() -> anyhow::Result<Script>>,
+            None::<fn() -> ink_error::Result<Script>>,
             Some(native as Arc<dyn NativeHost>),
         )
         .unwrap();

@@ -1,6 +1,6 @@
 use std::{env, fs, io::BufRead, path::Path, sync::Arc, thread, time::Duration};
 
-use anyhow::{Context, Result, bail};
+use ink_error::{Context, Result, bail, error};
 use ink_runtime::{AppRuntime, Entry, Event, Program, Script};
 
 fn main() -> Result<()> {
@@ -9,7 +9,7 @@ fn main() -> Result<()> {
         .context("usage: ink-runtime <bundle.js|program.dylib|program.so>")?;
     let script = match Path::new(&path).extension().and_then(|extension| extension.to_str()) {
         Some("dylib" | "so") => Script::Compiled(Program::open(&path)?, Entry::App),
-        _ => Script::Source(fs::read_to_string(&path).with_context(|| format!("could not read {path}"))?),
+        _ => Script::Source(fs::read_to_string(&path).map_err(|error| error!("could not read {path}: {error}"))?),
     };
     let (runtime, events) = AppRuntime::spawn_script(script, || {}, None::<fn() -> Result<Script>>, None)?;
     let runtime = Arc::new(runtime);

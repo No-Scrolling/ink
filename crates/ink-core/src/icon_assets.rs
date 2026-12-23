@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use ink_error::{Result, ensure};
 
 use crate::IconShape;
 
@@ -56,7 +56,7 @@ impl ReactIcon {
 fn take<'a>(bytes: &mut &'a [u8], count: usize) -> Result<&'a [u8]> {
     let (value, rest) = bytes
         .split_at_checked(count)
-        .ok_or_else(|| anyhow::anyhow!("truncated icon assets"))?;
+        .ok_or_else(|| ink_error::error!("truncated icon assets"))?;
     *bytes = rest;
     Ok(value)
 }

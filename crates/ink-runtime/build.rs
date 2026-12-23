@@ -3,7 +3,7 @@
 #[path = "src/quickjs/bytecode/compiler.rs"]
 mod compiler;
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ink_error::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     #[cfg(feature = "quickjs")]
     {

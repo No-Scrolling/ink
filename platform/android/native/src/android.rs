@@ -110,7 +110,7 @@ unsafe impl Send for DetachedRenderer {}
 /// Dropping the handle cancels delivery without joining a driver call on the UI thread.
 struct RendererPreparation {
     // Absent when the thread could not start. A channel here would add 4 KB of code to every app.
-    worker: Option<std::thread::JoinHandle<anyhow::Result<PreparedRenderer>>>,
+    worker: Option<std::thread::JoinHandle<ink_error::Result<PreparedRenderer>>>,
     window_bound: bool,
 }
 
@@ -125,7 +125,7 @@ impl RendererPreparation {
         let worker = std::thread::Builder::new().name("Ink Vulkan".into()).spawn(move || {
             let _span = ink_renderer_vulkan::StartupSpan::new("renderer_prepare");
             // An unjoined worker drops its resources as it ends, after any driver operation.
-            (|| -> anyhow::Result<PreparedRenderer> {
+            (|| -> ink_error::Result<PreparedRenderer> {
                 let saved = cache.as_ref().and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
                 let prepared = if let Some((window, width, height)) = window {
                     let renderer = unsafe { Renderer::with_pipeline_cache(window.ptr().as_ptr().cast(), width, height, &saved)? };
@@ -217,7 +217,7 @@ impl AndroidEngine {
             }
             let prepared = self.preparing_renderer.take().and_then(|pending| pending.worker)
                 .and_then(|worker| worker.join().ok())
-                .unwrap_or_else(|| Err(anyhow::anyhow!("Vulkan worker stopped")));
+                .unwrap_or_else(|| Err(ink_error::error!("Vulkan worker stopped")));
             match prepared {
                 Ok(PreparedRenderer::Detached(renderer)) => self.idle_renderer = Some(renderer),
                 Ok(PreparedRenderer::Attached(mut surface)) => {

@@ -29,7 +29,7 @@ ahash = "0.8.12"
 ink-protocol = { path = "../ink-protocol" }
 ab_glyph.workspace = true
 ab_glyph_rasterizer = "0.1.10"
-anyhow.workspace = true
+ink-error = { path = "../ink-error" }
 memmap2 = "0.9.11"
 
 # Android has the bidirectional algorithm in ICU.

@@ -3,8 +3,8 @@ use std::collections::VecDeque;
 
 use ink_protocol::hash_map::{FxHashMap, FxHashSet};
 
-use anyhow::{Result, anyhow, ensure};
 use ink_core::{Scene, is_emoji_grapheme, text_graphemes};
+use ink_error::{Result, ensure, error};
 
 pub(crate) const ATLAS_SIZE: u32 = 256;
 const PADDING: u32 = 1;
@@ -185,7 +185,7 @@ impl SystemGlyphAtlas {
         pixels: Option<&[u8]>,
     ) -> Result<()> {
         let Some((key, id)) = self.pending.as_ref() else {
-            return Err(anyhow!("unknown system glyph request {request_id}"));
+            return Err(error!("unknown system glyph request {request_id}"));
         };
         ensure!(
             *id == request_id,

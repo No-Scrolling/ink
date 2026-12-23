@@ -158,7 +158,7 @@ fn load_compiled(bundle: &Path, options: &[&str]) -> &'static Program {
 }
 
 pub fn spawn(script: Script) -> (AppRuntime, EventReceiver) {
-    AppRuntime::spawn_script(script, || {}, None::<fn() -> anyhow::Result<Script>>, None).unwrap()
+    AppRuntime::spawn_script(script, || {}, None::<fn() -> ink_error::Result<Script>>, None).unwrap()
 }
 
 pub fn compiled_runtime(suite: &str, fixture: &str) -> (AppRuntime, EventReceiver) {

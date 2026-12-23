@@ -34,7 +34,7 @@ pub(super) fn capture(project: &Project, marker: &str, args: &ExportArgs) -> Res
     let (runtime, events) = AppRuntime::spawn_with_web_loader(
         source,
         || {},
-        move || fs::read_to_string(&web).with_context(|| format!("read {}", web.display())),
+        move || fs::read_to_string(&web).map_err(|error| ink_error::error!("read {}: {error}", web.display())),
     )?;
     let mut engine = Engine::new();
     engine.set_viewport(WIDTH, HEIGHT);

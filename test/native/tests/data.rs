@@ -58,7 +58,7 @@ impl Fixture {
         AppRuntime::spawn_script(
             source_script(&format!("{HARNESS}\n{script}")),
             || {},
-            None::<fn() -> anyhow::Result<Script>>,
+            None::<fn() -> ink_error::Result<Script>>,
             Some(self.host.clone() as Arc<dyn NativeHost>),
         )
         .unwrap()

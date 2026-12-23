@@ -12,8 +12,8 @@ use std::{
 use ab_glyph::{Font, PxScale, ScaleFont};
 use ink_protocol::hash_map::{FxHashMap, FxHashSet};
 #[cfg(any(feature = "image", not(target_os = "android")))]
-use anyhow::Context;
-use anyhow::{Result, anyhow};
+use ink_error::{Context, error};
+use ink_error::Result;
 use bytemuck::{Pod, Zeroable};
 use ink_core::{
     Colour, ImageAssetEncoding, ImageData, ImageFit, ImageRun, Rect, Scene, SmolStr,
@@ -379,7 +379,7 @@ impl ImageCache {
                         Cow::Owned(
                             miniz_oxide::inflate::decompress_to_vec_zlib(asset.bytes.as_ref())
                                 .map_err(|error| {
-                                    anyhow!("an Ink image could not be decompressed: {error:?}")
+                                    error!("an Ink image could not be decompressed: {error:?}")
                                 })?,
                         ),
                         asset.width,
@@ -397,11 +397,11 @@ impl ImageCache {
                 ),
             };
             if width == 0 || height == 0 {
-                return Err(anyhow!("an Ink image has invalid dimensions"));
+                return Err(error!("an Ink image has invalid dimensions"));
             }
             let expected_length = width as usize * height as usize * 4;
             if pixels.len() != expected_length {
-                return Err(anyhow!("an Ink image has invalid pixel data"));
+                return Err(error!("an Ink image has invalid pixel data"));
             }
             let texture = device.texture(width, height, false);
             match image {
@@ -482,12 +482,12 @@ fn decode_encoded_image(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
 #[cfg(not(target_os = "android"))]
 #[cfg(not(feature = "offscreen"))]
 fn decode_encoded_image(_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-    Err(anyhow!("encoded bundled images require Android"))
+    Err(error!("encoded bundled images require Android"))
 }
 
 #[cfg(all(not(target_os = "android"), feature = "offscreen"))]
 fn decode_encoded_image(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-    let image = image::load_from_memory(bytes)?.into_rgba8();
+    let image = image::load_from_memory(bytes).map_err(ink_error::Error::caused_by)?.into_rgba8();
     Ok((image.width(), image.height(), image.into_raw()))
 }
 

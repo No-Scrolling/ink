@@ -482,11 +482,11 @@ pub type ImageSupport = ();
 #[cfg(not(feature = "image"))]
 pub type ImageSupport = std::convert::Infallible;
 
-fn image_support() -> anyhow::Result<ImageSupport> {
+fn image_support() -> ink_error::Result<ImageSupport> {
     #[cfg(feature = "image")]
     return Ok(());
     #[cfg(not(feature = "image"))]
-    anyhow::bail!("native component is not included in this build")
+    ink_error::bail!("native component is not included in this build")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

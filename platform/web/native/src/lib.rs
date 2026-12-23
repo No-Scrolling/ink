@@ -9,11 +9,11 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 use std::cell::RefCell;
 
-use anyhow::{Context, Result};
 use ink_core::{
     Engine, ImageFit, InvalidCanvasPathStyle, NativeRequestKind, PointerOutcome, ReactCommit,
     ReactTree, ResourceError, ResourceErrorKind, TextEdit, TextInputAction,
 };
+use ink_error::{Context, Error, Result};
 use ink_protocol::{Value, json};
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
 use serde::Serialize;
@@ -51,7 +51,7 @@ fn push_event(event: &Value) {
     push('J', &json::write(event));
 }
 
-fn push_error(error: &anyhow::Error) {
+fn push_error(error: &ink_error::Error) {
     let kind = if error.is::<InvalidCanvasPathStyle>() { 'C' } else { 'E' };
     push(kind, &serde_json::to_string(&format!("{error:#}")).expect("a string is valid JSON"));
 }
@@ -128,7 +128,7 @@ impl Host {
                         },
                     }),
             };
-            push('R', &serde_json::to_string(&record)?);
+            push('R', &serde_json::to_string(&record).map_err(Error::caused_by)?);
         }
         Ok(())
     }
@@ -178,7 +178,7 @@ pub extern "C" fn ink_free(pointer: *mut u8, length: usize) {
 pub extern "C" fn ink_install_primary_font(weight: u32, pointer: *mut u8, length: usize) -> bool {
     let font = unsafe { Vec::from_raw_parts(pointer, length, length.max(1)) };
     let Some(weight) = ink_core::FontWeight::ALL.into_iter().find(|known| u32::from(known.value()) == weight) else {
-        push_error(&anyhow::anyhow!("unsupported font weight {weight}"));
+        push_error(&ink_error::error!("unsupported font weight {weight}"));
         return false;
     };
     match ink_core::install_primary_font(weight, font) {
@@ -254,7 +254,7 @@ pub extern "C" fn ink_outbox_clear() {
 pub extern "C" fn ink_commit(batch: *const u8, length: usize) -> bool {
     with_host(|host| {
         let operations = json::parse(text(batch, length)?).context("invalid React commit")?;
-        let commit = ReactCommit::from_value(operations).map_err(anyhow::Error::msg)?;
+        let commit = ReactCommit::from_value(operations).map_err(Error::new)?;
         host.tree.apply(commit, &mut host.engine)?;
         Ok(true)
     })
@@ -370,7 +370,7 @@ pub extern "C" fn ink_render() -> i32 {
             RenderOutcome::Deferred => 2,
             RenderOutcome::NeedsSystemGlyph(request) => {
                 let record = GlyphRecord { id: request.id, grapheme: &request.grapheme, size: request.pixel_size };
-                push('G', &serde_json::to_string(&record)?);
+                push('G', &serde_json::to_string(&record).map_err(Error::caused_by)?);
                 3
             }
             RenderOutcome::Skipped | RenderOutcome::SurfaceLost => 0,

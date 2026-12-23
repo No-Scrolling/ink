@@ -22,7 +22,7 @@ ui-playing = ["ink-core/ui-playing"]
 video = ["ink-core/video"]
 
 [dependencies]
-anyhow.workspace = true
+ink-error = { path = "../../../crates/ink-error" }
 ink-audio = { path = "../../../crates/ink-audio" }
 ink-core = { path = "../../../crates/ink-core", default-features = false, features = ["image"] }
 ink-protocol = { path = "../../../crates/ink-protocol", features = ["json-numbers"] }
