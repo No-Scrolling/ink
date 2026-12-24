@@ -159,3 +159,9 @@ static Value host_url(Function* f, Value self, u32 argc, const Value* argv) {
   const InkBytes href = HOST(url, (u32)js_number(argv[0]), input, against ? &base : NULL);
   return href.data ? string(str_utf8(href.data, href.length)) : JS_NULL;
 }
+//: __inkIntl(3) SN
+static Value host_intl(Function* f, Value self, u32 argc, const Value* argv) {
+  const InkBytes request = host_text(host_string(argv[1])), value = host_text(host_string(argv[2]));
+  const InkBytes result = HOST(intl, (u32)js_number(argv[0]), request, &value);
+  return result.data ? string(str_utf8(result.data, result.length)) : JS_NULL;
+}

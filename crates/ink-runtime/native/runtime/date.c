@@ -3,7 +3,7 @@
 
 typedef struct Date { Obj obj; double time; } Date;
 enum { D_YEAR, D_MONTH, D_DATE, D_HOURS, D_MINUTES, D_SECONDS, D_MS, D_WEEKDAY, D_PARTS };
-enum { DATE_FULL, DATE_DAY, DATE_TIME, DATE_UTC, DATE_ISO, DATE_LOCALE, DATE_LOCALE_DAY, DATE_LOCALE_TIME };
+enum { DATE_FULL, DATE_DAY, DATE_TIME, DATE_UTC, DATE_ISO };
 
 #define DAY_MS 86400000.0
 
@@ -275,10 +275,6 @@ static Value date_format(double time, u32 form) {
   if (form == DATE_ISO) {
     DATE_PRINT(year >= 0 && year <= 9999 ? "%04d" : "%+07d", year);
     DATE_PRINT("-%02d-%02dT%02d:%02d:%02d.%03dZ", (int)p[D_MONTH] + 1, date, hours, minutes, seconds, (int)p[D_MS]);
-  } else if (form >= DATE_LOCALE) {
-    if (form != DATE_LOCALE_TIME) DATE_PRINT("%02d/%02d/%0*d", (int)p[D_MONTH] + 1, date, width, year);
-    if (form == DATE_LOCALE) DATE_PRINT(", ");
-    if (form != DATE_LOCALE_DAY) DATE_PRINT("%02d:%02d:%02d %cM", (hours + 11) % 12 + 1, minutes, seconds, hours < 12 ? 'A' : 'P');
   } else {
     if (form == DATE_UTC) DATE_PRINT("%.3s, %02d %.3s %0*d ", day, date, month, width, year);
     else if (form != DATE_TIME) DATE_PRINT("%.3s %.3s %02d %0*d", day, month, date, width, year);
@@ -461,12 +457,17 @@ static Value date_to_time(Function* f, Value self, u32 argc, const Value* argv) 
 //: Date.prototype.toUTCString(0) S
 //: Date.prototype.toGMTString(0) S
 static Value date_to_utc_string(Function* f, Value self, u32 argc, const Value* argv) { return date_format(date_this(self)->time, DATE_UTC); }
+// `shown` is a bit for the date and one for the time, as in `modules/dates.js`.
+static Value date_locale(Value self, u32 shown, const Value* argv) {
+  const double time = date_this(self)->time;
+  return isnan(time) ? date_format(time, DATE_FULL) : locale_call(LOCALE_DATE, 4, (Value[]){ number(shown), number(time), argv[0], argv[1] });
+}
 //: Date.prototype.toLocaleString(0) S
-static Value date_to_locale(Function* f, Value self, u32 argc, const Value* argv) { return date_format(date_this(self)->time, DATE_LOCALE); }
+static Value date_to_locale(Function* f, Value self, u32 argc, const Value* argv) { return date_locale(self, 3, argv); }
 //: Date.prototype.toLocaleDateString(0) S
-static Value date_to_locale_day(Function* f, Value self, u32 argc, const Value* argv) { return date_format(date_this(self)->time, DATE_LOCALE_DAY); }
+static Value date_to_locale_day(Function* f, Value self, u32 argc, const Value* argv) { return date_locale(self, 1, argv); }
 //: Date.prototype.toLocaleTimeString(0) S
-static Value date_to_locale_time(Function* f, Value self, u32 argc, const Value* argv) { return date_format(date_this(self)->time, DATE_LOCALE_TIME); }
+static Value date_to_locale_time(Function* f, Value self, u32 argc, const Value* argv) { return date_locale(self, 2, argv); }
 
 //: Date.prototype.toISOString(0) S
 static Value date_to_iso(Function* f, Value self, u32 argc, const Value* argv) {

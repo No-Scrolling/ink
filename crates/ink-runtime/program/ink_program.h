@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define INK_PROGRAM_ABI 7
+#define INK_PROGRAM_ABI 8
 
 // Borrowed for one call. Text is UTF-8 without a terminator, and messages are values in the binary
 // form `README.md` describes.
@@ -38,6 +38,9 @@ typedef struct InkHostCalls {
   // component of the URL `base`. Null data means the URL or its base is invalid. The result
   // lives until the next host call.
   InkBytes (*url)(void *context, uint32_t operation, InkBytes input, const InkBytes *base);
+  // Locale data and formatting, as `README.md` describes. Null data means that the platform has
+  // none for this request. The result lives until the next host call.
+  InkBytes (*intl)(void *context, uint32_t operation, InkBytes request, const InkBytes *value);
 } InkHostCalls;
 
 typedef struct InkHost {

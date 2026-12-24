@@ -303,7 +303,7 @@ export class Library {
       `#define GLOBAL_COUNT ${program.globals}`,
       `#define STRING_COUNT ${strings.length}`,
       `#define SITE_COUNT (RUNTIME_SITES + ${program.sites})`,
-      this.header,
+      present(this.header),
       ...chunks.filter(isDefine).map(chunk => chunk.text),
       ...this.always.map(chunk => chunk.text),
       `enum { ${keys.join(", ")}, ATOM_COUNT };`,

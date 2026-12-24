@@ -191,6 +191,9 @@ enum Proto {
   PROTO_COUNT,
 };
 
+// The functions behind methods such as `toLocaleString`, which `modules/` gives.
+enum { LOCALE_DATE, LOCALE_NUMBER, LOCALE_COUNT };  //? locale_set
+
 typedef struct Instance {
   Try* top;             // These two come first, for js_try.
   Iterator* iterators;
@@ -221,6 +224,7 @@ typedef struct Instance {
   Value timers;                 // An array of them, once there has been one.
   u32 last_timer;
   Value symbols;                // What `Symbol.for` has made.
+  Value locale[LOCALE_COUNT];   //? locale_set
   const InkHost* host;
   struct Out { u8* data; size_t length, capacity; } out;  // Messages being written.
   InkBytes in;                  // What is left of the one being read.

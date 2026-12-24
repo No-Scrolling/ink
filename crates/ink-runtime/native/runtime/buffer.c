@@ -546,9 +546,9 @@ static Value typed_last_index_of(Function* f, Value self, u32 argc, const Value*
 //: TypedArray.prototype.includes(1) B
 static Value typed_includes(Function* f, Value self, u32 argc, const Value* argv) { return search_elements(self, typed_checked_length(self), argc, argv, SEARCH_INCLUDES); }
 //: TypedArray.prototype.join(1) S
-static Value typed_join(Function* f, Value self, u32 argc, const Value* argv) { return join_elements(self, typed_checked_length(self), argv[0], false); }
+static Value typed_join(Function* f, Value self, u32 argc, const Value* argv) { return join_elements(self, typed_checked_length(self), argv[0], NULL); }
 //: TypedArray.prototype.toLocaleString(0) S
-static Value typed_to_locale_string(Function* f, Value self, u32 argc, const Value* argv) { return join_elements(self, typed_checked_length(self), UNDEFINED, true); }
+static Value typed_to_locale_string(Function* f, Value self, u32 argc, const Value* argv) { return join_elements(self, typed_checked_length(self), UNDEFINED, argv); }
 
 //: TypedArray.prototype.at(1) *
 static Value typed_at(Function* f, Value self, u32 argc, const Value* argv) {

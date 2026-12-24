@@ -47,8 +47,9 @@ struct State {
     bridge: Rc<Bridge>,
     error: RefCell<Cow<'static, str>>,
     failure: RefCell<Option<String>>,
-    #[cfg(feature = "network")]
-    url: RefCell<String>,
+    /// The last text that a call returned.
+    #[cfg(any(feature = "network", feature = "intl"))]
+    text: RefCell<String>,
 }
 
 pub(crate) struct Compiled {
@@ -79,8 +80,8 @@ impl Compiled {
             bridge,
             error: RefCell::default(),
             failure: RefCell::default(),
-            #[cfg(feature = "network")]
-            url: RefCell::default(),
+            #[cfg(any(feature = "network", feature = "intl"))]
+            text: RefCell::default(),
         });
         let host = Box::new(Host {
             context: std::ptr::from_ref::<State>(&state).cast_mut().cast(),
@@ -178,6 +179,7 @@ static CALLS: HostCalls = HostCalls {
     cancel: ink_host_cancel,
     now: ink_host_now,
     url: ink_host_url,
+    intl: ink_host_intl,
 };
 
 // The host calls. Each `context` is the `State` of a live `Compiled`. A program linked with the
@@ -194,7 +196,7 @@ unsafe fn slice<'a>(bytes: Bytes) -> &'a [u8] {
     unsafe { std::slice::from_raw_parts(bytes.data, bytes.length) }
 }
 
-#[cfg(feature = "network")]
+#[cfg(any(feature = "network", feature = "intl"))]
 unsafe fn text<'a>(bytes: Bytes) -> Result<&'a str, Thrown> {
     std::str::from_utf8(unsafe { slice(bytes) }).map_err(|_| Thrown::Type("string is not valid UTF-8".into()))
 }
@@ -276,22 +278,37 @@ unsafe extern "C" fn ink_host_now(context: *mut c_void) -> f64 {
     unsafe { state(context) }.bridge.now()
 }
 
+/// Null data for no result.
+fn answer(_context: *mut c_void, result: Option<String>) -> Bytes {
+    #[cfg(any(feature = "network", feature = "intl"))]
+    if let Some(result) = result {
+        let mut text = unsafe { state(_context) }.text.borrow_mut();
+        *text = result;
+        return borrow(text.as_bytes());
+    }
+    #[cfg(not(any(feature = "network", feature = "intl")))]
+    let _ = result;
+    Bytes { data: std::ptr::null(), length: 0 }
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ink_host_url(context: *mut c_void, operation: u32, input: Bytes, base: *const Bytes) -> Bytes {
-    let invalid = Bytes { data: std::ptr::null(), length: 0 };
     #[cfg(feature = "network")]
-    {
-        let base = unsafe { base.as_ref() }.map(|&base| unsafe { text(base) }).transpose();
-        if let Ok(base) = base
-            && let Ok(input) = unsafe { text(input) }
-            && let Some(href) = crate::url::url(operation, input, base)
-        {
-            let mut result = unsafe { state(context) }.url.borrow_mut();
-            *result = href;
-            return borrow(result.as_bytes());
-        }
-    }
+    let href = (|| {
+        let input = unsafe { text(input) }.ok()?;
+        let base = unsafe { base.as_ref() }.map(|&base| unsafe { text(base) }).transpose().ok()?;
+        crate::url::url(operation, input, base)
+    })();
     #[cfg(not(feature = "network"))]
-    let _ = (context, operation, input, base);
-    invalid
+    let href = { let _ = (operation, input, base); None };
+    answer(context, href)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_intl(context: *mut c_void, operation: u32, request: Bytes, value: *const Bytes) -> Bytes {
+    #[cfg(feature = "intl")]
+    let result = (|| crate::intl::intl(operation, unsafe { text(request) }.ok()?, unsafe { text(*value) }.ok()?))();
+    #[cfg(not(feature = "intl"))]
+    let result = { let _ = (operation, request, value); None };
+    answer(context, result)
 }

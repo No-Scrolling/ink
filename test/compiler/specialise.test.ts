@@ -24,3 +24,11 @@ test("functions that all call each other are specialised in reasonable time", ()
   expect(run(`// app.js\n${functions.join("\n")}\nvar result = f0(3);`)).toEqual({ made: 0 });
   expect(performance.now() - started).toBeLessThan(20_000);
 }, 60_000);
+
+test("a number's format runs the getters of its options", () => {
+  // Nothing in the program reads them.
+  expect(run(`// app.js
+    const format = (value, options) => value.toLocaleString("en-GB", options), of = style => ({ get style() { return style; } });
+    var result = [format(0.5, of("percent")), format(3, { style: "currency", get currency() { return "GBP"; } })];
+  `)).toEqual(["50%", "£3.00"]);
+});
