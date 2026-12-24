@@ -516,6 +516,8 @@ async function specialised() {
   const packages = new Map(Object.keys(built.metafile.inputs).map(path => [path, inspectedPackages.get(resolve(bundleDirectory, path))]));
   const own = module => /^(?:ink|@ink\/.*|ink-framework(?:-.*)?)$/.test(packages.get(module) ?? "");
   const source = await built.outputs[0].text();
+  // Without the paths, no module would show what it needs, and the app would ship without it.
+  if (![...source.matchAll(/^\/\/ (.+)$/gm)].some(([, path]) => packages.has(path))) throw new Error("This version of Bun does not head the code of modules with their paths, which Ink needs");
   const outside = runtimeNames();
   if (networkEntry) for (const name of namesRead(await webFactory([source], true), true)) outside.add(name);
   const { text, elements, calls, scans, unnamed, statements } = specialise(source, {
