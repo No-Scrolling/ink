@@ -467,7 +467,7 @@ ${programs.map(each => each.source).join("\n")}
 })();
 `;
 
-const prelude = `let fuel = 0;
+const prelude = `let fuel = 5000;
 function tick() { if (--fuel < 0) throw "fuel"; }
 function kindOf(error) { return error instanceof Error ? "error " + error.name : error; }
 function fix(value) { if (typeof value === "function") return "fn"; if (Array.isArray(value)) return value.length > 50 ? "long" : value.map(fix); return typeof value === "string" && value.length > 200 ? value.slice(0, 200) : value; }
