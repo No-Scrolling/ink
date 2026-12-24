@@ -3,7 +3,7 @@
 
 export const commit = "3bdf15a6e251c469fea90cc613486b84272785a7";
 
-export const included = ["test/language", "test/built-ins"];
+export const included = ["test/language", "test/built-ins", "test/intl402"];
 
 /** Directories left out, each with the reason. */
 export const excludedDirectories: Record<string, string> = {
@@ -19,6 +19,14 @@ export const excludedDirectories: Record<string, string> = {
   "test/built-ins/SharedArrayBuffer": "apps have no shared memory between threads",
   "test/built-ins/ShadowRealm": "a proposal that is not in the standard",
   "test/built-ins/Temporal": "not yet in either engine or in Ink's bundle",
+  "test/intl402/Collator": "Ink has no Intl.Collator",
+  "test/intl402/DisplayNames": "Ink has no Intl.DisplayNames",
+  "test/intl402/DurationFormat": "Ink has no Intl.DurationFormat",
+  "test/intl402/ListFormat": "Ink has no Intl.ListFormat",
+  "test/intl402/Locale": "Ink has no Intl.Locale",
+  "test/intl402/Segmenter": "Ink has no Intl.Segmenter",
+  "test/intl402/String": "Ink's strings do not follow a locale",
+  "test/intl402/Temporal": "not yet in either engine or in Ink's bundle",
 };
 
 /** Tests that declare one of these features are left out, each with the reason. */

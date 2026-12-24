@@ -18,6 +18,8 @@ Add `--filter TEXT` to run the tests whose path contains the text.
 
 The runner uses as many jobs as there are processors. To change that, add `--jobs N` to `bun test/conformance/run.ts`. Each job is a process, [`worker.ts`](worker.ts), that compiles, builds and runs one group of tests after another. Compiled tests share a library in groups of up to 40, because macOS takes a while to check each new library. The slowest groups start first, so that no job is left with one at the end.
 
+The tests in `test/intl402` need locale data, so they pass only on macOS.
+
 ## What the suite checks
 
 - [`slice.ts`](slice.ts) lists what is in the slice, and gives a reason for every exclusion.
