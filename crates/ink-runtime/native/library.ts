@@ -296,10 +296,10 @@ export class Library {
     const isDefine = (chunk: Chunk) => chunk.text.startsWith("#define");
     const isFunction = (chunk: Chunk) => !!chunk.prototype;
     const present = (text: string) => text.replace(/^.*\/\/\?\s+(.+)\n/gm, (line, list) => list.trim().split(" ").some(here) ? line : "");
-    // Only a very large program has more names and sites than its tables can hold in 16 bits.
-    const wide = keys.length + program.sites >= 65535;
+    // Only a very large program has more names and sites, or a function with more parts, than its tables can hold.
+    const wide = keys.length + program.sites >= 65535 || program.wide;
     return [
-      ...wide ? ["#define Small u32"] : [],
+      ...wide ? ["#define Small u32", "#define Few u32"] : [],
       `#define GLOBAL_COUNT ${program.globals}`,
       `#define STRING_COUNT ${strings.length}`,
       `#define SITE_COUNT (RUNTIME_SITES + ${program.sites})`,

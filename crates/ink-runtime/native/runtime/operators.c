@@ -230,10 +230,7 @@ static bool clone_into(Value to, Value from) {
   const u32 count = s->cell.length;
   if (s->proto != S->protos[PROTO_OBJECT]) return false;
   for (u32 i = 0; i < count; i++) if (s->props->items[i].flags != P_PLAIN || is_private(s->props->items[i].key)) return false;
-  if (count > o->cell.aux) {
-    Vector* more = vector_new(count - o->cell.aux);
-    o->more = more;
-  }
+  object_reserve(o, count);
   for (u32 i = 0; i < count; i++) *slot(o, i) = *slot(source, i);
   o->shape = s;
   return true;

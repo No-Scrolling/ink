@@ -169,8 +169,11 @@ static Value json_value(Parser* p) {
       break;
     }
     const u32 count = shape->cell.length;
-    Obj* o = object_new(shape, count < 4 ? 4 : count);
-    memcpy(((Plain*)o)->slots, waiting->items->items + base, count * 8);
+    Obj* o = object_new(shape, count < 4 ? 4 : count < MOST_SLOTS ? count : MOST_SLOTS);
+    object_reserve(o, count);
+    const Value* values = waiting->items->items + base;
+    memcpy(((Plain*)o)->slots, values, (count < MOST_SLOTS ? count : MOST_SLOTS) * 8);
+    if (o->more) memcpy(o->more->items, values + MOST_SLOTS, (count - MOST_SLOTS) * 8);
     array_resize(waiting, base);
     return object(o);
   }
