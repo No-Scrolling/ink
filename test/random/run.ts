@@ -1,12 +1,14 @@
-// Runs random programs on QuickJS and on the compiled engine and shrinks the ones which differ.
-// Usage: bun test/random/run.ts [--seconds N | --programs N] [--seed N] [--jobs N] [--release] [--collect] [--print]
+// Runs random programs on QuickJS, or with `--wide` on Bun, and on the compiled engine and shrinks the ones which differ.
+// Usage: bun test/random/run.ts [--wide|--specialised [--reference PROGRAM]] [--seconds N | --programs N] [--seed N] [--jobs N] [--release] [--collect] [--print]
 import { parseArgs } from "node:util";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { specialise } from "../../crates/ink-runtime/native/specialise";
-import { programCompiler, programFlags } from "../native/program";
+import { checkedEnvironment, firstError, programCompiler, programFlags } from "../native/program";
 import { withTurn } from "../turns";
-import { Choices, program, script, smaller } from "./generate";
+import * as narrow from "./generate";
+import * as wide from "./wide";
+import { Choices, smaller } from "./generate";
 
 const { values } = parseArgs({
   options: {
@@ -18,8 +20,17 @@ const { values } = parseArgs({
     release: { type: "boolean" },
     collect: { type: "boolean" },
     print: { type: "boolean" },
+    wide: { type: "boolean" },
+    // Runs the wide programs without the compiled engine, before and after `specialise.ts`.
+    specialised: { type: "boolean" },
+    // What runs the wide programs to compare with, such as `node`.
+    reference: { type: "string", default: process.execPath },
   },
 });
+if (values.specialised) values.wide = true;
+const { program, script } = values.wide ? wide : narrow;
+// QuickJS does not have all that the wide programs use, and does some of it wrong.
+const reference = values.wide ? "Reference" : "QuickJS";
 const whole = (name: "seconds" | "seed" | "jobs" | "failures" | "programs") => {
   const value = Number(values[name] ?? Infinity);
   if (!(value > 0) || (values[name] && !Number.isInteger(value))) throw new Error(`--${name} must be a positive number.`);
@@ -33,7 +44,7 @@ const output = resolve(root, "target/random");
 const work = join(output, `work-${process.pid}`);
 const runner = process.env.INK_TEST_RUNNER ?? resolve(root, "target/ink-dev/ink-conformance");
 // Programs share a build, because the parts of the engine they use take most of its time.
-const batchSize = 30;
+const batchSize = values.specialised ? 3 : 30;
 const flags = values.release || values.collect
   ? ["-Os", "-mllvm", "-inline-threshold=10", "-fvisibility=hidden", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-mno-outline", "-fno-ident"]
   : ["-O0"];
@@ -52,16 +63,17 @@ type Result = string[][] | string;
 const transpiler = new Bun.Transpiler({ loader: "ts", target: "browser" });
 const sourceOf = (item: Case, id: string) => program(new Choices(0, item.choices), id);
 
-async function spawn(argv: string[], timeout: number) {
-  const child = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", timeout, killSignal: "SIGKILL" });
+const environment = checkedEnvironment();
+async function spawn(argv: string[], timeout: number, env?: typeof environment) {
+  const child = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", timeout, killSignal: "SIGKILL", env });
   const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return { stdout, stderr, code: child.exitCode, signal: child.signalCode };
 }
 
 async function execute(argv: string[]): Promise<Result> {
-  const result = await spawn([runner, ...argv], 20_000);
+  const result = await spawn(argv[0] === "reference" ? [values.reference!, argv[1]] : [runner, ...argv], process.env.INK_CHECK ? 120_000 : 20_000, argv[0] === "compiled" ? environment : undefined);
   if (result.signal === "SIGKILL") return "timed out";
-  if (result.code !== 0) return `crashed: ${result.signal ?? `exit ${result.code}`} ${result.stderr.trim().split("\n")[0]}`;
+  if (result.code !== 0) return `crashed: ${result.signal ?? `exit ${result.code}`} ${firstError(result.stderr)}`;
   const [kind, ...text] = result.stdout.split("\t");
   return kind === "message" ? JSON.parse(text.join("\t")) : `${kind}: ${text.join("\t")}`;
 }
@@ -76,8 +88,14 @@ async function buildAndRun(cases: Case[]): Promise<{ expected: Result; actual: R
   try {
     const text = transpiler.transformSync(script(cases.map((item, index) => ({ id: `t${index}`, source: sourceOf(item, `t${index}`) }))));
     await writeFile(file("js"), text);
+    const toRun = (text: string) => `globalThis.__inkPost = text => process.stdout.write("message\\t" + text, () => process.exit());\nprocess.on("unhandledRejection", () => {});\n${text}`;
     const compile = async (): Promise<Result> => {
-      await writeFile(file("release.js"), specialise(text, { modules: new Set(), own: () => false }).text);
+      const specialised = specialise(text, { modules: new Set(), own: () => false }).text;
+      if (values.specialised) {
+        await writeFile(file("release.mjs"), toRun(specialised));
+        return execute(["reference", file("release.mjs")]);
+      }
+      await writeFile(file("release.js"), specialised);
       for (const [step, argv] of [
         ["compiler", [process.execPath, programCompiler, file("release.js"), file("c"), "random"]],
         ["C compiler", ["/usr/bin/cc", ...programFlags, ...flags, "-w", "-fPIC", "-ffp-contract=off", "-shared", file("c"), "-o", file("dylib"), "-lm"]],
@@ -87,7 +105,8 @@ async function buildAndRun(cases: Case[]): Promise<{ expected: Result; actual: R
       }
       return execute(["compiled", file("dylib"), "random"]);
     };
-    const [expected, actual] = await Promise.all([execute(["quickjs", file("js")]), compile()]);
+    if (values.wide) await writeFile(file("mjs"), toRun(text));
+    const [expected, actual] = await Promise.all([execute(values.wide ? ["reference", file("mjs")] : ["quickjs", file("js")]), compile()]);
     return { expected, actual };
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -109,7 +128,7 @@ async function differing(cases: Case[]): Promise<Case[]> {
 /** What went wrong, without the details that change while a program shrinks. */
 function symptom({ expected, actual }: { expected: Result; actual: Result }): string | undefined {
   if (typeof actual === "string") return actual === expected ? undefined : actual.replace(/\d+/g, "N").slice(0, 80);
-  if (typeof expected === "string") return `QuickJS ${expected.slice(0, 80)}`;
+  if (typeof expected === "string") return `${reference} ${expected.slice(0, 80)}`;
   if (expected[0].join("\n") === actual[0].join("\n")) return undefined;
   return "output";
 }
@@ -134,8 +153,8 @@ async function shrink(item: Case) {
       candidates.push({ seed: item.seed, choices: made.made });
     }
     // Several at a time, smallest programs last to be tried first in each round.
-    for (let start = 0; start < candidates.length && !progress && Date.now() < deadline; start += 8) {
-      const tried = await Promise.all(candidates.slice(start, start + 8).map(async candidate => ({ candidate, result: await runBoth([candidate]) })));
+    for (let start = 0; start < candidates.length && !progress && Date.now() < deadline; start += jobs) {
+      const tried = await Promise.all(candidates.slice(start, start + jobs).map(async candidate => ({ candidate, result: await runBoth([candidate]) })));
       const kept = tried.filter(({ result }) => symptom(result) === wanted)
         .sort((a, b) => sourceOf(a.candidate, "t0").length - sourceOf(b.candidate, "t0").length)[0];
       if (kept) { best = kept.candidate; found = kept.result; progress = true; }
@@ -178,7 +197,7 @@ for (const item of failed.slice(0, enough)) {
     continue;
   }
   const text = (value: Result) => typeof value === "string" ? value : value[0].join("\n");
-  const report = `${body(sourceOf(result.best, "t0"))}\n\n// QuickJS:\n${text(result.expected).replace(/^/gm, "//   ")}\n// Compiled:\n${text(result.actual).replace(/^/gm, "//   ")}`;
+  const report = `${body(sourceOf(result.best, "t0"))}\n\n// ${reference}:\n${text(result.expected).replace(/^/gm, "//   ")}\n// Compiled:\n${text(result.actual).replace(/^/gm, "//   ")}`;
   await writeFile(join(output, `${item.seed}.ts`), `${report}\n`);
   console.log(report.replace(/^/gm, "  "));
 }
