@@ -7,25 +7,30 @@ import { programCompiler, programFlags } from "../native/program";
 const repository = resolve(import.meta.dir, "../..");
 
 function run(command: string[]) {
-  const { exitCode, signalCode, stdout, stderr } = Bun.spawnSync(command, { stdout: "pipe", stderr: "pipe" });
-  return { ended: signalCode ?? exitCode, stdout: stdout.toString(), stderr: stderr.toString() };
+  const { exitCode, signalCode, stdout, stderr, resourceUsage } = Bun.spawnSync(command, { stdout: "pipe", stderr: "pipe", timeout: 50_000 });
+  return { ended: signalCode ?? exitCode, stdout: stdout.toString(), stderr: stderr.toString(), memory: resourceUsage.maxRSS };
+}
+
+/** Compiles a script that gives its answer to `post`, and expects the answer which Bun gives. See `expectPosts`. */
+export async function expectSameAsBun(source: string, flags: string[] = []) {
+  return expectPosts(source, await new Promise<string>(post => new Function("post", source)(post)), flags);
 }
 
 /**
- * Compiles a script that gives its answer to `post`, and expects the answer which Bun gives.
+ * Compiles a script that gives its answer to `post`. Returns how many bytes of memory the script came to use.
  * Builds with `-DCOLLECT_EVERY` collect that often, and also check each pointer they follow.
  */
-export async function expectSameAsBun(source: string, flags: string[] = []) {
+export async function expectPosts(source: string, expected: string, flags: string[] = []) {
   const output = await mkdtemp(resolve(tmpdir(), "ink-program-"));
   try {
     await writeFile(`${output}/app.js`, source.replaceAll("post(", "__inkPost("));
     expect(run([process.execPath, programCompiler, `${output}/app.js`, `${output}/app.c`, "test"]).stderr).toBe("");
     const built = run(["cc", "-w", "-O1", ...flags, ...programFlags, `-I${repository}/crates/ink-runtime/program`, "-o", `${output}/app`, `${import.meta.dir}/native-host.c`, `${output}/app.c`, "-lm"]);
     expect(built.stderr).toBe("");
-    const expected = await new Promise<string>(post => new Function("post", source)(post));
-    const { ended, stdout, stderr } = run([`${output}/app`]);
+    const { ended, stdout, stderr, memory } = run([`${output}/app`]);
     expect(stderr).toBe("");
     expect(ended).toBe(0);
     expect(stdout).toContain(expected);
+    return memory;
   } finally { await rm(output, { recursive: true, force: true }); }
 }
