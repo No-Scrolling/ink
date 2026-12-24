@@ -374,6 +374,7 @@ __attribute__((noinline)) static void gc_collect(void) {
 static bool little_to_free(void) {
   const size_t enough = H->live > QUIET_LEAST ? H->live : QUIET_LEAST;
   size_t given = H->allocated;
+  if (S->stacks > S->stacks_kept) given += (size_t)(S->stacks - S->stacks_kept) * STACK_LEAST;
   if (given < enough) return true;
   // Cells that wait to be handed out hold nothing.
   for (u32 class = 0; class < CLASSES; class++) given -= H->runs[class].end - H->runs[class].next;
