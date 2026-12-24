@@ -1,5 +1,6 @@
 package com.vandam.ink
 
+import android.media.MediaCodecList
 import android.util.Xml
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -86,6 +87,26 @@ private fun limit(count: Int, address: String) {
     if (address.length.toLong() * count > MAX_ADDRESSES) unsupported("long addresses")
 }
 
+/** Whether the device can decode [codec], written as in RFC 6381. */
+private fun decodes(codec: String): Boolean {
+    val name = codec.lowercase()
+    val type = "audio/" + when (val kind = name.substringBefore('.')) {
+        "mp4a" -> when (name.split('.').getOrNull(1)) {
+            "69", "6b" -> "mpeg"
+            "a5" -> "ac3"
+            "a6" -> "eac3"
+            else -> "mp4a-latm"
+        }
+        "mp3" -> "mpeg"
+        "ac-3" -> "ac3"
+        "ec-3" -> "eac3"
+        else -> kind
+    }
+    return MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+        !info.isEncoder && info.supportedTypes.any { it.equals(type, true) }
+    }
+}
+
 internal fun parseDash(url: String, bytes: ByteArray): DashAudio {
     val mpd = tree(bytes).one("MPD") ?: unsupported("no MPD element")
     if (mpd.attributes["type"] == "dynamic") unsupported("live streams")
@@ -95,10 +116,15 @@ internal fun parseDash(url: String, bytes: ByteArray): DashAudio {
     fun isAudio(set: Node) = (set.attributes["contentType"] ?: set.attributes["mimeType"]
         ?: set.one("Representation")?.attributes?.get("mimeType")).orEmpty().startsWith("audio")
     val sets = period.all("AdaptationSet").filter(::isAudio)
-    val set = sets.firstOrNull { node -> node.all("Role").any { it.attributes["value"] == "main" } }
+    val main = sets.firstOrNull { node -> node.all("Role").any { it.attributes["value"] == "main" } }
         ?: sets.firstOrNull() ?: unsupported("no audio")
-    val representation = set.all("Representation").maxByOrNull { it.attributes["bandwidth"]?.toLongOrNull() ?: 0 }
-        ?: unsupported("no representation")
+    // Another codec has its own set, preferably in the same language.
+    val (set, representation) = (listOf(main) + (sets - main).sortedBy { it.attributes["lang"] != main.attributes["lang"] })
+        .firstNotNullOfOrNull { set ->
+            set.all("Representation")
+                .filter { (it.attributes["codecs"] ?: set.attributes["codecs"])?.let(::decodes) != false }
+                .maxByOrNull { it.attributes["bandwidth"]?.toLongOrNull() ?: 0 }?.let { set to it }
+        } ?: unsupported("no audio which this device can decode")
     val levels = listOf(mpd, period, set, representation)
     if (levels.any { it.one("ContentProtection") != null }) unsupported("protected content")
     var base = URL(url)
