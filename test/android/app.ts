@@ -300,6 +300,9 @@ try {
   contract("domain names beyond ASCII follow the URL Standard", () => deepStrictEqual(first.hosts, [
     "xn--mnchen-3ya.de", "xn--fa-hia.de", "xn--zca.de", "lookout.net", "-x.xn--zca", `${"a".repeat(64)}.xn--zca`, "a..xn--zca.",
     null, null, null]));
+  const zone = (await adb(["shell", "getprop", "persist.sys.timezone"], "time-zone")).trim();
+  contract("dates, times in other zones and money follow the locale", () => deepStrictEqual(first.formatted, [
+    "1 May 2026", "09:05", "-£1,234.50", "morgen", "5/1/2026, 6:35:09 PM", "2569", zone]));
   contract("names sort by the device's Unicode data", () => deepStrictEqual(first.sorted, {
     names: "adam Adam Edith Édith élan Öst zoe Zoe", swedish: "orm zebra åska ängel öl", taiwan: "一 丁 丙", differences: [] }));
   contract("names sort by the language the app is set to", () => equal(reopened.swedish, "a z å ö"));

@@ -175,6 +175,16 @@ async function observe() {
       });
       const sorted = (names: string[], locale?: string) => names.sort((a, b) => a.localeCompare(b, locale)).join(" ");
       const ascii = Array.from({ length: 95 }, (_, index) => String.fromCharCode(index + 32));
+      const time = new Date("2026-05-01T13:05:09Z");
+      details.formatted = [
+        time.toLocaleDateString("en-GB", { dateStyle: "long", timeZone: "UTC" }),
+        time.toLocaleTimeString("en-GB", { timeStyle: "short", timeZone: "America/New_York" }),
+        (-1234.5).toLocaleString("en-GB", { style: "currency", currency: "GBP" }),
+        new Intl.RelativeTimeFormat("de", { numeric: "auto" }).format(1, "day"),
+        time.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
+        new Intl.DateTimeFormat("th-u-ca-buddhist", { year: "numeric", timeZone: "UTC" }).formatToParts(time).find(part => part.type === "year")?.value,
+        Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ];
       details.sorted = {
         names: sorted(["Zoe", "élan", "zoe", "Édith", "Adam", "Öst", "Edith", "adam"]),
         swedish: sorted(["zebra", "ängel", "orm", "åska", "öl"], "sv"),
