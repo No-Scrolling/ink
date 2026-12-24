@@ -1,6 +1,6 @@
 // Properties that arrays, functions and strings have without them being in a shape.
 
-enum { ARRAY_FROZEN = 8, ARRAY_SEALED = 16, ARRAY_ARGUMENTS = 32, ARRAY_FIXED_LENGTH = 64, FUNCTION_REVEALED = 8 };
+enum { ARRAY_FROZEN = 8, ARRAY_SEALED = 16, ARRAY_ARGUMENTS = 32, ARRAY_FIXED_LENGTH = 64, ARRAY_TRIMMED = 128, FUNCTION_REVEALED = 8 };
 
 // A function's `length`, `name` and `prototype` are made the first time anything looks at one of them.
 static void function_reveal(Obj* o) {
