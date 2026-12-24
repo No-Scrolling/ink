@@ -31,6 +31,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 
 - A component or function whose every use is in sight is only given what is written there. A property that no element sets is `undefined`, so what depends on it goes, and with it the native code for a picture in a row or a link in a text.
 - `flow.ts` starts from nothing, and adds what a function can be given once something that runs calls it. It goes through the program again until a whole pass adds nothing, and only then does what it says hold. It must know everything that can set a value, so an object that code out of sight can reach counts as holding anything.
+- In `flow.ts`, an empty value removes code, so it needs a reason. A built-in, property or piece of syntax without a rule gives anything. A rule that gives nothing for a call that has arguments counts as giving anything too, unless `passing` lists it. To add a rule, state everything that the function can give, holes included. `test/compiler/flow-rules.ts` calls every built-in in Bun and compares.
 - A value is 64 bits: a double, or a tag and a pointer. See [`runtime/ink.h`](runtime/ink.h).
 - Objects made alike share a shape, which says where their properties are.
 - The heap does not move objects. It finds pointers on the stack by looking at every word, so C code can hold values in ordinary variables.
@@ -70,7 +71,7 @@ A comment above a function says which property it is. The function is linked onc
 static Value array_at(Function* f, Value self, u32 argc, const Value* argv) {
 ```
 
-The number is the function's `length`. The letters after it are the kinds of value it can return, which the compiler relies on: `U` undefined, `N` null, `B` boolean, `I` a whole number that fits 32 bits, `D` any number, `S` string, `Y` symbol, `G` BigInt, `A` array, `F` function, `O` another object, and `*` anything. A subclass of `Array` is an `A`.
+The number is the function's `length`. The letters after it are the kinds of value it can return, which the compiler relies on: `U` undefined, `N` null, `B` boolean, `I` a whole number that fits 32 bits, `D` any number, `S` string, `Y` symbol, `G` BigInt, `A` array, `F` function, `O` another object, and `*` anything. A subclass of `Array` is an `A`. The linker stops at any other letter.
 
 | Comment | Meaning |
 | --- | --- |
@@ -97,9 +98,12 @@ Prefer one shared function to several copies of the same steps. Size matters mos
 ```sh
 bun run test conformance --filter built-ins/Array
 bun test/random/run.ts --seconds 60
+bun test/random/run.ts --specialised --seconds 60
 bun test/random/components.ts
 bun test/random/members.ts
 ```
+
+`--specialised` compares each program with what `specialise.ts` makes of it. Run it after a change to `specialise.ts` or `flow.ts`, because the plain run and the conformance suite compile programs that have not been specialised.
 
 ### Check memory and types
 

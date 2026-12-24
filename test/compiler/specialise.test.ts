@@ -80,3 +80,39 @@ test("a loop gives undefined for places of an array that nothing was put in", ()
     for (const each of longer) if (each === undefined) result.push("longer");
   `)).toEqual(["skipped", "later", "later", "longer"]);
 });
+
+test("a place of an array that nothing filled stays empty through what makes another array", () => {
+  expect(run(`// app.js
+    const ones = [1, , 2].map(() => 1), kept = [1, , 2].slice(1);
+    var result = [];
+    for (const each of ones) result.push(each === undefined ? "none" : each);
+    for (const each of kept) result.push(each === undefined ? "none" : each);
+  `)).toEqual([1, "none", 1, "none", 2]);
+});
+
+test("a promise goes past what is not a function", async () => {
+  expect(await run(`// app.js
+    function three() { return ["three"].join(); }
+    var result = Promise.resolve(3).then(0).then(value => value === 3 ? three() : "nothing");
+  `)).toBe("three");
+});
+
+test("a list made without a function to map it has what it was made from", () => {
+  expect(run(`// app.js
+    function first() { return ["first"].join(); }
+    function second() { return ["second"].join(); }
+    var result = [];
+    for (const each of Array.from("ab", undefined)) if (each === "a") result.push(first());
+    for (const each of Object.values("cd")) if (each === "d") result.push(second());
+  `)).toEqual(["first", "second"]);
+});
+
+test("a method that only the runtime has is not taken for one that is missing", () => {
+  // Bun runs the compiler, and an older one lacks some of what the runtime has.
+  const name = "getOrInsert", had = Object.getOwnPropertyDescriptor(Map.prototype, name);
+  Reflect.deleteProperty(Map.prototype, name);
+  try {
+    const { text } = specialise(`// app.js\nfunction count() { return "counted"; }\nif (new Map().${name} !== undefined) console.log(count());`, { modules: new Set(), own: () => false });
+    expect(text).toContain("counted");
+  } finally { if (had) Object.defineProperty(Map.prototype, name, had); }
+});
