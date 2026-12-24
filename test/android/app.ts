@@ -269,6 +269,7 @@ try {
   await workerFinished("later", scheduling);
   phase = 2;
   await adb(["shell", "am", "force-stop", packageName], "stop-between-phases");
+  await adb(["shell", "cmd", "locale", "set-app-locales", packageName, "--user", "0", "--locales", "sv-SE"], "speak-swedish");
   const reopened = await observe(2);
   phase = 3;
   await adb(["shell", "am", "force-stop", packageName], "stop-before-connections");
@@ -299,6 +300,9 @@ try {
   contract("domain names beyond ASCII follow the URL Standard", () => deepStrictEqual(first.hosts, [
     "xn--mnchen-3ya.de", "xn--fa-hia.de", "xn--zca.de", "lookout.net", "-x.xn--zca", `${"a".repeat(64)}.xn--zca`, "a..xn--zca.",
     null, null, null]));
+  contract("names sort by the device's Unicode data", () => deepStrictEqual(first.sorted, {
+    names: "adam Adam Edith Édith élan Öst zoe Zoe", swedish: "orm zebra åska ängel öl", taiwan: "一 丁 丙", differences: [] }));
+  contract("names sort by the language the app is set to", () => equal(reopened.swedish, "a z å ö"));
   contract("app Rust JNI exports load from the combined Ink library", () => equal(first.rustPackaging, "31415"));
   contract("native adapters receive text as it is and other payloads as JSON", () =>
     deepStrictEqual(first.nativePayloads, ["", 'a "quoted"\nline', '{"text":"é 😀"}', "null"]));

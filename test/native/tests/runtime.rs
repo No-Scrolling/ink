@@ -734,6 +734,27 @@ fn comparisons_of_text_refuse_what_the_specification_does() {
 }
 
 #[test]
+fn a_collator_compares_and_says_how() {
+    let report = posted(
+        r#"
+        const { compare } = new Intl.Collator("sv-u-kn", { caseFirst: "upper" });
+        const options = (...args) => Object.values(new Intl.Collator(...args).resolvedOptions()).join(" ");
+        __inkPost(JSON.stringify([
+            ["öl 10", "zebra", "öl 9", "ara", "Ara"].sort(compare).join(),
+            options(), options("sv-u-kn-kf-upper", { numeric: false }), options("de-u-co-phonebk"), options("th", { sensitivity: "base" }),
+            Intl.Collator.supportedLocalesOf(["sv-SE", "tlh", "zh-TW"]).join(),
+        ]));
+    "#,
+    );
+    assert_eq!(report, json!([
+        "Ara,ara,zebra,öl 9,öl 10",
+        "en-US sort variant false default false false", "sv-u-kf-upper sort variant false default false upper",
+        "de-u-co-phonebk sort variant false phonebk false false", "th sort base true default false false",
+        "sv-SE,zh-TW"
+    ]));
+}
+
+#[test]
 fn a_list_sorted_by_date_and_name_orders_names_as_any_other() {
     let (runtime, events) = compiled_runtime("runtime", "bridge");
     let rows = [("2026-02-01", "Zoe"), ("2026-02-01", "Édith"), ("2026-02-01", "adam"), ("2026-03-01", "Öst"), ("2026-02-01", "Edith")]

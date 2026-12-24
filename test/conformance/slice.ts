@@ -19,13 +19,13 @@ export const excludedDirectories: Record<string, string> = {
   "test/built-ins/SharedArrayBuffer": "apps have no shared memory between threads",
   "test/built-ins/ShadowRealm": "a proposal that is not in the standard",
   "test/built-ins/Temporal": "not yet in either engine or in Ink's bundle",
-  "test/intl402/Collator": "Ink has no Intl.Collator",
   "test/intl402/DisplayNames": "Ink has no Intl.DisplayNames",
   "test/intl402/DurationFormat": "Ink has no Intl.DurationFormat",
   "test/intl402/ListFormat": "Ink has no Intl.ListFormat",
   "test/intl402/Locale": "Ink has no Intl.Locale",
   "test/intl402/Segmenter": "Ink has no Intl.Segmenter",
-  "test/intl402/String": "Ink's strings do not follow a locale",
+  "test/intl402/String/prototype/toLocaleLowerCase": "Ink changes case the same way in every locale",
+  "test/intl402/String/prototype/toLocaleUpperCase": "Ink changes case the same way in every locale",
   "test/intl402/Temporal": "not yet in either engine or in Ink's bundle",
 };
 
