@@ -88,7 +88,8 @@ async function buildAndRun(cases: Case[]): Promise<{ expected: Result; actual: R
   try {
     const text = transpiler.transformSync(script(cases.map((item, index) => ({ id: `t${index}`, source: sourceOf(item, `t${index}`) }))));
     await writeFile(file("js"), text);
-    const toRun = (text: string) => `globalThis.__inkPost = text => process.stdout.write("message\\t" + text, () => process.exit());\nprocess.on("unhandledRejection", () => {});\n${text}`;
+    // Bun would change the text of a module before it runs it.
+    const toRun = (text: string) => `globalThis.__inkPost = text => process.stdout.write("message\\t" + text, () => process.exit());\nprocess.on("unhandledRejection", () => {});\nnew Function(${JSON.stringify(`"use strict";${text}`)})();`;
     const compile = async (): Promise<Result> => {
       const specialised = specialise(text, { modules: new Set(), own: () => false }).text;
       if (values.specialised) {
