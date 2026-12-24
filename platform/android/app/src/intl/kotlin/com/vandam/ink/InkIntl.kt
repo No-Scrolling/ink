@@ -54,7 +54,7 @@ internal class InkIntl {
         return found.formatter.answer(operation, value)
     }
 
-    /** The device's locale and time zone, which its owner can change while the app runs. */
+    /** The device's locale, clock and time zone, which its owner can change while the app runs. */
     private fun device(): String {
         val locale = Locale.getDefault(Locale.Category.FORMAT)
         val zone = TimeZone.getDefault().id
@@ -63,7 +63,7 @@ internal class InkIntl {
             this.zone = zone
             device = "${locale.stripExtensions().toLanguageTag()}\n$zone"
         }
-        return device
+        return IntlDates.withClock(device)
     }
 
     private fun numbering(tag: String, name: String): String? {

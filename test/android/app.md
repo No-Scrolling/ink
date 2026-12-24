@@ -8,6 +8,7 @@ The contracts cover:
 
 - App Rust and Ink sharing one packaged library, with a real app JNI call through it.
 - A date, a time in another zone, money and a relative time from the device's own locale data, and the device's time zone.
+- Times without a locale following the device's 24-hour setting while it changes. The runner puts the setting back.
 - Sorting accented names with the device's ICU, for its own locale, Swedish and Traditional Chinese, and agreement between ICU and Ink's own comparison of ASCII. It expects a device in English, and then sets the app to Swedish.
 - Committed schema migration, competing SDK updates, sibling subscription refresh, rejection of older schema readers and persistence after a process restart.
 - Binary HTTP uploads and responses, redirect replay and rewriting, incremental response reading through EOF, cancellation, pre-aborted requests, redirect policies, HTTP error responses, cookie isolation, credentials across origins, timeouts and stream uploads.

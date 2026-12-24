@@ -125,6 +125,10 @@ function resolveDates(locales, given, required, added) {
   const found = dateFormats.get(key);
   if (found && !found.device === !usesDevice && (!usesDevice || found.device === defaults())) return found;
 
+  if (!tags.length && hour12 === undefined && hourCycle === undefined) {
+    const clock = splitTag(defaults().text.split("\n")[0])[1].hc;
+    if (clock) hour12 = isShort(clock);
+  }
   const { base, locale, values } = resolveLocale(tags, ["ca", "hc", "nu"], [calendar, hour12 === undefined ? hourCycle : null, system], supportsDates);
   const own = values[0] ?? supportsDates(base, "ca", ask(HOST_CALENDAR, base) ?? "") ?? "gregory", digits = values[2] ?? defaultNumbering(base);
   const host = `${base}-u-ca-${own}-nu-${digits}`, patternOf = wanted => usualSpaces(checked(ask(HOST_PATTERN, host, wanted)));

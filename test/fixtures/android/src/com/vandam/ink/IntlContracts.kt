@@ -1,13 +1,22 @@
 package com.vandam.ink
 
+import android.app.Instrumentation
+import android.content.Context
+import android.os.ParcelFileDescriptor
 import java.util.Locale
 import java.util.TimeZone
 
+/** Stands in for the application class, which loads Ink's native library. */
+internal object InkApplication {
+    lateinit var context: Context
+}
+
 /** Asks the production adapter as the runtime does. Expected text is written by hand from CLDR. */
-internal class IntlContracts {
+internal class IntlContracts(private val instrumentation: Instrumentation) {
     private val intl = InkIntl()
 
     fun run(test: (String, () -> Unit) -> Unit) {
+        InkApplication.context = instrumentation.targetContext
         test("dates follow their pattern, language, time zone and its summer time", ::dates)
         test("styles and fields become the locale's patterns", ::patterns)
         test("dates and ranges show which text is which field", ::dateParts)
@@ -16,6 +25,7 @@ internal class IntlContracts {
         test("relative times and plurals follow the language", ::relativeTimes)
         test("time zones and numbering systems are looked up in the device's data", ::lookups)
         test("a formatter for the device's settings gives way when they change", ::deviceSettings)
+        test("the device's locale has the clock that its owner chose", ::deviceClock)
     }
 
     private fun equal(expected: Any?, actual: Any?) = check(expected == actual) { "Expected <$expected>, got <$actual>" }
@@ -109,22 +119,48 @@ internal class IntlContracts {
         equal(null, intl.answer(5, "Nowhere/Here", ""))
     }
 
-    private fun deviceSettings() {
+    private fun deviceSettings() = inLondon {
+        equal("en-GB\nEurope/London", intl.answer(0, "", ""))
+        val request = "en-GB\nEurope/London\nen-GB\nEurope/London\nHH:mm"
+        equal("14:05", intl.answer(10, request, MAY.toString()))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
+        equal(null, intl.answer(10, request, MAY.toString()))
+        equal("en-GB\nAsia/Tokyo", intl.answer(0, "", ""))
+    }
+
+    private fun deviceClock() = inLondon {
+        settings("put", "24")
+        equal("en-GB-u-hc-h23\nEurope/London", intl.answer(0, "", ""))
+        val request = "en-GB-u-hc-h23\nEurope/London\nen-GB\nEurope/London\nHH:mm"
+        equal("14:05", intl.answer(10, request, MAY.toString()))
+        settings("put", "12")
+        equal(null, intl.answer(10, request, MAY.toString()))
+        equal("en-GB-u-hc-h12\nEurope/London", intl.answer(0, "", ""))
+        settings("delete")
+        equal("en-GB\nEurope/London", intl.answer(0, "", ""))
+    }
+
+    /** Runs [test] in the United Kingdom, on a device whose owner has not chosen a clock. */
+    private fun inLondon(test: () -> Unit) {
         val locale = Locale.getDefault(Locale.Category.FORMAT)
         val zone = TimeZone.getDefault()
+        val clock = settings("get")
         try {
             Locale.setDefault(Locale.Category.FORMAT, Locale.UK)
             TimeZone.setDefault(TimeZone.getTimeZone("Europe/London"))
-            equal("en-GB\nEurope/London", intl.answer(0, "", ""))
-            val request = "en-GB\nEurope/London\nen-GB\nEurope/London\nHH:mm"
-            equal("14:05", intl.answer(10, request, MAY.toString()))
-            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
-            equal(null, intl.answer(10, request, MAY.toString()))
-            equal("en-GB\nAsia/Tokyo", intl.answer(0, "", ""))
+            settings("delete")
+            test()
         } finally {
             Locale.setDefault(Locale.Category.FORMAT, locale)
             TimeZone.setDefault(zone)
+            if (clock == "null") settings("delete") else settings("put", clock)
         }
+    }
+
+    /** Reads or changes the device's 24-hour switch. */
+    private fun settings(operation: String, value: String = ""): String {
+        val output = instrumentation.uiAutomation.executeShellCommand("settings $operation system time_12_24 $value".trim())
+        return ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { it.readText() }.trim()
     }
 
     private companion object {

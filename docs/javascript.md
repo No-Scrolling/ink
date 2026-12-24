@@ -30,7 +30,7 @@ These globals are `undefined` in development builds and releases:
 
 ## Format dates and numbers
 
-`toLocaleString`, `toLocaleDateString` and `toLocaleTimeString` follow the locale and options that you pass. Without them, they use the device's language and time zone:
+`toLocaleString`, `toLocaleDateString` and `toLocaleTimeString` follow the locale and options that you pass. Without them, they use the device's language, time zone and 12-hour or 24-hour clock:
 
 ```ts
 const date = new Date("2026-05-01T13:05:00Z");
@@ -64,7 +64,8 @@ days.format(-1, "day"); // yesterday
 The text comes from Android's own language data, so it does not add that data to your app. This has some effects:
 
 - Spaces, punctuation and abbreviations can change between Android versions. Do not save the text, compare it or read values back from it.
-- The language decides between a 12-hour and a 24-hour clock. The device's **Use 24-hour format** setting has no effect. To choose, pass `hour12`.
+- The clock follows the device's **Use 24-hour format** setting only if you do not pass a locale, `hour12` or `hourCycle`. With a locale, or if the owner has not changed the setting, the language decides between a 12-hour and a 24-hour clock.
+- `toLocaleString` and `toLocaleTimeString` follow a change to the setting while your app runs. An `Intl.DateTimeFormat` keeps the clock that it was created with.
 - For Thai, Persian and other languages with a calendar of their own, Android uses the Gregorian calendar. To choose another, add it to the locale, for example `th-u-ca-buddhist`.
 
 [Design exports](/design-export) and tests that run on your computer use US English unless you pass a locale. On Linux, there is no language data, so dates and numbers have one plain English form and only the computer's own time zone and UTC are correct.

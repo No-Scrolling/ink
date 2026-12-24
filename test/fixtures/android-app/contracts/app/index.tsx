@@ -185,6 +185,15 @@ async function observe() {
         new Intl.DateTimeFormat("th-u-ca-buddhist", { year: "numeric", timeZone: "UTC" }).formatToParts(time).find(part => part.type === "year")?.value,
         Intl.DateTimeFormat().resolvedOptions().timeZone,
       ];
+      const clock = (locale?: string, options?: Intl.DateTimeFormatOptions) =>
+        time.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit", timeZone: "UTC", ...options });
+      const clocks: unknown[] = [];
+      for (const setting of ["24", "12", "unset"]) {
+        await fetch(`${origin}/clock/${setting}`);
+        const { locale, hourCycle } = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions();
+        clocks.push([clock(), clock("en-US"), clock("en-GB"), clock(undefined, { hour12: true }), clock(undefined, { hourCycle: "h23" }), locale, hourCycle]);
+      }
+      details.clocks = clocks;
       details.sorted = {
         names: sorted(["Zoe", "élan", "zoe", "Édith", "Adam", "Öst", "Edith", "adam"]),
         swedish: sorted(["zebra", "ängel", "orm", "åska", "öl"], "sv"),
