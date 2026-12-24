@@ -42,6 +42,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 - Calls that read a property go through a register, `js_read` in [`runtime/ink.h`](runtime/ink.h). They are the commonest calls, and this makes them the same instruction, which compresses well.
 - A built-in member is linked if its name is in the program, or fits text that the program joins. A name that comes from elsewhere, such as from a file, finds only members that something else names.
 - `import()` of a module that is not in the bundle gives a promise that rejects.
+- A global from `modules/` is linked if the program names it, or may look for it on the global object. `link.ts` follows `globalThis` through variables. Where it cannot, as when a function takes the object, the program may look for any global that it has as text or as the name of a property.
 - An app cannot compile code while it runs. `new Function` and `eval` throw an error when they are given source code.
 
 To see why a program contains something, set `INK_WHY` to a function of the runtime, a property such as `.normalize` or a prototype such as `PROTO_REGEXP`. The compiler prints the chain of references that leads to it. Set `INK_TIME=1` to print how long compiling took.

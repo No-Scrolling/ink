@@ -283,6 +283,12 @@ export class Library {
       const line = value === "undefined" ? "INSTALL_CONSTANT, UNDEFINED" : value.startsWith("PROTO_") ? `INSTALL_PROTO, ${value}` : value.startsWith("@") ? `INSTALL_CONSTANT, SYMBOL(SYM_${value.slice(1)})` : value.startsWith('"') ? `INSTALL_TEXT, ${keyFor(JSON.parse(value))}` : `INSTALL_CONSTANT, 0x${bitsOf(Number(value))}ull`;
       install(holderOf(constant.holder), `{ ${keyOf(constant.name)}, ${line} }`);
     }
+    // An app can ask for a namespace, such as `console`, without naming a member of it.
+    const namesGlobal = (name: string) => written.has(name) && (usesGlobal || ["js_global", "js_global_or_undefined"].some(read => program.code.includes(`${read}(A_${name})`)));
+    for (const { holder } of [...this.builtins, ...this.constants]) {
+      const space = holderOf(holder);
+      if (space === `HOLDER_${holder.toUpperCase()}` && !holders.has(space) && namesGlobal(holder)) holders.set(space, []);
+    }
     const spaces = [...new Set([...holders.keys()].map(holder => /^HOLDER_(?!STATIC|GLOBAL)(\w+)$/.exec(holder)?.[1]).filter(Boolean) as string[])];
     const chunks = [...used].sort((a, b) => a.order - b.order);
     // Asking whether something is a `Map` makes none, and without any the answer is known.

@@ -7,12 +7,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "./parse.ts";
-import { resolve, type Binding, type Node, type Resolution } from "./scope.ts";
+import { asksForGlobal, keyText, resolve, textOf, type Binding, type Node, type Resolution } from "./scope.ts";
 
 // In the order of `InkEntry` in `ink_program.h`.
 const entryNames = ["app", "worker", "overlay"];
 
-// The globals that Ink writes in JavaScript. A module is linked only when something names one.
+// The globals that Ink writes in JavaScript. A module is linked only when something names one or may look for it
+// on the global object, which has only those that something may look for.
 const globals: Record<string, string[]> = {
   clone: ["structuredClone"],
   encoding: ["TextEncoder", "TextDecoder"],
@@ -51,13 +52,18 @@ export function link(input: string, bundles: (string | undefined)[]): Script {
       orders.set(entry, several ? [entry] : []);
     });
   }
-  const provided = new Map<string, Chunk>();
+  const provided = new Map<string, Chunk>(), sought = soughtGlobals([...chunks.values()]);
+  if (sought.has("globalThis")) provided.set("global", script("globalThis.globalThis = globalThis;"));
   for (let again = true; again;) {
     again = false;
     for (const [module, names] of Object.entries(globals)) {
       const users = [...chunks.values(), ...provided.values()].filter(chunk => names.some(name => chunk.names.undeclared.has(name) && !chunk.imports.has(name)));
-      if (!users.length) continue;
-      if (!provided.has(module)) provided.set(module, { ...script(fs.readFileSync(path.join(import.meta.dirname, "modules", `${module}.js`), "utf8")), exports: new Map(names.map(name => [name, name])) });
+      const shown = names.filter(name => sought.has(name));
+      if (!users.length && (!shown.length || provided.has(module))) continue;
+      if (!provided.has(module)) {
+        const source = fs.readFileSync(path.join(import.meta.dirname, "modules", `${module}.js`), "utf8");
+        provided.set(module, { ...script(source + shown.map(name => `globalThis.${name} = ${name};\n`).join("")), exports: new Map(names.map(name => [name, name])) });
+      }
       for (const chunk of users) for (const name of names) if (chunk.names.undeclared.has(name)) chunk.imports.set(name, { file: module, name });
       again = true;
     }
@@ -66,6 +72,57 @@ export function link(input: string, bundles: (string | undefined)[]): Script {
 }
 
 const single = (node: Node, type: string) => node?.type === type ? node : undefined;
+
+/** The names that a program may look for on the global object. Where that object goes out of sight, they are any that the program has as text or as the name of a property. */
+function soughtGlobals(chunks: Chunk[]): Set<string> {
+  const sought = new Set<string>(), named = new Set<string>();
+  let outOfSight = false;
+  for (const { names, exports } of chunks) {
+    const parents = new Map<Node, Node>(), objects = new Set<Node>();
+    const walk = (node: Node) => {
+      if (node.type === "ThisExpression" ? names.bindingOf.get(node)?.func === names.program : asksForGlobal(node)) objects.add(node);
+      const key = node.type === "MemberExpression" ? node.property : node.type === "Property" ? node.key : undefined;
+      if (key?.type === "Identifier" && !node.computed) named.add(key.name);
+      const text = textOf(node);
+      if (text !== undefined) named.add(text);
+      for (const field in node) for (const child of Array.isArray(node[field]) ? node[field] : [node[field]]) if (child?.type) { parents.set(child, node); walk(child); }
+    };
+    walk(names.program.node);
+    const exported = new Set(exports.values());
+    for (const { node, write } of names.undeclared.get("globalThis") ?? []) if (!write) objects.add(node);
+    // What gives the global object is followed as it is.
+    for (const node of objects) {
+      const parent = parents.get(node)!;
+      const seek = (name: string | undefined) => { if (name === undefined) outOfSight = true; else sought.add(name); };
+      switch (parent.type) {
+        case "ExpressionStatement": case "UnaryExpression": case "IfStatement": break;
+        case "ParenthesizedExpression": case "ChainExpression": case "LogicalExpression": objects.add(parent); break;
+        case "ConditionalExpression": if (parent.test !== node) objects.add(parent); break;
+        case "SequenceExpression": if (parent.expressions.at(-1) === node) objects.add(parent); break;
+        case "MemberExpression": {
+          if (parent.object !== node) { outOfSight = true; break; }
+          const name = parent.computed ? textOf(parent.property) : parent.property.name, around = parents.get(parent)!;
+          if (around.type === "AssignmentExpression" && around.left === parent && around.operator === "=") break;
+          seek(name);
+          if (name === "globalThis") objects.add(parent);
+          break;
+        }
+        case "BinaryExpression": if (parent.operator === "in") seek(textOf(parent.left)); else if (!/^[!=]==?$/.test(parent.operator)) outOfSight = true; break;
+        case "VariableDeclarator":
+          if (parent.id.type === "ObjectPattern") for (const property of parent.id.properties) seek(property.type === "RestElement" ? undefined : property.computed ? textOf(property.key) : keyText(property.key));
+          else {
+            const binding = names.bindingOf.get(parent.id);
+            if (!binding || binding.writes || exported.has(binding.name) && binding.scope === names.program.scope) outOfSight = true;
+            else for (const use of binding.uses) if (!use.declares) objects.add(use.node);
+          }
+          break;
+        default: outOfSight = true;
+      }
+    }
+  }
+  if (outOfSight) for (const name of named) sought.add(name);
+  return sought;
+}
 
 /** A classic script. A bundle is one call of a function around everything, which is left out. */
 function script(source: string): Chunk {
