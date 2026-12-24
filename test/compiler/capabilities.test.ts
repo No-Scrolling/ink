@@ -2,6 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { dirname, resolve } from "node:path";
+import { createContext, runInContext } from "node:vm";
 
 const repository = resolve(import.meta.dir, "../..");
 const plainPage = 'import { Screen, Text } from "ink";\nexport default function Page() { return <Screen><Text>Compiler contract</Text></Screen>; }\n';
@@ -553,3 +554,25 @@ export default function Page() { ${body} return <Screen>${element}</Screen>; }
     expect({ source, drawn: drawnFormats?.sort(), scanned: scannedFormats?.sort() }).toEqual({ source, drawn, scanned });
   })));
 }, 240_000);
+
+// React Compiler has turned these into `undefined`, which only shows as wrong numbers on the screen.
+test.concurrent("BigInt literals keep their values in components and what they call", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "app/index.tsx"), `import { useEffect, useState } from "react";
+import { Screen, Text } from "ink";
+const step = 0xffn;
+export default function Page() {
+  const [total, setTotal] = useState<unknown>(-1n);
+  useEffect(() => setTotal(2n ** 65n + step), []);
+  return <Screen><Text>{\`\${String(total)} \${typeof 1_0n}\`}</Text></Screen>;
+}
+`);
+    expect(await compile(root, true, "native")).toMatchObject({ exitCode: 0 });
+    const operations: unknown[] = [];
+    const context = createContext({ queueMicrotask, setTimeout, clearTimeout, console, performance, __inkNextId: () => 1, __inkPost() {}, __inkCommit: (batch: unknown[]) => operations.push(...batch) });
+    runInContext(await readFile(resolve(root, ".ink/android/assets/app.js"), "utf8"), context);
+    await new Promise(done => setTimeout(done, 100));
+    expect(JSON.stringify(operations)).toContain("-1 bigint");
+    expect(JSON.stringify(operations)).toContain("36893488147419103487 bigint");
+  });
+}, 60_000);
