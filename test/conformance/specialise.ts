@@ -3,15 +3,15 @@
 // into JavaScript, so this only runs the tests that Bun itself passes.
 // Usage: bun test/conformance/specialise.ts [--filter TEXT] [--jobs N]
 import vm from "node:vm";
-import { availableParallelism } from "node:os";
 import { parseArgs } from "node:util";
 import { specialise } from "../../crates/ink-runtime/native/specialise";
+import { processors, withTurn } from "../turns";
 import { load, select, type Test } from "./load";
 
 const { values } = parseArgs({
   options: {
     filter: { type: "string" },
-    jobs: { type: "string", default: String(availableParallelism()) },
+    jobs: { type: "string", default: String(processors) },
     // Runs one test in every `jobs`, starting at this one.
     part: { type: "string" },
   },
@@ -51,13 +51,17 @@ async function run(script: string, { async, negative }: Test): Promise<string> {
 }
 
 if (values.part === undefined) {
-  const parts = Array.from({ length: jobs }, (_, part) => Bun.spawn(
-    [process.execPath, import.meta.path, "--part", String(part), "--jobs", String(jobs), ...values.filter ? ["--filter", values.filter] : []],
-    { stdout: "pipe", stderr: "inherit" }));
+  const parts = Array.from({ length: jobs }, (_, part) => withTurn(async () => {
+    const child = Bun.spawn(
+      [process.execPath, import.meta.path, "--part", String(part), "--jobs", String(jobs), ...values.filter ? ["--filter", values.filter] : []],
+      { stdout: "pipe", stderr: "inherit" });
+    return { stdout: await new Response(child.stdout).text(), code: await child.exited };
+  }));
   let ran = 0, failed = 0;
   for (const part of parts) {
-    const lines = (await new Response(part.stdout).text()).trimEnd().split("\n"), [tests, failures] = lines.pop()!.split(" ").map(Number);
-    if (await part.exited || Number.isNaN(tests)) throw new Error("A part of the tests did not run to its end.");
+    const { stdout, code } = await part;
+    const lines = stdout.trimEnd().split("\n"), [tests, failures] = lines.pop()!.split(" ").map(Number);
+    if (code || Number.isNaN(tests)) throw new Error("A part of the tests did not run to its end.");
     for (const line of lines) console.log(line);
     ran += tests;
     failed += failures;

@@ -16,13 +16,21 @@ The suite is not part of the default suites. On a 12-core Mac, QuickJS takes und
 
 Add `--filter TEXT` to run the tests whose path contains the text.
 
-The runner uses as many jobs as there are processors. To change that, add `--jobs N` to `bun test/conformance/run.ts`. Compiled tests share a library in groups of 40, because macOS takes a while to check each new library. One loaded compiler compiles many tests, but each still becomes a program of its own, the way an app does, and runs its own program in its own process.
+The runner uses as many jobs as there are processors. To change that, add `--jobs N` to `bun test/conformance/run.ts`. Compiled tests share a library in groups of 40, because macOS takes a while to check each new library. One loaded compiler compiles many tests.
 
 ## What the suite checks
 
 - [`slice.ts`](slice.ts) lists what is in the slice, and gives a reason for every exclusion.
 - [`expected/`](expected) lists the tests that fail on each engine, under a `#` line that gives the reason.
 - A run fails when a test that is not listed fails, or when a listed test passes. The lists only change on purpose.
+
+Twenty compiled tests share a program, because most of a program is the runtime. Each test is an entry of it, as the worker of an app is, with a heap and a process of its own. A test that fails in a shared program runs again alone, and that result counts.
+
+Sharing can hide a mistake in what the compiler leaves out, because one test can bring in what another lacks. The tests in `expected/` and those that build with the release flags are therefore always alone. To run every test alone, add `--alone`:
+
+```sh
+bun test/conformance/run.ts --alone
+```
 
 Each test runs in its own process, so a crash or a hang fails only that test. Both engines run tests as strict code, which is how they run apps.
 

@@ -33,9 +33,10 @@ export interface Script {
 interface Manifest { web?: string; entries: Record<string, { file: string; order: string[] }> }
 interface Chunk { text: string; names: Resolution; exports: Map<string, string>; imports: Map<string, { file: string; name: string }>; segment?: string }
 
-/** The input is a bundle for each entry, or the manifest of a release whose entries share chunks. */
+/** The input is a bundle for each entry, or the manifest of a release whose entries share chunks. Tests link up to 32 entries. */
 export function link(input: string, bundles: (string | undefined)[]): Script {
   const manifest: Manifest | undefined = input.endsWith(".json") ? JSON.parse(fs.readFileSync(input, "utf8")) : undefined;
+  const entries = manifest ? entryNames : bundles.map((_, index) => entryNames[index] ?? `entry${index}`);
   const chunks = new Map<string, Chunk>();
   const orders = new Map<string, string[]>();
   if (manifest) {
@@ -44,7 +45,7 @@ export function link(input: string, bundles: (string | undefined)[]): Script {
     for (const [entry, { file, order }] of Object.entries(manifest.entries)) { readModule(directory, file, chunks); orders.set(entry, order); }
   } else {
     const several = bundles.filter(Boolean).length > 1;
-    entryNames.forEach((entry, index) => {
+    entries.forEach((entry, index) => {
       if (!bundles[index]) return;
       const chunk = script(fs.readFileSync(bundles[index], "utf8"));
       if (several) chunk.segment = entry;
@@ -68,7 +69,7 @@ export function link(input: string, bundles: (string | undefined)[]): Script {
       again = true;
     }
   }
-  return join(new Map([...provided, ...chunks]), orders);
+  return join(new Map([...provided, ...chunks]), orders, entries);
 }
 
 const single = (node: Node, type: string) => node?.type === type ? node : undefined;
@@ -164,7 +165,7 @@ function readModule(directory: string, file: string, chunks: Map<string, Chunk>)
   chunks.set(file, { text, names: resolve(tree), exports, imports });
 }
 
-function join(chunks: Map<string, Chunk>, orders: Map<string, string[]>): Script {
+function join(chunks: Map<string, Chunk>, orders: Map<string, string[]>, entries: string[]): Script {
   // A name stays as it is unless another chunk uses the same one.
   const users = new Map<string, number>(), all = [...chunks.values()];
   for (const { names } of all) for (const name of new Set([...names.program.scope.names.keys(), ...names.undeclared.keys()])) users.set(name, (users.get(name) ?? 0) + 1);
@@ -231,7 +232,7 @@ function join(chunks: Map<string, Chunk>, orders: Map<string, string[]>): Script
   const places = pieces.map(piece => { const start = text.length; text += `${piece.text}\n;\n`; return { start, end: text.length }; });
   return {
     text, places,
-    entries: entryNames.map(entry => (orders.get(entry) ?? []).flatMap(segment => pieces.flatMap((piece, index) => piece.segment === segment ? [index] : []))),
-    mask: entryNames.reduce((mask, entry, index) => orders.has(entry) ? mask | 1 << index : mask, 0),
+    entries: entries.map(entry => (orders.get(entry) ?? []).flatMap(segment => pieces.flatMap((piece, index) => piece.segment === segment ? [index] : []))),
+    mask: entries.reduce((mask, entry, index) => orders.has(entry) ? mask | 1 << index : mask, 0) >>> 0,
   };
 }
