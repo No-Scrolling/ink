@@ -499,7 +499,8 @@ export class Flow {
       const setter = this.#setter(of, name);
       if (setter) { this.#call(this.#read(setter), thing(of), { list: [value] }, of.node); return; }
     }
-    if (of.base === "Array" && name === "length") { this.#convert(value); this.#mix(of); return; }
+    if (of.base === "Array" && name === "length") { this.#convert(value); this.#mix(of); if (value.only?.is !== 0) this.#skip(of); return; }
+    if (isList(of) && /^\d+$/.test(name) && !of.sure.has(name)) this.#skip(of);
     if (hasPower(of, name)) { this.#escape(value); this.#escapeThing(of); return; }
     if (of.func && name === "prototype" && !of.func.arrow) { this.#give(this.#prototypeOf(of), value); return; }
     this.#give(this.#property(of, name), value);
@@ -533,6 +534,7 @@ export class Flow {
       if (each.symbol !== undefined) continue;
       this.#read(each.form);
       for (const { set } of each.accessors?.values() ?? []) if (set) this.#call(this.#read(set), thing(each), { list: [value] }, each.node);
+      if (isList(each)) this.#skip(each);
       if (isList(each) && !each.wild && !isNumber(key)) { each.wild = true; this.#wake(each.form); }
       this.#give(this.#others(each), value);
     }
@@ -558,6 +560,9 @@ export class Flow {
 
   /** What is in an array can be anywhere in it. */
   #mix(of: Thing) { if (!of.mixed) { of.mixed = true; this.#wake(of.form); } }
+
+  /** An array can have places that nothing was put in, which a loop gives as `undefined`. */
+  #skip(of: Thing) { if (!of.inside.has("holes")) { this.#inside(of, "holes"); this.#wake(of.form); } }
 
   #copy(into: Thing, id: string, value: Value, without: Set<string>, partly = false) {
     let from = into.inside.get(id);
@@ -1261,7 +1266,7 @@ export class Flow {
         const made = this.#thing(node, "", made => { made.base = "Array"; });
         let known = true;
         node.elements.forEach((each: Node, index: number) => {
-          if (!each) return;
+          if (!each) { this.#skip(made); return; }
           if (each.type === "SpreadElement") { known = false; this.#give(this.#others(made), this.#iterate(this.#expression(each.argument))); return; }
           const value = this.#expression(each);
           if (!known) this.#give(this.#others(made), value);
@@ -1929,7 +1934,7 @@ export class Flow {
     });
     add("Array new:Array", function (_, args, node, make) {
       const made = this.#array(node, make, args.list.length === 1 && !args.rest && !args.list[0].any && !args.list[0].objects?.size && ![...args.list[0].consts ?? []].some(each => typeof each !== "number") ? NOTHING : every(args));
-      this.#inside([...made.objects!][0], "holes");
+      this.#skip([...made.objects!][0]);
       return made;
     });
     handlers["new Array"] = handlers["new:Array"];
