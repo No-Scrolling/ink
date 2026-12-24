@@ -64,8 +64,9 @@ function capabilitiesOf(type, packageName, props) {
 // What an element of a type that is not known can need.
 const everyElement = ["every-element", "ui-canvas", "ui-lists", "ui-playing", "ui-messages", "image", "network", "text-input"];
 const inspectedNativeModules = new Set();
-// What modules take from React that Ink does not have. By name it fails as any import does, but as a property it would only be undefined.
-const missingFromReact = new Map();
+// What modules use that Ink does not have, but that nothing else refuses before the app runs. Something of React fails by name as
+// any import does, but as a property it would only be undefined.
+const unsupported = new Map();
 const reactExports = async file => new Set(new Bun.Transpiler({ loader: "ts" }).scan(await Bun.file(resolve(frameworkDirectory, file)).text()).exports);
 // Modules which make elements of types that are not written there.
 const makersOfAny = new Set();
@@ -291,15 +292,21 @@ function htmlDecoder(...args) {
             if (name) reactNames.set(name.text, { from, exports: await reactExports(reactFiles[from]) });
           }
         }
+        const own = path.startsWith(root + "/") && !path.includes("/node_modules/");
+        const refuse = (node, text) => {
+          const { line } = source.getLineAndCharacterOfPosition(node.getStart());
+          unsupported.set(path, [...unsupported.get(path) ?? [], { own, text: `${path}:${line + 1}: ${text}` }]);
+        };
         function visit(node) {
           if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && !ts.isPartOfTypeNode(node)) {
             const react = reactNames.get(node.expression.text), name = node.name.text;
             if (react && !react.exports.has(name) && !(name in Object.prototype)) {
-              const { line } = source.getLineAndCharacterOfPosition(node.getStart());
-              const own = path.startsWith(root + "/") && !path.includes("/node_modules/");
-              missingFromReact.set(path, [...missingFromReact.get(path) ?? [], { own, text: `${path}:${line + 1}: Ink does not have \`${name}\` from "${react.from}"` }]);
+              refuse(node, `Ink does not have \`${name}\` from "${react.from}"`);
             }
           }
+          // TypeScript allows the elements of a page, which come with React's types.
+          if (ts.isJsxOpeningLikeElement(node) && ts.isIdentifier(node.tagName) && /^[a-z]/.test(node.tagName.text)) refuse(node, `Ink has no <${node.tagName.text}> element; use the components of "ink"`);
+          if (own && (ts.isAwaitExpression(node) || ts.isForOfStatement(node) && node.awaitModifier) && !ts.findAncestor(node, ts.isFunctionLike)) refuse(node, "`await` works only inside an async function");
           // The web shim installs all globals lazily. Only consumers need the
           // optional socket transport; inspecting the shim itself would retain it.
           if (packageName !== "@ink/network" && packageName !== "ink" && ts.isIdentifier(node)) {
@@ -636,7 +643,7 @@ if (!result.success) { for (const log of result.logs) console.error(log); proces
 const warnings = [];
 {
   const used = new Set(Object.values(result.metafile.outputs).flatMap(({ inputs }) => Object.keys(inputs).filter(path => inputs[path].bytesInOutput).map(path => resolve(bundleDirectory, path))));
-  const missing = [...missingFromReact].flatMap(([path, items]) => used.has(path) ? items : []);
+  const missing = [...unsupported].flatMap(([path, items]) => used.has(path) ? items : []);
   const failures = missing.filter(({ own }) => own);
   for (const { text } of failures) console.error(`error: ${text}`);
   if (failures.length) process.exit(1);

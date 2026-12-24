@@ -115,6 +115,18 @@ export default () => <Label label="x" />;`;
   });
 });
 
+// TypeScript accepts both, so nothing else names the line before a release is compiled or started.
+test("a build fails when the app uses an element of a page or waits outside a function", async () => {
+  await project(async (_root, build) => {
+    for (const development of [false, true]) {
+      await expect(build('import { Text } from "ink";\nexport default () => <Text>\n<span>x</span></Text>;', development)).rejects.toThrow('app.tsx:3: Ink has no <span> element; use the components of "ink"');
+    }
+    const waits = (wait: string) => build(`import { Text } from "ink";\n${wait}\nexport default () => <Text>{name}</Text>;`);
+    await expect(waits('const name = await Promise.resolve("x");')).rejects.toThrow("app.tsx:2: `await` works only inside an async function");
+    await waits('let name = ""; void (async () => { name = await Promise.resolve("x"); })();');
+  });
+});
+
 // The app may never get there, so it is built and its developer is told.
 test("a release warns when a package uses something of React that Ink does not have", async () => {
   await project(async (root, build) => {
