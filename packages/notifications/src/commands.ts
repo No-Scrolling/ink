@@ -8,8 +8,9 @@ export interface NotificationContent {
   href?: Destination;
   data?: string;
 }
-async function command(operation: string, payload: unknown): Promise<void> {
-  const value: unknown = JSON.parse(await callNative("notifications", operation, payload));
+// Each method makes its own call, from which a release sees whether it needs alarms.
+async function settle(result: Promise<string>): Promise<void> {
+  const value: unknown = JSON.parse(await result);
   if (typeof value !== "object" || value === null || !("status" in value)) throw new NativeError("protocol", "Invalid notification result");
   if (value.status === "idle") return;
   if (value.status !== "error" || !("error" in value)) throw new NativeError("protocol", "Invalid notification result");
@@ -24,11 +25,11 @@ export function notificationError(value: unknown): NativeError {
   return new NativeError(value.kind, value.message, "retryable" in value && value.retryable === true);
 }
 export const notifications = {
-  show(notification: NotificationContent) { return command("schedule", { ...notification, delayMs: 0 }); },
+  show(notification: NotificationContent) { return settle(callNative("notifications", "show", notification)); },
   schedule({ at, ...notification }: NotificationContent & { at: number; exact?: boolean }) {
     if (!Number.isSafeInteger(at) || at < 0) return Promise.reject(new RangeError("Notification time must be a non-negative timestamp in milliseconds"));
-    return command("schedule", { ...notification, triggerAtMs: at });
+    return settle(callNative("notifications", "schedule", { ...notification, triggerAtMs: at }));
   },
-  cancel(id: string) { return command("cancel", { id }); },
+  cancel(id: string) { return settle(callNative("notifications", "cancel", { id })); },
 };
 

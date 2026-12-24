@@ -8,6 +8,13 @@ const repository = resolve(import.meta.dir, "../..");
 // A release asks for nothing that its code cannot use, and for all that it can. The permissions expected here are those
 // that Android's documentation names for what each app does, and not taken from Ink's own catalogue.
 interface App { imports?: string; code?: string; action?: string; element?: string }
+const network = ["ACCESS_NETWORK_STATE", "INTERNET"];
+const notify = { imports: 'import { notifications } from "@ink/notifications";' }, note = '{ id: "a", title: "a", body: "a" }';
+const reminder = ["POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED"], exactReminder = [...reminder, "SCHEDULE_EXACT_ALARM"];
+const locate = { imports: 'import { location } from "@ink/location";' }, positions = ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"];
+const tracking = [...positions, "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_LOCATION", "POST_NOTIFICATIONS"];
+const pick = { imports: 'import { MediaPicker } from "@ink/files/media";' }, library = { imports: 'import { mediaLibrary } from "@ink/files/library";' };
+const media = ["READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO"], manage = ["MANAGE_EXTERNAL_STORAGE", "MANAGE_MEDIA"];
 const cases: Record<string, App & { permissions: string[] }> = {
   "an app without native features": { permissions: [] },
 
@@ -35,8 +42,56 @@ const cases: Record<string, App & { permissions: string[] }> = {
   },
   "contacts loaded on demand": { action: 'void import("@ink/contacts").then(({ contacts }) => contacts.list());', permissions: ["READ_CONTACTS"] },
   "a map": {
-    imports: 'import { MapView } from "@ink/maps";', element: "<MapView initialCentre={{ latitude: 0, longitude: 0 }} />", permissions: ["ACCESS_NETWORK_STATE", "INTERNET"],
+    imports: 'import { MapView } from "@ink/maps";', element: "<MapView initialCentre={{ latitude: 0, longitude: 0 }} />", permissions: network,
   },
+
+  // Notifications: https://developer.android.com/develop/ui/views/notifications/notification-permission,
+  // https://developer.android.com/develop/background-work/services/alarms
+  "a notification shown at once": { ...notify, action: `void notifications.show(${note});`, permissions: ["POST_NOTIFICATIONS"] },
+  "a cancelled notification": { ...notify, action: 'void notifications.cancel("a");', permissions: ["POST_NOTIFICATIONS"] },
+  "the notification that opened the app": {
+    imports: 'import { useNotificationTap } from "@ink/notifications";', code: "function Tap() { const { state } = useNotificationTap(); return <Text>{state.status}</Text>; }", element: "<Tap />", permissions: ["POST_NOTIFICATIONS"],
+  },
+  "a reminder": { ...notify, action: `void notifications.schedule({ ...${note}, at: Date.now() + 1e5 });`, permissions: reminder },
+  "a reminder that is not exact": { ...notify, action: `void notifications.schedule({ ...${note}, at: Date.now() + 1e5, exact: false });`, permissions: reminder },
+  "an exact reminder": { ...notify, action: `void notifications.schedule({ ...${note}, at: Date.now() + 1e5, exact: true });`, permissions: exactReminder },
+  "a reminder that can be exact": { ...notify, action: `void notifications.schedule({ ...${note}, at: Date.now() + 1e5, exact: Date.now() % 2 > 0 });`, permissions: exactReminder },
+  "a reminder that comes from data": { ...notify, action: 'void notifications.schedule(JSON.parse(String(Date.now())));', permissions: exactReminder },
+  "a reminder with options from elsewhere": {
+    ...notify, code: "function remind(options: object) { return notifications.schedule({ id: \"a\", title: \"a\", body: \"a\", at: 1, ...options }); }", action: "void remind({}); void remind({ exact: true });", permissions: exactReminder,
+  },
+  "a reminder that asks for exact alarms": {
+    imports: `${notify.imports}\nimport { lightos } from "@ink/lightos";`, action: `void lightos.requestExactPermission(); void notifications.schedule({ ...${note}, at: 1 });`, permissions: exactReminder,
+  },
+  "a reminder that is never set": { ...notify, code: "export function remind() { return notifications.schedule({ id: \"a\", title: \"a\", body: \"a\", at: 1, exact: true }); }", action: `void notifications.show(${note});`, permissions: ["POST_NOTIFICATIONS"] },
+  "notifications passed on whole": { ...notify, action: "console.log(notifications);", permissions: exactReminder },
+
+  // Location: https://developer.android.com/develop/sensors-and-location/location/permissions,
+  // https://developer.android.com/develop/background-work/services/fgs/service-types#location
+  "the location saved in LightOS": { ...locate, action: "void location.default();", permissions: [] },
+  "the location saved in LightOS, once location is allowed": {
+    imports: `${locate.imports}\nimport { lightos } from "@ink/lightos";`, action: 'void lightos.requestPermission("location-approximate").then(() => location.default());', permissions: positions,
+  },
+  "the current position": { ...locate, action: "void location.current();", permissions: positions },
+  "a watch of the position": { ...locate, action: "void (async () => { for await (const fix of location.watch()) console.log(fix); })();", permissions: positions },
+  "tracking": { ...locate, action: "void location.startTracking();", permissions: tracking },
+  "a location method chosen on the phone": { ...locate, action: 'void location[Date.now() % 2 ? "current" : "startTracking"]();', permissions: tracking },
+
+  // Photos and videos: https://developer.android.com/about/versions/14/changes/partial-photo-video-access. Previews come through the image loader.
+  "a picker of photos": { ...pick, element: '<MediaPicker kind="image" onSelect={() => {}} />', permissions: ["READ_MEDIA_IMAGES", ...network] },
+  "a picker of videos": { ...pick, element: '<MediaPicker kind="video" onSelect={() => {}} />', permissions: ["READ_MEDIA_VIDEO", ...network] },
+  "a picker of both": { ...pick, element: "<MediaPicker onSelect={() => {}} />", permissions: [...media, ...network] },
+  "a picker for each": { ...pick, element: '<><MediaPicker kind="image" onSelect={() => {}} /><MediaPicker kind="video" onSelect={() => {}} /></>', permissions: [...media, ...network] },
+  "a picker whose kind comes from data": { ...pick, element: "<MediaPicker kind={JSON.parse(String(Date.now()))} onSelect={() => {}} />", permissions: [...media, ...network] },
+  "a picker with properties from data": { ...pick, element: '<MediaPicker kind="image" onSelect={() => {}} {...JSON.parse(String(Date.now()))} />', permissions: [...media, ...network] },
+  "a picker of photos after asking for both": {
+    imports: `${pick.imports}\nimport { lightos } from "@ink/lightos";`, action: 'void lightos.requestPermission("photos-and-videos");', element: '<MediaPicker kind="image" onSelect={() => {}} />', permissions: [...media, ...network],
+  },
+  "a list of photos": { ...library, action: 'void mediaLibrary.list({ kind: "image" });', permissions: ["READ_MEDIA_IMAGES"] },
+  "a list of everything": { ...library, action: "void mediaLibrary.list();", permissions: media },
+  // Changing items without asking about each: https://developer.android.com/reference/android/Manifest.permission#MANAGE_MEDIA
+  "deleting photos and videos": { ...library, action: 'void mediaLibrary.remove(["image:1"]);', permissions: [...media, ...manage] },
+  "rotating photos": { ...library, action: 'void mediaLibrary.rotate("image:1", 90);', permissions: ["READ_MEDIA_IMAGES", ...manage] },
 };
 
 beforeAll(() => {
@@ -75,7 +130,8 @@ function release({ imports = "", code = "", action = "", element = "" }: App, fi
       });
       const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
       if (exitCode) throw new Error(stdout + stderr);
-      return JSON.parse(await readFile(resolve(root, ".ink/android/assets/ink-capabilities-v1.json"), "utf8")) as Built;
+      const read = async (path: string) => JSON.parse(await readFile(resolve(root, ".ink", path), "utf8"));
+      return await read("android/assets/ink-capabilities-v1.json") as Built;
     } finally { await rm(root, { recursive: true, force: true }); }
   });
   turns[turn] = result.then(() => {}, () => {});
@@ -87,13 +143,23 @@ for (const [name, { permissions, ...app }] of Object.entries(cases)) {
 }
 
 test.concurrent("loading a package on demand brings what importing it does", async () => {
+  const cancel = 'notifications.cancel("a")';
   const [onDemand, imported] = await Promise.all([
-    release({ action: 'void import("@ink/notifications").then(({ notifications }) => notifications.cancel("a"));' }),
-    release({ imports: 'import * as everything from "@ink/notifications";', action: "console.log(everything);" }),
+    release({ action: `void import("@ink/notifications").then(({ notifications }) => ${cancel});` }),
+    release({ ...notify, action: `void ${cancel};` }),
   ]);
+  expect(onDemand.capabilities).toEqual(imported.capabilities);
   // Neither opens a browser nor shares anything.
   expect(onDemand.capabilities).not.toContain("external");
-  expect(onDemand.capabilities).toEqual(imported.capabilities);
+}, 120_000);
+
+test.concurrent("a permission that the app asks for is kept for what its worker and overlay do", async () => {
+  const worker = 'import { mediaLibrary } from "@ink/files/library";\nimport { defineTask } from "@ink/background";\nexport const scan = defineTask({ id: "scan", decode: () => null, run: async () => { await mediaLibrary.list({ kind: "image" }); } });\n';
+  const overlay = 'import { defineOverlay } from "@ink/overlays";\nimport { location } from "@ink/location";\nimport { Text } from "ink";\nexport const here = defineOverlay({ id: "here", decode: () => null, component: () => <Text onPress={() => { void location.current(); }}>Here</Text> });\n';
+  const config = '\n[background]\nentry = "./workers.ts"\n[overlays]\nentry = "./overlays.tsx"\nhost = "application"\n';
+  const asks = { imports: 'import { lightos } from "@ink/lightos";', action: 'void lightos.requestPermission("photos-and-videos");' };
+  const has = permissionsOf(await release(asks, { "workers.ts": worker, "overlays.tsx": overlay }, config));
+  expect(has.filter(name => /MEDIA_(IMAGES|VIDEO)|LOCATION|MANAGE/.test(name))).toEqual([...positions, ...media]);
 }, 120_000);
 
 test.concurrent("only the barcode formats of shipped code are drawn and scanned", async () => {
