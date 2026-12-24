@@ -84,6 +84,12 @@ let passiveFlags: number[] = [];
 let scheduled = false;
 let working = false;
 let batching = 0;
+/** How many renders in a row were asked for while the one before committed. */
+let nested = 0;
+/** How many in a row the passive effects of the one before asked for. */
+let repeated = 0;
+/** Render at the next frame. Only an app with passive effects can loop through them and has this. */
+let nextFrame: (() => void) | null = null;
 const roots: Fiber[] = [];
 
 /** Render everything again, as after an error boundary or a suspended render. */
@@ -104,8 +110,18 @@ export function isRendering() { return rendering !== null; }
 
 // Scheduling
 
+const NESTED_LIMIT = 50;
+/** Fewer than the commits which the host queues, so that an endless loop cannot fill its queue and stop the app. */
+const PACED_AFTER = 100;
+const tooMany = () => new Error("Too many re-renders. Ink limits the number of renders to prevent an infinite loop.");
+
 export function schedule(fiber: Fiber) {
   if (fiber.unmounted) return;
+  if (nested > NESTED_LIMIT) {
+    // Thrown where the update is made, so that a boundary around the component which loops can take it.
+    nested = 0;
+    throw tooMany();
+  }
   invalidate(fiber);
   wake();
 }
@@ -113,14 +129,15 @@ export function invalidate(fiber: Fiber) {
   fiber.dirty = true;
   for (let parent = fiber.parent; parent && !parent.childDirty; parent = parent.parent) parent.childDirty = true;
 }
+function waiting() {
+  for (let i = 0; i < roots.length; i++) if (roots[i].dirty || roots[i].childDirty) return true;
+  return false;
+}
 function wake() {
-  if (scheduled || working || batching) return;
-  for (let i = 0; i < roots.length; i++) {
-    if (!roots[i].dirty && !roots[i].childDirty) continue;
-    scheduled = true;
-    queueMicrotask(flush);
-    return;
-  }
+  if (scheduled || working || batching || !waiting()) return;
+  scheduled = true;
+  if (repeated > PACED_AFTER && nextFrame) nextFrame();
+  else queueMicrotask(flush);
 }
 
 /** Render pending updates now, before returning to the caller. */
@@ -130,13 +147,9 @@ export function flush() {
   working = true;
   let failure: { error: unknown } | undefined;
   try {
-    for (let pass = 0; ; pass++) {
+    do {
       // Updates from layout effects render before the screen changes.
       flushPassive();
-      let dirty = false;
-      for (const root of roots) if (root.dirty || root.childDirty) dirty = true;
-      if (!dirty) break;
-      if (pass === 50) throw new Error("Too many re-renders. Ink limits the number of renders to prevent an infinite loop.");
       for (let i = 0; i < roots.length; i++) {
         const root = roots[i];
         if (!root.dirty && !root.childDirty) continue;
@@ -148,10 +161,18 @@ export function flush() {
         }
         commit();
       }
-    }
+      nested = waiting() ? nested + 1 : 0;
+    } while (nested);
+    flushPassive();
   } finally {
     working = false;
   }
+  repeated = waiting() ? repeated + 1 : 0;
+  if (process.env.NODE_ENV === "development") {
+    if (repeated === NESTED_LIMIT) console.error("Maximum update depth exceeded. This can happen when a component calls setState inside useEffect, but useEffect either doesn't have a dependency array, or one of the dependencies changes on every render.");
+  }
+  // What passive effects set renders in a job of its own, so that the host takes input in between.
+  wake();
   if (failure) throw failure.error;
 }
 
@@ -182,11 +203,15 @@ export function updateRoot(root: Fiber, children: unknown) {
 }
 
 // An error which nothing catches stops the app, so the last screen is left as it is.
+export function uncaught(error: unknown) {
+  queueMicrotask(() => { throw error; });
+}
 export function handleError(fiber: Fiber, error: unknown) {
-  for (let parent = fiber.parent; parent; parent = parent.parent) {
+  // A boundary whose fallback fails every time does not get another turn.
+  if (nested <= NESTED_LIMIT) for (let parent = fiber.parent; parent; parent = parent.parent) {
     if (!parent.unmounted && parent.kind?.catch?.(parent, error)) return;
   }
-  queueMicrotask(() => { throw error; });
+  uncaught(error);
 }
 /** Forget what a subtree asked for, when it is not going to be rendered. */
 export function settle(fiber: Fiber) {
@@ -249,7 +274,7 @@ export function renderComponent(fiber: Fiber, render: (props: any, second?: any)
   let children: unknown;
   stateChanged = false;
   for (let attempt = 0; ; attempt++) {
-    if (attempt === 25) throw new Error("Too many re-renders. Ink limits the number of renders to prevent an infinite loop.");
+    if (attempt === 25) throw tooMany();
     rendering = fiber;
     hookIndex = 0;
     renderUpdate = false;
@@ -782,7 +807,19 @@ export function effect(phase: number, create: () => unknown, deps: readonly unkn
   }
   hookIndex++;
 }
-export function useEffect(create: () => unknown, deps?: readonly unknown[]) { effect(PASSIVE, create, deps); }
+let framed = false;
+function flushNextFrame() {
+  if (framed) return;
+  framed = true;
+  setTimeout(() => {
+    framed = false;
+    flush();
+  }, 16);
+}
+export function useEffect(create: () => unknown, deps?: readonly unknown[]) {
+  nextFrame = flushNextFrame;
+  effect(PASSIVE, create, deps);
+}
 export function useLayoutEffect(create: () => unknown, deps?: readonly unknown[]) { effect(LAYOUT, create, deps); }
 export function useInsertionEffect(create: () => unknown, deps?: readonly unknown[]) { effect(INSERTION, create, deps); }
 

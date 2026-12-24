@@ -248,6 +248,18 @@ fn canvas_path_queue_accounts_for_all_retained_coordinates() {
 }
 
 #[test]
+fn an_endless_loop_of_effects_leaves_room_for_input() {
+    let (runtime, events) = compiled_runtime("runtime", "bridge");
+    runtime.send(parsed(json!({"type":"test", "command":"loop", "value":true}))).unwrap();
+    message(&events, |value| value["label"] == "looping");
+    runtime.send(parsed(json!({"type":"test", "command":"echo", "value":"during"}))).unwrap();
+    assert_eq!(message(&events, |value| value["label"] == "echo")["value"], "during");
+    runtime.send(parsed(json!({"type":"test", "command":"loop", "value":false}))).unwrap();
+    runtime.send(parsed(json!({"type":"test", "command":"echo", "value":"after"}))).unwrap();
+    assert_eq!(message(&events, |value| value["label"] == "echo")["value"], "after");
+}
+
+#[test]
 fn stopping_interrupts_an_infinite_microtask_chain_and_closes_delivery() {
     let (runtime, events) = spawn(source_script(
         "Promise.resolve().then(function again() { return Promise.resolve().then(again); });",

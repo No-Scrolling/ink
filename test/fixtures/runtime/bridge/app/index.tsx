@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Screen, Text } from "ink";
 import { callNative, callNativeBytes, NativeError, onNativeMessage } from "ink/native";
 
@@ -43,12 +44,24 @@ onNativeMessage("test", (message) => {
       );
     }
     queueMicrotask(() => report("pending-sent", message.round));
-  } else if (command === "echo") report("echo", message.value);
+  } else if (command === "loop") loop(message.value as boolean);
+  else if (command === "echo") report("echo", message.value);
 });
+let loop: (value: boolean) => void;
+/** The mistake of an effect without dependencies which sets state every time. */
+function Endless() {
+  const [count, setCount] = useState(0);
+  useEffect(() => setCount(count + 1));
+  if (count === 150) report("looping", count);
+  return <Text>{count}</Text>;
+}
 export default function App() {
+  const [looping, setLooping] = useState(false);
+  loop = setLooping;
   return (
     <Screen>
       <Text>Runtime fixture</Text>
+      {looping && <Endless />}
     </Screen>
   );
 }
