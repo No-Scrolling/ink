@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { expectPosts, expectSameAsBun } from "./native-program";
+import { expectPosts, expectSameAsBun, minute } from "./native-program";
 
 const compiled = test.skipIf(process.arch !== "arm64");
 
@@ -16,7 +16,7 @@ compiled("objects can have any number of keys", () => expectSameAsBun(`
   const child = Object.create(record), copy = { ...record };
   delete record.key70000;
   post([wrong, Object.keys(record).length, Object.keys(copy).length, child.key199999, child.key66000, child.key66000, copy.key70000, "key70000" in record].join());
-`), 60_000);
+`), minute);
 
 // Were each name kept, these would need more memory than a program may have. Were each looked for among all
 // that came before, it would take hours.
@@ -28,7 +28,7 @@ compiled("a program can go through millions of names", () => expectPosts(`
     total += made["message-with-a-long-name-" + i];
   }
   post(String(total));
-`, String(4000000 * 3999999 / 2)), 60_000);
+`, String(4000000 * 3999999 / 2)), minute);
 
 // Every way to hold on to a name while others come and go and take the numbers of those that are free.
 compiled("a name stays for as long as anything has it", () => expectSameAsBun(`
@@ -67,7 +67,7 @@ compiled("a name stays for as long as anything has it", () => expectSameAsBun(`
   try { const missing = null; missing["absent" + churn(300)]; } catch (error) { message = error.constructor.name; }
   out.push(message);
   Promise.all([later(1), later(2), later(3)]).then(all => post(out.concat(all).join("|")));
-`, ["-DCOLLECT_EVERY=7"]), 60_000);
+`, ["-DCOLLECT_EVERY=7"]), minute);
 
 // Objects of the same names in the same order share a shape however many others there are.
 compiled("objects of many different shapes keep to their own", () => expectSameAsBun(`
@@ -82,7 +82,7 @@ compiled("objects of many different shapes keep to their own", () => expectSameA
     bare.push(child.label + child.own);
   }
   post(rows.map(row => Object.entries(row).join()).join(";") + bare.join());
-`), 60_000);
+`), minute);
 
 // Prototypes with room for five to twenty properties, which an object without a prototype must not come to have.
 compiled("a hidden property of an object without a prototype is its own", () => expectSameAsBun(`
@@ -97,7 +97,7 @@ compiled("a hidden property of an object without a prototype is its own", () => 
     Object.defineProperty(bare, name, { value: name });
     return [bare[name], Object.getPrototypeOf(bare) === null].join();
   }).join(";"));
-`), 60_000);
+`), minute);
 
 // More different strings than 16 bits count. Without optimisation, because C takes minutes over a list this long.
 compiled("a very large program keeps its names apart", () => {
@@ -108,4 +108,4 @@ compiled("a very large program keeps its names apart", () => {
     function lateName() {}
     post([all.length, all[65999], JSON.stringify(late), lateName.name, late.lateTwo].join());
   `, ["-O0"]);
-}, 60_000);
+}, minute);

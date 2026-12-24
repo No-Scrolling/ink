@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { expectSameAsBun } from "./native-program";
+import { expectSameAsBun, minute } from "./native-program";
 
 // The runtime saves work by letting values share memory, or change in place. No program may notice.
 
@@ -14,7 +14,7 @@ test("text that grows in place does not change the text it grew from", () => exp
   }
   const doubled = \`\${text}\${text}\`;
   post(JSON.stringify([ends, start.length, text.slice(290), doubled === text + text, doubled.length]));
-`), 60_000);
+`), minute);
 
 test("copies of arrays are apart, and keep holes only where they should", () => expectSameAsBun(`
   const from = [1, , 3, "four"], object = {};
@@ -33,7 +33,7 @@ test("copies of arrays are apart, and keep holes only where they should", () => 
   const spreadable = Object.assign([1, 2], { [Symbol.isConcatSpreadable]: false });
   post(JSON.stringify([from, copies, Object.values(copies).map(holes), copies.concat[8] === object, inherited, kinds, [0].concat(spreadable).length,
     [NaN, , undefined].includes(NaN), [NaN].indexOf(NaN), [, 1].includes(undefined), [, 1].indexOf(undefined), ["ab"].includes("a" + "b"), [1, 2, 1].indexOf(1, 1)]));
-`), 60_000);
+`), minute);
 
 test("frozen and sealed objects that are alike stay apart from the rest", () => expectSameAsBun(`
   "use strict";
@@ -51,7 +51,7 @@ test("frozen and sealed objects that are alike stay apart from the rest", () => 
   class Marked extends Given { #mark = 7; static read(o) { return o.#mark; } }
   const marked = new Marked(Object.freeze({ a: 1 }));
   post(JSON.stringify([results, attempt(() => list.push(3)), attempt(() => { list[0] = 9; }), list, copy, Marked.read(marked), Object.isFrozen(marked)]));
-`), 60_000);
+`), minute);
 
 test("giving a prototype or a class another value shows at once", () => expectSameAsBun(`
   class Counter { static made = 0; constructor() { Counter.made++; } read() { return this.kind; } }
@@ -72,9 +72,9 @@ test("giving a prototype or a class another value shows at once", () => expectSa
   String.prototype.shout = function () { return this + "?"; };
   seen.push("a".shout());
   post(JSON.stringify(seen));
-`), 60_000);
+`), minute);
 
 test("whole numbers come out of any double as the language says", () => expectSameAsBun(`
   const numbers = [0.9, -0.9, 2 ** 31, -(2 ** 31) - 1, 2 ** 32 + 5.5, 2 ** 53 + 2, -(2 ** 62), 2 ** 63, -(2 ** 63), 2 ** 63 + 2 ** 12, -(2 ** 63) - 2 ** 12, 2 ** 84 + 2 ** 40, 1e300, NaN, Infinity, -Infinity];
   post(JSON.stringify(numbers.map(n => [n | 0, n >>> 0, ~n, n << 3])));
-`), 60_000);
+`), minute);
