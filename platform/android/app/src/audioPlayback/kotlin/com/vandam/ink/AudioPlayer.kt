@@ -9,6 +9,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 
 internal enum class AudioState { IDLE, BUFFERING, READY, ENDED }
 
@@ -20,6 +21,8 @@ internal const val AUDIO_QUEUE = 2
 
 private const val RESTART_AFTER_MS = 3_000L
 private const val DUCKED = 0.2f
+/** Longer than a source takes to run out of retries. */
+private const val AWAKE_MS = 2 * 60_000L
 
 /**
  * The queue and what plays it, on the main thread. Every change ends with the observers being told
@@ -80,6 +83,10 @@ internal class AudioPlayer(
     private var focus: AudioFocusRequest? = null
     private var focusUsage: AudioUsage? = null
     private var suppressed = false
+    /** Held until there is sound: from then on the system keeps the phone awake by itself. */
+    private val awake = context.getSystemService(PowerManager::class.java)
+        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ink:audio").apply { setReferenceCounted(false) }
+    private var awakeFor: AudioSpec? = null
     private var noisy = false
     private val becomingNoisy = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = pause()
@@ -202,7 +209,7 @@ internal class AudioPlayer(
         }
     }
 
-    /** Focus, the noisy receiver and whether sound should move follow the state. */
+    /** Focus, the noisy receiver, staying awake and whether sound should move follow the state. */
     private fun update() {
         if (released) return
         if (playWhenReady && state != AudioState.IDLE && (focus == null || focusUsage != usage)) requestFocus()
@@ -216,6 +223,11 @@ internal class AudioPlayer(
             if (noisy) context.registerReceiver(becomingNoisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
                 Context.RECEIVER_NOT_EXPORTED)
             else context.unregisterReceiver(becomingNoisy)
+        }
+        val loading = spec.takeIf { going && state == AudioState.BUFFERING }
+        if (loading != awakeFor) {
+            awakeFor = loading
+            if (loading == null) awake.release() else awake.acquire(AWAKE_MS)
         }
     }
 
@@ -492,6 +504,7 @@ internal class AudioPlayer(
         abandonFocus()
         if (noisy) context.unregisterReceiver(becomingNoisy)
         noisy = false
+        awake.release()
         spec = null
         engine.release()
         observers.clear()
