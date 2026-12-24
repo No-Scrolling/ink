@@ -76,7 +76,7 @@ static Str* json_escaped(Parser* p, u32 start) {
 static Str* json_string(Parser* p) {
   const u32 start = p->at;
   p->at = json_run(p, start);
-  if (p->at < p->length && str_at(p->text, p->at) == '"') return str_slice((Str*)p->text, start, p->at++);
+  if (p->at < p->length && str_at(p->text, p->at) == '"') return str_copy(p->text, start, p->at++);
   return json_escaped(p, start);
 }
 
