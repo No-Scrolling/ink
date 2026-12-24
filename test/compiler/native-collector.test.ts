@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { expectSameAsBun } from "./native-program";
+import { expectSameAsBun, minute } from "./native-program";
 
 // Leaves pointers to dead objects on the stack, makes others where the objects those held were, and then
 // covers the old pointers with the frames of deeper calls.
@@ -51,4 +51,4 @@ async function wait(i) {
 
 test.skipIf(process.arch !== "arm64")("collecting often neither loses nor revives objects", async () => {
   await expectSameAsBun(source, ["-DCOLLECT_EVERY=7"]);
-}, 60_000);
+}, minute);

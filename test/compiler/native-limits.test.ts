@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { expectPosts, expectSameAsBun } from "./native-program";
+import { expectPosts, expectSameAsBun, minute } from "./native-program";
 
 const compiled = test.skipIf(process.arch !== "arm64");
 
@@ -62,7 +62,7 @@ compiled("anything can be made of any number of parts", () => expectSameAsBun(`
   }
   out.push(others.every(each => each.every((other, i) => other.i === i && other.list[0] === i)));
   post(out.join("\\n"));
-`), 60_000);
+`), minute);
 
 compiled("a function can have any number of parameters", () => {
   const names = Array.from({ length: 300 }, (_, i) => `p${i}`).join();
@@ -76,13 +76,13 @@ compiled("a function can have any number of parameters", () => {
     const [plain, Class, generator] = made, many = Array.from({ length: 400 }, (_, i) => i);
     post([plain(1), plain(...many), plain.apply(null, [5]), plain.bind(null, 1, 2)(3), new Class(7).shown, shown([...generator(3)]), made.map(each => each.length)].join("|"));
   `);
-}, 60_000);
+}, minute);
 
 compiled("arguments can say that there are more or fewer than there are", () => expectSameAsBun(`
   function given() { return Array.from(arguments, value => typeof value + String(value)).slice(0, 4).join() + arguments.length; }
   function pass(length) { arguments.length = length; return given.apply(null, arguments) + Reflect.apply(given, null, arguments); }
   post([pass(20000, "a"), pass(1, "a", "b"), pass(0, 1), pass(5, 1, 2, 3)].join("|"));
-`), 60_000);
+`), minute);
 
 // Takes parts away in every way and in turns with adding others, while the collector runs. The same numbers
 // choose the same steps in both engines.
@@ -136,7 +136,7 @@ compiled("what is left is right however parts come and go", () => expectSameAsBu
   let hash = 0;
   for (const part of out.join("\\n")) hash = (hash * 31 + part.codePointAt(0)) % 4294967291;
   post([hash, out.length, out.slice(-40).join("|").slice(0, 3000)].join("\\n"));
-`, ["-DCOLLECT_EVERY=211"]), 60_000);
+`, ["-DCOLLECT_EVERY=211"]), minute);
 
 // Were the work for each step to grow with what is there, each of these would take from minutes to hours.
 compiled("a long queue, text or dictionary costs no more for each step", () => expectPosts(`
@@ -162,7 +162,7 @@ compiled("a long queue, text or dictionary costs no more for each step", () => e
   const all = Array.from({ length: 200000 }, (_, i) => later(i));
   for (const done of waiting) done();
   Promise.all(all).then(each => post(out.concat(each.length).join()));
-`, [3 * (400000 * 399999 / 2) + 400000, 0, 0, 0, 3000000, 2 * Math.ceil(3000000 / 7), 200000].join()), 60_000);
+`, [3 * (400000 * 399999 / 2) + 400000, 0, 0, 0, 3000000, 2 * Math.ceil(3000000 / 7), 200000].join()), minute);
 
 // Kept whole, what these parts come from would be 200 MB or more each time, which is more than a program may have.
 compiled("a part of a text does not keep the rest", () => expectSameAsBun(`
@@ -179,7 +179,7 @@ compiled("a part of a text does not keep the rest", () => expectSameAsBun(`
   ];
   for (const way of ways) for (let i = 0; i < 200; i++) kept.push(way(i));
   post(kept.map(each => each.slice(0, 100)).join());
-`), 60_000);
+`), minute);
 
 compiled("a program can catch that it nests async functions without end", () => expectSameAsBun(`
   let depth = 0;
@@ -189,7 +189,7 @@ compiled("a program can catch that it nests async functions without end", () => 
   let thrown = "";
   try { chain(1e9).next(); } catch (error) { thrown = error.name; }
   walk(0).catch(error => error.name).then(async name => post([name, depth > 1000, thrown, await deep(1000), [...chain(500)].length].join()));
-`), 60_000);
+`), minute);
 
 // Every one has a stack until it ends, and these never do.
 compiled("generators and async functions that nothing can go on with give their memory back", async () => {
@@ -201,7 +201,7 @@ compiled("generators and async functions that nothing can go on with give their 
     post(String(sum));
   `);
   expect(memory).toBeLessThan(100 << 20);
-}, 60_000);
+}, minute);
 
 // Finding the match would do as well.
 compiled("a program can catch that a pattern needs too much memory", () => expectPosts(`
@@ -209,7 +209,7 @@ compiled("a program can catch that a pattern needs too much memory", () => expec
   let outcome;
   try { outcome = text.match(/"(?:[^"\\\\]|\\\\.)*"/)[0].length === text.length; } catch (error) { outcome = error instanceof RangeError; }
   post([outcome, "after".replace(/(?:[a-f])+/, "")].join());
-`, "true,ter"), 60_000);
+`, "true,ter"), minute);
 
 // 64 times 2 ** 26 is as many as 32 bits count, which leaves room for the last three only.
 compiled("a program can catch that a template is too long", () => {
@@ -220,4 +220,4 @@ compiled("a program can catch that a template is too long", () => {
     try { outcome = \`${parts}abc\`.length; } catch (error) { outcome = error instanceof RangeError; }
     post(String(outcome));
   `, "true");
-}, 60_000);
+}, minute);

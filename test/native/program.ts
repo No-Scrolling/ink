@@ -16,6 +16,9 @@ export const programFlags = ["-fno-strict-float-cast-overflow", ...process.arch 
 const checking = !!process.env.INK_CHECK;
 if (checking) programFlags.push("-g", "-fsanitize=address,undefined", "-fno-sanitize=float-cast-overflow,bounds", "-fno-sanitize-recover=undefined", `-DCOLLECT_EVERY=${process.env.INK_COLLECT || 101}`);
 
+/** How long a test may take that runs in a few seconds without checks. */
+export const minute = checking ? 1_200_000 : 60_000;
+
 const clang = (...argv: string[]) => Bun.spawnSync(["clang", ...argv]).stdout.toString().trim();
 /** What a process that loads such programs needs in its environment. */
 export const checkedEnvironment = (): Record<string, string | undefined> => !checking ? process.env : {
