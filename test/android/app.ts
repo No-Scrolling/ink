@@ -153,6 +153,16 @@ function buildId(library: Buffer) {
   ok(at > 0, "the library has a build ID");
   return library.subarray(at + 8, at + 8 + library.readUInt32LE(at - 4)).toString("hex");
 }
+
+/** Runs the app's one queued job now, which must be waiting as long as it asked to. */
+async function runQueuedJob(latency: string, name: string) {
+  const jobs = await adb(["shell", "dumpsys", "jobscheduler", packageName], `jobs-${name}`);
+  const ids = [...new Set([...jobs.matchAll(/JOB ink\.javascript:u\d+a\d+\/(\d+):/g)].map(match => match[1]!))];
+  equal(ids.length, 1, `one queued job is waiting: ${name}`);
+  ok(jobs.includes(`Minimum latency: ${latency}`), `the job waits ${latency}: ${name}`);
+  await adb(["shell", "cmd", "jobscheduler", "run", "-f", "-n", "ink.javascript", packageName, ids[0]!], `run-${name}`);
+}
+
 async function observe(expectedPhase: number): Promise<Record<string, unknown>> {
   await adb(["shell", "am", "start", "-W", "-S", "-n", `${packageName}/com.vandam.ink.MainActivity`], `launch-${expectedPhase}`);
   const deadline = Date.now() + 150_000;
@@ -208,11 +218,11 @@ try {
       "sign", "--ks", keystore, "--ks-pass", `pass:${password}`, previous], "sign-previous", 30_000, { ...process.env, ...toolchain });
     apk = await build(app, [], "build", { INK_KEYSTORE_PASSWORD: password });
     symbols = resolve(app, "dist/symbols", (await readdir(resolve(app, "dist/symbols")))[0]!, "libink_android.so");
-    // The template uses all that Ink offers, and a release is refused if it holds anything Ink does not expect.
-    const template = await releaseCopy(resolve(root, "examples/light-template"), "template");
-    const refused = await build(template.app, [], "build-template", { INK_KEYSTORE_PASSWORD: template.password }).then(() => null, String);
-    contract("an app which uses every part of Ink builds as a release", () => equal(refused, null));
   } else apk = await build(fixture, ["--debug"], "build");
+  // The template uses all that Ink offers, and a release is refused if it holds anything Ink does not expect.
+  // It builds while the device is busy, but not beside the build above, which locks the same Cargo directory.
+  const refused = compiled ? releaseCopy(resolve(root, "examples/light-template"), "template")
+    .then(({ app, password }) => build(app, [], "build-template", { INK_KEYSTORE_PASSWORD: password })).then(() => null, String) : null;
   const entries = await command([resolve(toolchain.JAVA_HOME, "bin/jar"), "tf", apk], "apk-entries");
   contract("app Rust and Ink are packaged as one shared library", () => {
     deepStrictEqual(entries.split("\n").filter(name => name.endsWith(".so")), ["lib/arm64-v8a/libink_android.so"]);
@@ -238,11 +248,8 @@ try {
     phase = 0;
     await observe(0);
     await adb(["install", "-r", apk], "update");
-    // Its retry is an hour away, so run it now.
-    const jobs = await adb(["shell", "dumpsys", "jobscheduler", packageName], "queued-jobs");
-    const ids = [...new Set([...jobs.matchAll(/JOB ink\.javascript:u\d+a\d+\/(\d+):/g)].map(match => match[1]!))];
-    equal(ids.length, 1, "the update kept one queued job");
-    await adb(["shell", "cmd", "jobscheduler", "run", "-f", "-n", "ink.javascript", packageName, ids[0]!], "run-queued-job");
+    // The update kept the job, whose retry is an hour away.
+    await runQueuedJob("+1h0m0s0ms", "upgraded");
     await workerFinished("upgraded", "");
     phase = 1;
   }
@@ -257,6 +264,8 @@ try {
     await adb(["shell", "am", "kill", packageName], "kill-process");
     await Bun.sleep(250);
   }
+  // Left alone, Android can take a minute to run it.
+  await runQueuedJob("+20s0ms", "later");
   await workerFinished("later", scheduling);
   phase = 2;
   await adb(["shell", "am", "force-stop", packageName], "stop-between-phases");
@@ -284,6 +293,8 @@ try {
   phase = 4;
   await adb(["shell", "am", "force-stop", packageName], "stop-between-connections");
   const restored = await observe(4);
+  const templateRefused = await refused;
+  if (compiled) contract("an app which uses every part of Ink builds as a release", () => equal(templateRefused, null));
   // UTS #46 as the URL Standard applies it: nontransitional, hyphens and lengths allowed, bidi and joiners checked.
   contract("domain names beyond ASCII follow the URL Standard", () => deepStrictEqual(first.hosts, [
     "xn--mnchen-3ya.de", "xn--fa-hia.de", "xn--zca.de", "lookout.net", "-x.xn--zca", `${"a".repeat(64)}.xn--zca`, "a..xn--zca.",
