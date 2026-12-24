@@ -116,7 +116,7 @@ static void js_append_all(Value array, Value iterable) {
 }
 
 static Value iterator_result(Value value, bool done) {
-  static const u16 keys[] = { A_value, A_done };
+  static const Small keys[] = { A_value, A_done };
   const Value result = object_of(SITE_RESULT, keys, 2);
   SLOT(result, 0) = value;
   SLOT(result, 1) = boolean(done);

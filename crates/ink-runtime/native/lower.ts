@@ -44,6 +44,8 @@ export interface Program {
   code: string;
   atoms: Atoms;
   sites: number;
+  /** Whether a function has more parameters than 8 bits count, or captures more than 16 bits do. */
+  wide: boolean;
   globals: number;
   ast: Node;
 }
@@ -1495,7 +1497,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     ].filter(Boolean).join(" | ") || "0";
     const needsArgv = node.params?.length ?? 0;
     const split = isSplit(target);
-    const generated = `${needsArgv ? Math.min(needsArgv, 255) : 0}, ${length === undefined ? 0 : length < 0 ? node.params.length : length}, ${flags}, ${target.captures.length}`;
+    const generated = `${needsArgv}, ${length === undefined ? 0 : length < 0 ? needsArgv : length}, ${flags}, ${target.captures.length}`;
     const entry = split ? (target.async ? (target.generator ? "start_async_generator" : "start_async") : target.generator ? "start_generator" : "class_called") : `fn_${target.id}`;
     const nameKey = target.name && !target.name.startsWith("#fields") ? atoms.add(target.name) : "0";
     if (generic && target.kind !== "program") info = split
@@ -1561,6 +1563,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
         ].join("\n"),
         code: [...data, ...[...pieces, ...kept].map(text => `${text.head} {\n${text.body}\n}`)].join("\n"),
         atoms, sites, globals: names.globals, ast,
+        wide: [...infos.keys()].some(({ node, captures }) => node.params?.length > 255 || captures.length > 65535),
       };
     }
     if (round > 100) throw new Error("types did not settle");

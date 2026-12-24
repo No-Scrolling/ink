@@ -267,6 +267,7 @@ static Shape* own_shape(Obj* o) {
 
 // Objects
 
+#define MOST_SLOTS 0xffff
 INLINE Obj* object_new(Shape* shape, u32 slots) {
   Obj* o = gc_alloc(sizeof(Plain) + slots * 8, K_OBJECT);
   o->cell.aux = slots;
@@ -340,6 +341,13 @@ INLINE Vector* vector_new(u32 length) {
   Vector* v = gc_alloc(sizeof(Vector) + (size_t)length * 8, K_VECTOR);
   v->cell.length = length;
   return v;
+}
+
+// Room for `count` properties in an object that has none yet.
+static void object_reserve(Obj* o, u32 count) {
+  if (count <= o->cell.aux) return;
+  Vector* more = vector_new(count - o->cell.aux);
+  o->more = more;
 }
 
 // An accessor's value is a vector of its getter and setter.

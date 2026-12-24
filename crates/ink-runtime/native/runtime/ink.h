@@ -103,6 +103,7 @@ typedef u32 Key;
 // What tables in the program hold them as. One with too many says so before this.
 #ifndef Small
 #define Small u16
+#define Few u8
 #endif
 enum { P_WRITABLE = 1, P_ENUMERABLE = 2, P_CONFIGURABLE = 4, P_ACCESSOR = 8, P_PLAIN = 7 };
 typedef struct Prop { Key key; u32 flags; } Prop;
@@ -124,7 +125,7 @@ typedef struct Shape {
 } Shape;
 typedef struct Steps { Cell cell; u32 count, mask; Shape* items[]; } Steps;
 
-typedef struct Obj { Cell cell; Shape* shape; Vector* more; } Obj;  // `aux` is the number of slots that follow.
+typedef struct Obj { Cell cell; Shape* shape; Vector* more; } Obj;  // `aux` is the number of slots that follow, and `more` has the rest.
 typedef struct Plain { Obj obj; Value slots[]; } Plain;
 typedef struct Array { Obj obj; Vector* items; } Array;  // `obj.cell.length` is the length.
 
@@ -134,7 +135,7 @@ enum { F_CONSTRUCTOR = 1, F_CLASS = 2, F_DERIVED = 4, F_ARROW = 8, F_ASYNC = 16,
 // A function can read `parameters` arguments, and never fewer than four. Those a call leaves out are
 // undefined. A built-in constructor has the number of its prototype in the upper half of `flags`.
 #define FEWEST_ARGUMENTS 4
-typedef struct FunctionInfo { Code code; Small name; u8 parameters, length; u16 flags, captured; } FunctionInfo;
+typedef struct FunctionInfo { Code code; Small name; Few parameters, length; u16 flags; Small captured; } FunctionInfo;
 typedef FunctionInfo Builtin;
 // Calling a class, a generator or an async function first runs something else than its body. That follows.
 typedef struct BodyInfo { FunctionInfo info; Code body; } BodyInfo;
