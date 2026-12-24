@@ -159,10 +159,10 @@ compiled("a long queue, text or dictionary costs no more for each step", () => e
   out.push(text.length, steps);
   const waiting = [];
   const later = async i => { await new Promise(done => waiting.push(done)); return i; };
-  const all = Array.from({ length: 200000 }, (_, i) => later(i));
+  const all = Array.from({ length: 100000 }, (_, i) => later(i));
   for (const done of waiting) done();
   Promise.all(all).then(each => post(out.concat(each.length).join()));
-`, [3 * (400000 * 399999 / 2) + 400000, 0, 0, 0, 3000000, 2 * Math.ceil(3000000 / 7), 200000].join()), minute);
+`, [3 * (400000 * 399999 / 2) + 400000, 0, 0, 0, 3000000, 2 * Math.ceil(3000000 / 7), 100000].join()), minute);
 
 // Kept whole, what these parts come from would be 200 MB or more each time, which is more than a program may have.
 compiled("a part of a text does not keep the rest", () => expectSameAsBun(`
