@@ -101,7 +101,7 @@ static void mark_program(void) {
   mark_values(S->functions, BUILTIN_COUNT);
   mark(S->global); mark(S->new_target); mark(S->exception); mark(S->rejected); mark(S->timers); mark(S->symbols);
   for (u32 i = 0; i < PROTO_COUNT; i++) mark_cell(S->plain[i]);
-  for (Key key = 1; key < S->atom_count; key++) mark(S->atoms[key].value);
+  for (Key key = 1; key < S->atom_count; key++) if (key < ATOM_COUNT || is_symbol_key(key)) mark(S->atoms[key].value);
   mark_jobs();
 }
 

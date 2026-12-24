@@ -19,18 +19,34 @@ static u32 str_index(const Str* s) {
 }
 
 static Key add_atom(Value v, u32 hash) {
-  if (S->atom_count >= S->atom_capacity) {
+  Key key = S->free_atom;
+  if (key) S->free_atom = S->atoms[key].next;
+  else if (S->atom_count >= S->atom_capacity) {
     S->atom_capacity = S->atom_capacity ? S->atom_capacity * 2 : 1024;
     S->atoms = realloc(S->atoms, S->atom_capacity * sizeof *S->atoms);
     if (!S->atoms) out_of_memory();
   }
-  const Key key = S->atom_count++;
+  if (!key) key = S->atom_count++;
   S->atoms[key] = (Atom){ v, is_string(v) ? str_index(STR(v)) : NOT_INDEX, 0 };
   if (is_string(v)) {
     S->atoms[key].next = S->atom_table[hash & S->atom_mask];
     S->atom_table[hash & S->atom_mask] = key;
   }
   return key;
+}
+
+// Frees the names that no shape, string or stack has any more. Symbols stay.
+static void forget_names(void) {
+  for (u32 i = 0; i <= S->atom_mask; i++) {
+    for (u32* link = &S->atom_table[i]; *link;) {
+      const Key key = *link;
+      Atom* atom = &S->atoms[key];
+      if (is_marked(STR(atom->value))) { link = &atom->next; continue; }
+      *link = atom->next;
+      *atom = (Atom){ UNDEFINED, NOT_INDEX, S->free_atom };
+      S->free_atom = key;
+    }
+  }
 }
 
 static void rehash_atoms(u32 size) {
@@ -126,15 +142,22 @@ static i32 shape_find(Shape* s, Key key) {
   return -1;
 }
 
+static Props* props_new(u32 capacity) {
+  const bool large = capacity > 0xffff;
+  if (large) capacity = (capacity + PROPS_STEP - 1) & ~(PROPS_STEP - 1u);
+  Props* props = gc_alloc(sizeof(Props) + (size_t)capacity * sizeof(Prop), K_PROPS);
+  props->cell.flags = large ? PROPS_LARGE : 0;
+  props->cell.aux = large ? capacity / PROPS_STEP : capacity;
+  return props;
+}
+INLINE u32 props_room(const Props* props) { return props->cell.flags & PROPS_LARGE ? props->cell.aux * (u32)PROPS_STEP : props->cell.aux; }
+
 static void props_push(Shape* s, Prop prop) {
   const u32 count = s->cell.length;
   Props* props = s->props;
   // Shapes along one line share their list, and only the longest may add to it.
-  if (!props || props->cell.aux == count || props->cell.length != count) {
-    u32 capacity = count < 4 ? 4 : count * 2;
-    if (capacity > 0xfff0) capacity = count + 1;
-    Props* larger = gc_alloc(sizeof(Props) + capacity * sizeof(Prop), K_PROPS);
-    larger->cell.aux = capacity > 0xffff ? 0xffff : capacity;
+  if (!props || props_room(props) == count || props->cell.length != count) {
+    Props* larger = props_new(count < 4 ? 4 : count * 2);
     if (props) memcpy(larger->items, props->items, count * sizeof(Prop));
     s->props = props = larger;
   }
@@ -147,12 +170,49 @@ static Shape* shape_unique(Shape* from) {
   s->cell.flags = SHAPE_UNIQUE | (from->cell.flags & SHAPE_CLOSED);
   const u32 count = from->cell.length;
   if (count) {
-    s->props = gc_alloc(sizeof(Props) + (count + 4) * sizeof(Prop), K_PROPS);
-    s->props->cell.aux = count + 4 > 0xffff ? 0xffff : count + 4;
+    s->props = props_new(count + 4);
     s->props->cell.length = s->cell.length = count;
     memcpy(s->props->items, from->props->items, count * sizeof(Prop));
   }
   return s;
+}
+
+// Shapes that follow another: each adds one property to it, or has another prototype.
+
+static bool is_step(const Shape* s, const Shape* from, Value proto, Key key, u32 flags) {
+  return s->proto == proto && (proto != from->proto || (s->added.key == key && s->added.flags == flags)) && s->cell.kind == K_SHAPE;
+}
+// Where a table has the step, or its place.
+static Shape** step_place(const Shape* from, Value proto, Key key, u32 flags) {
+  const Steps* steps = from->steps;
+  u32 at = (proto == from->proto ? key * 8 + flags : (u32)(proto >> 4)) * 0x9e3779b1u >> 7 & steps->mask;
+  while (steps->items[at] && !is_step(steps->items[at], from, proto, key, flags)) at = (at + 1) & steps->mask;
+  return (Shape**)&steps->items[at];
+}
+static void index_steps(Shape* from) {
+  u32 count = 0, size = 64;
+  for (Shape* child = from->children; child; child = child->sibling) count++;
+  while (size < count * 4) size *= 2;
+  // This may collect, and leave fewer.
+  Steps* steps = gc_alloc(sizeof(Steps) + (size_t)size * sizeof(Shape*), K_BYTES);
+  steps->mask = size - 1;
+  from->steps = steps;
+  for (Shape* child = from->children; child; child = child->sibling, steps->count++) *step_place(from, child->proto, child->added.key, child->added.flags) = child;
+}
+#define MOST_WALKED 16
+static Shape* find_step(Shape* from, Value proto, Key key, u32 flags) {
+  if (from->steps) return *step_place(from, proto, key, flags);
+  u32 walked = 0;
+  for (Shape* child = from->children; child; child = child->sibling, walked++) if (is_step(child, from, proto, key, flags)) return child;
+  if (walked > MOST_WALKED) index_steps(from);
+  return NULL;
+}
+static void add_step(Shape* from, Shape* s) {
+  s->sibling = from->children;
+  from->children = s;
+  if (!from->steps) return;
+  if (++from->steps->count * 2 > from->steps->mask) index_steps(from);
+  else *step_place(from, s->proto, s->added.key, s->added.flags) = s;
 }
 
 #define MOST_SHARED 64
@@ -167,17 +227,15 @@ static Shape* shape_add(Shape* from, Key key, u32 flags) {
     }
     return from;
   }
-  for (Shape* child = from->children; child; child = child->sibling) {
-    if (child->added.key == key && child->added.flags == flags && child->cell.kind == K_SHAPE) return child;
-  }
+  Shape* step = find_step(from, from->proto, key, flags);
+  if (step) return step;
   if (from->cell.length >= MOST_SHARED) return shape_add(shape_unique(from), key, flags);
   Shape* s = shape_new(from->proto);
   s->props = from->props;
   s->cell.length = from->cell.length;
   props_push(s, (Prop){ key, flags });
   s->added = (Prop){ key, flags };
-  s->sibling = from->children;
-  from->children = s;
+  add_step(from, s);
   return s;
 }
 
@@ -189,12 +247,10 @@ static Shape* shape_of_proto(Value proto) {
   if (proto == JS_NULL) return S->empty;
   CacheEntry* c = CACHE_AT(pointer(proto), 0);
   if (likely(c->shape == pointer(proto) && !c->key)) return (Shape*)c->holder;
-  Shape* s = S->empty->children;
-  while (s && s->proto != proto) s = s->sibling;
+  Shape* s = find_step(S->empty, proto, 0, 0);
   if (s) { *c = (CacheEntry){ .shape = pointer(proto), .holder = (Obj*)s }; return s; }
   s = shape_new(proto);
-  s->sibling = S->empty->children;
-  S->empty->children = s;
+  add_step(S->empty, s);
   OBJ(proto)->cell.flags |= SHAPE_PROTO;
   return s;
 }
@@ -224,7 +280,7 @@ INLINE Obj* object_alloc(size_t bytes, enum Kind kind, enum Proto proto) {
   return o;
 }
 
-static Value object_of(u32 site, const u16* keys, u32 count) {
+static Value object_of(u32 site, const Small* keys, u32 count) {
   Shape* shape = pointer(S->sites[site]);
   if (unlikely(!shape)) {
     shape = S->plain[PROTO_OBJECT];
@@ -388,6 +444,8 @@ static CacheEntry* look_up(Obj* first, Key key) {
     }
     const i32 found = shape_find(o->shape, key);
     if (found >= 0) {
+      // An entry has no room for a slot this far.
+      if (found > 0xffff) return NULL;
       const u32 flags = o->shape->props->items[found].flags;
       const u32 mark = flags & P_ACCESSOR ? ACCESSOR_KEY : is_builtin(*slot(o, found)) ? BUILTIN_KEY : 0;
       *c = (CacheEntry){ shape, key | mark, found, o == first && flags & P_WRITABLE && !(flags & P_ACCESSOR), false, o == first ? NULL : o, NULL };

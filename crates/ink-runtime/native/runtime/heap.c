@@ -173,8 +173,16 @@ static void push_cell(Cell* cell) {
 // Constant strings are part of the program, outside the heap.
 INLINE bool in_heap(const void* p) { return (size_t)((u8*)p - H->base) < HEAP_BYTES; }
 
+// Keeps a name that a program got as the app runs. Those written in the program always stay.
+INLINE void mark_name(Key key) { if (key >= ATOM_COUNT && key < S->atom_count) mark(S->atoms[key].value); }
+
+// Either half of a word can be a key.
 static void mark_stack(uintptr_t from, uintptr_t to) {
-  for (const u64* word = (const u64*)((from + 7) & ~7ull); (uintptr_t)word < to; word++) mark_word(*word);
+  for (const u64* word = (const u64*)((from + 7) & ~7ull); (uintptr_t)word < to; word++) {
+    mark_word(*word);
+    mark_name((Key)*word);
+    mark_name(*word >> 32);
+  }
 }
 
 static void mark_cell(const void* p) {
@@ -222,7 +230,7 @@ static void mark_values(const Value* values, size_t count) { for (size_t i = 0; 
 
 static void mark_children(Cell* cell) {
   switch (cell->kind) {
-    case K_STRING: if (cell->flags & STR_SLICE) mark_cell(((Str*)cell)->slice.owner); return;
+    case K_STRING: mark_name(((Str*)cell)->atom); if (cell->flags & STR_SLICE) mark_cell(((Str*)cell)->slice.owner); return;
     case K_CELL: mark(((Box*)cell)->value); return;
     case K_VECTOR: mark_values(((Vector*)cell)->items, cell->length); return;
     case K_SHAPE: {
@@ -231,7 +239,8 @@ static void mark_children(Cell* cell) {
       // Shapes that nothing uses any more are dropped from their parent before marking.
       return;
     }
-    case K_FREE: case K_BIGINT: case K_BYTES: case K_PROPS: return;
+    case K_PROPS: for (u32 i = 0; i < cell->length; i++) mark_name(((Props*)cell)->items[i].key); return;
+    case K_FREE: case K_BIGINT: case K_BYTES: return;
     case K_COROUTINE: mark_coroutine((Coroutine*)cell); return;
     default: break;
   }
@@ -281,6 +290,7 @@ static bool is_marked(const void* p) {
 // Drops the shapes that no object uses, but keeps the way to those that one does.
 static bool prune(Shape* shape) {
   bool used = is_marked(shape);
+  shape->steps = NULL;
   for (Shape** link = &shape->children; *link;) {
     if (prune(*link)) { used = true; link = &(*link)->sibling; }
     else *link = (*link)->sibling;
@@ -316,6 +326,7 @@ __attribute__((noinline)) static void collect_from(uintptr_t stack) {
   mark_cell(S->empty); mark_cell(S->nothing);
   prune(S->empty);
   trace();
+  forget_names();
   memset((u8*)S - CACHE_BYTES, 0, CACHE_BYTES);
 
   size_t live = 0;

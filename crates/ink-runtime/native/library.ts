@@ -290,7 +290,10 @@ export class Library {
     const isDefine = (chunk: Chunk) => chunk.text.startsWith("#define");
     const isFunction = (chunk: Chunk) => !!chunk.prototype;
     const present = (text: string) => text.replace(/^.*\/\/\?\s+(.+)\n/gm, (line, list) => list.trim().split(" ").some(here) ? line : "");
+    // Only a very large program has more names and sites than its tables can hold in 16 bits.
+    const wide = keys.length + program.sites >= 65535;
     return [
+      ...wide ? ["#define Small u32"] : [],
       `#define GLOBAL_COUNT ${program.globals}`,
       `#define STRING_COUNT ${strings.length}`,
       `#define SITE_COUNT (RUNTIME_SITES + ${program.sites})`,
@@ -309,7 +312,7 @@ export class Library {
       `static const Builtin builtins[] = {\n${[...functions.values()].map(each => `  { ${each.code}, ${keyFor(calledBy(each))}, ${each.length}, ${each.length}, ${each.kind === "new" ? `F_CONSTRUCTOR | F_BUILTIN | PROTO_${each.proto} << 8` : "F_BUILTIN"} },`).join("\n")}\n};`,
       `static const Install installs[] = {\n${[...holders].map(([holder, lines]) => `  { 0, INSTALL_HOLDER, ${holder} },\n${lines.map(line => `  ${line},`).join("\n")}`).join("\n")}\n  { 0, INSTALL_HOLDER, HOLDER_COUNT },\n};`,
       `static const u8 atom_text[] = {\n${strings.map(([text]) => bytesOf(text)).join("\n")}\n};`,
-      `static const u16 symbol_descriptions[] = { ${descriptions.map(name => `${name}, `).join("")}0 };`,
+      `static const Small symbol_descriptions[] = { ${descriptions.map(name => `${name}, `).join("")}0 };`,
       `#define SYMBOL_COUNT ${descriptions.length}`,
       `#define NAMED_SYMBOLS ${shared.size}`,
       ...chunks.filter(chunk => !isDefine(chunk) && !isFunction(chunk)).map(chunk => present(chunk.text)),

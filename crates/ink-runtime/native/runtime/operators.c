@@ -266,10 +266,6 @@ static void js_name(Value f, Key key, int accessor) {
   js_define(f, A_name, name, P_CONFIGURABLE);
 }
 
-// A class keeps the keys of its computed fields in variables.
-#define KEY_VALUE(key) (TAG(T_BOOL) | (key))
-#define KEY_OF(v) ((Key)(v))
-
 // `for (key in object)`: the names first, each checked again before its turn.
 static Value js_enumerate(Value v) {
   Array* all = array_new(8);

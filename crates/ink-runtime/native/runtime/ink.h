@@ -100,9 +100,15 @@ typedef struct Bytes { Cell cell; u8 bytes[]; } Bytes;
 
 // Property keys are atoms: numbers for each different string and symbol.
 typedef u32 Key;
+// What tables in the program hold them as. One with too many says so before this.
+#ifndef Small
+#define Small u16
+#endif
 enum { P_WRITABLE = 1, P_ENUMERABLE = 2, P_CONFIGURABLE = 4, P_ACCESSOR = 8, P_PLAIN = 7 };
 typedef struct Prop { Key key; u32 flags; } Prop;
+// `aux` is the capacity, or with PROPS_LARGE how many times PROPS_STEP it is.
 typedef struct Props { Cell cell; Prop items[]; } Props;
+enum { PROPS_LARGE = 1, PROPS_STEP = 4096 };
 
 enum { SHAPE_UNIQUE = 1, SHAPE_CLOSED = 2, SHAPE_PROTO = 4 };
 // Where an object's properties are. Objects made alike share a shape, and adding a property moves
@@ -114,7 +120,9 @@ typedef struct Shape {
   Bytes* index;  // Hash table from key to slot + 1, for more than 8 properties.
   struct Shape *children, *sibling;
   Prop added;
+  struct Steps* steps;  // Finds one of many children. Every collection forgets it.
 } Shape;
+typedef struct Steps { Cell cell; u32 count, mask; Shape* items[]; } Steps;
 
 typedef struct Obj { Cell cell; Shape* shape; Vector* more; } Obj;  // `aux` is the number of slots that follow.
 typedef struct Plain { Obj obj; Value slots[]; } Plain;
@@ -126,7 +134,7 @@ enum { F_CONSTRUCTOR = 1, F_CLASS = 2, F_DERIVED = 4, F_ARROW = 8, F_ASYNC = 16,
 // A function can read `parameters` arguments, and never fewer than four. Those a call leaves out are
 // undefined. A built-in constructor has the number of its prototype in the upper half of `flags`.
 #define FEWEST_ARGUMENTS 4
-typedef struct FunctionInfo { Code code; u16 name; u8 parameters, length; u16 flags, captured; } FunctionInfo;
+typedef struct FunctionInfo { Code code; Small name; u8 parameters, length; u16 flags, captured; } FunctionInfo;
 typedef FunctionInfo Builtin;
 // Calling a class, a generator or an async function first runs something else than its body. That follows.
 typedef struct BodyInfo { FunctionInfo info; Code body; } BodyInfo;
@@ -164,6 +172,7 @@ typedef struct CacheEntry { Shape* shape; Key key; u16 slot; bool writable, abse
 #define ACCESSOR_KEY 0x80000000u
 // Added to the key of a built-in method that nothing has read as a value yet, so that `js_get` does not find it.
 #define BUILTIN_KEY 0x40000000u
+// A string is looked up through `next`. A symbol has NOT_INDEX there, and a number that is free the next free one.
 typedef struct Atom { Value value; u32 index, next; } Atom;
 #define NOT_INDEX 0xffffffffu
 
@@ -193,6 +202,7 @@ typedef struct Instance {
   void* free_stacks;
   Atom* atoms;
   u32 atom_count, atom_capacity;
+  Key free_atom;                // The first that a new name can have, or 0.
   u32 *atom_table, atom_mask;
   Shape* empty;                 // No properties and no prototype.
   Shape* plain[PROTO_COUNT];    // No properties, with each built-in prototype.
