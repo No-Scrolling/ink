@@ -6,7 +6,7 @@ import { excludedCode, excludedDirectories, excludedFeatures, excludedFlags, exc
 
 if (!fetched()) throw new Error("test262 is missing. Run bun test/conformance/fetch.ts");
 
-export type Test = { path: string; script: string; async: boolean; negative?: string };
+export type Test = { path: string; file: string; script: string; async: boolean; negative?: string };
 
 async function files(directory: string): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true });
@@ -68,7 +68,7 @@ export async function load(path: string): Promise<Test | undefined> {
     script = [...prelude, ...await Promise.all(includes.map(include)), source].join("\n");
   }
   if (!async) script += '\n;__inkPost("test262:end");\n';
-  return { path: name, script, async, negative: meta.negative?.type };
+  return { path: name, file: path, script, async, negative: meta.negative?.type };
 }
 
 /** The paths of the tests that have `filter` in them, some of which `load` leaves out. */

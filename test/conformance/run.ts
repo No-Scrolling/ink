@@ -2,12 +2,12 @@
 // Usage: bun run test conformance [--engine compiled|quickjs] [--filter TEXT]
 //        bun test/conformance/run.ts [--engine ...] [--filter TEXT] [--jobs N] [--alone] [--release] [--update]
 import { parseArgs } from "node:util";
-import { mkdir, readFile, rm, writeFile, appendFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { excluded, load, select, type Test } from "./load";
-import { programFlags } from "../native/program";
 import { processors, withTurn } from "../turns";
+import type { Outcome, Work } from "./worker";
 
 const { values } = parseArgs({
   options: {
@@ -29,181 +29,37 @@ const work = join(output, "work", `${engine}-${process.pid}`);
 const runner = process.env.INK_TEST_RUNNER ?? resolve(root, "target/ink-dev/ink-conformance");
 const jobs = Number(values.jobs);
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a positive number.");
-// Compiled tests share a library in groups, because macOS takes a while to check each new one.
-const groupSize = 40;
 // Most of a program is the runtime, so these many tests share one. Each still has a heap and a process of its own.
-const sharing = values.alone || values.release ? 1 : 20;
+const sharing = values.alone ? 1 : 20;
 // Most tests compile without optimisation, and with clang's fastest way to write machine code, to save time.
 const quickFlags = ["-O0", "-mllvm", "-global-isel=0", "-mllvm", "-fast-isel"];
 // The flags of release apps, as in `crates/ink-cli/src/app-build.rs`.
 const releaseFlags = ["-Os", "-mllvm", "-inline-threshold=10", "-fvisibility=hidden", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-mno-outline", "-fno-ident"];
-// On macOS /usr/bin/cc looks up the real compiler each time, which this does once.
-const xcrun = (...argv: string[]) => Bun.spawnSync(["/usr/bin/xcrun", ...argv]).stdout.toString().trim();
-const cc = process.platform === "darwin" ? [xcrun("--find", "clang"), "-isysroot", xcrun("--show-sdk-path")] : ["/usr/bin/cc"];
-// One test in this many also runs with the release flags and a runtime of its own, as an app has.
+// One test in this many also runs with the release flags, and once more with a runtime of its own, as an app has.
 const sampleInterval = 20;
 
-const sha = (...parts: (string | Uint8Array)[]) => {
-  const hash = new Bun.CryptoHasher("sha256");
-  for (const part of parts) hash.update(part).update("\0");
-  return hash.digest("hex");
-};
-
-type Outcome = { failure?: string };
-
-async function spawn(argv: string[], timeout: number) {
-  const child = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", timeout, killSignal: "SIGKILL" });
-  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-  return { stdout, stderr, code, signal: child.signalCode, timedOut: child.signalCode === "SIGKILL" };
-}
-
-function judge(test: Test, kind: string, text: string): Outcome {
-  if (test.negative) {
-    // Test262Error is not an Error, so a runtime can only call a thrown one an object.
-    const thrown = text.includes(test.negative) || (test.negative === "Test262Error" && text.includes(": Object"));
-    return kind === "error" && thrown ? {} : { failure: `expected ${test.negative}, got ${kind} ${text}` };
-  }
-  const expected = test.async ? "Test262:AsyncTestComplete" : "test262:end";
-  return kind === "message" && text === expected ? {} : { failure: text };
-}
-
-// Outcomes of earlier runs, keyed by what was run: the runner, the C compiler and its flags,
-// and the script, or for a compiled test the C it compiles to.
-const cache = new Map<string, Outcome>();
-const cacheFile = join(output, `${engine}.cache`);
-let tools: string;
-
-async function openCache() {
-  const compiler = engine === "compiled" ? (await spawn([...cc, "--version"], 10_000)).stdout : "";
-  tools = sha(await readFile(runner), compiler);
-  if (!existsSync(cacheFile)) return;
-  for (const line of (await readFile(cacheFile, "utf8")).split("\n")) {
-    if (!line) continue;
-    const [key, outcome] = JSON.parse(line);
-    cache.set(key, outcome);
-  }
-}
-
-async function run(test: Test, key: string, argv: string[]): Promise<Outcome> {
-  const result = await spawn([runner, engine, ...argv], 10_000);
-  // A timeout can come from a busy machine, so it is not cached.
-  if (result.timedOut) return { failure: "timed out" };
-  let outcome: Outcome;
-  if (result.signal || result.code !== 0) {
-    outcome = { failure: `crashed: ${result.signal ?? `exit ${result.code}`} ${result.stderr.trim().split("\n")[0]}` };
-  } else {
-    const [kind, ...text] = result.stdout.split("\t");
-    outcome = judge(test, kind, text.join("\t"));
-  }
-  cache.set(key, outcome);
-  await appendFile(cacheFile, JSON.stringify([key, outcome]) + "\n");
-  return outcome;
-}
-
-function failedStep(step: string, result: Awaited<ReturnType<typeof spawn>>): Outcome {
-  if (result.timedOut) return { failure: `${step}: timed out` };
-  // Temporary file names change from run to run.
-  const message = result.stderr.trim().split("\n")[0].replace(/\/\S*\/p\d+\.(js|c)/g, "test.$1");
-  return { failure: `${step}: ${message || result.signal}` };
-}
-
-const keyOf = (test: Test, flags: string[], program: string) =>
-  sha(tools, flags.join(" "), String(test.async), test.negative ?? "", program);
-
-// A program's name is all that differs between the C of a test in one place in a group and in another.
-const programName = /(#define INK_PROGRAM |\bink_program_)p\d+\b/g;
-
-function compileWith(compiler: Worker, scripts: string[], names: string[]) {
-  return new Promise<{ source?: string; failure?: string }>((resolve, reject) => {
-    compiler.onmessage = ({ data }) => resolve(data);
-    compiler.onerror = ({ message }) => reject(new Error(message));
-    compiler.postMessage({ scripts, names });
+const processes: Bun.Subprocess[] = [];
+/** Starts a process that does one piece of work after another. */
+async function startWorker() {
+  let settle: { resolve(value: unknown): void; reject(error: Error): void };
+  const answer = () => new Promise<unknown>((resolve, reject) => { settle = { resolve, reject }; });
+  const ready = answer();
+  const worker = Bun.spawn([process.execPath, join(import.meta.dir, "worker.ts"), engine, output, work, runner], {
+    stdout: "inherit", stderr: "inherit", serialization: "advanced",
+    ipc: message => settle.resolve(message),
+    onExit: (_, code, signal) => settle.reject(new Error(`A worker ended: ${signal ?? code}`)),
   });
-}
-
-async function execute(group: Test[], id: string): Promise<Outcome[]> {
-  const directory = join(work, id);
-  await mkdir(directory);
-  try {
-    const outcomes = new Array<Outcome>(group.length);
-    for (const [index, test] of group.entries()) {
-      const script = join(directory, `p${index}.js`);
-      await writeFile(script, test.script);
-      const key = keyOf(test, [], test.script);
-      outcomes[index] = cache.get(key) ?? await run(test, key, [script]);
-    }
+  processes.push(worker);
+  await ready;
+  return (piece: Work) => {
+    const outcomes = answer() as Promise<Outcome[]>;
+    worker.send(piece);
     return outcomes;
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  };
 }
 
-/** Runs tests as programs of `sharing` tests each. One that fails with others runs again alone, which is what counts. */
-async function executeCompiled(group: Test[], id: string, flags: string[], compiler: Worker, sharing: number): Promise<Outcome[]> {
-  const directory = join(work, id);
-  await mkdir(directory);
-  const outcomes = new Array<Outcome>(group.length);
-  try {
-    const extension = process.platform === "darwin" ? "dylib" : "so";
-    const link = (objects: string[], library: string) =>
-      spawn([...cc, "-shared", "-fPIC", ...objects, "-o", library, "-lm"], 600_000);
-    const built: { object: string; tests: { index: number; key: string }[] }[] = [];
-    for (let first = 0; first < group.length; first += sharing) {
-      const indices = group.slice(first, first + sharing).map((_, offset) => first + offset);
-      const fail = (outcome: Outcome) => { for (const index of indices) outcomes[index] = outcome; };
-      const scripts = indices.map(index => join(directory, `p${index}.js`));
-      await Promise.all(indices.map((index, at) => writeFile(scripts[at], group[index].script)));
-      const compiled = await compileWith(compiler, scripts, indices.map(index => `p${index}`));
-      if (compiled.source === undefined) {
-        fail({ failure: `compiler: ${compiled.failure}` });
-        continue;
-      }
-      const program = indices.length > 1 ? compiled.source : compiled.source.replace(programName, "$1app");
-      const tests = indices.map((index, at) => ({ index, key: keyOf(group[index], flags, indices.length > 1 ? `${at} ${program}` : program) }));
-      for (const { index, key } of tests) {
-        const cached = cache.get(key);
-        if (cached) outcomes[index] = cached;
-      }
-      const left = tests.filter(({ index }) => !outcomes[index]);
-      if (!left.length) continue;
-      const source = join(directory, `p${first}.c`), object = join(directory, `p${first}.o`);
-      await writeFile(source, compiled.source);
-      const result = await spawn([...cc, ...programFlags, ...flags, "-w", "-fPIC", "-ffp-contract=off", "-c", source, "-o", object], 600_000);
-      if (result.code !== 0) fail(failedStep("C compiler", result));
-      else built.push({ object, tests: left });
-    }
-    const shared = join(directory, `group.${extension}`);
-    const together = built.length > 0 && (await link(built.map(program => program.object), shared)).code === 0;
-    for (const { object, tests } of built) {
-      let library = shared;
-      // One program can fail to link, so then each gets a library of its own.
-      if (!together) {
-        library = object.replace(/o$/, extension);
-        const result = await link([object], library);
-        if (result.code !== 0) {
-          for (const { index } of tests) outcomes[index] = failedStep("linker", result);
-          continue;
-        }
-      }
-      for (const { index, key } of tests) outcomes[index] = await run(group[index], key, [library, `p${index}`]);
-    }
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-  const failed = sharing > 1 ? [...group.keys()].filter(index => outcomes[index].failure !== undefined) : [];
-  if (failed.length) {
-    const alone = await executeCompiled(failed.map(index => group[index]), `${id}-alone`, flags, compiler, 1);
-    failed.forEach((index, at) => { outcomes[index] = alone[at]; });
-  }
-  return outcomes;
-}
-
-async function executeAll(tests: Test[], phase: string, flags: string[], sharing: number) {
-  const size = engine === "compiled" ? groupSize : 1;
-  const groups = Array.from({ length: Math.ceil(tests.length / size) }, (_, index) => tests.slice(index * size, (index + 1) * size));
-  return (await pool(groups, (group, index, job) => withTurn(() => engine === "compiled"
-    ? executeCompiled(group, `${phase}-${index}`, flags, compilers[job], sharing) : execute(group, `${phase}-${index}`)))).flat();
-}
+const chunks = <T>(items: T[], size: number) =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size));
 
 async function pool<T, R>(items: T[], run: (item: T, index: number, job: number) => Promise<R>) {
   const results = new Array<R>(items.length);
@@ -233,8 +89,6 @@ if (!tests.length) throw new Error("No tests selected.");
 console.log(`${tests.length} tests, ${paths.length - tests.length} left out of the slice`);
 for (const [reason, count] of [...excluded].sort((a, b) => b[1] - a[1])) console.log(`  ${String(count).padStart(5)} ${reason}`);
 
-await openCache();
-
 // The expected failures: a `#` line names the reason for the tests under it.
 const expectedFile = resolve(import.meta.dir, "expected", `${engine}.txt`);
 const groups: { reason: string; paths: string[] }[] = [];
@@ -247,36 +101,39 @@ if (existsSync(expectedFile)) {
 const expected = new Set(groups.flatMap(group => group.paths));
 
 const started = Date.now();
-const compilers = engine === "compiled" ? Array.from({ length: jobs }, () => new Worker(new URL("compile.ts", import.meta.url).href)) : [];
+const workers = await Promise.all(Array.from({ length: jobs }, startWorker));
 const flags = values.release ? releaseFlags : quickFlags;
-// With others, a test that should fail could find a part of the runtime that only they name.
-const listed = tests.filter(test => expected.has(test.path)), unlisted = tests.filter(test => !expected.has(test.path));
-const outcomes = new Map([
-  ...(await executeAll(unlisted, "main", flags, sharing)).map((outcome, index) => [unlisted[index], outcome] as const),
-  ...(await executeAll(listed, "listed", flags, 1)).map((outcome, index) => [listed[index], outcome] as const),
-]);
-const results = tests.map(test => outcomes.get(test)!);
-const failures = new Map(tests.flatMap((test, index) =>
-  results[index].failure === undefined ? [] : [[test.path, results[index].failure!.slice(0, 300)] as const]));
-
-const differences: string[] = [];
-if (engine === "compiled" && !values.release) {
-  const sample = tests.filter(test => parseInt(sha(test.path).slice(0, 8), 16) % sampleInterval === 0);
-  console.log(`Running ${sample.length} tests with the release flags`);
-  const release = await executeAll(sample, "release", releaseFlags, 1);
-  for (const [index, test] of sample.entries()) {
-    const quick = failures.get(test.path);
-    if ((release[index].failure === undefined) !== (quick === undefined)) {
-      differences.push(`${test.path}\n    -O0: ${quick ?? "pass"}\n    release: ${release[index].failure?.slice(0, 300) ?? "pass"}`);
-    }
-  }
-}
-for (const compiler of compilers) compiler.terminate();
+const sample = engine === "compiled" && !values.release
+  ? tests.filter(test => parseInt(Bun.SHA256.hash(test.path, "hex").slice(0, 8), 16) % sampleInterval === 0) : [];
+if (sample.length) console.log(`${sample.length} of them also run with the release flags, and with a runtime of their own`);
+const passes = [
+  { name: "release", tests: sample, flags: releaseFlags, sharing: 20 },
+  { name: "alone", tests: sample, flags: quickFlags, sharing: 1 },
+  { name: "main", tests, flags, sharing },
+].map(pass => ({ ...pass, failures: new Map<string, string>() }));
+// All passes share a queue. The slowest pieces come first, so that no processor is left with one at the end.
+const pieces = passes.flatMap(pass => {
+  // With others, a test that should fail could find a part of the runtime that only they name.
+  const listed = pass.tests.filter(test => expected.has(test.path)), unlisted = pass.tests.filter(test => !expected.has(test.path));
+  // Tests share a library in groups, because macOS takes a while to check each new one.
+  return [
+    ...chunks(listed, 4).map(tests => ({ pass, tests, sharing: 1, order: 0 })),
+    ...chunks(unlisted, pass.sharing === 1 ? 10 : 40).map(tests => ({ pass, tests, sharing: pass.sharing, order: 1 })),
+  ];
+}).sort((a, b) => a.order - b.order);
+await pool(pieces, ({ pass, tests, sharing }, index, job) => withTurn(async () => {
+  const outcomes = await workers[job]({ paths: tests.map(test => test.file), id: String(index), flags: pass.flags, sharing });
+  for (const [at, { failure }] of outcomes.entries()) if (failure !== undefined) pass.failures.set(tests[at].path, failure.slice(0, 300));
+}));
+const [release, alone, { failures }] = passes;
+const differences = [release, alone].flatMap(({ name, failures: again }) => sample.filter(({ path }) => again.has(path) !== failures.has(path))
+  .map(({ path }) => `${path}\n    first: ${failures.get(path) ?? "pass"}\n    ${name}: ${again.get(path) ?? "pass"}`));
+for (const worker of processes) worker.kill();
 await rm(work, { recursive: true, force: true });
 await writeFile(join(output, `${engine}-failures.json`), JSON.stringify(Object.fromEntries(failures), null, 1) + "\n");
 
 const selected = new Set(tests.map(test => test.path));
-const unexpectedFailures = [...failures.keys()].filter(path => !expected.has(path));
+const unexpectedFailures = [...failures.keys()].filter(path => !expected.has(path)).sort();
 const unexpectedPasses = [...expected].filter(path => selected.has(path) && !failures.has(path));
 const stale = values.filter ? [] : [...expected].filter(path => !selected.has(path));
 
@@ -297,7 +154,7 @@ if (values.update) {
   for (const path of unexpectedPasses) console.log(`PASSES, but listed in expected/${engine}.txt: ${path}`);
   for (const path of stale) console.log(`NOT IN THE SLICE, but listed in expected/${engine}.txt: ${path}`);
 }
-for (const difference of differences) console.log(`DIFFERS WHEN OPTIMISED ${difference}`);
+for (const difference of differences) console.log(`DIFFERS ${difference}`);
 
 const unexpected = (values.update ? 0 : unexpectedFailures.length + unexpectedPasses.length + stale.length) + differences.length;
 console.log(`\n${tests.length - failures.size} of ${tests.length} tests pass on ${engine} (${failures.size} fail) in ${Math.round((Date.now() - started) / 1000)} s`);
