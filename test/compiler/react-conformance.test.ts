@@ -597,6 +597,34 @@ conforms("callbacks of updates made in lifecycles wait for their own commit", (R
   return { app: h(Measured), steps: [() => instance.setState({ width: 7 }, () => log("own"))] };
 });
 
+conforms("nested updates have a limit in layout effects and none in passive ones", (R, log) => {
+  const h = R.createElement;
+  let go!: (value: number) => void;
+  function Chain() {
+    const [value, setValue] = R.useState(0);
+    go = setValue;
+    R.useEffect(() => { if (value && value < 80) setValue(value + 1); }, [value]);
+    return h("view", { value });
+  }
+  let renders = 0;
+  function Loop({ until }: { until: number }) {
+    const [value, setValue] = R.useState(0);
+    renders++;
+    R.useLayoutEffect(() => { if (value < until) setValue(value + 1); });
+    R.useEffect(() => () => log(`${renders} renders`), []);
+    return h("view", { value });
+  }
+  const Boundary = boundary(R, () => {});
+  function App() {
+    const [until, setUntil] = R.useState(40);
+    R.useEffect(() => { if (until === 40) log(`${renders} renders`); }, [until]);
+    limit = setUntil;
+    return [h(Chain, { key: 1 }), h(Boundary, { key: 2 }, h(Loop, { until }))];
+  }
+  let limit!: (value: number) => void;
+  return { app: h(App), steps: [() => go(1), () => limit(Infinity)] };
+});
+
 // Random edits to nested keyed and unkeyed lists, so that reordering is tried in many shapes.
 for (let seed = 1; seed <= 40; seed++) conforms(`random tree edits ${seed}`, (R, log) => {
   const h = R.createElement;
