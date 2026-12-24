@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { withAllTurns } from "./turns";
 
 const root = resolve(import.meta.dir, "..");
 const { values, positionals } = parseArgs({
@@ -56,7 +57,11 @@ const report = {
 const failures: string[] = [];
 console.log(`Test evidence: ${output}`);
 
-async function run(name: string, argv: string[]) {
+// These take a turn for each piece of work, or mostly wait for a device. The others fill the computer.
+const takesTurns = new Set(["prepare", "leave-out-apps", "conformance", "web-platform", "android", "android-app", "visual"]);
+const run = (name: string, argv: string[]) => takesTurns.has(name) ? execute(name, argv) : withAllTurns(() => execute(name, argv));
+
+async function execute(name: string, argv: string[]) {
   console.log(`\n${name}`);
   const child = Bun.spawn(argv, { cwd: root, env: process.env, stdout: "pipe", stderr: "pipe" });
   const log = Bun.file(resolve(output, `${name}.log`)).writer();

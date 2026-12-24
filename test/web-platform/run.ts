@@ -7,6 +7,7 @@ import { mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promi
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { compileProgram, libraryExtension } from "../native/program";
+import { withTurn } from "../turns";
 
 const { values } = parseArgs({
   options: {
@@ -129,7 +130,7 @@ let next = 0;
 await Promise.all(Array.from({ length: jobs }, async () => {
   while (next < files.length) {
     const index = next++;
-    results[index] = await execute(files[index], String(index));
+    results[index] = await withTurn(() => execute(files[index], String(index)));
   }
 }));
 await writeFile(join(output, `${engine}.json`), JSON.stringify(results, null, 1) + "\n");

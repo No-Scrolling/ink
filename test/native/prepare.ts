@@ -1,6 +1,6 @@
 import { dirname, resolve } from "node:path";
 import { copyFile, mkdir, readdir, realpath, symlink } from "node:fs/promises";
-import { availableParallelism } from "node:os";
+import { processors, withTurn } from "../turns";
 import { compileProgram, libraryExtension } from "./program";
 
 const arguments_ = Bun.argv.slice(2);
@@ -41,8 +41,8 @@ const compiler = resolve(root, "target", profile, "ink-compiler");
 /** Does the work on as many items at a time as there are processors, in order. */
 async function parallel<T>(items: T[], work: (item: T) => Promise<void>) {
   const queue = items.values();
-  await Promise.all(Array.from({ length: availableParallelism() }, async () => {
-    for (const item of queue) await work(item);
+  await Promise.all(Array.from({ length: processors }, async () => {
+    for (const item of queue) await withTurn(() => work(item));
   }));
 }
 
