@@ -241,7 +241,7 @@ class Pass {
         const binding = this.reads.get(node);
         return binding ? !binding.checked : node.name === "undefined";
       }
-      case "ParenthesizedExpression": case "ChainExpression": return this.#isPure(node.expression);
+      case "ChainExpression": return this.#isPure(node.expression);
       case "UnaryExpression": return node.operator !== "delete" && this.#isPure(node.argument) && (!/^[-+~]$/.test(node.operator) || isKnown(this.evaluate(node.argument)));
       case "ConditionalExpression": {
         const test = truth(this.evaluate(node.test));
@@ -501,7 +501,7 @@ class Pass {
       case "AssignmentExpression": case "AssignmentPattern": case "ForInStatement": case "ForOfStatement": return parent.left === node;
       case "UpdateExpression": case "ArrayPattern": case "RestElement": return true;
       case "UnaryExpression": return parent.operator === "delete";
-      case "ChainExpression": case "ParenthesizedExpression": return this.#isTarget(parent);
+      case "ChainExpression": return this.#isTarget(parent);
       case "Property": return parent.value === node && this.parents.get(parent).type === "ObjectPattern";
       default: return false;
     }
@@ -570,7 +570,7 @@ class Pass {
   /** Follows one use of a function, or of another name for it. */
   #use(node: Node, uses: Uses, names: Set<Binding>) {
     let parent = this.parents.get(node), shared = false;
-    while (parent.type === "ParenthesizedExpression" || parent.type === "ConditionalExpression" && parent.test !== node || parent.type === "LogicalExpression" && parent.right === node) {
+    while (parent.type === "ConditionalExpression" && parent.test !== node || parent.type === "LogicalExpression" && parent.right === node) {
       shared = true;
       node = parent;
       parent = this.parents.get(node);
@@ -659,7 +659,7 @@ class Pass {
     switch (node.type) {
       case "Literal": case "ArrowFunctionExpression": case "FunctionExpression": case "ClassExpression": return true;
       case "MemberExpression": return !node.computed && keyText(node.property) !== "type";
-      case "ParenthesizedExpression": case "ChainExpression": return this.#isNamedType(node.expression, depth);
+      case "ChainExpression": return this.#isNamedType(node.expression, depth);
       case "ConditionalExpression": return this.#isNamedType(node.consequent, depth + 1) && this.#isNamedType(node.alternate, depth + 1);
       case "LogicalExpression": return this.#isNamedType(node.left, depth + 1) && this.#isNamedType(node.right, depth + 1);
       case "CallExpression": return this.#maker(node.callee) === "memo";
@@ -728,7 +728,7 @@ class Pass {
   #evaluate(node: Node): Value {
     switch (node.type) {
       case "Literal": return node.regex || node.bigint !== undefined ? undefined : { is: node.value };
-      case "ParenthesizedExpression": case "ChainExpression": return this.evaluate(node.expression);
+      case "ChainExpression": return this.evaluate(node.expression);
       case "FunctionExpression": case "ArrowFunctionExpression": case "ClassExpression": case "ArrayExpression": case "NewExpression": return something;
       case "TemplateLiteral": return node.expressions.length ? undefined : { is: node.quasis[0].value.cooked };
       case "SequenceExpression": return this.evaluate(node.expressions.at(-1));
@@ -838,7 +838,6 @@ class Pass {
 
   /** The properties that spreading a value gives. */
   #spread(node: Node): Shape | undefined {
-    if (node.type === "ParenthesizedExpression") return this.#spread(node.expression);
     if (node.type === "LogicalExpression" && node.operator === "&&" && truth(this.evaluate(node.left)) === undefined) {
       const right = this.#spread(node.right);
       return right && new Map([...right].map(([name, { value }]) => [name, { value, maybe: true }]));
@@ -942,7 +941,6 @@ class Pass {
   #effects(node: Node): string[] {
     if (this.#isPure(node)) return [];
     switch (node.type) {
-      case "ParenthesizedExpression": return this.#effects(node.expression);
       case "SequenceExpression": return node.expressions.flatMap((each: Node) => this.#effects(each));
       case "UnaryExpression": if (/^(!|void|typeof)$/.test(node.operator)) return this.#effects(node.argument); break;
       case "LogicalExpression": if (this.#isPure(node.right)) return this.#effects(node.left); break;
@@ -959,7 +957,6 @@ class Pass {
       case "IfStatement": case "ConditionalExpression": case "WhileStatement": case "DoWhileStatement": case "ForStatement": return parent.test === node;
       case "UnaryExpression": return parent.operator === "!";
       case "LogicalExpression": return parent.operator !== "??" && this.#isTest(parent);
-      case "ParenthesizedExpression": return this.#isTest(parent);
       default: return false;
     }
   }
@@ -1177,7 +1174,6 @@ class Pass {
     if (depth > 8) return undefined;
     switch (node.type) {
       case "ObjectExpression": return [node];
-      case "ParenthesizedExpression": return this.#madeOf(node.expression, depth + 1);
       case "ConditionalExpression": return every([node.consequent, node.alternate]);
       case "MemberExpression": {
         const given = this.#keptIn(node);
@@ -1293,7 +1289,7 @@ class Pass {
     if (isKnown(value) || shapeOf(value)) return true;
     switch (node.type) {
       case "Literal": case "UnaryExpression": case "BinaryExpression": case "TemplateLiteral": return true;
-      case "ParenthesizedExpression": case "ChainExpression": return this.#isNamed(node.expression, depth);
+      case "ChainExpression": return this.#isNamed(node.expression, depth);
       case "SequenceExpression": return this.#isNamed(node.expressions.at(-1), depth);
       case "ConditionalExpression": return this.#isNamed(node.consequent, depth + 1) && this.#isNamed(node.alternate, depth + 1);
       case "LogicalExpression": return (node.operator === "&&" || this.#isNamed(node.left, depth + 1)) && this.#isNamed(node.right, depth + 1);
@@ -1383,7 +1379,7 @@ class Pass {
 
 /** Whether an expression is always `true` or `false`. */
 const isBoolean = (node: Node): boolean => node.type === "UnaryExpression" ? node.operator === "!" : node.type === "BinaryExpression" ? /^([!=]==?|[<>]=?|in|instanceof)$/.test(node.operator)
-  : node.type === "ParenthesizedExpression" ? isBoolean(node.expression) : node.type === "LogicalExpression" && isBoolean(node.left) && isBoolean(node.right);
+  : node.type === "LogicalExpression" && isBoolean(node.left) && isBoolean(node.right);
 
 function children(node: Node): Node[] {
   const found: Node[] = [];

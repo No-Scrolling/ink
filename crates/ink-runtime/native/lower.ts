@@ -290,7 +290,6 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       case "MetaProperty":
         if (node.meta.name !== "new") throw new Unsupported("import.meta", node);
         return read(names.bindingOf.get(node)!);
-      case "ParenthesizedExpression": return expression(node.expression);
       default: throw new Unsupported(node.type, node);
     }
   }
@@ -860,7 +859,6 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
 
   /** What a call calls, and its `this`. */
   function callee(node: Node, ...args: Node[]): { fn: Op; self: Op } {
-    if (node.type === "ParenthesizedExpression") return callee(node.expression, ...args);
     if (node.type === "ChainExpression") {
       const self = fresh();
       emit(`Value ${self} = UNDEFINED;`);
@@ -1587,7 +1585,7 @@ function findMemos(ast: Node, names: Resolution): Map<Binding, number> {
       if (maker && args.length === 1 && isIndex(args[0])) made.set(binding, { maker, count: args[0].value });
     } else if (node.type === "MemberExpression" && node.computed && !node.optional && node.object.type === "Identifier" && isIndex(node.property)) {
       // What calls or deletes a property needs the object it is on.
-      const plain = !(["ParenthesizedExpression", "ChainExpression", "UnaryExpression"].includes(parent.type) || parent.callee === node || parent.tag === node);
+      const plain = !(["ChainExpression", "UnaryExpression"].includes(parent.type) || parent.callee === node || parent.tag === node);
       if (plain) indexes.set(node.object, node.property.value);
     }
     for (const key in node) if (key !== "type" && typeof node[key] === "object") visit(node[key], func, node);

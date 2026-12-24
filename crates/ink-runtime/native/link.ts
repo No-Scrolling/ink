@@ -97,7 +97,7 @@ function soughtGlobals(chunks: Chunk[]): Set<string> {
       const seek = (name: string | undefined) => { if (name === undefined) outOfSight = true; else sought.add(name); };
       switch (parent.type) {
         case "ExpressionStatement": case "UnaryExpression": case "IfStatement": break;
-        case "ParenthesizedExpression": case "ChainExpression": case "LogicalExpression": objects.add(parent); break;
+        case "ChainExpression": case "LogicalExpression": objects.add(parent); break;
         case "ConditionalExpression": if (parent.test !== node) objects.add(parent); break;
         case "SequenceExpression": if (parent.expressions.at(-1) === node) objects.add(parent); break;
         case "MemberExpression": {

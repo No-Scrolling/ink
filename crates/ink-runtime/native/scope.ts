@@ -162,7 +162,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
   }
 
   /** Declares the `let`, `const`, class and function names of a block. */
-  function declareBlock(body: Node[], scope: Scope, functionBody: boolean) {
+  function declareBlock(body: Node[], scope: Scope) {
     for (const statement of body) {
       const node = statement.type === "LabeledStatement" ? statement.body : statement;
       if (node.type === "VariableDeclaration" && node.kind !== "var") {
@@ -175,7 +175,6 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
         scope.functions.push(node);
       }
     }
-    void functionBody;
   }
 
   const special = (func: Func, name: string): Binding => {
@@ -224,7 +223,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
     for (const parameter of node.params) visitPattern(parameter, early);
     if (node.body.type === "BlockStatement") {
       hoist(node.body.body, func.scope, true);
-      declareBlock(node.body.body, func.scope, true);
+      declareBlock(node.body.body, func.scope);
       scopeOf.set(node.body, func.scope);
       visitFunctions(func.scope);
       visit(node.body.body, func.scope);
@@ -373,7 +372,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
 
   function block(body: Node[], owner: Node, scope: Scope): Scope {
     const inner = makeScope(scope.func, scope, owner.start);
-    declareBlock(body, inner, false);
+    declareBlock(body, inner);
     scopeOf.set(owner, inner);
     visitFunctions(inner);
     return inner;
@@ -480,7 +479,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
         scopeOf.set(node, inner);
         // Each turn has its own copy of the loop's `let` variables.
         if (node.init?.type === "VariableDeclaration" && node.init.kind !== "var") {
-          declareBlock([node.init], inner, false);
+          declareBlock([node.init], inner);
           if (node.init.kind === "let") for (const binding of inner.names.values()) binding.loop = true;
         }
         visit(node.init, inner);
@@ -513,7 +512,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
         visit(node.discriminant, scope);
         const inner = makeScope(scope.func, scope, node.start);
         inner.switch = true;
-        declareBlock(node.cases.flatMap((each: Node) => each.consequent), inner, false);
+        declareBlock(node.cases.flatMap((each: Node) => each.consequent), inner);
         scopeOf.set(node, inner);
         visitFunctions(inner);
         for (const each of node.cases) { visit(each.test, inner); visit(each.consequent, inner); }
@@ -549,7 +548,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
   program.scope = makeScope(program, undefined, 0);
   scopeOf.set(ast, program.scope);
   hoist(ast.body, program.scope, true);
-  declareBlock(ast.body, program.scope, true);
+  declareBlock(ast.body, program.scope);
   visitFunctions(program.scope);
   visit(ast.body, program.scope);
 
