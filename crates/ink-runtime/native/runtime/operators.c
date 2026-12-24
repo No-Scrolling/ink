@@ -97,8 +97,9 @@ static Value js_run3(Value f, Value a, Value b, Value c) { return call_short(f, 
 static Value js_call_list(Value f, Value self, Value list) { return js_call(f, self, ARR(list)->obj.cell.length, ARR(list)->items->items); }
 
 INLINE Value read_method(Value target, Key key) {
-  if (likely(is_object(target))) {
-    Obj* o = OBJ(target);
+  const Value at = is_string(target) ? S->protos[PROTO_STRING] : target;
+  if (likely(is_object(at))) {
+    Obj* o = OBJ(at);
     const CacheEntry* c = CACHE_AT(o->shape, key);
     if (unlikely(c->shape != o->shape || (c->key & ~BUILTIN_KEY) != key)) c = look_up(o, key);
     if (likely(c && !(c->key & ACCESSOR_KEY) && !c->absent)) return *cached_slot(o, c);

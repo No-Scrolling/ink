@@ -308,6 +308,7 @@ static Value array_from(Function* f, Value self, u32 argc, const Value* argv) {
   Value a;
   if (direct || !is_nullish(method)) {
     a = made_by(self, 0, false);
+    if (direct && is_undefined(map) && plain_array(a)) { js_append_all(a, items); return a; }
     if (direct) js_iterate(&it, items);
     else {
       check_callable(method);

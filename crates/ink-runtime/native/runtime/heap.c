@@ -161,7 +161,6 @@ static void* gc_alloc(size_t bytes, enum Kind kind) {
 // Marking
 
 static void push_cell(Cell* cell) {
-  __builtin_prefetch(cell);
   if (H->depth == H->capacity) {
     H->capacity = H->capacity ? H->capacity * 2 : 1024;
     H->stack = realloc(H->stack, H->capacity * sizeof *H->stack);
@@ -280,7 +279,17 @@ static void mark_kind(Obj* o) {
   }
 }
 
-static void trace(void) { while (H->depth) mark_children(H->stack[--H->depth]); }
+// Cells wait here between asking for their memory and reading it, so that it has arrived.
+#define WAITING 16
+static void trace(void) {
+  Cell* waiting[WAITING] = { 0 };
+  for (u32 at = 0, held = 0; H->depth || held; at = (at + 1) % WAITING) {
+    Cell* const cell = waiting[at];
+    waiting[at] = NULL;
+    if (H->depth) { __builtin_prefetch(waiting[at] = H->stack[--H->depth]); held++; }
+    if (cell) { held--; mark_children(cell); }
+  }
+}
 
 static bool is_marked(const void* p) {
   if (!in_heap(p)) return true;
