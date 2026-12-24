@@ -6,6 +6,8 @@ import { compileDataViews } from "./data-views.js";
 import { compileNativeLists } from "./native-lists.js";
 import { webEntry } from "./web-usage.js";
 import { allFormats, codeFormats } from "./code-formats.js";
+import { shippedCode } from "./shipped.js";
+import { callsOf, namesIn } from "./native-calls.js";
 import elementGroups from "./elements.json";
 const [root, entry, output, profile = "release", routing, target] = Bun.argv.slice(2);
 const development = profile === "development";
@@ -36,8 +38,13 @@ for (const name of [".env", ".env.local"]) {
 Object.assign(environment, process.env);
 const publicEnvironment = Object.fromEntries(Object.entries(environment).filter(([key]) => key.startsWith("INK_PUBLIC_")));
 const capabilities = new Set();
+// What native calls of the program ask for, which counts if any part of the app offers it.
+const asked = new Set();
+const offered = new Set();
 const moduleFormats = new Map();
 const moduleCapabilities = new Map();
+// Which of its package's capabilities each native call needs, by the path of the module which makes it.
+const moduleCalls = new Map();
 // What the elements of the host need, by their type.
 const elementCapabilities = {
   Canvas: ["ui-canvas"], CanvasIcon: ["ui-canvas"], CanvasPath: ["ui-canvas"], CanvasRectangle: ["ui-canvas"], CanvasText: ["ui-canvas"],
@@ -154,7 +161,7 @@ async function inspect(path) {
         if (await Bun.file(declarationPath).exists()) {
           inputs.add(declarationPath);
           declaration = await Bun.file(declarationPath).json();
-          if (declaration.version !== 1 || !declaration.modules || typeof declaration.modules !== "object" || Array.isArray(declaration.modules) || Object.values(declaration.modules).some(names => !Array.isArray(names) || names.some(name => typeof name !== "string"))) throw new Error(`Unsupported native requirements declaration: ${declarationPath}`);
+          if (declaration.version !== 1 || !declaration.modules || typeof declaration.modules !== "object" || Array.isArray(declaration.modules) || Object.values(declaration.modules).some(names => !Array.isArray(names) || names.some(name => typeof name !== "string")) || declaration.calls && !namesIn(declaration.calls)) throw new Error(`Unsupported native requirements declaration: ${declarationPath}`);
         } else if (pkg.name === "ink" || pkg.name?.startsWith("@ink/") || pkg.name === "ink-framework" || pkg.name?.startsWith("ink-framework-")) {
           throw new Error(`Package ${pkg.name} is missing ink-native.json; reinstall a compatible Ink package or declare its native requirements.`);
         }
@@ -168,6 +175,7 @@ async function inspect(path) {
         if (development) for (const name of names) capabilities.add(name);
       }
       if (pkg.name === "@ink/network" && path === resolve(directory, "src/index.ts")) networkEntry = path;
+      if (declaration?.calls) moduleCalls.set(path, declaration.calls);
       inspectedPackages.set(path, pkg.name);
       return pkg.name;
     }
@@ -201,7 +209,7 @@ function buildOptions(bootstrap = false) { return {
   banner: development || native ? undefined : "var __require;",
   sourcemap: development ? "external" : "none",
   metafile: true,
-  define: { self: "globalThis", "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production"), "import.meta.env": JSON.stringify(publicEnvironment), "import.meta": JSON.stringify({ env: publicEnvironment }), ...process.env.INK_APP && { "globalThis.__INK_APP__": process.env.INK_APP } },
+  define: { self: "globalThis", "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production"), "import.meta.env": JSON.stringify(publicEnvironment), "import.meta": JSON.stringify({ env: publicEnvironment }), ...Object.fromEntries(Object.entries(publicEnvironment).map(([name, value]) => [`process.env.${name}`, JSON.stringify(value)])), ...process.env.INK_APP && { "globalThis.__INK_APP__": process.env.INK_APP } },
   plugins: [{ name: "ink-resolved-inputs", setup(build) {
     build.onLoad({ filter: /\.svg$/i }, async ({ path }) => {
       return { contents: `export default ${JSON.stringify(await svgReference(path))}`, loader: "js" };
@@ -495,6 +503,10 @@ if (linking) {
   process.exit(0);
 }
 
+// The barcode formats that all uses in the shipped code ask for, or `undefined` for one whose uses do not all show that.
+let shippedFormats = {};
+const known = uses => uses.length && uses.every(names => names?.every(name => allFormats.includes(name))) ? [...new Set(uses.flat())].sort() : undefined;
+
 // A bundle to compile, without what its own calls show can never happen.
 async function specialised() {
   const { specialise } = await nativeTools("specialise.ts");
@@ -506,7 +518,7 @@ async function specialised() {
   const source = await built.outputs[0].text();
   const outside = runtimeNames();
   if (networkEntry) for (const name of namesRead(await webFactory([source], true), true)) outside.add(name);
-  const { text, elements, unnamed, modules } = specialise(source, {
+  const { text, elements, calls, scans, unnamed, statements } = specialise(source, {
     outside,
     modules: new Set(packages.keys()),
     own,
@@ -515,21 +527,30 @@ async function specialised() {
       __INK_TEXT_LINKS__: elements.some(({ type = "Text", props, module }) => type === "Text" && (props ? props.has("href") || props.has("url") : !own(module))),
     }),
   });
-  for (const { type, props, module } of elements) {
+  // Bun takes a script which only mentions `module` or `exports` for a CommonJS module, and nothing would run it. An
+  // export prevents that, and the format in which Bun adds no code for its sake is the one of modules.
+  // What the text still imports is what the first build could not find.
+  const result = await Bun.build({ entrypoints: [entry], files: { [entry]: `${text}\nexport {};\n` }, target: "browser", format: "esm", banner: "(() => {", footer: "})();", minify: true, external: ["*"], define: { require: "undefined" }, sourcemap: "external" });
+  if (!result.success) return result;
+  // This build leaves out more, and only what it ships counts.
+  const { code, isShipped } = await shippedCode(result, text);
+  for (const { type, props, module } of elements.filter(isShipped)) {
     const needs = type !== undefined ? capabilitiesOf(type, packages.get(module), props) : makersOfAny.has(resolve(bundleDirectory, module)) ? everyElement : [];
     for (const name of needs) capabilities.add(name);
   }
   // These modules of Ink take names from lists that they write out, or from elements whose own names are asked about.
-  if ([...unnamed].some(module => !own(module) || !/\/ink\/src\/(?:conversation|fixed-list-row|fiber\/memo)\.ts$/.test(module))) capabilities.add("every-property");
-  // Bun takes a script which only mentions `module` or `exports` for a CommonJS module, and nothing would run it. An
-  // export prevents that, and the format in which Bun adds no code for its sake is the one of modules.
-  // What the text still imports is what the first build could not find.
-  const result = await Bun.build({ entrypoints: [entry], files: { [entry]: `${text}\nexport {};\n` }, target: "browser", format: "esm", banner: "(() => {", footer: "})();", minify: true, external: ["*"], define: { require: "undefined" } });
+  if (unnamed.filter(isShipped).some(({ module }) => !own(module) || !/\/ink\/src\/(?:conversation|fixed-list-row|fiber\/memo)\.ts$/.test(module))) capabilities.add("every-property");
+  const modules = new Set(statements.filter(isShipped).map(({ module }) => module));
+  for (const call of calls.filter(isShipped)) {
+    const needs = moduleCalls.get(resolve(bundleDirectory, call.module));
+    if (needs) for (const name of callsOf(needs, call) ?? namesIn(needs)) asked.add(name);
+  }
   for (const { inputs } of Object.values(built.metafile.outputs)) {
     for (const path of Object.keys(inputs)) if (!modules.has(path)) delete inputs[path];
   }
-  result.metafile = built.metafile;
-  return result;
+  const drawn = elements.filter(each => each.type === "Barcode" && isShipped(each)).map(({ values }) => values("format"));
+  shippedFormats = { Barcode: known(drawn), useCodeScanner: known(scans.filter(isShipped).map(({ formats }) => formats)) };
+  return { success: true, outputs: [new Blob([code])], metafile: built.metafile };
 }
 
 const build = () => native ? specialised() : Bun.build(buildOptions());
@@ -604,7 +625,8 @@ if (!development) {
   for (const bundle of Object.values(result.metafile.outputs)) {
     for (const [path, contribution] of Object.entries(bundle.inputs)) {
       if (contribution.bytesInOutput === 0) continue;
-      for (const name of moduleCapabilities.get(resolve(bundleDirectory, path)) ?? []) capabilities.add(name);
+      const byCall = native ? namesIn(moduleCalls.get(resolve(bundleDirectory, path)) ?? {}) : new Set();
+      for (const name of moduleCapabilities.get(resolve(bundleDirectory, path)) ?? []) (byCall.has(name) ? offered : capabilities).add(name);
       for (const [caller, { asked, open, names }] of Object.entries(moduleFormats.get(resolve(bundleDirectory, path)) ?? {})) {
         formats[caller].asked ||= asked;
         formats[caller].open ||= open;
@@ -614,7 +636,7 @@ if (!development) {
   }
 }
 // Codes which something other than a call in sight asks for can have any format.
-const formatsOf = (caller, capability) => formats[caller].open || capabilities.has(capability) && !formats[caller].asked ? allFormats : [...formats[caller].names].sort();
+const formatsOf = (caller, capability) => shippedFormats[caller] ?? (formats[caller].open || capabilities.has(capability) && !formats[caller].asked ? allFormats : [...formats[caller].names].sort());
 let devRuntimeHash;
 if (development) {
   const bootstrapEntry = resolve(dirname(output), "framework-entry.js");
@@ -690,4 +712,4 @@ function collect(node) {
   ts.forEachChild(node, collect);
 }
 collect(ts.createSourceFile(output, bundledCode, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
-await Bun.write(`${output}.metadata.json`, JSON.stringify({ devRuntimeHash, refreshCompatibilityHash: development ? new Bun.CryptoHasher("sha256").update(JSON.stringify([...persistentModules].sort())).digest("hex") : undefined, inputs: [...inputs].sort(), capabilities: [...capabilities].sort(), drawnFormats: formatsOf("Barcode", "barcode-generate"), scannedFormats: formatsOf("useCodeScanner", "code-scanner"), elements: [...elements].sort(), assets: [...assets].map(([name,path])=>({name,path})), icons: [...icons.values()] }));
+await Bun.write(`${output}.metadata.json`, JSON.stringify({ devRuntimeHash, refreshCompatibilityHash: development ? new Bun.CryptoHasher("sha256").update(JSON.stringify([...persistentModules].sort())).digest("hex") : undefined, inputs: [...inputs].sort(), capabilities: [...capabilities].sort(), asked: [...asked].sort(), offered: [...offered].sort(), drawnFormats: formatsOf("Barcode", "barcode-generate"), scannedFormats: formatsOf("useCodeScanner", "code-scanner"), elements: [...elements].sort(), assets: [...assets].map(([name,path])=>({name,path})), icons: [...icons.values()] }));

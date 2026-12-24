@@ -198,6 +198,19 @@ export class Flow {
   /** What an expression can be, or `undefined` for one that nothing gets to. */
   valueOf(node: Node): Value | undefined { return this.#facts.get(node); }
   runs(func: Func): boolean { return this.#units.has(func); }
+  /** What a property of an expression's value can be. */
+  propertyOf(node: Node, name: string): Value | undefined { const value = this.#facts.get(node); return value && this.#member(value, name); }
+  /** What the elements of the arrays that a property can hold can be, if it holds nothing else. */
+  itemsOf(node: Node, name: string): Value | undefined {
+    const lists = this.propertyOf(node, name), into = new Value();
+    if (!lists?.objects?.size || !lists.hasOnlyKnownPrimitives || lists.consts?.size) return undefined;
+    for (const each of lists.objects) {
+      if (each.base !== "Array" || each.escaped || each.copies) return undefined;
+      for (const [key, cell] of each.properties) if (/^\d+$/.test(key)) into.take(cell);
+      if (each.others) into.take(each.others);
+    }
+    return into;
+  }
 
   // Cells
 
