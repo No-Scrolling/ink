@@ -421,6 +421,7 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         }.use { server ->
             for (name in listOf("beside", "before")) Streaming().use { stream ->
                 val asked = server.requests.size
+                instrumentation.onMain { stream.player.setSpeed(4f) }
                 stream.play("${server.url}/dash/$name.mpd")
                 stream.finish("$name ends")
                 val segments = server.requests.drop(asked + 1).map { it.first }

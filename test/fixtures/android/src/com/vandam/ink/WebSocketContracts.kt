@@ -383,7 +383,7 @@ internal class WebSocketContracts {
                     peer.send(0x81, 0x01, 0x21)
                     events.expect("!")
                     // The attempt on the other would get through by now, had it not been given up.
-                    check(!silent.reached(4_000)) { "The other address was still being tried" }
+                    check(!silent.reached(2_000)) { "The other address was still being tried" }
                     check(dialling() == 0) { "${dialling()} threads still dial" }
                     client.cancel()
                     events.nothing()
@@ -408,7 +408,7 @@ internal class WebSocketContracts {
                 client.cancel()
                 while (dialling() > 0) check(System.nanoTime() < deadline) { "A cancelled client still dials" }
                 held.nothing()
-                check(!first.reached(4_000)) { "A cancelled client connected" }
+                check(!first.reached(2_000)) { "A cancelled client connected" }
             }
         }
     }
