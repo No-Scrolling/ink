@@ -382,7 +382,7 @@ export class Flow {
 
   #ofFunction(of: Thing, name: string, into: Value): boolean {
     if (name === "length") { into.take(COUNT); return true; }
-    if (name === "name") { into.take(TEXT); return true; }
+    if (name === "name" || name === "@toStringTag" && (of.func!.async || of.func!.generator)) { into.take(TEXT); return true; }
     if (of.prototype) return false;
     this.#ofBase("Function", name, into);
     return true;
