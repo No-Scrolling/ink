@@ -193,6 +193,8 @@ async function playDash() {
 
 Both attached and detached players support DASH.
 
+Ink plays the representation with the highest bitrate among those the device can decode, and keeps it for the whole item. It does not switch to a lower bitrate on a slow connection, so playback can pause to buffer. To support slow connections, offer a manifest without the higher bitrates.
+
 Ink reports an `unsupported` error for a manifest that has more than 100,000 segments.
 
 ### Playback speed
@@ -563,6 +565,8 @@ Recording and analysis cannot use the microphone at the same time. Each import i
 ## Providers and offline media
 
 Direct audio files, podcast URLs and [unprotected DASH streams](#play-a-dash-stream) work with this player.
+
+A raw AAC file (`.aac`) downloads completely before it starts to play, because Android reads the whole file to find its duration. To start sooner, use AAC in an MPEG-4 file (`.m4a`).
 
 Music services may require their own SDK or playback engine, especially for protected or offline content.
 

@@ -37,6 +37,7 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         test("audio plays on into another sample rate at another speed", ::rates)
         test("audio reports buffering while a stream stalls, and plays on", ::stall)
         test("audio plays a DASH presentation from start to end", ::dash)
+        test("audio plays the best DASH representation which the phone can decode", ::representations)
         test("audio reports hostile manifests as errors", ::hostileManifests)
         test("audio plays a file which claims an absurd gap at its end", ::absurdGap)
         test("audio keeps the phone awake only while it waits for sound to play", ::awake)
@@ -397,6 +398,37 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
                     check(samples.bytes in 4 * 48_000 * 2..4 * 48_000 * 2 + 2048) { "DASH wrote ${samples.bytes} bytes" }
                 }
                 check(server.requests.map { it.first }.distinct().size == 7) { "Requests: ${server.requests}" }
+            }
+        }
+    }
+
+    private fun representations() {
+        val manifest = String(context.asset("dash/manifest.mpd"))
+        val playable = manifest.substringAfter("<Representation").substringBefore("</Representation>")
+        fun other(id: Int, codecs: String, bandwidth: Int) = "<Representation" + playable.replace("id=\"0\"", "id=\"$id\"")
+            .replace("mp4a.40.2", codecs).replace("32000", bandwidth.toString()) + "</Representation>"
+        val beside = manifest.replace("</AdaptationSet>", other(1, "mp4a.40.2", 16_000) + other(2, "dtsx", 900_000) + "</AdaptationSet>")
+        val before = manifest.replaceFirst("<AdaptationSet", "<AdaptationSet contentType=\"audio\">" + other(3, "dtsx", 900_000) + "</AdaptationSet><AdaptationSet")
+        val none = manifest.replace("mp4a.40.2", "dtsx")
+        check(listOf(beside, before, none).none { it == manifest })
+        AudioServer { path, from, _, output ->
+            output.respond(when (path) {
+                "/dash/beside.mpd" -> beside.toByteArray()
+                "/dash/before.mpd" -> before.toByteArray()
+                "/dash/none.mpd" -> none.toByteArray()
+                else -> try { context.asset(path.removePrefix("/")) } catch (error: IOException) { return@AudioServer }
+            }, from)
+        }.use { server ->
+            for (name in listOf("beside", "before")) Streaming().use { stream ->
+                val asked = server.requests.size
+                stream.play("${server.url}/dash/$name.mpd")
+                stream.finish("$name ends")
+                val segments = server.requests.drop(asked + 1).map { it.first }
+                check(segments.size == 6 && segments.all { "stream0" in it }) { "$name: $segments" }
+            }
+            Streaming().use { stream ->
+                stream.play("${server.url}/dash/none.mpd")
+                stream.eventually("nothing to decode is reported") { it.failure?.kind == "unsupported" }
             }
         }
     }
