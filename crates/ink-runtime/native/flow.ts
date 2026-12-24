@@ -981,12 +981,8 @@ export class Flow {
   }
 
   #learn(test: Node, way: boolean, take: (binding: Binding, narrow: (value: Value) => Value) => void): void {
-    const nameOf = (node: Node): Binding | undefined => {
-      while (node.type === "ParenthesizedExpression") node = node.expression;
-      return node.type === "Identifier" ? this.names.bindingOf.get(node) : undefined;
-    };
+    const nameOf = (node: Node): Binding | undefined => node.type === "Identifier" ? this.names.bindingOf.get(node) : undefined;
     switch (test.type) {
-      case "ParenthesizedExpression": this.#learn(test.expression, way, take); return;
       case "UnaryExpression": if (test.operator === "!") this.#learn(test.argument, !way, take); return;
       case "SequenceExpression": this.#learn(test.expressions.at(-1), way, take); return;
       case "LogicalExpression": if (test.operator === (way ? "&&" : "||")) { this.#learn(test.left, way, take); this.#learn(test.right, way, take); } return;
@@ -1164,7 +1160,6 @@ export class Flow {
         return;
       }
       case "MemberExpression": this.#assignTo(pattern, value); return;
-      case "ParenthesizedExpression": this.#bind(pattern.expression, value, declares); return;
       case "AssignmentPattern": {
         let given = value;
         if (value.any || value.consts?.has(undefined)) {
@@ -1236,7 +1231,6 @@ export class Flow {
         for (const narrow of this.#known.get(binding) ?? []) value = narrow(value);
         return value;
       }
-      case "ParenthesizedExpression": return this.#expression(node.expression);
       case "ThisExpression": return this.#self(this.#unit.func!);
       case "FunctionExpression": case "ArrowFunctionExpression": {
         const made = this.#functionOf(node), { binding } = made.func!;
@@ -1601,19 +1595,16 @@ export class Flow {
 
   /** What a call calls, and what on. */
   #callee(node: Node): { callee: Value; self: Value; /** The method that is called, if that is known. */ name?: string } {
-    let inner = node;
-    while (inner.type === "ParenthesizedExpression") inner = inner.expression;
-    if (inner.type === "MemberExpression") {
+    if (node.type === "MemberExpression") {
       this.steps++;
-      const { value, object } = this.#memberOf(inner);
-      this.#facts.set(inner, value);
+      const { value, object } = this.#memberOf(node);
       this.#facts.set(node, value);
-      return { callee: value, self: object, name: inner.computed || inner.object.type === "Super" ? undefined : this.#keyOf(inner.property) };
+      return { callee: value, self: object, name: node.computed || node.object.type === "Super" ? undefined : this.#keyOf(node.property) };
     }
-    if (inner.type === "ChainExpression" && inner.expression.type === "MemberExpression") {
+    if (node.type === "ChainExpression" && node.expression.type === "MemberExpression") {
       const before = this.#chainStops;
       this.#chainStops = false;
-      const { value, object } = this.#memberOf(inner.expression), stops = this.#chainStops;
+      const { value, object } = this.#memberOf(node.expression), stops = this.#chainStops;
       this.#chainStops = before;
       return { callee: stops ? all(value, UNDEFINED) : value, self: object };
     }
