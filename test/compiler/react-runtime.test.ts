@@ -115,6 +115,18 @@ export default () => <Label label="x" />;`;
   });
 });
 
+// The app may never get there, so it is built and its developer is told.
+test("a release warns when a package uses something of React that Ink does not have", async () => {
+  await project(async (root, build) => {
+    await mkdir(resolve(root, "node_modules/asks"));
+    await writeFile(resolve(root, "node_modules/asks/package.json"), '{"name":"asks","main":"index.js"}');
+    await writeFile(resolve(root, "node_modules/asks/index.js"), 'import * as React from "react";\nexport const stack = () => React.captureOwnerStack();');
+    await build('import { stack } from "asks"; import { Text } from "ink"; export default () => <Text>{stack()}</Text>;');
+    const { warnings } = await Bun.file(resolve(root, ".ink/app.js.metadata.json")).json();
+    expect(warnings).toEqual([expect.stringMatching(/asks\/index\.js:2: Ink does not have `captureOwnerStack` from "react"$/)]);
+  });
+});
+
 test("production JSX and compiler caches deliver current callbacks and batched text edits", async () => {
   await project(async (_root, build) => {
     const app = runtime();
