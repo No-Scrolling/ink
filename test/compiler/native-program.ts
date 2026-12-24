@@ -1,0 +1,31 @@
+import { expect } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { programCompiler, programFlags } from "../native/program";
+
+const repository = resolve(import.meta.dir, "../..");
+
+function run(command: string[]) {
+  const { exitCode, signalCode, stdout, stderr } = Bun.spawnSync(command, { stdout: "pipe", stderr: "pipe" });
+  return { ended: signalCode ?? exitCode, stdout: stdout.toString(), stderr: stderr.toString() };
+}
+
+/**
+ * Compiles a script that gives its answer to `post`, and expects the answer which Bun gives.
+ * Builds with `-DCOLLECT_EVERY` collect that often, and also check each pointer they follow.
+ */
+export async function expectSameAsBun(source: string, flags: string[] = []) {
+  const output = await mkdtemp(resolve(tmpdir(), "ink-program-"));
+  try {
+    await writeFile(`${output}/app.js`, source.replaceAll("post(", "__inkPost("));
+    expect(run([process.execPath, programCompiler, `${output}/app.js`, `${output}/app.c`, "test"]).stderr).toBe("");
+    const built = run(["cc", "-w", "-O1", ...flags, ...programFlags, `-I${repository}/crates/ink-runtime/program`, "-o", `${output}/app`, `${import.meta.dir}/native-host.c`, `${output}/app.c`, "-lm"]);
+    expect(built.stderr).toBe("");
+    const expected = await new Promise<string>(post => new Function("post", source)(post));
+    const { ended, stdout, stderr } = run([`${output}/app`]);
+    expect(stderr).toBe("");
+    expect(ended).toBe(0);
+    expect(stdout).toContain(expected);
+  } finally { await rm(output, { recursive: true, force: true }); }
+}

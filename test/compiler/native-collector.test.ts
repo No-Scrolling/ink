@@ -1,10 +1,5 @@
-import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { resolve } from "node:path";
-import { programCompiler, programFlags } from "../native/program";
-
-const repository = resolve(import.meta.dir, "../..");
+import { test } from "bun:test";
+import { expectSameAsBun } from "./native-program";
 
 // Leaves pointers to dead objects on the stack, makes others where the objects those held were, and then
 // covers the old pointers with the frames of deeper calls.
@@ -55,20 +50,5 @@ async function wait(i) {
 `;
 
 test.skipIf(process.arch !== "arm64")("collecting often neither loses nor revives objects", async () => {
-  const output = await mkdtemp(resolve(tmpdir(), "ink-collector-"));
-  const run = (command: string[]) => {
-    const { exitCode, signalCode, stdout, stderr } = Bun.spawnSync(command, { stdout: "pipe", stderr: "pipe" });
-    return { ended: signalCode ?? exitCode, stdout: stdout.toString(), stderr: stderr.toString() };
-  };
-  try {
-    await writeFile(`${output}/app.js`, source.replace("post(", "__inkPost("));
-    expect(run([process.execPath, programCompiler, `${output}/app.js`, `${output}/app.c`, "test"]).stderr).toBe("");
-    // Builds that collect this often also check each pointer they follow.
-    const built = run(["cc", "-w", "-O1", "-DCOLLECT_EVERY=7", ...programFlags, `-I${repository}/crates/ink-runtime/program`, "-o", `${output}/app`, `${import.meta.dir}/native-host.c`, `${output}/app.c`, "-lm"]);
-    expect(built.stderr).toBe("");
-    const expected = await new Promise<string>(post => new Function("post", source)(post));
-    const { ended, stdout } = run([`${output}/app`]);
-    expect(ended).toBe(0);
-    expect(stdout).toContain(expected);
-  } finally { await rm(output, { recursive: true, force: true }); }
+  await expectSameAsBun(source, ["-DCOLLECT_EVERY=7"]);
 }, 60_000);

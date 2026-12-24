@@ -489,7 +489,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       if (element.type === "PropertyDefinition") {
         if (element.computed) {
           if (element.static) { emit(`js_check_static(${key});`); element.keyC = key; }
-          else write(bindings(element.keyName), op(`KEY_VALUE(${key})`, T.object));
+          else write(bindings(element.keyName), value(`key_value(${key})`, T.string | T.symbol));
         }
         if (element.static) statics.push(element);
       } else if (!node.fields?.includes(element)) {
@@ -1528,7 +1528,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     }
     for (const field of fields) {
       if (field.type === "MethodDefinition") continue;
-      const key = field.computed ? `KEY_OF(${val(read(names.bindingOf.get(field.keyUse)!))})` : keyName(field.key);
+      const key = field.computed ? `js_atom(${val(read(names.bindingOf.get(field.keyUse)!))})` : keyName(field.key);
       const o = field.value ? expression(field.value) : undefinedOp;
       emit(`js_add_field(${val(self)}, ${key}, ${val(o)});`);
     }
@@ -1558,7 +1558,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
         tables: [
           ...pieces.map(piece => `${piece.head};`), ...kept.map(text => text.prototype),
           "static const FunctionInfo infos[] = {", ...[...infos.keys()].map(target => texts.get(target)!.info), "{ 0 } };",
-          "static const u16 literals[] = {", ...[...literals.values()].map(literal => literal.row), "0 };",
+          "static const Small literals[] = {", ...[...literals.values()].map(literal => literal.row), "0 };",
         ].join("\n"),
         code: [...data, ...[...pieces, ...kept].map(text => `${text.head} {\n${text.body}\n}`)].join("\n"),
         atoms, sites, globals: names.globals, ast,
