@@ -1,6 +1,6 @@
 // Runs the slice of test262 in `slice.ts` on one engine and compares it with `expected/`.
 // Usage: bun run test conformance [--engine compiled|quickjs] [--filter TEXT]
-//        bun test/conformance/run.ts [--engine ...] [--filter TEXT] [--jobs N] [--alone] [--release] [--update]
+//        bun test/conformance/run.ts [--engine ...] [--filter TEXT] [--every N] [--jobs N] [--alone] [--release] [--update]
 import { parseArgs } from "node:util";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -13,6 +13,8 @@ const { values } = parseArgs({
   options: {
     engine: { type: "string", default: "compiled" },
     filter: { type: "string" },
+    // Runs one test in this many.
+    every: { type: "string", default: "1" },
     alone: { type: "boolean" },
     release: { type: "boolean" },
     update: { type: "boolean" },
@@ -27,7 +29,9 @@ const output = resolve(root, "target/conformance");
 const work = join(output, "work", `${engine}-${process.pid}`);
 // INK_TEST_RUNNER names a runner that is already built, such as another checkout's.
 const runner = process.env.INK_TEST_RUNNER ?? resolve(root, "target/ink-dev/ink-conformance");
-const jobs = Number(values.jobs);
+const jobs = Number(values.jobs), every = Number(values.every);
+if (!Number.isInteger(every) || every < 1) throw new Error("--every must be a positive number.");
+const isWhole = !values.filter && every === 1;
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a positive number.");
 // Most of a program is the runtime, so these many tests share one. Each still has a heap and a process of its own.
 const sharing = values.alone ? 1 : 30;
@@ -83,7 +87,7 @@ const cargo = process.env.INK_TEST_RUNNER ? undefined : Bun.spawnSync(["cargo", 
 if (cargo?.exitCode) throw new Error("Could not build the conformance runner.");
 await mkdir(work, { recursive: true });
 
-const paths = await select(values.filter);
+const paths = (await select(values.filter)).filter((_, index) => index % every === 0);
 const tests = (await pool(paths, load)).filter(test => test !== undefined);
 if (!tests.length) throw new Error("No tests selected.");
 console.log(`${tests.length} tests, ${paths.length - tests.length} left out of the slice`);
@@ -137,11 +141,11 @@ await writeFile(join(output, `${engine}-failures.json`), JSON.stringify(Object.f
 const selected = new Set(tests.map(test => test.path));
 const unexpectedFailures = [...failures.keys()].filter(path => !expected.has(path)).sort();
 const unexpectedPasses = [...expected].filter(path => selected.has(path) && !failures.has(path));
-const stale = values.filter ? [] : [...expected].filter(path => !selected.has(path));
+const stale = !isWhole ? [] : [...expected].filter(path => !selected.has(path));
 
 if (values.update) {
   for (const group of groups) {
-    group.paths = group.paths.filter(path => failures.has(path) || (values.filter && !selected.has(path)));
+    group.paths = group.paths.filter(path => failures.has(path) || (!isWhole && !selected.has(path)));
   }
   if (unexpectedFailures.length) {
     let unsorted = groups.find(group => group.reason === "Unsorted");

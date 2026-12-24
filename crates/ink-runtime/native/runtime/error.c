@@ -53,6 +53,7 @@ __attribute__((noreturn)) static void js_throw(Value v) {
   }
   S->exception = v;
   S->top = frame->up;
+  ALLOW(__builtin_frame_address(0), (uintptr_t)frame - (uintptr_t)__builtin_frame_address(0));
   unwind_to(frame);
 }
 

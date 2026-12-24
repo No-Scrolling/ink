@@ -98,3 +98,20 @@ bun test/random/run.ts --seconds 60
 bun test/random/components.ts
 bun test/random/members.ts
 ```
+
+### Check memory and types
+
+Set `INK_CHECK=1` to build the programs of the conformance suite and of `test/random/run.ts` with checks:
+
+```sh
+INK_CHECK=1 bun test/random/run.ts --wide --seconds 600
+INK_CHECK=1 INK_COLLECT=7 bun test/conformance/run.ts --every 20
+```
+
+These programs stop when:
+
+- They read or write memory that is not in use, or do something that C does not define. AddressSanitizer and UndefinedBehaviorSanitizer find these.
+- They use an object that the collector freed. The program collects garbage after every 101 allocations, or as many as `INK_COLLECT` says, and fills what it frees.
+- A value is not of a kind that the compiler worked out. `js_expect` checks each one, which includes the letters after `//:` that the compiler trusts.
+
+The runtime has its own heap and stacks, so AddressSanitizer cannot see what is in use. `ALLOW` and `FORBID` in [`runtime/ink.h`](runtime/ink.h) tell it. A new allocator or a new way to leave a stack must use them too.

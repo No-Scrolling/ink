@@ -175,6 +175,7 @@ __attribute__((noinline)) static int32_t enter_guarded(const Entering* entering)
   set_limit(S->main_top - MAIN_STACK);
   if (host_stopped()) { report((InkBytes){ (const u8*)"InternalError: interrupted", 26 }); return INK_FAILED; }
   if (js_try(&S->guard)) {
+    ALLOW((void*)(S->main_top - MAIN_STACK), (uintptr_t)__builtin_frame_address(0) - S->main_top + MAIN_STACK);
     S->running = NULL;
     report((InkBytes){ (const u8*)S->message, strlen(S->message) });
     return INK_FAILED;

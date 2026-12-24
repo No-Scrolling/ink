@@ -80,6 +80,7 @@ static u8* take_stack(void) {
   return (u8*)link + 16 - STACK_BYTES;
 }
 static void give_stack(Coroutine* co) {
+  ALLOW((void*)co->sp, (uintptr_t)co->stack + STACK_BYTES - co->sp);
   *co->link = co->next;
   if (co->next) co->next->link = co->link;
   S->stacks--;

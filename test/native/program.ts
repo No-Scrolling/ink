@@ -9,6 +9,26 @@ export const libraryExtension = process.platform === "darwin" ? "dylib" : "so";
 // the processor does it, which C otherwise leaves undefined.
 export const programFlags = ["-fno-strict-float-cast-overflow", ...process.arch === "arm64" ? ["-ffixed-x27", "-ffixed-x28"] : []];
 
+// With INK_CHECK=1 every suite builds programs that stop at an error which they could otherwise get away with: a
+// sanitizer watches memory and arithmetic, the collector runs every INK_COLLECT allocations and spoils what it
+// finds dead, and each value must be of a kind that the compiler found for it.
+const checking = !!process.env.INK_CHECK;
+if (checking) programFlags.push("-g", "-fsanitize=address,undefined", "-fno-sanitize=float-cast-overflow,bounds", "-fno-sanitize-recover=undefined", `-DCOLLECT_EVERY=${process.env.INK_COLLECT || 101}`);
+
+const clang = (...argv: string[]) => Bun.spawnSync(["clang", ...argv]).stdout.toString().trim();
+/** What a process that loads such programs needs in its environment. */
+export const checkedEnvironment = (): Record<string, string | undefined> => !checking ? process.env : {
+  ...process.env,
+  ASAN_OPTIONS: "detect_stack_use_after_return=0:abort_on_error=1",
+  ...process.platform === "darwin" ? { DYLD_INSERT_LIBRARIES: clang("-print-file-name=libclang_rt.asan_osx_dynamic.dylib") } : {},
+};
+/** The line of a failed process's errors that says what went wrong. */
+export const firstError = (stderr: string) => {
+  const lines = stderr.trim().split("\n");
+  const at = lines.findIndex(line => /ERROR: AddressSanitizer|runtime error:|^js_expect/.test(line));
+  return at < 0 ? lines[0] : [lines[at], ...lines.slice(at + 1).filter(line => /^\s+#\d/.test(line)).slice(0, 6)].join(" ").replace(/\s+/g, " ");
+};
+
 // The flags Android releases use, so that tests run what ships. See crates/ink-cli/src/app-build.rs.
 const releaseFlags = ["-Os", "-mllvm", "-inline-threshold=10", "-mno-outline", "-fvisibility=hidden", "-fno-asynchronous-unwind-tables", "-fno-ident"];
 
