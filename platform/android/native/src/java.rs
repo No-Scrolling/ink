@@ -11,7 +11,7 @@ use std::{
 };
 
 use jni_sys as sys;
-#[cfg(any(feature = "store", feature = "network"))]
+#[cfg(any(feature = "store", feature = "network", feature = "intl"))]
 pub use sys::jvalue;
 pub use sys::{jfloat, jint, jlong};
 
@@ -207,7 +207,7 @@ impl<'local> Env<'local> {
         }
     }
 
-    #[cfg(any(feature = "store", feature = "network"))]
+    #[cfg(any(feature = "store", feature = "network", feature = "intl"))]
     pub fn new_object(self, class: &CStr, signature: &CStr, arguments: &[jvalue]) -> Option<JObject<'local>> {
         let class = self.created(jni!(self, FindClass, class.as_ptr()))?;
         let constructor = jni!(self, GetMethodID, class.0, c"<init>".as_ptr(), signature.as_ptr());
@@ -231,7 +231,7 @@ impl<'local> Env<'local> {
         Some(method)
     }
 
-    #[cfg(any(feature = "store", feature = "network"))]
+    #[cfg(any(feature = "store", feature = "network", feature = "intl"))]
     pub fn call_object(self, object: JObject<'_>, name: &CStr, signature: &CStr, arguments: &[jvalue]) -> Option<JObject<'local>> {
         let method = self.method(object.0, name, signature)?;
         let result = jni!(self, CallObjectMethodA, object.0, method, arguments.as_ptr());

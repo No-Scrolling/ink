@@ -576,3 +576,39 @@ export default function Page() {
     expect(JSON.stringify(operations)).toContain("36893488147419103487 bigint");
   });
 }, 60_000);
+
+const page = (code: string) => `import { Screen, Text } from "ink";\n${code}\nexport default function Page() { return <Screen><Text>{shown()}</Text></Screen>; }\n`;
+const intl = async (root: string) => (await manifest(root)).capabilities.filter(name => name.startsWith("intl"));
+
+test.concurrent.each([
+  ["nothing about a locale", "const shown = () => new Date(0).toISOString() + (1.5).toFixed(2);", []],
+  ["only whether there is an Intl", "const shown = () => typeof Intl;", ["intl"]],
+  ["a time", "const shown = () => new Date(0).toLocaleTimeString();", ["intl", "intl-dates"]],
+  ["a number", "const shown = () => (1.5).toLocaleString();", ["intl", "intl-numbers"]],
+  ["a list, which could hold either", "const shown = () => [new Date(0), 1.5].toLocaleString();", ["intl", "intl-dates", "intl-numbers"]],
+  ["date formats", "const shown = () => new Intl.DateTimeFormat('en-GB').format(0);", ["intl", "intl-dates"]],
+  ["plurals", "const shown = () => new globalThis.Intl.PluralRules('en').select(1);", ["intl", "intl-numbers"]],
+  ["canonical locales", "const { getCanonicalLocales } = Intl; const shown = () => getCanonicalLocales('EN').join();", ["intl"]],
+  ["a method whose name is joined as it runs", "const shown = () => (new Date(0) as any)[`toLocale${Date.now() ? 'Date' : 'Time'}String`]();", ["intl", "intl-dates", "intl-numbers"]],
+  ["a constructor that is looked up", "const all = Intl as any; const shown = () => ['NumberFormat'].map(name => new all[name]('en').format(1)).join();", ["intl", "intl-numbers"]],
+] as const)("a release which uses %s carries only the locale parts for it", async (_, code, expected) => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "app/index.tsx"), page(code));
+    expect(await compile(root, true, "native")).toMatchObject({ exitCode: 0 });
+    expect(await intl(root)).toEqual([...expected]);
+  });
+}, 60_000);
+
+test.concurrent("a worker's use of a locale counts for the release it is in", async () => {
+  await withProject(async root => {
+    await writeFile(resolve(root, "ink.toml"), 'name = "Compiler contract"\npackage = "dev.ink.compilercontract"\n[background]\nentry = "./worker.ts"\n');
+    await writeFile(resolve(root, "worker.ts"), `import { defineTask } from "@ink/background";
+export const tick = defineTask({
+  id: "tick", decode: () => null,
+  async run() { console.log(new Intl.RelativeTimeFormat("en").format(1, "day")); return { status: "success" }; },
+});
+`);
+    expect(await compile(root, true, "native")).toMatchObject({ exitCode: 0 });
+    expect(await intl(root)).toEqual(["intl", "intl-numbers"]);
+  });
+}, 60_000);

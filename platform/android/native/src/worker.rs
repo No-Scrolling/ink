@@ -47,6 +47,8 @@ pub extern "system" fn Java_com_vandam_ink_InkWorker_nativeStart(
 ) -> jlong {
     #[cfg(feature = "network")]
     super::idna::install(env);
+    #[cfg(feature = "intl")]
+    super::intl::install(env);
     // A compiled release passes no bundle: its worker is linked into this library.
     let Some((bundle, assets, host)) = (|| {
         let assets = super::assets::BundleAssets::new(env, assets)?;

@@ -24,6 +24,9 @@ mod assets;
 #[cfg(feature = "network")]
 #[path = "idna.rs"]
 mod idna;
+#[cfg(feature = "intl")]
+#[path = "intl.rs"]
+mod intl;
 #[cfg(any(feature = "store", feature = "crypto"))]
 #[path = "data.rs"]
 mod data;

@@ -199,6 +199,37 @@
       "dependencies": [],
       "permissions": []
     },
+    "intl": {
+      "cost": "locale data",
+      "dependencies": [],
+      "permissions": [],
+      "androidSourceGroup": {
+        "enabled": "intl",
+        "disabled": "noIntl"
+      }
+    },
+    "intl-dates": {
+      "cost": "dates and times for a locale",
+      "dependencies": [
+        "intl"
+      ],
+      "permissions": [],
+      "androidSourceGroup": {
+        "enabled": "intlDates",
+        "disabled": "noIntlDates"
+      }
+    },
+    "intl-numbers": {
+      "cost": "numbers, relative times and plurals for a locale",
+      "dependencies": [
+        "intl"
+      ],
+      "permissions": [],
+      "androidSourceGroup": {
+        "enabled": "intlNumbers",
+        "disabled": "noIntlNumbers"
+      }
+    },
     "light-sdk": {
       "cost": "LightOS Binder adapter",
       "dependencies": [],

@@ -16,6 +16,9 @@
 -keep class com.vandam.ink.InkDatabases { public *; }
 -keep class com.vandam.ink.InkDatabaseConnection { public *; }
 
+# Constructed and called by the threads that run JavaScript.
+-keep class com.vandam.ink.InkIntl { public *; }
+
 # Kotlin checks parameters and platform values for null with the names of both as text. Debug builds
 # keep the checks.
 -assumenosideeffects class kotlin.jvm.internal.Intrinsics {
