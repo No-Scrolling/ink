@@ -16,7 +16,7 @@ The suite is not part of the default suites. On a 12-core Mac, QuickJS takes und
 
 Add `--filter TEXT` to run the tests whose path contains the text.
 
-The runner uses as many jobs as there are processors. To change that, add `--jobs N` to `bun test/conformance/run.ts`. Each job is a process, [`worker.ts`](worker.ts), that compiles, builds and runs one group of tests after another. Compiled tests share a library in groups of up to 40, because macOS takes a while to check each new library. The slowest groups start first, so that no job is left with one at the end.
+The runner uses as many jobs as there are processors. To change that, add `--jobs N` to `bun test/conformance/run.ts`. Each job is a process, [`worker.ts`](worker.ts), that compiles, builds and runs one group of tests after another. Compiled tests share a library in groups of up to 60, because macOS takes a while to check each new library. The slowest groups start first, so that no job is left with one at the end.
 
 The tests in `test/intl402` need locale data, so they pass only on macOS.
 
@@ -26,9 +26,9 @@ The tests in `test/intl402` need locale data, so they pass only on macOS.
 - [`expected/`](expected) lists the tests that fail on each engine, under a `#` line that gives the reason.
 - A run fails when a test that is not listed fails, or when a listed test passes. The lists only change on purpose.
 
-Twenty compiled tests share a program, because most of a program is the runtime. Each test is an entry of it, as the worker of an app is, with a heap and a process of its own. A test that fails in a shared program runs again alone, and that result counts.
+Thirty compiled tests share a program, because most of a program is the runtime. Each test is an entry of it, as the worker of an app is, with a heap and a process of its own. A test that fails in a shared program runs again alone, and that result counts.
 
-Sharing can hide a mistake in what the compiler leaves out, because one test can bring in what another lacks. The tests in `expected/` are therefore always alone, and one test in 20 runs once more alone. To run every test alone, add `--alone`:
+Sharing can hide a mistake in what the compiler leaves out, because one test can bring in what another lacks. The tests in `expected/` and one other in 20 are therefore always alone. To run every test alone, add `--alone`:
 
 ```sh
 bun test/conformance/run.ts --alone
@@ -36,7 +36,7 @@ bun test/conformance/run.ts --alone
 
 Each test runs in its own process, so a crash or a hang fails only that test. Both engines run tests as strict code, which is how they run apps.
 
-Compiled tests build with `-O0` and the fastest of clang's code generators to save time. One test in 20 also builds with the flags of release apps. A run fails if a test gives another result with those flags, or alone. Add `--release` to build every test with the release flags:
+Compiled tests build with `-O0` and the fastest of clang's code generators to save time. The same one in 20 also builds with the flags of release apps, and a run fails if a test gives another result with those. Add `--release` to build every test with the release flags:
 
 ```sh
 bun test/conformance/run.ts --release
