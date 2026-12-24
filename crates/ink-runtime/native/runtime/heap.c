@@ -177,9 +177,10 @@ static void* gc_alloc(size_t bytes, enum Kind kind) {
   Cell* cell;
   bytes += GAP;
 #ifdef COLLECT_EVERY
-  // For tests: collecting this often finds the values that marking misses.
+  // For tests: collecting this often finds the values that marking misses. A program with much alive does it less
+  // often, or it would do nothing else.
   static u32 count;
-  if (S->started && ++count % COLLECT_EVERY == 0) gc_collect();
+  if (S->started && ++count >= COLLECT_EVERY && H->allocated >= H->live / 64) { count = 0; gc_collect(); }
 #endif
   if (likely(bytes <= 512)) {
     Run* run = &H->runs[(bytes - 1) / 16];
@@ -415,7 +416,7 @@ __attribute__((noinline)) static void collect_from(uintptr_t stack) {
       Block* block = block_at(index);
       u32 marked = 0;
       for (u32 i = 0; i < 64; i++) marked += __builtin_popcountll(block->marks[i]);
-      live += (size_t)marked * block->cell;
+      live += (size_t)marked * (block->cell - GAP);
       if (marked) { link = &block->next; continue; }
       *link = block->next;
       H->state[index] = 0;

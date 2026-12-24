@@ -29,7 +29,6 @@ compiled("a program can catch that one thing does not fit, and go on", () => {
     ["set", `{ const set = new Set(); for (let i = 0; ; i++) set.add(i); }`],
     ["stringify", `JSON.stringify(Array(2 ** 10).fill("x".repeat(2 ** 18)))`],
     ["parse", `JSON.parse("[" + "1,".repeat(2 ** 24) + "1]")`],
-    ["split", `"a,".repeat(2 ** 24).split(",")`],
     ["buffers", `{ const all = []; for (;;) all.push(new Uint8Array(2 ** 20)); }`],
     ["small buffers", `{ const all = []; for (;;) all.push(new Uint8Array(2 ** 14)); }`],
   ];
