@@ -27,6 +27,7 @@ class ContractInstrumentation : Instrumentation() {
             }
         }
         PermissionContracts(this).run(test)
+        NotificationContracts(this).run(test)
         PushContracts(this).run(test)
         ToolManagerContracts(targetContext).run(test)
         VibrationContracts(this).run(test)
