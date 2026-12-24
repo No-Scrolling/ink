@@ -963,7 +963,7 @@ class Pass {
 
   #copy(node: Node, from = node.start): string {
     let text = "", at = from;
-    for (const child of children(node).sort((a, b) => a.start - b.start)) {
+    for (const child of [...children(node)].sort((a, b) => a.start - b.start)) {
       if (child.start < at) continue;
       text += this.text.slice(at, child.start) + this.#render(child);
       at = child.end;
@@ -1381,7 +1381,11 @@ class Pass {
 const isBoolean = (node: Node): boolean => node.type === "UnaryExpression" ? node.operator === "!" : node.type === "BinaryExpression" ? /^([!=]==?|[<>]=?|in|instanceof)$/.test(node.operator)
   : node.type === "LogicalExpression" && isBoolean(node.left) && isBoolean(node.right);
 
-function children(node: Node): Node[] {
+const childrenOf = new WeakMap<Node, Node[]>();
+/** The nodes that a node holds. A tree stays as it was read, and is walked many times. */
+function children(node: Node): readonly Node[] {
+  const known = childrenOf.get(node);
+  if (known) return known;
   const found: Node[] = [];
   for (const key in node) {
     const value = node[key];
@@ -1389,6 +1393,7 @@ function children(node: Node): Node[] {
     if (Array.isArray(value)) { for (const each of value) if (each?.type) found.push(each); }
     else if (value.type) found.push(value);
   }
+  childrenOf.set(node, found);
   return found;
 }
 
