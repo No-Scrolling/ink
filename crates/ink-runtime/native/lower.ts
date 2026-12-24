@@ -70,7 +70,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   };
 
   // Without a BigInt anywhere in the program, arithmetic can only give numbers.
-  const bigints = names.undeclared.has("BigInt") || names.undeclared.has("BigInt64Array") || names.undeclared.has("BigUint64Array") || hasBigInt(ast);
+  const bigints = hasBigInt(ast);
   const ANY = bigints ? EVERY : EVERY & ~T.bigint;
 
   const ids = new Map<Binding, number>();
@@ -1614,10 +1614,13 @@ function cycles(calls: Map<Func, Set<Func>>): Func[] {
   return found;
 }
 
+/** What gives a BigInt, whether it is a global or a property. */
+const bigintNames = new Set(["BigInt", "BigInt64Array", "BigUint64Array", "getBigInt64", "getBigUint64"]);
 function hasBigInt(node: Node): boolean {
   if (!node || typeof node !== "object") return false;
   if (Array.isArray(node)) return node.some(hasBigInt);
-  if (node.type === "Literal") return node.bigint !== undefined;
+  if (node.type === "Literal") return node.bigint != null || bigintNames.has(node.value);
+  if (node.type === "Identifier") return bigintNames.has(node.name);
   for (const key in node) if (key !== "type" && typeof node[key] === "object" && hasBigInt(node[key])) return true;
   return false;
 }
