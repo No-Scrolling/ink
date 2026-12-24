@@ -69,7 +69,7 @@ export default defineConfig({
       },
       {
         label: "Reference",
-        items: ["/navigation", "/data"],
+        items: ["/navigation", "/data", "/javascript"],
       },
       {
         label: "Modules",

@@ -34,12 +34,6 @@ Android and host tools, including CLI exports, use the same Unicode data bundled
 with Ink. Support for newly assigned characters can change when Ink updates that
 data. Invalid punycode labels are rejected, as in Ink's previous URL implementation.
 
-The URL regression fixtures compare 1,014 WPT URL parsing and host setter cases
-against frozen results from the previous `whatwg-url` 14.2.0/tr46 parser. Both
-split and inline web runtimes run the comparison through QuickJS and Ink's URL
-parser. See `test/fixtures/runtime/split-web/update-url-cases.ts` for the
-pinned upstream revision and snapshot procedure.
-
 For services that require unencrypted HTTP, opt in explicitly in `ink.toml`:
 
 ```toml

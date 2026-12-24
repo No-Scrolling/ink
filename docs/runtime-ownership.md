@@ -4,7 +4,7 @@ Updated 7 November 2026. Rust owns Ink's visual engine and native list windows. 
 
 Android builds now select native list, message and playback composition through the app's generated capabilities. Unused families can be removed without changing speed optimisation. Custom components keep their state, hooks, context and event callbacks. Hidden-screen effects and scheduling differ as described below.
 
-Canvas, text-input, camera, video and map primitives are also selected at build time. Core defaults retain all primitives. The native commit decoder borrows QuickJS's JSON text until deserialisation finishes, then sends owned values across the thread boundary.
+Canvas, text-input, camera, video and map primitives are also selected at build time. Core defaults retain all primitives. In development builds, the native commit decoder borrows QuickJS's JSON text until deserialisation finishes. A release writes commits in a binary form instead. Both send owned values across the thread boundary.
 
 | Work | Owner | Behaviour |
 | --- | --- | --- |
@@ -46,7 +46,7 @@ The store keeps its existing database path, schema and revision rules, using WAL
 
 **Sparse list application.** Unchanged-order patches reuse the key index, update changed mounted rows and invalidate only their cached heights. Reorders retain the existing anchor-preserving path. Compiled app lists with unchanged captured state scan item identities and project only replaced items when keys keep their positions. This avoids rebuilding the JS key map and projecting every row for a one-row edit. The identity scan and changed array copy remain O(n). Arrays and changed items must be replaced, as documented for `List`.
 
-**Binary transport.** Fetch chunks, managed-file reads, uploads and WebSocket binary batches travel beside the JSON envelope as byte arrays. Runtime queues own their data; cancellation and size limits remain. This removes base64 conversion, not every copy: QuickJS thread ownership and JNI still require byte copies. Native-file multipart parts retain their existing file-reference path. The unused JS base64 dependency was removed. No network throughput or APK-size improvement is claimed without a paired measurement.
+**Binary transport.** Fetch chunks, managed-file reads, uploads and WebSocket binary batches travel beside the JSON envelope as byte arrays. Runtime queues own their data; cancellation and size limits remain. This removes base64 conversion, not every copy: the JavaScript thread's ownership of its memory and JNI still require byte copies. Native-file multipart parts retain their existing file-reference path. The unused JS base64 dependency was removed. No network throughput or APK-size improvement is claimed without a paired measurement.
 
 ## Why retain a JavaScript component path?
 

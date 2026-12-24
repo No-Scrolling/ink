@@ -38,10 +38,15 @@ import { useEffect, useState } from "react";
 import { Stack, Text } from "ink";
 import { defineOverlay } from "@ink/overlays";
 
+function currentTime() {
+  const now = new Date();
+  return [now.getHours(), now.getMinutes()].map(value => String(value).padStart(2, "0")).join(":");
+}
+
 function LockScreen({ battery }: { battery: number }) {
-  const [time, setTime] = useState(() => new Date().toLocaleTimeString([], { timeStyle: "short" }));
+  const [time, setTime] = useState(currentTime);
   useEffect(() => {
-    const timer = setInterval(() => setTime(new Date().toLocaleTimeString([], { timeStyle: "short" })), 1000);
+    const timer = setInterval(() => setTime(currentTime()), 1000);
     return () => clearInterval(timer);
   }, []);
   return (
