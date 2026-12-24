@@ -184,6 +184,15 @@ export function batched<T>(run: () => T): T {
   }
 }
 
+/** Batch until the jobs which are already queued have run. */
+export function hold() {
+  batching++;
+  queueMicrotask(() => {
+    batching--;
+    wake();
+  });
+}
+
 export function flushSync<T>(run?: () => T): T {
   const result = run ? batched(run) : undefined;
   if (!working) flush();
