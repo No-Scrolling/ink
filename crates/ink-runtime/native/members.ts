@@ -53,6 +53,15 @@ export function namesRead(text: string, own = false): Set<string> {
   return names;
 }
 
+/** The members that the engine has on its own objects, such as `Array.prototype.at` and `Array.prototype.@iterator`. */
+export function memberNames(): Set<string> {
+  const names = new Set<string>(), directory = path.join(import.meta.dirname, "runtime");
+  for (const file of fs.readdirSync(directory)) {
+    for (const [, name, symbol] of fs.readFileSync(path.join(directory, file), "utf8").matchAll(/^\/\/[:=] (?:get |set |new )?([\w.]+)(?:\[Symbol\.(\w+)\])?(?=[( ])/gm)) names.add(symbol ? `${name}.@${symbol}` : name);
+  }
+  return names;
+}
+
 /** The names that the engine and the globals it provides read, which no bundle shows. */
 export function runtimeNames(): Set<string> {
   const names = new Set<string>(), directory = import.meta.dirname;

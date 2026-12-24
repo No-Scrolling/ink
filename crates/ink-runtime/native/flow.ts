@@ -4,9 +4,15 @@
 // can go that way, and a name or property holds what those have put there. It ends when nothing changes. What
 // the program never gets to is then never followed, so what only that could cause does not count.
 //
+// So an empty value has to mean that nothing gets there, and never that there is no rule. What has no rule here
+// can be anything, and gives away what it is given. A function of the language that gives nothing although it was
+// called with something can give anything too, unless it is in `passing`. When nothing changes any more, each
+// expression that was followed and has no value must have a reason for that, or it can be anything after all.
+//
 // An object stands for all that one place in the program makes. One that code out of sight is given is
 // `escaped`: anything can be read from it, and its functions can be called with anything.
 
+import { memberNames } from "./members.ts";
 import { keyText, type Binding, type Func, type Node, type Resolution } from "./scope.ts";
 
 export type Primitive = string | number | boolean | null | undefined;
@@ -86,6 +92,8 @@ class Cell extends Value {
   readonly readers = new Set<Unit>();
   /** Code out of sight can read it, or only go through it to a property. */
   shown: boolean | "through" = false;
+  /** Something that runs sets it, even if that never has a value to set it to. */
+  given = false;
 }
 
 type Accessor = { get?: Cell; set?: Cell };
@@ -141,8 +149,18 @@ const handlers: Record<string, Handler> = Object.create(null);
 const models: Record<string, Model> = Object.create(null);
 /** The first argument of a method that is made a number, and the next is too. */
 const numbers = new Map<string, number>();
+/** Those that give nothing when a function of the program which they call never returns. */
+const passing = new Set(["Function.call", "Function.apply", "Array.reduce", "Array.reduceRight"]);
 /** Properties of the language's own objects which are not functions. */
 const properties: Record<string, Value> = Object.assign(Object.create(null), { "Map.size": COUNT, "Set.size": COUNT, ...Object.fromEntries(errors.map(name => [`${name}.name`, TEXT])) });
+
+/** What the runtime has on its own objects, some of which the engine that runs this may lack. */
+const ofRuntime = memberNames();
+/** Whether the constructor or prototype of an object, to which names lead that it was not given, has a member. */
+const isReached = (base: string, name: string): boolean => [Object, (globalThis as never as Record<string, typeof Object>)[base]].some(root => typeof root === "function" && (name in root || name in (root.prototype ?? {})));
+
+/** Whether something here says what a function of the language gives. What has no rule can give anything. */
+export const hasRule = (name: string): boolean => name in handlers || name in properties;
 
 const prototypeOf = (base: string): object | undefined => (globalThis as unknown as Record<string, { prototype?: object }>)[base]?.prototype;
 
@@ -191,8 +209,32 @@ export class Flow {
         this.#unit = unit;
         if (unit.func === program) this.#statement(unit.node); else this.#body(unit.func!);
       }
+      // This goes through everything again too, now with what those can be.
+      if (!this.#grew) this.#grew = this.#findUnexplained();
     } while (this.#grew && this.steps < limit);
     this.complete = !this.#queue.length && !this.#grew;
+  }
+
+  /** Expressions that have no value and no reason for that, which can be anything. */
+  readonly #unexplained = new Set<Node>();
+  #findUnexplained(): boolean {
+    const before = this.#unexplained.size;
+    for (const [node, value] of this.#facts) if (value.isEmpty && !this.#isExplained(node)) this.#unexplained.add(node);
+    return this.#unexplained.size > before;
+  }
+
+  /** Whether it is known why an expression, or a property that a pattern takes, never has a value. */
+  #isExplained(node: Node): boolean {
+    for (const key in node) for (const child of Array.isArray(node[key]) ? node[key] : [node[key]]) if (child?.type && this.#facts.get(child)?.isEmpty) return true;
+    switch (node.type) {
+      case "Identifier": return this.#cell(this.names.bindingOf.get(node)!).given;
+      case "MemberExpression": return onlyNullish(this.#facts.get(node.object) ?? NOTHING);
+      case "CallExpression": case "NewExpression": case "TaggedTemplateExpression": {
+        const callee = this.#facts.get(node.callee ?? node.tag);
+        return !!callee && !callee.any && [...callee.objects ?? []].every(each => !each.builtin || passing.has(each.builtin));
+      }
+      default: return false;
+    }
   }
 
   /** What an expression can be, or `undefined` for one that nothing gets to. */
@@ -208,6 +250,7 @@ export class Flow {
       if (each.base !== "Array" || each.escaped || each.copies) return undefined;
       for (const [key, cell] of each.properties) if (/^\d+$/.test(key)) into.take(cell);
       if (each.others) into.take(each.others);
+      if (each.inside.has("holes")) into.take(UNDEFINED);
     }
     return into;
   }
@@ -217,6 +260,7 @@ export class Flow {
   #read(cell: Cell): Cell { cell.readers.add(this.#unit); return cell; }
 
   #give(cell: Cell, value: Value) {
+    cell.given = true;
     if (value === cell || !cell.take(value)) return;
     if (cell.shown) this.#escape(cell, cell.shown === "through");
     this.#wake(cell);
@@ -374,7 +418,7 @@ export class Flow {
       if (`${at}.${name}` in handlers) { into.take(thing(this.#builtin(`${at}.${name}`))); return true; }
       const prototype = prototypeOf(at);
       // One that is not known here can still be there.
-      if (!prototype || key !== undefined && key in prototype) { into.take(ANY); return true; }
+      if (!prototype || key !== undefined && key in prototype || ofRuntime.has(`${at}.prototype.${name}`)) { into.take(ANY); return true; }
     }
     into.take(UNDEFINED);
     return false;
@@ -401,6 +445,7 @@ export class Flow {
     } else if (path === "Symbol" && wellKnown.includes(name)) into.take(thing(this.#symbol(name)));
     else if (path.endsWith(".prototype") && `${path.slice(0, -10)}.${name}` in handlers) into.take(thing(this.#builtin(`${path.slice(0, -10)}.${name}`)));
     else if (path.endsWith(".prototype")) this.#ofBase(path.slice(0, -10), name, into);
+    else if (path === "anything" && isReached(of.base, name)) into.take(ANY);
     else if (path.includes(".") || path.includes(":") || path === "anything") this.#ofBase("Function", name, into);
     else into.take(ANY);
   }
@@ -409,6 +454,14 @@ export class Flow {
     let found = this.#builtins.get(name);
     if (!found) { this.#builtins.set(name, found = new Thing()); found.builtin = name; }
     return found;
+  }
+
+  /** What a name that is not known can find on objects of a class besides their own properties. */
+  #inherited(base: string): Value {
+    const key = `anything ${base}`;
+    let found = this.#builtins.get(key);
+    if (!found) { this.#builtins.set(key, found = new Thing()); found.builtin = "anything"; found.base = base; }
+    return thing(found);
   }
 
   #symbol(name: string): Thing {
@@ -446,8 +499,8 @@ export class Flow {
     this.#convert(key);
     if (object.any || object.kinds & BIGINT) into.take(ANY);
     const isIndex = isNumber(key);
-    if (object.kinds & STRING || object.consts && [...object.consts].some(each => typeof each === "string")) { into.take(all(TEXT, UNDEFINED)); if (!isIndex) into.take(all(COUNT, thing(this.#builtin("anything")))); }
-    if (object.kinds & NUMBER || object.consts && [...object.consts].some(each => typeof each === "number" || typeof each === "boolean")) into.take(all(UNDEFINED, thing(this.#builtin("anything"))));
+    if (object.kinds & STRING || object.consts && [...object.consts].some(each => typeof each === "string")) { into.take(all(TEXT, UNDEFINED)); if (!isIndex) into.take(all(COUNT, this.#inherited("String"))); }
+    if (object.kinds & NUMBER || object.consts && [...object.consts].some(each => typeof each === "number" || typeof each === "boolean")) into.take(all(UNDEFINED, this.#inherited("Number"), this.#inherited("Boolean")));
     if (object.objects) for (const each of object.objects) this.#everything(each, into, isIndex, wasSet);
     return into;
   }
@@ -470,7 +523,7 @@ export class Flow {
     }
     if (isIndex) return;
     // A name can also be one that every object has.
-    if (!wasSet) into.take(thing(this.#builtin("anything")));
+    if (!wasSet) into.take(this.#inherited(of.base));
     if (of.func) into.take(PRIMITIVE);
     if (of.prototype) {
       this.#read(of.prototype);
@@ -690,7 +743,13 @@ export class Flow {
       const [, of, kind] = /^(\w+)([.:])/.exec(name) ?? [];
       // The methods of an array work on whatever has a length, and those of a class make what they are called on.
       const isOther = kind === "." ? (each: Thing) => !isList(each) : (each: Thing) => each.builtin !== of;
-      if (!(of === "Array" || of === "Promise" && kind === ":") || !self.any && !self.kinds && ![...self.consts ?? []].some(each => each != null) && ![...self.objects ?? []].some(isOther)) return handler.call(this, self, args, node, make);
+      if (!(of === "Array" || of === "Promise" && kind === ":") || !self.any && !self.kinds && ![...self.consts ?? []].some(each => each != null) && ![...self.objects ?? []].some(isOther)) {
+        const value = handler.call(this, self, args, node, make);
+        if (!value.isEmpty || passing.has(name) || self.isEmpty || args.list.some(each => each.isEmpty)) return value;
+        this.#escape(self);
+        this.#escapeAll(args);
+        return ANY;
+      }
       this.#escape(onlyThings(self, isOther, true));
       this.#escapeAll(args);
       handler.call(this, onlyThings(self, each => !isOther(each), true), args, node, make);
@@ -1114,13 +1173,17 @@ export class Flow {
       case "DoWhileStatement": this.#statement(node.body); this.#expression(node.test); return true;
       case "ForInStatement": {
         const over = this.#expression(node.right);
-        this.#loopName(node.left, over.any || over.objects?.size || over.kinds || over.consts?.size ? TEXT : NOTHING);
+        if (over.isEmpty) return true;
+        this.#loopName(node.left, TEXT);
         this.#statement(node.body);
         return true;
       }
       case "ForOfStatement": {
         const over = this.#expression(node.right);
-        if (node.await) { this.#escape(over); this.#loopName(node.left, ANY); } else this.#loopName(node.left, this.#iterate(over));
+        if (node.await) this.#escape(over);
+        const items = node.await ? ANY : this.#iterate(over);
+        if (items.isEmpty) return true;
+        this.#loopName(node.left, items);
         this.#statement(node.body);
         return true;
       }
@@ -1177,17 +1240,19 @@ export class Flow {
         return;
       }
       case "ObjectPattern": {
-        const taken = new Set<string>();
+        const names = new Set<string>();
         for (const each of pattern.properties) {
           if (each.type === "RestElement") {
             const rest = this.#thing(each, "rest");
-            this.#copy(rest, "from", value, pattern.properties.some((other: Node) => other.computed) ? new Set() : taken);
+            this.#copy(rest, "from", value, pattern.properties.some((other: Node) => other.computed) ? new Set() : names);
             this.#bind(each.argument, thing(rest), declares);
           } else if (each.computed) this.#bind(each.value, this.#memberBy(value, this.#expression(each.key)), declares);
           else {
             const name = keyText(each.key);
-            taken.add(name);
-            this.#bind(each.value, this.#member(value, name), declares);
+            names.add(name);
+            const taken = this.#unexplained.has(each) ? ANY : this.#member(value, name);
+            if (!value.isEmpty && !onlyNullish(value)) this.#facts.set(each, taken);
+            this.#bind(each.value, taken, declares);
           }
         }
         return;
@@ -1221,7 +1286,11 @@ export class Flow {
 
   #expression(node: Node): Value {
     this.steps++;
-    const value = this.#evaluate(node);
+    let value = this.#evaluate(node);
+    if (this.#unexplained.has(node)) {
+      for (const key in node) for (const child of Array.isArray(node[key]) ? node[key] : [node[key]]) { const part = child?.type && this.#facts.get(child); if (part) this.#escape(part); }
+      value = ANY;
+    }
     this.#facts.set(node, value);
     return value;
   }
@@ -1656,7 +1725,7 @@ export class Flow {
   }
 
   /** What a loop over a value can be given. */
-  #iterate(value: Value): Value {
+  #iterate(value: Value, skipsHoles = false): Value {
     const into = new Value();
     if (value.any) into.take(ANY);
     if (value.kinds & STRING || [...value.consts ?? []].some(each => typeof each === "string" && each)) into.take(TEXT);
@@ -1690,7 +1759,7 @@ export class Flow {
         case "Array": case "Data": case "Arguments":
           for (const [name, cell] of this.#named(each)) if (/^\d+$/.test(name)) into.take(this.#read(cell));
           if (each.others) into.take(this.#read(each.others));
-          if (each.inside.has("holes")) into.take(UNDEFINED);
+          if (each.inside.has("holes") && !skipsHoles) into.take(UNDEFINED);
           break;
         case "Set": into.take(this.#read(this.#inside(each, "keys"))); break;
         case "Map": into.take(thing(this.#pair(each.node, "entries", this.#read(this.#inside(each, "keys")), this.#read(this.#inside(each, "values"))))); break;
@@ -1719,9 +1788,11 @@ export class Flow {
     return all(PLAIN, UNDEFINED, thing(made));
   }
 
-  #array(node: Node, make: string, items: Value): Value {
+  /** An array, which can have places that nothing was put in unless it is known to be `whole`. */
+  #array(node: Node, make: string, items: Value, whole = false): Value {
     const made = this.#thing(node, make, made => { made.base = "Array"; });
     this.#give(this.#others(made), items);
+    if (!whole) this.#skip(made);
     return thing(made);
   }
 
@@ -1825,24 +1896,25 @@ export class Flow {
     add("String.split", function (self, args, node, make) {
       this.#convert(self); this.#escape(every(args));
       const text = self.only?.is, by = args.list.length === 1 ? args.list[0].only?.is : undefined;
-      if (typeof text === "string" && typeof by === "string") return this.#array(node, make, constant(...text.split(by)));
+      if (typeof text === "string" && typeof by === "string") return this.#array(node, make, constant(...text.split(by)), true);
       // What a group of a regular expression did not match is in it too.
       const first = argument(args, 0);
-      return this.#array(node, make, first.any || first.objects?.size ? all(TEXT, UNDEFINED) : TEXT);
+      return this.#array(node, make, first.any || first.objects?.size ? all(TEXT, UNDEFINED) : TEXT, true);
     });
     handlers.String = handlers[":String"];
     handlers.Number = handlers[":Number"];
     handlers.Boolean = handlers[":Boolean"];
 
     add("Object:is", function (_, args) { const a = argument(args, 0), b = argument(args, 1); return a.isEmpty || b.isEmpty ? NOTHING : a.only && b.only ? constant(Object.is(a.only.is, b.only.is)) : a.kinds || b.kinds ? BOOLEAN : this.#compare(a, b, true).canBeTrue ? BOOLEAN : constant(false); });
-    add("Object:keys Object:getOwnPropertyNames", function (_, args, node, make) { return this.#array(node, make, args.list[0]?.isEmpty ? NOTHING : TEXT); });
-    add("Object:values", function (_, args, node, make) { const into = new Value(), object = argument(args, 0); if (object.any || object.kinds & STRING) into.take(ANY); for (const each of object.objects ?? []) this.#everything(each, into); return this.#array(node, make, into); });
+    add("Object:keys Object:getOwnPropertyNames", function (_, args, node, make) { return this.#array(node, make, args.list[0]?.isEmpty ? NOTHING : TEXT, true); });
+    add("Object:values", function (_, args, node, make) { const into = new Value(), object = argument(args, 0); if (object.any) into.take(ANY); if (isText(object)) into.take(TEXT); for (const each of object.objects ?? []) this.#everything(each, into); return this.#array(node, make, into, true); });
     add("Object:entries", function (_, args, node, make) {
       const into = new Value(), object = argument(args, 0);
-      if (object.isEmpty) return this.#array(node, make, NOTHING);
-      if (object.any || object.kinds & STRING || [...object.consts ?? []].some(each => typeof each === "string")) into.take(ANY);
+      if (object.isEmpty) return this.#array(node, make, NOTHING, true);
+      if (object.any) into.take(ANY);
+      if (isText(object)) into.take(TEXT);
       for (const each of object.objects ?? []) this.#everything(each, into);
-      return this.#array(node, make, thing(this.#pair(node, `${make}:pair`, TEXT, into)));
+      return this.#array(node, make, thing(this.#pair(node, `${make}:pair`, TEXT, into)), true);
     });
     add("Object:fromEntries", function (_, args, node, make) {
       const items = this.#iterate(argument(args, 0)), made = this.#thing(node, make);
@@ -1924,25 +1996,26 @@ export class Flow {
       const objects = [...value.objects ?? []], unsure = value.any || objects.some(each => each.escaped && !each.func);
       return truths(unsure || objects.some(each => isArray(each) || each.builtin === "Array.prototype"), unsure || !!value.kinds || !!value.consts?.size || objects.some(each => each.base !== "Array"));
     });
-    add("Array:of", function (_, args, node, make) { return this.#array(node, make, every(args)); });
+    add("Array:of", function (_, args, node, make) { return this.#array(node, make, every(args), true); });
     add("Array:from", function (_, args, node, make) {
-      const from = argument(args, 0), mapper = args.list[1] ?? args.rest, items = new Value();
+      const from = argument(args, 0), mapper = argument(args, 1), items = new Value();
       const isPlain = (each: Thing) => each.base === "Object" && !each.prototype && !each.escaped && !each.builtin && each.symbol === undefined && !each.accessors && !each.copies && !each.others && !this.#named(each).has("@iterator");
       for (const each of from.objects ?? []) if (isPlain(each)) this.#everything(each, items);
       items.take(this.#iterate(onlyThings(from, each => !isPlain(each), false)));
-      return this.#array(node, make, mapper ? this.#call(mapper, argument(args, 2), { list: [items, COUNT] }, node, `${make}:map`) : items);
+      const mapped = this.#call(mapper, argument(args, 2), { list: [items, COUNT] }, node, `${make}:map`);
+      return this.#array(node, make, mapper.canBeNullish ? all(items, mapped) : mapped, true);
     });
     add("Array new:Array", function (_, args, node, make) {
-      const made = this.#array(node, make, args.list.length === 1 && !args.rest && !args.list[0].any && !args.list[0].objects?.size && ![...args.list[0].consts ?? []].some(each => typeof each !== "number") ? NOTHING : every(args));
-      this.#skip([...made.objects!][0]);
-      return made;
+      return this.#array(node, make, args.list.length === 1 && !args.rest && !args.list[0].any && !args.list[0].objects?.size && ![...args.list[0].consts ?? []].some(each => typeof each !== "number") ? NOTHING : every(args));
     });
     handlers["new Array"] = handlers["new:Array"];
     const items = (flow: Flow, self: Value): Value => { const into = new Value(); if (self.any) into.take(ANY); for (const each of self.objects ?? []) if (isList(each)) flow.#everything(each, into, true); else into.take(ANY); return into; };
-    const given = (flow: Flow, self: Value): Value => { const into = new Value(); if (self.any) into.take(ANY); for (const each of self.objects ?? []) if (isList(each)) into.take(flow.#iterate(thing(each))); else into.take(ANY); return into; };
+    const given = (flow: Flow, self: Value, skipsHoles = false): Value => { const into = new Value(); if (self.any) into.take(ANY); for (const each of self.objects ?? []) if (isList(each)) into.take(flow.#iterate(thing(each), skipsHoles)); else into.take(ANY); return into; };
+    /** Whether none of the arrays that a value can be has places that nothing was put in. */
+    const isWhole = (flow: Flow, value: Value): boolean => !value.any && [...value.objects ?? []].every(each => { flow.#read(each.form); return !isList(each) || !each.escaped && !each.inside.has("holes"); });
     // What the numbers that some methods are given can run.
     for (const [names, first] of [["at slice splice flat with copyWithin", 0], ["includes indexOf lastIndexOf fill", 1]] as const) for (const name of names.split(" ")) numbers.set(`Array.${name}`, first);
-    const loop = (flow: Flow, self: Value, args: Arguments, node: Node, make: string): Value => flow.#call(argument(args, 0), argument(args, 1), { list: [given(flow, self), COUNT, self] }, node, `${make}:each`);
+    const loop = (flow: Flow, self: Value, args: Arguments, node: Node, make: string, skipsHoles = false): Value => flow.#call(argument(args, 0), argument(args, 1), { list: [given(flow, self, skipsHoles), COUNT, self] }, node, `${make}:each`);
     add("Array.unshift", function (self, args, node, make) { for (const each of of(self, "Array")) this.#mix(each); return handlers["Array.push"].call(this, self, args, node, make); });
     add("Array.push", function (self, args) {
       for (const each of self.objects ?? []) if (isList(each)) this.#give(this.#others(each), every(args)); else this.#escape(every(args));
@@ -1952,25 +2025,30 @@ export class Flow {
     add("Array.pop Array.shift", function (self) { for (const each of of(self, "Array")) this.#mix(each); return items(this, self); });
     add("Array.at Array.find Array.findLast", function (self, args, node, make) { if (args.list[0]?.objects?.size || args.list[0]?.any) loop(this, self, args, node, make); return items(this, self); });
     add("Array.findIndex Array.findLastIndex", function (self, args, node, make) { loop(this, self, args, node, make); return COUNT; });
-    add("Array.some Array.every", function (self, args, node, make) { loop(this, self, args, node, make); return BOOLEAN; });
-    add("Array.forEach", function (self, args, node, make) { loop(this, self, args, node, make); return UNDEFINED; });
-    add("Array.map", function (self, args, node, make) { const made = this.#array(node, make, loop(this, self, args, node, make)); return made; });
-    add("Array.flatMap", function (self, args, node, make) { const each = loop(this, self, args, node, make); return this.#array(node, make, all(this.#flat(each), NOTHING)); });
-    add("Array.flat", function (self, args, node, make) { if (args.list.length || args.rest) { this.#escape(self); return ANY; } return this.#array(node, make, this.#flat(given(this, self))); });
-    add("Array.filter Array.slice Array.toReversed", function (self, args, node, make) { if (args.list[0]?.objects?.size || args.list[0]?.any) loop(this, self, args, node, make); return this.#array(node, make, given(this, self)); });
-    add("Array.toSorted", function (self, args, node, make) { const each = given(this, self); this.#convert(each); if (args.list[0] ?? args.rest) this.#call(argument(args, 0), UNDEFINED, { list: [each, each] }, node, make); return this.#array(node, make, all(each, UNDEFINED)); });
+    add("Array.some Array.every", function (self, args, node, make) { loop(this, self, args, node, make, true); return BOOLEAN; });
+    add("Array.forEach", function (self, args, node, make) { loop(this, self, args, node, make, true); return UNDEFINED; });
+    add("Array.map", function (self, args, node, make) { return this.#array(node, make, loop(this, self, args, node, make, true), isWhole(this, self)); });
+    add("Array.flatMap", function (self, args, node, make) { return this.#array(node, make, this.#flat(loop(this, self, args, node, make, true), true), true); });
+    add("Array.flat", function (self, args, node, make) { if (args.list.length || args.rest) { this.#escape(self); return ANY; } return this.#array(node, make, this.#flat(given(this, self, true), true), true); });
+    add("Array.filter", function (self, args, node, make) { loop(this, self, args, node, make, true); return this.#array(node, make, given(this, self, true), true); });
+    add("Array.slice", function (self, _, node, make) { return this.#array(node, make, given(this, self, true), isWhole(this, self)); });
+    add("Array.toReversed", function (self, _, node, make) { return this.#array(node, make, given(this, self), true); });
+    add("Array.toSorted", function (self, args, node, make) { const each = given(this, self); this.#convert(each); if (args.list[0] ?? args.rest) this.#call(argument(args, 0), UNDEFINED, { list: [each, each] }, node, make); return this.#array(node, make, each, true); });
     add("Array.sort Array.reverse", function (self, args, node, make) {
       for (const each of of(self, "Array")) this.#mix(each);
       const each = given(this, self);
       if (args.list[0] ?? args.rest) this.#call(argument(args, 0), UNDEFINED, { list: [each, each] }, node, make); else this.#convert(each);
       return self;
     });
-    add("Array.concat", function (self, args, node, make) { return this.#array(node, make, all(given(this, self), ...args.list.map(each => this.#flat(each)), ...args.rest ? [this.#flat(args.rest)] : [])); });
+    add("Array.concat", function (self, args, node, make) {
+      const parts = [self, ...args.list, ...args.rest ? [args.rest] : []];
+      return this.#array(node, make, all(given(this, self, true), ...parts.slice(1).map(each => this.#flat(each, true))), parts.every(each => isWhole(this, each)));
+    });
     add("Array.splice", function (self, args, node, make) {
       const added = all(...args.list.slice(2), ...args.rest ? [args.rest] : []);
       for (const each of self.objects ?? []) if (isList(each)) { this.#mix(each); this.#give(this.#others(each), added); } else this.#escape(added);
       if (self.any) this.#escape(added);
-      return this.#array(node, make, items(this, self));
+      return this.#array(node, make, items(this, self), true);
     });
     add("Array.fill", function (self, args) { for (const each of self.objects ?? []) if (isList(each)) { this.#mix(each); this.#give(this.#others(each), argument(args, 0)); } else this.#escape(every(args)); if (self.any) this.#escape(every(args)); return self; });
     add("Array.includes", function (self, args) { const a = argument(args, 0), b = items(this, self); return a.isEmpty ? NOTHING : [...a.consts ?? [], ...b.consts ?? []].some(each => each !== each) ? BOOLEAN : this.#compare(a, b, true).canBeTrue ? BOOLEAN : constant(false); });
@@ -2052,13 +2130,14 @@ export class Flow {
       return given.any ? ANY : all(thing(made), ...of(given, "Promise").map(thing));
     });
     add("Promise:reject", function (_, args, node, make) { this.#escape(every(args)); return thing(this.#promise(node, make)); });
-    add("Promise:all", function (_, args, node, make) { const made = this.#promise(node, make); this.#give(this.#inside(made, "value"), this.#array(node, `${make}:all`, this.#awaited(this.#iterate(argument(args, 0))))); return thing(made); });
+    add("Promise:all", function (_, args, node, make) { const made = this.#promise(node, make); this.#give(this.#inside(made, "value"), this.#array(node, `${make}:all`, this.#awaited(this.#iterate(argument(args, 0))), true)); return thing(made); });
     add("Promise.then", function (self, args, node, make) {
       const made = this.#promise(node, make), value = new Value();
       if (!known(this, self, "Promise")) value.take(ANY);
       for (const each of of(self, "Promise")) value.take(this.#read(this.#inside(each, "value")));
       const kept = argument(args, 0), broken = argument(args, 1), settled = this.#inside(made, "value");
-      if (kept.canBeNullish || kept.kinds) this.#give(settled, value);
+      // Only a function gets in between.
+      if (kept.any || kept.kinds || kept.consts?.size || ![...kept.objects ?? []].every(isFunction)) this.#give(settled, value);
       this.#give(settled, this.#awaited(this.#call(kept, UNDEFINED, { list: [value] }, node, `${make}:then`)));
       this.#give(settled, this.#awaited(this.#call(broken, UNDEFINED, { list: [ANY] }, node, `${make}:catch`)));
       return thing(made);
@@ -2107,7 +2186,7 @@ export class Flow {
     add(":__inkIsDenseArray :__inkIsPlainData :__inkSameArrayRange :__inkSameProps", () => BOOLEAN);
     add(":__inkIsProxy", (_, args) => { const value = argument(args, 0); return value.isEmpty ? NOTHING : value.any || [...value.objects ?? []].some(each => each.escaped) ? BOOLEAN : constant(false); });
 
-    add("Reflect:ownKeys", function (_, args, node, make) { return this.#array(node, make, args.list[0]?.isEmpty ? NOTHING : ANY); });
+    add("Reflect:ownKeys", function (_, args, node, make) { return this.#array(node, make, args.list[0]?.isEmpty ? NOTHING : ANY, true); });
     add("Reflect:get", function (_, args) { if (args.list.length !== 2 || args.rest) { this.#escape(every(args)); return ANY; } return this.#memberBy(args.list[0], args.list[1]); });
     add("Object:getPrototypeOf Reflect:getPrototypeOf", function (_, args) {
       const value = argument(args, 0), into = new Value();
@@ -2133,13 +2212,13 @@ export class Flow {
   }
 
   /** What is in the arrays that a value can be, or the value itself. */
-  #flat(value: Value): Value {
+  #flat(value: Value, skipsHoles = false): Value {
     const into = new Value();
     if (value.any) into.take(ANY);
     into.take(Object.assign(new Value(), { kinds: value.any ? 0 : value.kinds, consts: value.any ? undefined : value.consts }));
     for (const each of value.objects ?? []) {
       this.#read(each.form);
-      if (isList(each) && !each.escaped) { into.take(this.#iterate(thing(each))); continue; }
+      if (isList(each) && !each.escaped) { into.take(this.#iterate(thing(each), skipsHoles)); continue; }
       into.take(thing(each));
       if (this.text.includes("isConcatSpreadable")) this.#escapeThing(each);
       if (each.escaped) into.take(ANY);
@@ -2155,6 +2234,7 @@ const isNumber = (key: Value): boolean => !key.any && !(key.kinds & ~NUMBER) && 
 const hasPower = (of: Thing, name: string): boolean => name === "constructor" && (isList(of) || of.base === "Promise") || name === "then" && of.base === "Promise";
 /** Whether an object has only the properties that are known of it. */
 const inSight = (of: Thing): boolean => of.base === "Object" && !of.escaped && !of.builtin && !of.prototype && !of.copies && !of.others && !of.accessors;
+const isText = (value: Value): boolean => !!(value.kinds & STRING) || [...value.consts ?? []].some(each => typeof each === "string");
 const isObject = (of: Thing): boolean => typeOf(of).includes("object");
 const isList = (of: Thing): boolean => of.base === "Array" || of.base === "Data" || of.base === "Arguments";
 /** What `Array.isArray` says of an object, which it can say of data that is not one too. */
