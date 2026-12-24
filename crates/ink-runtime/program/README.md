@@ -46,15 +46,13 @@ IDs and numbers are varints. A string is its length in bytes as a varint, then U
 
 Properties are a byte for the name and then a value, for each property, and then a 0 byte. The byte is the name's place in [`props.json`](../../ink-protocol/src/props.json), counted from 1. The compiler numbers the names that a program contains, and a program leaves out those that are not in the list. A name that a program makes while it runs, such as a key of parsed JSON, is the byte 255 and then a string.
 
-## Locales
+## Formats for a locale
 
-A program formats dates and numbers with `intl`, which takes an operation, a request and a value, and answers with text or `null`. JavaScript in [`modules/`](../native/modules) checks what an app asks for and makes the request, for QuickJS too. `android.icu` answers on a phone and the system's ICU library on macOS. Other hosts have no locale data, and [`plain.rs`](../src/intl/plain.rs) answers in one plain English form.
+A program formats dates and numbers with `intl`, which takes an operation, a request and a value, and answers with text or `null`. JavaScript in [`modules/`](../native/modules) checks what an app asks for and makes the request, for QuickJS too. `locale`, `orders`, `collator` and `compare` in [`ink_program.h`](ink_program.h) serve language tags and sorting, which need no Kotlin. `android.icu` answers on a phone and the system's ICU library on macOS. Other hosts have no locale data, and [`plain.rs`](../src/intl/plain.rs) answers in one plain English form.
 
 | Operation | Request | Value | Answer |
 | --- | --- | --- | --- |
 | 0 | | | The device's locale and time zone, on a line each |
-| 1 | A valid tag | | The tag in its canonical form |
-| 2 | A tag | | The tag, if there is data for it |
 | 3 | A locale | A numbering system, or nothing for the locale's own | Its name, if it has ten digits |
 | 4 | A locale | | The locale's calendar |
 | 5 | A time zone | | Its name as the data spells it |

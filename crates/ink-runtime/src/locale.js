@@ -20,6 +20,11 @@ const __inkSetLocale = (kind, text) => { localeText[kind] = text; };
     const { valueOf } = prototype;
     define(prototype, { toLocaleString(locales = undefined, options = undefined) { return localeText[1](valueOf.call(this), locales, options); } });
   }
+  define(String.prototype, { localeCompare(that, locales = undefined, options = undefined) {
+    if (this === undefined || this === null) throw new TypeError("String.prototype.localeCompare called on null or undefined");
+    const a = `${this}`, b = `${that}`;
+    return locales === undefined && options === undefined ? __inkCompare(0, a, b) : localeText[2](a, b, locales, options);
+  } });
   const join = (list, length, locales, options) => {
     let text = "";
     for (let index = 0; index < length; index++) {

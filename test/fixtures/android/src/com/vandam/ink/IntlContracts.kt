@@ -14,7 +14,7 @@ internal class IntlContracts {
         test("numbers, money, percentages and units follow the locale", ::numbers)
         test("numbers keep their digits, sign and rounding", ::digits)
         test("relative times and plurals follow the language", ::relativeTimes)
-        test("locales, zones and numbering systems are looked up in the device's data", ::lookups)
+        test("time zones and numbering systems are looked up in the device's data", ::lookups)
         test("a formatter for the device's settings gives way when they change", ::deviceSettings)
     }
 
@@ -102,10 +102,6 @@ internal class IntlContracts {
     }
 
     private fun lookups() {
-        equal("he", intl.answer(1, "iw", ""))
-        equal("en-GB", intl.answer(2, "en-GB", ""))
-        equal("zh-TW", intl.answer(2, "zh-TW", ""))
-        equal(null, intl.answer(2, "xx", ""))
         equal("latn", intl.answer(3, "en", ""))
         equal("arabext", intl.answer(3, "fa", ""))
         equal(null, intl.answer(3, "en", "nosuch"))

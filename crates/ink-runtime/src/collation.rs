@@ -2,6 +2,8 @@
 //! app carries its data. Hosts without it compare code points.
 use std::{cell::RefCell, cmp::Ordering};
 
+use crate::locale;
+
 /// Text as an engine holds it.
 #[derive(Clone, Copy)]
 pub(crate) enum Text<'a> {
@@ -60,10 +62,16 @@ pub(crate) fn compare(number: u32, a: Text<'_>, b: Text<'_>) -> Ordering {
 
 fn open_default(opened: &mut Vec<(String, Option<icu::Collator>)>) {
     if opened.is_empty() {
-        let tag = format!("{}-u-kk", default_locale());
+        let tag = format!("{}-u-kk", locale::default());
         let collator = icu::Collator::open(&tag);
         opened.push((tag, collator));
     }
+}
+
+/// How a locale orders text: the case that comes first, or `false`, then whether it ignores
+/// punctuation, then its other orders.
+pub(crate) fn describe(tag: &str) -> Option<String> {
+    icu::describe(tag)
 }
 
 fn points(units: &[u16]) -> impl Iterator<Item = u32> {
@@ -71,28 +79,11 @@ fn points(units: &[u16]) -> impl Iterator<Item = u32> {
         .map(|point| point.map_or_else(|lone| lone.unpaired_surrogate().into(), u32::from))
 }
 
-/// Answers a question about locales. `None` means there is no such locale.
-pub(crate) fn ask(question: u32, tag: &str) -> Option<String> {
-    match question {
-        0 if tag.is_empty() => Some(default_locale()),
-        0 => icu::canonical(tag),
-        _ => icu::describe(tag),
-    }
-}
-
-/// That of the device, without the user's settings in it. Hosts use one, so that what they do repeats.
-fn default_locale() -> String {
-    let device = if cfg!(target_os = "android") { icu::default_locale() } else { None };
-    device
-        .and_then(|tag| tag.split("-u-").next().map(str::to_owned))
-        .filter(|tag| tag != "und")
-        .unwrap_or_else(|| "en-US".into())
-}
-
 #[cfg(any(target_os = "android", target_os = "macos"))]
 mod icu {
     use super::{Ordering, Text};
-    use std::ffi::{CStr, CString, c_char, c_void};
+    use crate::locale::icu::{locale, written};
+    use std::ffi::{CStr, c_char, c_void};
 
     // In libicu.so since API 31; apps need API 34.
     #[cfg_attr(target_os = "android", link(name = "icu"))]
@@ -108,17 +99,8 @@ mod icu {
         fn ucol_getKeywordValuesForLocale(
             keyword: *const c_char, locale: *const c_char, common: i8, error: &mut i32,
         ) -> *mut c_void;
-        fn uenum_next(list: *mut c_void, length: *mut i32, error: &mut i32) -> *const c_char;
+        fn uenum_next(list: *mut c_void, length: *mut i32, error: *mut i32) -> *const c_char;
         fn uenum_close(list: *mut c_void);
-        fn uloc_addLikelySubtags(locale: *const c_char, to: *mut c_char, room: i32, error: &mut i32) -> i32;
-        fn uloc_canonicalize(locale: *const c_char, to: *mut c_char, room: i32, error: &mut i32) -> i32;
-        fn uloc_countAvailable() -> i32;
-        fn uloc_forLanguageTag(
-            tag: *const c_char, to: *mut c_char, room: i32, parsed: *mut i32, error: &mut i32,
-        ) -> i32;
-        fn uloc_getAvailable(index: i32) -> *const c_char;
-        fn uloc_getDefault() -> *const c_char;
-        fn uloc_toLanguageTag(locale: *const c_char, to: *mut c_char, room: i32, strict: i8, error: &mut i32) -> i32;
         fn uloc_toUnicodeLocaleType(keyword: *const c_char, value: *const c_char) -> *const c_char;
     }
 
@@ -135,43 +117,9 @@ mod icu {
     const LOWER_FIRST: i32 = 24;
     const UPPER_FIRST: i32 = 25;
 
-    /// The text that a function of ICU writes, unless it fails.
-    fn written(write: impl FnOnce(*mut c_char, i32, &mut i32) -> i32) -> Option<CString> {
-        let mut text = [0_u8; 256];
-        let mut error = 0;
-        // One byte stays 0, to end the text.
-        write(text.as_mut_ptr().cast(), 255, &mut error);
-        (error <= 0).then(|| CStr::from_bytes_until_nul(&text).unwrap_or_default().to_owned())
-    }
-
-    fn locale(tag: &str) -> Option<CString> {
-        let tag = CString::new(tag).ok()?;
-        written(|to, room, error| unsafe {
-            uloc_forLanguageTag(tag.as_ptr(), to, room, std::ptr::null_mut(), error)
-        })
-    }
-
-    fn language_tag(locale: &CStr) -> Option<String> {
-        written(|to, room, error| unsafe { uloc_toLanguageTag(locale.as_ptr(), to, room, 1, error) })?.into_string().ok()
-    }
-
-    pub(super) fn default_locale() -> Option<String> {
-        language_tag(unsafe { CStr::from_ptr(uloc_getDefault()) })
-    }
-
-    pub(super) fn canonical(tag: &str) -> Option<String> {
-        let locale = locale(tag)?;
-        language_tag(&written(|to, room, error| unsafe { uloc_canonicalize(locale.as_ptr(), to, room, error) })?)
-    }
-
     /// Which case the locale puts first, whether it ignores punctuation, and its other orders.
     pub(super) fn describe(tag: &str) -> Option<String> {
         let locale = locale(tag)?;
-        // ICU lists `zh_Hant_TW` and not `zh_TW`, which means the same.
-        let full = written(|to, room, error| unsafe { uloc_addLikelySubtags(locale.as_ptr(), to, room, error) })?;
-        (0..unsafe { uloc_countAvailable() })
-            .map(|index| unsafe { CStr::from_ptr(uloc_getAvailable(index)) })
-            .find(|&known| known == &*locale || known == &*full)?;
         let collator = Collator::open(tag)?;
         let case = match collator.attribute(CASE_FIRST) {
             UPPER_FIRST => "upper",
@@ -307,17 +255,8 @@ mod icu {
 mod icu {
     use super::{Ordering, Text};
 
-    pub(super) fn default_locale() -> Option<String> {
-        None
-    }
-
-    pub(super) fn canonical(tag: &str) -> Option<String> {
-        Some(tag.into())
-    }
-
-    /// The one locale there is.
-    pub(super) fn describe(tag: &str) -> Option<String> {
-        (tag == "en-US").then(|| "false false".into())
+    pub(super) fn describe(_tag: &str) -> Option<String> {
+        Some("false false".into())
     }
 
     pub(super) enum Collator {}

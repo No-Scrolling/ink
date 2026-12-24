@@ -14,6 +14,7 @@ mod intl;
 mod url;
 mod program;
 mod jobs;
+mod locale;
 mod queue;
 #[cfg(feature = "quickjs")]
 mod quickjs;

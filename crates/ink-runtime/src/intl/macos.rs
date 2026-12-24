@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ffi::{CStr, CString, c_char, c_void},
     ptr::{null, null_mut},
     rc::Rc,
@@ -8,17 +8,13 @@ use std::{
 };
 
 use super::with_parts;
+use crate::locale::icu::locale;
 
 type Status = i32;
 type Handle = *mut c_void;
 
 #[link(name = "icucore")]
 unsafe extern "C" {
-    fn uloc_forLanguageTag(tag: *const c_char, id: *mut c_char, room: i32, parsed: *mut i32, status: *mut Status) -> i32;
-    fn uloc_toLanguageTag(id: *const c_char, tag: *mut c_char, room: i32, strict: i8, status: *mut Status) -> i32;
-    fn ualoc_canonicalForm(id: *const c_char, out: *mut c_char, room: i32, status: *mut Status) -> i32;
-    fn uloc_getAvailable(index: i32) -> *const c_char;
-    fn uloc_countAvailable() -> i32;
     fn uenum_next(list: Handle, length: *mut i32, status: *mut Status) -> *const c_char;
     fn uenum_close(list: Handle);
     fn unumsys_open(locale: *const c_char, status: *mut Status) -> Handle;
@@ -113,13 +109,6 @@ fn wide(mut run: impl FnMut(*mut u16, i32, *mut Status) -> i32) -> Option<Vec<u1
     }
 }
 
-fn narrow(mut run: impl FnMut(*mut c_char, i32, *mut Status) -> i32) -> Option<CString> {
-    let mut text = vec![0_u8; 512];
-    let length = call(|status| run(text.as_mut_ptr().cast(), text.len() as i32, status))? as usize;
-    text.truncate(length);
-    CString::new(text).ok()
-}
-
 unsafe fn string(text: *const c_char) -> Option<String> {
     (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned())
 }
@@ -151,39 +140,6 @@ fn names(open: impl FnOnce(*mut Status) -> Handle) -> Option<Vec<String>> {
 
 fn units(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
-}
-
-/// ICU's own name for a locale.
-fn locale(tag: &str) -> Option<CString> {
-    let tag = CString::new(tag).ok()?;
-    narrow(|id, room, status| unsafe { uloc_forLanguageTag(tag.as_ptr(), id, room, null_mut(), status) })
-}
-
-fn tag(id: &CStr) -> Option<String> {
-    narrow(|tag, room, status| unsafe { uloc_toLanguageTag(id.as_ptr(), tag, room, 0, status) })?.into_string().ok()
-}
-
-fn canonical(name: &str) -> Option<String> {
-    let id = locale(name)?;
-    tag(&narrow(|out, room, status| unsafe { ualoc_canonicalForm(id.as_ptr(), out, room, status) })?)
-}
-
-fn available() -> &'static HashSet<String> {
-    static ALL: OnceLock<HashSet<String>> = OnceLock::new();
-    ALL.get_or_init(|| {
-        let mut all = HashSet::new();
-        for index in 0..unsafe { uloc_countAvailable() } {
-            let Some(tag) = tag(unsafe { CStr::from_ptr(uloc_getAvailable(index)) }) else { continue };
-            // ICU lists `zh-Hant-TW`, and knows `zh-TW` as another name for it.
-            if let [language, script, region] = tag.split('-').collect::<Vec<_>>()[..]
-                && script.len() == 4
-            {
-                all.insert(format!("{language}-{region}"));
-            }
-            all.insert(tag);
-        }
-        all
-    })
 }
 
 fn numbering(name: &str, system: &str) -> Option<String> {
@@ -419,8 +375,6 @@ fn formatted(operation: u32, request: &str, value: &str) -> Option<String> {
 pub(crate) fn intl(operation: u32, request: &str, value: &str) -> Option<String> {
     match operation {
         0 => Some(super::defaults()),
-        1 => canonical(request),
-        2 => available().contains(request).then(|| request.to_owned()),
         3 => numbering(request, value),
         4 => {
             let id = locale(request)?;

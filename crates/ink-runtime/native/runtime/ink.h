@@ -192,7 +192,7 @@ enum Proto {
 };
 
 // The functions behind methods such as `toLocaleString`, which `modules/` gives.
-enum { LOCALE_DATE, LOCALE_NUMBER, LOCALE_COUNT };  //? locale_set
+enum { LOCALE_DATE, LOCALE_NUMBER, LOCALE_TEXT, LOCALE_COUNT };  //? locale_set
 
 typedef struct Instance {
   Try* top;             // These two come first, for js_try.

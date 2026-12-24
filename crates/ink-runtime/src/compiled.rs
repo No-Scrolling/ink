@@ -14,7 +14,7 @@ use ink_protocol::Value;
 use crate::{
     Engine,
     bridge::{Bridge, Thrown},
-    collation,
+    collation, locale,
     commit,
     host::NativeResult,
     program::{self, ABI, Bytes, Entry, FAILED, Host, HostCalls, Instance, PENDING, Program},
@@ -48,9 +48,6 @@ struct State {
     bridge: Rc<Bridge>,
     error: RefCell<Cow<'static, str>>,
     failure: RefCell<Option<String>>,
-    /// The last text that a call returned.
-    #[cfg(any(feature = "network", feature = "intl"))]
-    text: RefCell<String>,
 }
 
 pub(crate) struct Compiled {
@@ -81,8 +78,6 @@ impl Compiled {
             bridge,
             error: RefCell::default(),
             failure: RefCell::default(),
-            #[cfg(any(feature = "network", feature = "intl"))]
-            text: RefCell::default(),
         });
         let host = Box::new(Host {
             context: std::ptr::from_ref::<State>(&state).cast_mut().cast(),
@@ -182,6 +177,7 @@ static CALLS: HostCalls = HostCalls {
     url: ink_host_url,
     intl: ink_host_intl,
     locale: ink_host_locale,
+    orders: ink_host_orders,
     collator: ink_host_collator,
     compare: ink_host_compare,
 };
@@ -281,21 +277,21 @@ unsafe extern "C" fn ink_host_now(context: *mut c_void) -> f64 {
     unsafe { state(context) }.bridge.now()
 }
 
-/// Null data for no result.
-fn answer(_context: *mut c_void, result: Option<String>) -> Bytes {
-    #[cfg(any(feature = "network", feature = "intl"))]
-    if let Some(result) = result {
-        let mut text = unsafe { state(_context) }.text.borrow_mut();
-        *text = result;
-        return borrow(text.as_bytes());
-    }
-    #[cfg(not(any(feature = "network", feature = "intl")))]
-    let _ = result;
-    Bytes { data: std::ptr::null(), length: 0 }
+/// Null data for no result. It lives until the thread's next one, and not in the runtime, so that apps
+/// which ask for none carry no code to drop it.
+fn answer(result: Option<String>) -> Bytes {
+    thread_local!(static ANSWER: RefCell<String> = const { RefCell::new(String::new()) });
+    let Some(result) = result else {
+        return Bytes { data: std::ptr::null(), length: 0 };
+    };
+    ANSWER.with_borrow_mut(|answer| {
+        *answer = result;
+        borrow(answer.as_bytes())
+    })
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn ink_host_url(context: *mut c_void, operation: u32, input: Bytes, base: *const Bytes) -> Bytes {
+unsafe extern "C" fn ink_host_url(_context: *mut c_void, operation: u32, input: Bytes, base: *const Bytes) -> Bytes {
     #[cfg(feature = "network")]
     let href = (|| {
         let input = unsafe { text(input) }.ok()?;
@@ -304,28 +300,26 @@ unsafe extern "C" fn ink_host_url(context: *mut c_void, operation: u32, input: B
     })();
     #[cfg(not(feature = "network"))]
     let href = { let _ = (operation, input, base); None };
-    answer(context, href)
+    answer(href)
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn ink_host_intl(context: *mut c_void, operation: u32, request: Bytes, value: *const Bytes) -> Bytes {
+unsafe extern "C" fn ink_host_intl(_context: *mut c_void, operation: u32, request: Bytes, value: *const Bytes) -> Bytes {
     #[cfg(feature = "intl")]
     let result = (|| crate::intl::intl(operation, unsafe { text(request) }.ok()?, unsafe { text(*value) }.ok()?))();
     #[cfg(not(feature = "intl"))]
     let result = { let _ = (operation, request, value); None };
-    answer(context, result)
+    answer(result)
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ink_host_locale(_context: *mut c_void, question: u32, tag: Bytes) -> Bytes {
-    thread_local!(static ANSWER: RefCell<String> = const { RefCell::new(String::new()) });
-    match unsafe { text(tag) }.ok().and_then(|tag| collation::ask(question, tag)) {
-        Some(answer) => ANSWER.with_borrow_mut(|result| {
-            *result = answer;
-            borrow(result.as_bytes())
-        }),
-        None => Bytes { data: std::ptr::null(), length: 0 },
-    }
+    answer(unsafe { text(tag) }.ok().and_then(|tag| locale::ask(question, tag)))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_orders(_context: *mut c_void, tag: Bytes) -> Bytes {
+    answer(unsafe { text(tag) }.ok().and_then(collation::describe))
 }
 
 #[unsafe(no_mangle)]

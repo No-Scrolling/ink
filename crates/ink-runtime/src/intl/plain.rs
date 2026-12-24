@@ -29,24 +29,6 @@ unsafe extern "C" {
     fn gmtime_r(time: *const i64, clock: *mut Clock) -> *mut Clock;
 }
 
-fn canonical(tag: &str) -> String {
-    let mut first = true;
-    let mut extension = false;
-    let words = tag.split('-').map(|word| {
-        extension |= word.len() == 1;
-        let lower = word.to_ascii_lowercase();
-        if std::mem::take(&mut first) || extension {
-            return lower;
-        }
-        match word.len() {
-            2 => lower.to_ascii_uppercase(),
-            4 if !word.as_bytes()[0].is_ascii_digit() => format!("{}{}", lower[..1].to_ascii_uppercase(), &lower[1..]),
-            _ => lower,
-        }
-    });
-    words.collect::<Vec<_>>().join("-")
-}
-
 fn zone(name: &str) -> Option<String> {
     if name.eq_ignore_ascii_case("UTC") {
         return Some("UTC".into());
@@ -166,8 +148,6 @@ pub(crate) fn intl(operation: u32, request: &str, value: &str) -> Option<String>
     let line = |index: usize| request.split('\n').nth(index + 2).unwrap_or_default();
     match operation {
         0 => Some(super::defaults()),
-        1 => Some(canonical(request)),
-        2 => matches!(request, "en" | "en-US").then(|| request.to_owned()),
         3 => matches!(value, "" | "latn").then(|| "latn".into()),
         4 => Some("gregory".into()),
         5 => zone(request),
@@ -236,7 +216,6 @@ mod tests {
 
     #[test]
     fn names_have_one_spelling() {
-        assert_eq!(intl(1, "EN-latn-gb-U-NU-LATN", "").unwrap(), "en-Latn-GB-u-nu-latn");
         assert_eq!(intl(5, "utc", "").unwrap(), "UTC");
         assert_eq!(intl(5, "../etc/passwd", ""), None);
         assert_eq!(intl(5, "Nowhere/Here", ""), None);

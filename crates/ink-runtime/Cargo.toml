@@ -6,12 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["intl", "network", "quickjs"]
+default = ["network", "quickjs"]
 # Locale data and formatting, which on Android the Android library provides.
 intl = []
 network = ["dep:idna"]
 # Runs JavaScript source, for development builds. Compiled apps do not need it.
-quickjs = ["dep:rquickjs", "ink-protocol/json-numbers"]
+quickjs = ["dep:rquickjs", "intl", "ink-protocol/json-numbers"]
 # The program is in the same library as the runtime, and was compiled with INK_LINKED.
 linked = []
 

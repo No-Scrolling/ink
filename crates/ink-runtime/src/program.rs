@@ -43,6 +43,7 @@ pub struct HostCalls {
     pub url: unsafe extern "C" fn(*mut c_void, u32, Bytes, *const Bytes) -> Bytes,
     pub intl: unsafe extern "C" fn(*mut c_void, u32, Bytes, *const Bytes) -> Bytes,
     pub locale: unsafe extern "C" fn(*mut c_void, u32, Bytes) -> Bytes,
+    pub orders: unsafe extern "C" fn(*mut c_void, Bytes) -> Bytes,
     pub collator: unsafe extern "C" fn(*mut c_void, Bytes) -> u32,
     pub compare: unsafe extern "C" fn(*mut c_void, u32, *const Text, *const Text) -> i32,
 }

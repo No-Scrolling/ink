@@ -49,11 +49,13 @@ typedef struct InkHostCalls {
   // Locale data and formatting, as `README.md` describes. Null data means that the platform has
   // none for this request. The result lives until the next host call.
   InkBytes (*intl)(void *context, uint32_t operation, InkBytes request, const InkBytes *value);
-  // Answers a question about the language tag `tag`. For 0 the answer is its canonical form, or the
-  // default locale if it is empty. For 1 it is how the locale orders text: the case that comes first,
-  // or `false`, then whether it ignores punctuation, then its other orders. Null data means there is
-  // no such locale. The result lives until the next host call.
+  // Answers a question about the language tag `tag`: for 0 its canonical form, or the default locale
+  // if it is empty, and for 1 the tag itself. Null data means there is no such locale. The result
+  // lives until the next host call.
   InkBytes (*locale)(void *context, uint32_t question, InkBytes tag);
+  // How the locale of `tag` orders text: the case that comes first, or `false`, then whether it ignores
+  // punctuation, then its other orders. The result lives until the next host call.
+  InkBytes (*orders)(void *context, InkBytes tag);
   // The number of a collator for a language tag, whose `-u-` part holds its options. It lives as
   // long as the instance.
   uint32_t (*collator)(void *context, InkBytes tag);
