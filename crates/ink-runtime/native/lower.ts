@@ -128,11 +128,11 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   }
   const val = (o: Op) => as(o, "val");
 
-  function temp(c: string, t: number, rep: Rep): Op {
+  function temp(c: string, t: number, rep: Rep, checked = t): Op {
     const name = fresh();
     emit(`${cType[rep]} ${name} = ${c};`);
     // Keys and methods to call are not values yet.
-    if (CHECKS_TYPES && rep === "val" && !/^js_(key|atom|method)\(/.test(c)) emit(`js_expect(${name}, ${t});`);
+    if (CHECKS_TYPES && rep === "val" && !/^js_(key|atom|method)\(/.test(c)) emit(`js_expect(${name}, ${checked});`);
     return op(name, t, rep);
   }
   const value = (c: string, t = ANY) => temp(c, t, "val");
@@ -713,7 +713,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     if (memo && memos.has(memo)) {
       const slot = `${localName(memo)}[${node.property.value}]`;
       return {
-        read: () => ({ ...value(slot, slotTypes.get(slot) ?? 0), slot: true }),
+        read: () => { const t = slotTypes.get(slot) ?? 0; return { ...temp(slot, t, "val", t | T.symbol), slot: true }; },
         write: o => { join(slotTypes, slot, o.t); emit(`${slot} = ${val(o)};`); },
       };
     }
