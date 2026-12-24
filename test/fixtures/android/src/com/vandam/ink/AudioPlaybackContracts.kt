@@ -40,6 +40,7 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         test("audio pauses and resumes as other sounds take focus", ::focus)
         test("audio shows a file's own tags where the item says nothing", ::fileTags)
         test("audio on the chip keeps its position when the chip's own count starts again", ::chipClock)
+        test("audio positions go on after 2^32 frames of one track", ::longTracks)
         test("audio that ends with sound is told from audio that fades out", ::endings)
     }
 
@@ -90,6 +91,29 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         paused.played(88_200, 2_000, false)
         val moved = paused.played(0, 60_000, true) - 88_200
         check(moved in 0..11_025) { "The position moved on by $moved frames while it was paused" }
+    }
+
+    /** At 44.1 kHz an unsigned 32-bit count lasts 27 hours, 3 minutes and 12 seconds. */
+    private fun longTracks() {
+        val hour = 158_760_000L
+        val frames = FrameCounter()
+        for (hours in 0L..60L) equal(hours * hour, frames.played((hours * hour).toInt()))
+        // The other thread read this one just before, once a day later and once around the start of a new count.
+        equal(60 * hour, frames.played((60 * hour - 441).toInt()))
+        frames.reset()
+        equal(4_000_000_000, listOf(2_000_000_000, 4_000_000_000).map { frames.played(it.toInt()) }.last())
+        equal(4_294_967_396, frames.played(100))
+        equal(4_294_967_396, frames.played(4_294_967_200.toInt()))
+        // A track that stops counting shows zero.
+        frames.reset()
+        equal(100_000L, frames.played(100_000))
+        equal(100_000L, frames.played(0))
+
+        val clock = ChipClock(44_100, 0)
+        clock.wrote(5_000_000_000)
+        equal(4_294_950_000, clock.played(4_294_950_000, 97_391_157, false))
+        equal(4_294_994_100, clock.played(26_804, 97_392_157, false))
+        equal(4_295_038_200, clock.played(70_904, 97_393_157, false))
     }
 
     private fun endings() {

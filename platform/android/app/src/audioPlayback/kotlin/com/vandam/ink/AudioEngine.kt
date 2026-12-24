@@ -24,6 +24,21 @@ internal data class AudioSpec(val serial: Int, val uri: Uri, val cacheKey: Strin
 
 internal class AudioFailure(val kind: String, val message: String, val retryable: Boolean)
 
+/** How many frames a track has played since it last counted from zero. Its own count starts again after 2^32 of them. */
+internal class FrameCounter {
+    private var total = 0L
+
+    fun reset() {
+        total = 0
+    }
+
+    /** Takes the track's [count]. One from a moment earlier changes nothing. */
+    fun played(count: Int): Long {
+        total += (count - total.toInt()).coerceAtLeast(0)
+        return total
+    }
+}
+
 /** Called on the main thread with the serial they concern. */
 internal interface AudioEngineEvents {
     fun onReady(serial: Int, ready: Boolean)
@@ -76,6 +91,7 @@ internal class AudioEngine(
     /** The chip was told that nothing follows. Without that it holds back the last part for a while. */
     private var chipStopped = false
     private var written = 0L
+    private val frames = FrameCounter()
     private var lastHead = 0L
     private var headMoved = 0L
     /** The next item's format differs, so the track before is playing out. */
@@ -248,7 +264,7 @@ internal class AudioEngine(
                 return@let
             }
             it.pause()
-            it.flush()
+            restart(it::flush)
             it.setStartThresholdInFrames(trackRate / 10)
         }
         written = 0
@@ -263,10 +279,17 @@ internal class AudioEngine(
         synchronized(marks) { shown = null }
         track?.release()
         track = null
+        frames.reset()
         written = 0
         chipStopped = false
         if (clock != null) AudioChip.release()
         clock = null
+    }
+
+    /** The track counts from zero after [action], and no other thread may read it in between. */
+    private fun restart(action: () -> Unit) = synchronized(frames) {
+        action()
+        frames.reset()
     }
 
     private fun startClock() {
@@ -299,8 +322,8 @@ internal class AudioEngine(
     }
 
     private fun head(track: AudioTrack): Long = try {
-        val count = track.playbackHeadPosition.toLong() and 0xffffffffL
-        clock?.played(count, SystemClock.elapsedRealtime(), track.playState == AudioTrack.PLAYSTATE_PAUSED) ?: count
+        clock?.played(track.playbackHeadPosition.toLong() and 0xffffffffL, SystemClock.elapsedRealtime(),
+            track.playState == AudioTrack.PLAYSTATE_PAUSED) ?: synchronized(frames) { frames.played(track.playbackHeadPosition) }
     } catch (error: IllegalStateException) {
         0
     }
@@ -462,7 +485,7 @@ internal class AudioEngine(
                 shown = null
             }
             // This also plays what the mixer had left, and the app no longer counts as playing.
-            if (clock == null) output?.stop() else if (!chipStopped) output?.let(::emptyChip)
+            if (clock == null) output?.let { restart(it::stop) } else if (!chipStopped) output?.let(::emptyChip)
             emit { events.onEnded(serial) }
         }
         output = track
