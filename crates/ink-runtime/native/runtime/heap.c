@@ -248,7 +248,10 @@ static void mark_children(Cell* cell) {
   mark_cell(o->shape); mark_cell(o->more);
   switch (cell->kind) {
     case K_OBJECT: case K_ERROR: mark_values(((Plain*)o)->slots, cell->aux); return;
-    case K_ARRAY: mark_cell(((Array*)o)->items); return;
+    case K_ARRAY:
+      if (cell->flags & ARRAY_TRIMMED) mark_word((uintptr_t)((Array*)o)->items);
+      else mark_cell(((Array*)o)->items);
+      return;
     case K_FUNCTION: mark_values(((Function*)o)->captured, cell->length); return;
     // Each file with kinds of its own marks what they hold.
     default: mark_kind(o);

@@ -65,7 +65,7 @@ static Value js_length(Value v) {
 }
 
 // An array that is nothing but its elements: no properties, the usual prototype, and not frozen.
-INLINE bool plain_array(Value v) { return is_array(v) && OBJ(v)->shape == S->plain[PROTO_ARRAY] && !OBJ(v)->cell.flags; }
+INLINE bool plain_array(Value v) { return is_array(v) && OBJ(v)->shape == S->plain[PROTO_ARRAY] && !(OBJ(v)->cell.flags & ~ARRAY_TRIMMED); }
 
 // Where the items of an array of `count` items are. They stay there for as long as nothing adds any.
 static Value* js_slots(Value v, u32 count) {
@@ -73,11 +73,29 @@ static Value* js_slots(Value v, u32 count) {
   return ARR(v)->items->items;
 }
 
-// One with no holes either, whose elements can be moved about.
-static bool dense_array(Value v) {
+// One whose elements can be moved about, and its holes too, because nothing it inherits has an index for a name.
+static bool movable_array(Value v) {
   if (!plain_array(v)) return false;
-  for (u32 i = 0; i < ARR(v)->obj.cell.length; i++) if (ARR(v)->items->items[i] == HOLE) return false;
+  for (Value at = S->protos[PROTO_ARRAY]; is_object(at); at = OBJ(at)->shape->proto) {
+    const Shape* s = OBJ(at)->shape;
+    if (OBJ(at)->cell.kind != K_OBJECT) return false;
+    if (S->indexed) for (u32 i = 0; i < s->cell.length; i++) if (ATOM(s->props->items[i].key).index != NOT_INDEX) return false;
+  }
   return true;
+}
+
+// Taking elements off the start of a long array moves the start instead of the rest. The header of the vector
+// goes where the last of them was, and until the array next grows the collector finds the whole through it.
+#define FEWEST_LEFT 64
+static void array_trim(Array* a, u32 count) {
+  const Cell header = a->items->cell;
+  Value* items = a->items->items;
+  for (u32 i = 0; i < count; i++) items[i] = UNDEFINED;
+  a->items = (Vector*)(items + count - 1);
+  a->items->cell = header;
+  a->items->cell.length -= count;
+  a->obj.cell.length -= count;
+  a->obj.cell.flags |= ARRAY_TRIMMED;
 }
 
 static double length_of(Value v) {
@@ -333,8 +351,13 @@ static Value array_pop(Function* f, Value self, u32 argc, const Value* argv) {
 static void splice_elements(Value o, double length, double start, double skip, u32 count, const Value* items) {
   const double end = length - skip + count;
   if (end > 9007199254740991.0) js_type_error("Invalid array length");
-  if (likely(end <= MOST_ELEMENTS && dense_array(o) && OBJ(o)->cell.length == length)) {
+  if (likely(end <= MOST_ELEMENTS && movable_array(o) && OBJ(o)->cell.length == length)) {
     Array* a = ARR(o);
+    if (!start && skip > count && length - skip > FEWEST_LEFT) {
+      array_trim(a, skip - count);
+      if (count) memcpy(a->items->items, items, count * 8);
+      return;
+    }
     if (end > length) array_resize(a, end);
     memmove(a->items->items + (u32)start + count, a->items->items + (u32)(start + skip), (size_t)(length - start - skip) * 8);
     if (count) memcpy(a->items->items + (u32)start, items, count * 8);
@@ -681,7 +704,7 @@ static Value array_copy_within(Function* f, Value self, u32 argc, const Value* a
 static Value array_reverse(Function* f, Value self, u32 argc, const Value* argv) {
   const Value o = js_object_of(self);
   const double length = length_of(o);
-  if (dense_array(o)) {
+  if (movable_array(o)) {
     Value* items = ARR(o)->items->items;
     for (u32 i = 0, j = length; i + 1 < j; i++) { const Value v = items[i]; items[i] = items[--j]; items[j] = v; }
     return o;

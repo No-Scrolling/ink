@@ -127,7 +127,8 @@ typedef struct Steps { Cell cell; u32 count, mask; Shape* items[]; } Steps;
 
 typedef struct Obj { Cell cell; Shape* shape; Vector* more; } Obj;  // `aux` is the number of slots that follow, and `more` has the rest.
 typedef struct Plain { Obj obj; Value slots[]; } Plain;
-typedef struct Array { Obj obj; Vector* items; } Array;  // `obj.cell.length` is the length.
+// `obj.cell.length` is the length. With ARRAY_TRIMMED, `items` can point into the vector that was allocated.
+typedef struct Array { Obj obj; Vector* items; } Array;
 
 typedef struct Function Function;
 typedef Value (*Code)(Function* self, Value this_value, u32 argc, const Value* argv);
