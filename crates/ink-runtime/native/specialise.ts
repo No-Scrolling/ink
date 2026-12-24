@@ -176,7 +176,12 @@ class Pass {
       if (flow.complete) this.#flow = flow;
     }
     this.#reach();
+    this.#reached = true;
+    // Until now every statement counted as one that is left, and every class as one that something makes.
+    for (const answers of [this.#values, this.#uses, this.#unneeded]) answers.clear();
+    this.#added = this.#seen = undefined;
   }
+  #reached = false;
 
   /** What following every value shows of an expression. */
   #fact(node: Node): Value {
@@ -386,10 +391,11 @@ class Pass {
 
   #isNeverMade(node: Node): boolean {
     const binding = node.type === "Identifier" ? this.reads.get(node) : undefined;
-    return !!binding && this.#classes.has(binding) && !this.#made.has(binding);
+    return this.#reached && !!binding && this.#classes.has(binding) && !this.#made.has(binding);
   }
 
   #isLive(node: Node): boolean {
+    if (!this.#reached) return true;
     for (let at = node, parent; ; at = parent) {
       parent = this.parents.get(at);
       if (!parent) return true;
