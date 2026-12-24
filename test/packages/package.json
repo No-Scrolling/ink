@@ -2,6 +2,7 @@
   "name": "ink-package-tests",
   "private": true,
   "dependencies": {
+    "@date-fns/tz": "1.5.0",
     "@noble/curves": "2.5.1",
     "@noble/hashes": "2.5.1",
     "@reduxjs/toolkit": "2.17.0",
@@ -10,6 +11,7 @@
     "@types/d3-scale": "4.0.9",
     "@types/d3-shape": "3.1.7",
     "@types/lodash": "4.17.24",
+    "@types/luxon": "3.7.6",
     "@types/markdown-it": "14.1.2",
     "@types/node-polyglot": "2.5.0",
     "chevrotain": "13.6.0",
@@ -33,6 +35,7 @@
     "jszip": "3.10.2",
     "linkify-it": "6.1.2",
     "lodash": "4.18.1",
+    "luxon": "3.7.2",
     "markdown-it": "15.2.0",
     "mdast-util-to-string": "4.0.0",
     "micromark": "4.0.3",

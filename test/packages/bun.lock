@@ -5,6 +5,7 @@
     "": {
       "name": "ink-package-tests",
       "dependencies": {
+        "@date-fns/tz": "1.5.0",
         "@noble/curves": "2.5.1",
         "@noble/hashes": "2.5.1",
         "@reduxjs/toolkit": "2.17.0",
@@ -13,6 +14,7 @@
         "@types/d3-scale": "4.0.9",
         "@types/d3-shape": "3.1.7",
         "@types/lodash": "4.17.24",
+        "@types/luxon": "3.7.6",
         "@types/markdown-it": "14.1.2",
         "@types/node-polyglot": "2.5.0",
         "chevrotain": "13.6.0",
@@ -36,6 +38,7 @@
         "jszip": "3.10.2",
         "linkify-it": "6.1.2",
         "lodash": "4.18.1",
+        "luxon": "3.7.2",
         "markdown-it": "15.2.0",
         "mdast-util-to-string": "4.0.0",
         "micromark": "4.0.3",
@@ -64,6 +67,8 @@
     "@chevrotain/types": ["@chevrotain/types@13.6.0", "", {}, "sha512-2Z+/jr7bGwD4hEX5O+Of/wJsWC0DIA/SOum3V9yZ2FVUDgKWh5KO+f/xskVRS81wihm343ee10Ome4aHu2WmCQ=="],
 
     "@chevrotain/utils": ["@chevrotain/utils@13.6.0", "", {}, "sha512-J5O9lF0h3mBaoKCUn01XulbT8lNSPSnH2ve7gXapXYKbKXOgKy16fuxTXk+Oz4+MA2Oq/1pjzHSDDHyPLSgEXg=="],
+
+    "@date-fns/tz": ["@date-fns/tz@1.5.0", "", {}, "sha512-lwYN/vDPeNRULcepoE/LO2Pgx+7/RV+S9ARfbc9lr2DtGkOD7pAiruHvbR1RX3Qyf6ja47EWJDMsNK5vK08DJg=="],
 
     "@jest/schemas": ["@jest/schemas@29.6.3", "", { "dependencies": { "@sinclair/typebox": "^0.27.8" } }, "sha512-mo5j5X+jIZmJQveBKeS/clAueipV7KgiX1vMgCxam1RNYiqE1w62n0/tJJnHtjW8ZHcQco5gY85jA3mi0L+nSA=="],
 
@@ -96,6 +101,8 @@
     "@types/linkify-it": ["@types/linkify-it@5.0.0", "", {}, "sha512-sVDA58zAw4eWAffKOaQH5/5j3XeayukzDk+ewSsnv3p4yJEZHCCzMDiZM8e0OUrRvmpGZ85jf4yDHkHsgBNr9Q=="],
 
     "@types/lodash": ["@types/lodash@4.17.24", "", {}, "sha512-gIW7lQLZbue7lRSWEFql49QJJWThrTFFeIMJdp3eH4tKoxm1OvEPg02rm4wCCSHS0cL3/Fizimb35b7k8atwsQ=="],
+
+    "@types/luxon": ["@types/luxon@3.7.6", "", {}, "sha512-6KSjliQAXK8ZLgFQO4B7iE4Rpf/B3rItzCFuXezBY/XIAGxOdLd7vRNK9/StRPwiS/yJsVbB7HKpW46B8tcEuQ=="],
 
     "@types/markdown-it": ["@types/markdown-it@14.1.2", "", { "dependencies": { "@types/linkify-it": "^5", "@types/mdurl": "^2" } }, "sha512-promo4eFwuiW+TfGxhi+0x3czqTYJkG8qB17ZUJiVF10Xm7NLVRSLUsfRTU/6h1e24VvRnXCx+hG7li58lkzog=="],
 
@@ -238,6 +245,8 @@
     "lodash": ["lodash@4.18.1", "", {}, "sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q=="],
 
     "loose-envify": ["loose-envify@1.4.0", "", { "dependencies": { "js-tokens": "^3.0.0 || ^4.0.0" }, "bin": { "loose-envify": "cli.js" } }, "sha512-lyuxPGr/Wfhrlem2CL/UcnUc1zcqKAImBDzukY7Y5F/yQiNdko6+fRLevlw1HgMySw7f611UIY408EtxRSoK3Q=="],
+
+    "luxon": ["luxon@3.7.2", "", {}, "sha512-vtEhXh/gNjI9Yg1u4jX/0YVPMvxzHuGgCm6tC5kZyb08yjGWGnqAjGJvcXbqQR2P3MyMEFnRbpcdFS6PBcLqew=="],
 
     "markdown-it": ["markdown-it@15.2.0", "", { "dependencies": { "argparse": "^3.0.4", "entities": "^8.1.0", "linkify-it": "^6.1.2", "mdurl": "^2.1.0", "punycode.js": "^2.3.1", "uc.micro": "^3.0.0" }, "bin": { "markdown-it": "bin/markdown-it.mjs" } }, "sha512-VNZbudCJJe79woBxhGjMtsUuJ3tyh+G7hG0HQRv5QpXx0CgoprqUuGsgeFPF5SjDe1IREN5OchFqx9YWVLk3NQ=="],
 

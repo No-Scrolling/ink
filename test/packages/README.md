@@ -30,7 +30,8 @@ The packages differ in how they use JavaScript.
 | `hashes`, `curves`, `decimal` | @noble/hashes, @noble/curves, decimal.js | Typed arrays, BigInt and number arithmetic |
 | `fflate` | fflate | Bit manipulation on typed arrays |
 | `ids` | uuid, nanoid | Randomness |
-| `polyglot` | node-polyglot | Messages and plurals without `Intl` |
+| `time_zones` | Luxon, Day.js, @date-fns/tz, Effect | Time zones and languages that packages read from `Intl`. Runs on macOS only, whose ICU library Ink uses. |
+| `polyglot` | node-polyglot | Messages and plurals |
 | `fuse` | Fuse.js | Fuzzy search |
 | `dayjs` | Day.js | Methods found by names put together as the app runs |
 | `jszip` | JSZip | Scripts in the UMD style, and timers that stand in for `setImmediate` |
@@ -60,6 +61,7 @@ INK_ROUNDS=4000 cargo test --profile ink-dev -p ink-test --test longevity -- --n
 Ink's runtime is neither Node.js nor a browser.
 
 - A package that needs Node's APIs does not run.
-- `Intl`, `crypto`, `URL`, `Buffer` and `File` are not provided. `@ink/network` provides `URL`. Packages that need randomness must be given a source of it. Without `Intl`, Luxon, Temporal polyfills and the time zone plugin of Day.js do not work.
+- `crypto`, `URL`, `Buffer` and `File` are not provided. `@ink/network` provides `URL`. Packages that need randomness must be given a source of it.
+- `Intl` has no `ListFormat`, `Segmenter`, `DisplayNames`, `Locale` or `DurationFormat`. For example, `Duration.toHuman()` in Luxon needs `Intl.ListFormat` and throws.
 - Compiled apps cannot evaluate strings, so `eval` and `new Function` throw. This affects `_.template` in lodash, `compile` in `@messageformat/core`, `z.compile` in Zod, Ajv, Nunjucks, AlaSQL, and Handlebars templates that are not compiled beforehand.
 - Release bundles are minified, which renames classes and functions. Do not rely on `constructor.name`.
