@@ -54,6 +54,8 @@ internal object AudioChip {
 /** What the system holds for the chip, and so what is worth writing at once. */
 internal const val CHIP_BYTES = 32 * 1024
 
+private const val WRAP = 1L shl 32
+
 /**
  * How many frames the chip has played of those written. Its own count falls to zero when it runs out of them, and
  * after a restart it shows an old value for a moment, so a count is held against the time that has passed.
@@ -77,6 +79,11 @@ internal class ChipClock(private val rate: Int, private var checked: Long) {
     /** Takes the chip's [count] at the time [now], in milliseconds. */
     @Synchronized fun played(count: Long, now: Long, paused: Boolean): Long {
         val most = ((if (paused) 0 else now - checked) + 200) * rate / 1000
+        // The count has 32 bits.
+        if (count < counted && count + WRAP - counted <= most) {
+            before += WRAP
+            counted -= WRAP
+        }
         val restarted = count < counted
         // Neither what comes next nor a new start, such as a count that another thread read a moment earlier.
         if (count - (if (restarted) 0 else counted) > most) return before + counted
