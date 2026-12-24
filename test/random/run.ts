@@ -61,6 +61,7 @@ type Case = { seed: number; choices: number[] };
 type Result = string[][] | string;
 
 const transpiler = new Bun.Transpiler({ loader: "ts", target: "browser" });
+const withoutTypes = (text: string) => values.wide ? text : transpiler.transformSync(text);
 const sourceOf = (item: Case, id: string) => program(new Choices(0, item.choices), id);
 
 const environment = checkedEnvironment();
@@ -86,12 +87,15 @@ async function buildAndRun(cases: Case[]): Promise<{ expected: Result; actual: R
   await mkdir(directory, { recursive: true });
   const file = (extension: string) => join(directory, `random.${extension}`);
   try {
-    const text = transpiler.transformSync(script(cases.map((item, index) => ({ id: `t${index}`, source: sourceOf(item, `t${index}`) }))));
+    // Bun can write a getter wrongly when it takes types out, so programs without types stay as they are.
+    const text = withoutTypes(script(cases.map((item, index) => ({ id: `t${index}`, source: sourceOf(item, `t${index}`) }))));
     await writeFile(file("js"), text);
     // Bun would change the text of a module before it runs it.
     const toRun = (text: string) => `globalThis.__inkPost = text => process.stdout.write("message\\t" + text, () => process.exit());\nprocess.on("unhandledRejection", () => {});\nnew Function(${JSON.stringify(`"use strict";${text}`)})();`;
     const compile = async (): Promise<Result> => {
-      const specialised = specialise(text, { modules: new Set(), own: () => false }).text;
+      let specialised: string;
+      try { specialised = specialise(text, { modules: new Set(), own: () => false }).text; }
+      catch (error) { return `specialise: ${String(error)}`; }
       if (values.specialised) {
         await writeFile(file("release.mjs"), toRun(specialised));
         return execute(["reference", file("release.mjs")]);
@@ -187,7 +191,7 @@ await Promise.all(Array.from({ length: jobs }, async () => {
     ran += cases.length;
   }
 }));
-console.log(`${ran} programs in ${Math.round((Date.now() - started) / 1000)} s, ${failed.length} differ`);
+console.log(`${ran} programs in ${Math.round((Date.now() - started) / 1000)} s, ${failed.length} differ${failed.length ? `: ${failed.map(item => item.seed).join(" ")}` : ""}`);
 
 const body = (source: string) => source.split("\n").slice(1, -2).map(line => line.slice(2)).join("\n");
 for (const item of failed.slice(0, enough)) {
