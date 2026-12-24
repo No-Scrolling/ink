@@ -26,6 +26,8 @@ async function include(name: string) {
   if (source === undefined) {
     source = await readFile(join(checkout, "harness", name), "utf8");
     if (name === "resizableArrayBufferUtils.js") source = source.replace(/const (\w+) = subClass\('(\w+)'\);/g, "class $1 extends $2 {}");
+    // The formatters that Ink has.
+    if (name === "testIntl.js") source = source.replace('["Collator", ', "[");
     harness.set(name, source);
   }
   return source;
