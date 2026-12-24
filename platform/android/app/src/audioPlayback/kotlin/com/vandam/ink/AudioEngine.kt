@@ -37,10 +37,15 @@ private const val BUFFER_US = 50_000_000L
 private const val REBUFFER_US = 2_000_000L
 private const val PREROLL_US = 100_000L
 private const val STALL_MS = 500L
+/** Longer than Bluetooth takes to start. */
+private const val CHIP_STALL_MS = 2_500L
+/** The longest wait while the chip plays, which also bounds how late a stop is noticed. */
+private const val CHIP_CHECK_MS = 1_000L
 
 /**
- * Decodes items, runs the effects and writes to an [AudioTrack] on one playback thread. The public
- * functions post to it, except the positions, which any thread may read.
+ * Decodes items, runs the effects and writes to an [AudioTrack] on one playback thread. What the [AudioChip]
+ * can play as it is goes there undecoded. The public functions post to the thread, except the positions, which
+ * any thread may read.
  */
 internal class AudioEngine(
     private val context: Context,
@@ -66,6 +71,10 @@ internal class AudioEngine(
     private var trackRate = 0
     private var trackChannels = 0
     private var trackUsage = AudioUsage.MUSIC
+    /** Set while [track] is on the audio chip. */
+    @Volatile private var clock: ChipClock? = null
+    /** The chip was told that nothing follows. Without that it holds back the last part for a while. */
+    private var chipStopped = false
     private var written = 0L
     private var lastHead = 0L
     private var headMoved = 0L
@@ -73,6 +82,8 @@ internal class AudioEngine(
     private var draining = false
     private var pending = ByteBuffer.allocateDirect(64 * 1024).order(ByteOrder.nativeOrder()).apply { limit(0) }
     private var pendingEndUs = 0L
+    /** How many frames of sound [pending] is, on the chip. */
+    private var pendingFrames = 0L
 
     private var ready = false
     private var rebuffering = false
@@ -106,14 +117,19 @@ internal class AudioEngine(
     fun speed(value: Float) = post {
         if (speed != value) {
             speed = value
-            track?.let(::applySpeed)
+            leaveChip()
+            if (clock == null) track?.let(::applySpeed)
         }
     }
     fun volume(value: Float) = post {
         volume = value
         track?.setVolume(value)
     }
-    fun skipSilence(value: Boolean) = post { skipSilence = value }
+    fun skipSilence(value: Boolean) = post {
+        skipSilence = value
+        leaveChip()
+    }
+    fun voiceBoostChanged() = post { leaveChip() }
     fun stop() {
         synchronized(marks) {
             marks.clear()
@@ -162,7 +178,25 @@ internal class AudioEngine(
     }
 
     private fun loader(spec: AudioSpec, startUs: Long, limitUs: Long) =
-        AudioLoader(context, spec.uri, spec.cacheKey, startUs, limitUs) { wake() }.apply { start() }
+        AudioLoader(context, spec.uri, spec.cacheKey, startUs, limitUs, spec.usage.takeIf { soundUnchanged }) { wake() }.apply { start() }
+
+    /** Whether what is decoded is played as it is. */
+    private val soundUnchanged get() = speed == 1f && !skipSilence && !effects.voiceBoost
+
+    /** The chip cannot change the sound, so the app decodes the item from here on. */
+    private fun leaveChip() {
+        if (!soundUnchanged && (clock != null || current?.onChip == true)) startOver()
+    }
+
+    /** Starts the item being heard again from its position. */
+    private fun startOver(positionUs: Long? = null) {
+        val playingNow = heard ?: return
+        val from = positionUs ?: positionUs(playingNow.serial) ?: 0
+        val following = current?.spec?.takeIf { it != playingNow }
+        if (following != null) next = null
+        start(playingNow, from)
+        if (following != null) setNext(following)
+    }
 
     private fun start(spec: AudioSpec, positionUs: Long) {
         val old = current
@@ -208,6 +242,11 @@ internal class AudioEngine(
 
     private fun flush() {
         track?.let {
+            if (clock != null) {
+                emptyChip(it)
+                startClock()
+                return@let
+            }
             it.pause()
             it.flush()
             it.setStartThresholdInFrames(trackRate / 10)
@@ -225,6 +264,28 @@ internal class AudioEngine(
         track?.release()
         track = null
         written = 0
+        chipStopped = false
+        if (clock != null) AudioChip.release()
+        clock = null
+    }
+
+    private fun startClock() {
+        clock = ChipClock(trackRate, SystemClock.elapsedRealtime())
+    }
+
+    private fun stopChip(track: AudioTrack) {
+        if (!chipStopped) track.stop()
+        chipStopped = true
+    }
+
+    /** Makes the chip ready to take data and play again. */
+    private fun emptyChip(track: AudioTrack) {
+        track.pause()
+        // The first only pauses the stop, and a track that is still stopping takes nothing.
+        if (chipStopped) track.pause()
+        track.flush()
+        track.setStartThresholdInFrames(1)
+        chipStopped = false
     }
 
     private fun reset() {
@@ -238,7 +299,8 @@ internal class AudioEngine(
     }
 
     private fun head(track: AudioTrack): Long = try {
-        track.playbackHeadPosition.toLong() and 0xffffffffL
+        val count = track.playbackHeadPosition.toLong() and 0xffffffffL
+        clock?.played(count, SystemClock.elapsedRealtime(), track.playState == AudioTrack.PLAYSTATE_PAUSED) ?: count
     } catch (error: IllegalStateException) {
         0
     }
@@ -318,7 +380,7 @@ internal class AudioEngine(
             nextLoader = null
             next = null
             stream.release()
-            stream = Stream(spec, following, 0)
+            stream = Stream(spec, following, 0, stream.runsOn)
             current = stream
             val boundary = Mark(written, 0, spec.serial)
             boundaries.add(boundary)
@@ -335,13 +397,7 @@ internal class AudioEngine(
 
         var output = track
         var head = output?.let(::head) ?: 0
-        while (boundaries.firstOrNull()?.let { head >= it.frame - trackRate / 50 } == true) {
-            val serial = boundaries.removeAt(0).serial
-            if (serial == stream.spec.serial) heard = stream.spec
-            emit { events.onAdvanced(serial) }
-            // It was opened while the item before was still the one heard.
-            if (serial == stream.spec.serial) stream.announce()
-        }
+        advance(stream, head)
         synchronized(marks) {
             // Keep the last mark at or before the head, to measure from.
             while (marks.size > 1 && marks[1].frame <= head) {
@@ -355,6 +411,14 @@ internal class AudioEngine(
         val loader = stream.loader
         val queued = if (trackRate > 0) (written - head).coerceAtLeast(0) * 1_000_000 / trackRate else 0
         val played = output?.let(::playedOut) ?: true
+        if (clock != null && playing && ready && (!played || chipStopped) && SystemClock.elapsedRealtime() - headMoved >= CHIP_STALL_MS) {
+            Log.w("InkAudio", "The audio chip stopped after $head of $written frames, so the app decodes from now on")
+            AudioChip.failed = true
+            val position = heard?.let { positionUs(it.serial) }
+            releaseTrack()
+            startOver(position)
+            return null
+        }
         val serial = stream.spec.serial
         loader.failure?.let { error ->
             // What was loaded plays first.
@@ -380,7 +444,8 @@ internal class AudioEngine(
             if (ready && playing) {
                 // What is shorter than the threshold would otherwise never start.
                 if (drained) output.setStartThresholdInFrames(1)
-                if (output.playState != AudioTrack.PLAYSTATE_PLAYING) output.play()
+                if (output.playState != AudioTrack.PLAYSTATE_PLAYING && !(clock != null && drained && played)) output.play()
+                if (clock != null && drained && !played && written - head <= trackRate) stopChip(output)
             } else if (output.playState == AudioTrack.PLAYSTATE_PLAYING) {
                 output.pause()
             }
@@ -395,7 +460,7 @@ internal class AudioEngine(
                 shown = null
             }
             // This also plays what the mixer had left, and the app no longer counts as playing.
-            output?.stop()
+            if (clock == null) output?.stop() else if (!chipStopped) output?.let(::emptyChip)
             emit { events.onEnded(serial) }
         }
         output = track
@@ -403,10 +468,28 @@ internal class AudioEngine(
             progressed -> 0
             ended -> null
             !playing && ready && (pending.hasRemaining() || stream.finished) -> null
+            // The chip asks for more by itself.
+            clock != null && playing && ready -> {
+                val event = if ((drained || draining) && !chipStopped) written - trackRate
+                    else boundaries.firstOrNull()?.frame?.minus(trackRate / 50) ?: written
+                val still = SystemClock.elapsedRealtime() - headMoved
+                minOf((event - head) * 1000 / trackRate, CHIP_CHECK_MS, CHIP_STALL_MS - still).coerceAtLeast(10)
+            }
             playing && ready && output != null && pending.hasRemaining() && !draining -> (100 / speed.coerceAtLeast(1f)).toLong()
             draining -> 10
             !loader.ended && loader.empty -> 50
             else -> 10
+        }
+    }
+
+    /** Tells of the items that have begun to be heard at [head]. */
+    private fun advance(stream: Stream, head: Long) {
+        while (boundaries.firstOrNull()?.let { head >= it.frame - trackRate / 50 } == true) {
+            val serial = boundaries.removeAt(0).serial
+            if (serial == stream.spec.serial) heard = stream.spec
+            emit { events.onAdvanced(serial) }
+            // It was opened while the item before was still the one heard.
+            if (serial == stream.spec.serial) stream.announce()
         }
     }
 
@@ -416,19 +499,29 @@ internal class AudioEngine(
 
     private fun write(stream: Stream): Boolean {
         var output = track
-        if (output == null || trackRate != stream.rate || trackChannels != stream.channels || trackUsage != stream.spec.usage) {
+        if (output == null || trackRate != stream.rate || trackChannels != stream.channels || trackUsage != stream.spec.usage ||
+            (clock != null) != stream.onChip) {
             // The track before plays out first.
             if (output != null && !ended && !playedOut(output)) {
                 draining = true
                 if (playing) {
                     output.setStartThresholdInFrames(1)
-                    output.play()
+                    // Playing again would undo the stop.
+                    if (output.playState != AudioTrack.PLAYSTATE_PLAYING) output.play()
+                    if (clock != null && written - head(output) <= trackRate) stopChip(output)
                 }
                 return false
             }
             val position = written
+            // While its track is there, so that the item before does not seem to go back.
+            advance(stream, position)
             releaseTrack()
-            output = createTrack(stream)
+            output = if (stream.onChip) openChip(stream) else createTrack(stream)
+            if (output == null) {
+                // Something else has the chip, so the app decodes this one.
+                startOver()
+                return false
+            }
             // Marks and boundaries count the frames of the new track.
             synchronized(marks) {
                 val moved = marks.filter { it.serial == stream.spec.serial }.map { Mark(it.frame - position, it.mediaUs, it.serial) }
@@ -438,21 +531,62 @@ internal class AudioEngine(
             }
             for (index in boundaries.indices) boundaries[index] = Mark(boundaries[index].frame - position, 0, boundaries[index].serial)
         }
+        // More came after all, which the chip takes only once it has ended.
+        if (chipStopped) return false
         val frame = trackChannels * 2
         val from = pending.position()
+        val size = pending.limit()
+        // Notices a chip that ran out of data before there is more to count.
+        if (clock != null) head(output)
         val count = output.write(pending, pending.remaining(), AudioTrack.WRITE_NON_BLOCKING)
         if (count == AudioTrack.ERROR_DEAD_OBJECT) {
+            if (clock != null) {
+                lostChip()
+                return false
+            }
             releaseTrack()
             start(stream.spec, positionUs(stream.spec.serial) ?: stream.startUs)
             return false
         }
         if (count < 0) throw OutputFailure("Audio output failed: $count")
-        written += count / frame
+        written += if (stream.onChip) pendingFrames * (from + count) / size - pendingFrames * from / size else (count / frame).toLong()
+        clock?.wrote(written)
         if (count > 0) tap?.invoke(pending.duplicate().apply { limit(from + count).position(from) })
         if (count > 0 && !pending.hasRemaining()) {
             synchronized(marks) { marks.add(Mark(written, pendingEndUs, stream.spec.serial)) }
         }
         return count > 0
+    }
+
+    private fun openChip(stream: Stream): AudioTrack? {
+        val output = AudioChip.open(stream.rate, stream.channels, stream.spec.usage) ?: return null
+        output.registerStreamEventCallback(handler::post, object : AudioTrack.StreamEventCallback() {
+            override fun onDataRequest(from: AudioTrack, size: Int) = wake()
+            override fun onPresentationEnded(from: AudioTrack) {
+                if (from !== track || !chipStopped) return
+                emptyChip(from)
+                clock?.ended(SystemClock.elapsedRealtime())
+                wake()
+            }
+            override fun onTearDown(from: AudioTrack) {
+                if (from === track) lostChip()
+            }
+        })
+        output.setStartThresholdInFrames(1)
+        output.setVolume(volume)
+        track = output
+        trackRate = stream.rate
+        trackChannels = stream.channels
+        trackUsage = stream.spec.usage
+        startClock()
+        return output
+    }
+
+    /** The system took the chip away, for example because the sound goes elsewhere now. */
+    private fun lostChip() {
+        val position = heard?.let { positionUs(it.serial) }
+        releaseTrack()
+        startOver(position)
     }
 
     private fun createTrack(stream: Stream): AudioTrack {
@@ -492,11 +626,18 @@ internal class AudioEngine(
         @Volatile var tap: ((ByteBuffer) -> Unit)? = null
     }
 
-    /** One item's decoder and effects, from a position. */
-    private inner class Stream(val spec: AudioSpec, val loader: AudioLoader, var startUs: Long) {
+    /**
+     * One item's decoder and effects, from a position. With [joined] it goes on from the item before without a
+     * pause, which only decoded sound can do.
+     */
+    private inner class Stream(val spec: AudioSpec, val loader: AudioLoader, var startUs: Long, private var joined: Boolean = false) {
         private var codec: MediaCodec? = null
         private var raw = false
         private var configured = false
+        /** Its samples go to the audio chip as they are. */
+        var onChip = false
+            private set
+        val runsOn get() = !onChip && loader.runsOn
         private var inputDone = false
         var outputDone = false
             private set
@@ -534,7 +675,16 @@ internal class AudioEngine(
             tailSize = 0
             quiet = null
             voice = null
-            codec?.flush()
+            joined = false
+            if (configured && onChip != suitsChip()) dropCodec() else codec?.flush()
+        }
+
+        private fun suitsChip(): Boolean {
+            val format = loader.format ?: return false
+            return soundUnchanged && !joined && !loader.runsOn &&
+                // A track on the chip is replaced only some time after it has gone.
+                (if (clock != null) trackRate == rate && trackChannels == channels && trackUsage == spec.usage else AudioChip.free) &&
+                AudioChip.plays(format, spec.usage)
         }
 
         fun dropCodec() {
@@ -563,7 +713,8 @@ internal class AudioEngine(
             format.removeKey(MediaFormat.KEY_ENCODER_DELAY)
             format.removeKey(MediaFormat.KEY_ENCODER_PADDING)
             raw = mime == MediaFormat.MIMETYPE_AUDIO_RAW
-            if (!raw) {
+            onChip = suitsChip()
+            if (!raw && !onChip) {
                 encoding = AudioFormat.ENCODING_PCM_16BIT
                 val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(
                     MediaFormat.createAudioFormat(mime, inputRate, channels))
@@ -589,6 +740,7 @@ internal class AudioEngine(
         fun decode(): Boolean {
             if (outputDone) return false
             if (!configured) configure(loader.format ?: return false)
+            if (onChip) return gather()
             var moved = false
             if (raw) {
                 val next = loader.poll()
@@ -637,6 +789,29 @@ internal class AudioEngine(
                 moved = true
             }
             return moved
+        }
+
+        /** Takes the chip's next samples as they are, enough for the processor to idle in between. */
+        private fun gather(): Boolean {
+            if (!loader.ended && !loader.full && loader.size < CHIP_BYTES / 4 && clock != null && track?.let { written - head(it) > 4 * rate } == true) return false
+            begin()
+            pendingFrames = 0
+            var moved = false
+            val frames = if (rate < 32_000) 576 else 1152
+            while (pending.position() < CHIP_BYTES) {
+                val next = loader.poll() ?: break
+                moved = true
+                val endUs = next.timeUs - delayUs + frames * 1_000_000L / rate
+                if (endUs <= startUs) continue
+                append(ByteBuffer.wrap(next.data))
+                pendingFrames += frames
+                anchored = true
+                anchorUs = endUs
+                pendingEndUs = endUs
+            }
+            pending.flip()
+            if (!moved && loader.ended && loader.empty) outputDone = true
+            return moved || outputDone
         }
 
         /** Takes decoded audio at [timeUs], in the extractor's time. */
@@ -710,6 +885,8 @@ internal class AudioEngine(
         }
 
         fun finish() {
+            finished = true
+            if (onChip) return
             begin()
             tailSize = 0
             quiet?.let { level(it.finish()) }
@@ -717,7 +894,6 @@ internal class AudioEngine(
             quiet = null
             voice = null
             end(anchorUs)
-            finished = true
         }
 
         private fun saved(frames: Long, sampleRate: Int) {

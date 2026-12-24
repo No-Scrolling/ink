@@ -51,7 +51,7 @@ kotlin {
             "**/PermissionsAdapter.kt", "**/LightSdkAdapter.kt", "**/PermissionContracts.kt",
             "**/NativeRequests.kt", "**/InkFetchStreams.kt", "**/InkManagedFiles.kt", "**/InkShareProvider.kt", "**/FolderProvider.kt", "**/SecureStoreAdapter.kt",
             "**/SplineFling.kt", "**/SplineFlingContracts.kt",
-            "**/AudioItem.kt", "**/AudioPlayer.kt", "**/AudioEngine.kt", "**/AudioLoader.kt", "**/AudioSession.kt", "**/AudioCache.kt", "**/AudioDash.kt",
+            "**/AudioItem.kt", "**/AudioPlayer.kt", "**/AudioEngine.kt", "**/AudioChip.kt", "**/AudioLoader.kt", "**/AudioSession.kt", "**/AudioCache.kt", "**/AudioDash.kt",
             "**/AudioSources.kt", "**/AudioQueuePersistence.kt", "**/AudioEffects.kt", "**/AudioContracts.kt", "**/AudioHarness.kt", "**/AudioPlaybackContracts.kt",
             "**/InkAudioPlayback.kt", "**/AudioPlayback.kt", "**/AudioAdapter.kt", "**/InkBundle.kt",
             "**/InkAudioService.kt", "**/VoiceAudioProcessor.kt", "**/QuietAudioProcessor.kt",

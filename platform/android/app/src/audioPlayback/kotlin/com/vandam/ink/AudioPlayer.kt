@@ -383,7 +383,10 @@ internal class AudioPlayer(
 
     fun setSkipSilence(value: Boolean) = change { skipSilence = value }
 
-    fun setVoiceBoost(value: Boolean) = change { effects.setVoiceBoost(value) }
+    fun setVoiceBoost(value: Boolean) = change {
+        effects.setVoiceBoost(value)
+        engine.voiceBoostChanged()
+    }
 
     private fun requireIndex(id: String): Int = queue.indexOfFirst { it.id == id }
         .takeIf { it >= 0 } ?: error("Audio item is not in the queue: $id")

@@ -4,6 +4,8 @@ import android.app.Instrumentation
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.SystemClock
 import java.io.Closeable
@@ -31,6 +33,8 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         test("audio plays a DASH presentation from start to end", ::dash)
         test("audio pauses and resumes as other sounds take focus", ::focus)
         test("audio shows a file's own tags where the item says nothing", ::fileTags)
+        test("audio on the chip keeps its position when the chip's own count starts again", ::chipClock)
+        test("audio that ends with sound is told from audio that fades out", ::endings)
     }
 
     // The fixtures hold one second of a tone each, encoded by ffmpeg, as (file, rate, frames). Android
@@ -47,6 +51,49 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
                 equal("$file: ${2 * frames * 2} bytes", "$file: ${samples.bytes} bytes")
                 equal(1, audio.state().getInt("index"))
             }
+        }
+    }
+
+    /** What a Light Phone III counted, as (milliseconds, frames), for 150 MP3 frames and later 150 more. */
+    private fun chipClock() {
+        val clock = ChipClock(44_100, 0)
+        clock.wrote(172_800)
+        for ((time, count) in listOf(0L to 0L, 304L to 8_996L, 1_220L to 49_480L, 2_438L to 103_149L, 3_962L to 170_270L))
+            equal(count, clock.played(count, time, false))
+        // The chip ran out, and stood at zero until there was more.
+        equal(172_800L, clock.played(0, 4_266, false))
+        equal(172_800L, clock.played(0, 8_831, false))
+        clock.wrote(345_600)
+        equal(172_800L + 2_601, clock.played(2_601, 9_037, false))
+        equal(172_800L + 99_621, clock.played(99_621, 11_235, false))
+        // Another thread had read this one just before.
+        equal(172_800L + 99_621, clock.played(99_577, 11_236, false))
+
+        // It said that it had ended, and at first still showed the count from before.
+        clock.wrote(300_000)
+        clock.ended(13_000)
+        clock.wrote(472_800)
+        equal(300_000L, clock.played(167_624, 13_087, false))
+        equal(300_000L + 12_083, clock.played(12_083, 13_490, false))
+
+        // Taken away in the middle, with seconds still unplayed.
+        val left = clock.played(0, 13_990, false) - 312_083
+        check(left in 22_050..33_075) { "The position moved on by $left frames in half a second" }
+        val paused = ChipClock(44_100, 0)
+        paused.wrote(441_000)
+        paused.played(88_200, 2_000, false)
+        val moved = paused.played(0, 60_000, true) - 88_200
+        check(moved in 0..11_025) { "The position moved on by $moved frames while it was paused" }
+    }
+
+    private fun endings() {
+        for ((file, sound) in listOf("tone.mp3" to true, "fade.mp3" to false)) {
+            val extractor = MediaExtractor()
+            instrumentation.context.assets.openFd(file).use { extractor.setDataSource(it) }
+            val format = extractor.getTrackFormat(0)
+            extractor.selectTrack(0)
+            equal("$file: $sound", "$file: ${endsWithSound(extractor, format, format.getLong(MediaFormat.KEY_DURATION))}")
+            extractor.release()
         }
     }
 

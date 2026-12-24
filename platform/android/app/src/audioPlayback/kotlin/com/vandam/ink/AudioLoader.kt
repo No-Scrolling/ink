@@ -11,9 +11,12 @@ internal class AudioSample(val data: ByteArray, val timeUs: Long)
 
 private const val BUFFER_US = 50_000_000L
 private const val BUFFER_BYTES = 16 * 1024 * 1024
+/** Shorter sounds end before the chip has saved anything. */
+private const val MINIMUM_CHIP_US = 10_000_000L
 
 /**
  * Reads an item's compressed samples on its own thread, so a blocked read never stops the sound.
+ * With a [chipUsage], it first listens to the end of a local item that the [AudioChip] could play, to set [runsOn].
  * [changed] is called from that thread when there is something new for the player.
  */
 internal class AudioLoader(
@@ -22,6 +25,7 @@ internal class AudioLoader(
     private val cacheKey: String?,
     private val startUs: Long,
     @Volatile var limitUs: Long,
+    private val chipUsage: AudioUsage?,
     private val changed: () -> Unit,
 ) : Thread("InkAudioLoader") {
     private val lock = Object()
@@ -47,6 +51,9 @@ internal class AudioLoader(
         private set
     @Volatile var lastUs = 0L
         private set
+    /** Whether the item may run into the next one without a pause. This cannot be known of a network item. */
+    var runsOn = true
+        private set
     /** An MP4 edit list already puts the encoder's delay before zero. */
     var delayInTimes = false
         private set
@@ -67,6 +74,8 @@ internal class AudioLoader(
             }
         }
     }
+
+    val size get() = synchronized(lock) { bytes }
 
     val empty get() = synchronized(lock) { samples.isEmpty() || seekUs != null }
 
@@ -130,8 +139,10 @@ internal class AudioLoader(
             val first = extractor.sampleTime.coerceAtLeast(0)
             val expected = opened.partStartUs + dash.offsetUs
             shiftUs = (if (kotlin.math.abs(first - expected) < first) 0 else opened.partStartUs) - dash.offsetUs
-        } else if (startUs > 0) {
-            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        } else {
+            val listen = chipUsage != null && !network && durationUs > MINIMUM_CHIP_US && AudioChip.plays(found, chipUsage)
+            runsOn = if (listen) runCatching { endsWithSound(extractor, found, durationUs) }.getOrDefault(true) else !network
+            if (listen || startUs > 0) extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         }
         lastUs = startUs
         format = found
