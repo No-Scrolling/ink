@@ -83,9 +83,10 @@ static bool re_backreference(const ReMatch* m, const u32* code, i32* pos) {
 }
 
 static void re_grow(ReMatch* m) {
-  if (m->capacity >= 1u << 22) die("InternalError: out of memory");
-  Bytes* bytes = gc_alloc(sizeof(Bytes) + (size_t)m->capacity * 2 * sizeof(ReBack), K_BYTES);
-  bytes->cell.length = m->capacity * 2 * sizeof(ReBack);
+  const size_t size = (size_t)m->capacity * 2 * sizeof(ReBack);
+  if (H->live + size >= HEAP_LIMIT) js_error(PROTO_RANGE_ERROR, "Regular expression too complex");
+  Bytes* bytes = gc_alloc(sizeof(Bytes) + size, K_BYTES);
+  bytes->cell.length = size;
   memcpy(bytes->bytes, m->stack, m->depth * sizeof(ReBack));
   m->stack = (ReBack*)bytes->bytes;
   m->capacity *= 2;
