@@ -112,6 +112,13 @@ static void js_close_quietly(Iterator* it) {
 static void js_append_all(Value array, Value iterable) {
   Iterator it;
   js_iterate(&it, iterable);
+  if (likely(it.next == HOLE && readable_array(iterable))) {
+    Array* a = ARR(array);
+    const u32 from = a->obj.cell.length;
+    array_copy(a, ARR(iterable), 0, OBJ(iterable)->cell.length);
+    for (u32 i = from; i < a->obj.cell.length; i++) if (a->items->items[i] == HOLE) a->items->items[i] = UNDEFINED;
+    return;
+  }
   for (Value v; (v = js_step(&it)) != HOLE;) array_push(ARR(array), v);
 }
 

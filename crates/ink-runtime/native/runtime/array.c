@@ -67,6 +67,26 @@ static Value js_length(Value v) {
 // An array that is nothing but its elements: no properties, the usual prototype, and not frozen.
 INLINE bool plain_array(Value v) { return is_array(v) && OBJ(v)->shape == S->plain[PROTO_ARRAY] && !(OBJ(v)->cell.flags & ~ARRAY_TRIMMED); }
 
+// An array whose elements can be read where they are, with undefined for a hole: it has no other properties, and
+// neither does what it inherits have an index for a name. It may be frozen.
+static bool readable_array(Value v) {
+  if (!has_length(v)) return false;
+  const Shape* s = OBJ(v)->shape;
+  return s == S->plain[PROTO_ARRAY] ? movable_array(v) : !s->cell.length && s->proto == S->protos[PROTO_ARRAY] && !S->indexed;
+}
+// Puts `count` elements of an array that is readable at the end of one that is plain.
+static void array_copy(Array* a, const Array* from, u32 start, u32 count) {
+  const u32 length = a->obj.cell.length;
+  if (count > a->items->cell.length - length) {
+    if (length + count > MOST_ELEMENTS) js_error(PROTO_RANGE_ERROR, "Invalid array length");
+    Vector* items = vector_new(length + count + 4);
+    memcpy(items->items, a->items->items, length * 8);
+    a->items = items;
+  }
+  memcpy(a->items->items + length, from->items->items + start, (size_t)count * 8);
+  a->obj.cell.length = length + count;
+}
+
 // Where the items of an array of `count` items are. They stay there for as long as nothing adds any.
 static Value* js_slots(Value v, u32 count) {
   if (!is_array(v) || ARR(v)->obj.cell.length < count) js_type_error("Not an array of memo slots");
@@ -179,19 +199,20 @@ static bool js_is_array(Value v) {
   return is_array(v) && !(OBJ(v)->cell.flags & ARRAY_ARGUMENTS);
 }
 
-// `ArraySpeciesCreate`: what `map` and the like put their results in.
-static Value species_create(Value o, double length) {
-  if (js_is_array(o)) {
-    Value made = js_get(o, A_constructor);
-    if (is_object(made)) {
-      made = js_get(made, SYM_species);
-      if (made == JS_NULL) made = UNDEFINED;
-    }
-    if (!is_undefined(made) && !(is_kind(made, K_FUNCTION) && FUNCTION(made)->info->code == array_construct)) {
-      return js_construct(made, 1, ARGUMENTS(number(length)), made);
-    }
+// The constructor of what `map` and the like put their results in, or undefined for a plain array.
+static Value array_species(Value o) {
+  if (!js_is_array(o)) return UNDEFINED;
+  Value made = js_get(o, A_constructor);
+  if (is_object(made)) {
+    made = js_get(made, SYM_species);
+    if (made == JS_NULL) made = UNDEFINED;
   }
-  return array_sized(length);
+  return is_kind(made, K_FUNCTION) && FUNCTION(made)->info->code == array_construct ? UNDEFINED : made;
+}
+// `ArraySpeciesCreate`.
+static Value species_create(Value o, double length) {
+  const Value made = array_species(o);
+  return is_undefined(made) ? array_sized(length) : js_construct(made, 1, ARGUMENTS(number(length)), made);
 }
 
 static void check_callable(Value f) { if (!is_callable(f)) not_callable(f, 0); }
@@ -439,7 +460,13 @@ static Value array_slice(Function* f, Value self, u32 argc, const Value* argv) {
   const Value o = js_object_of(self);
   const double length = length_of(o), start = relative_index(argv[0], length, 0), end = relative_index(argv[1], length, length);
   const double count = end > start ? end - start : 0;
-  const Value a = species_create(o, count);
+  const Value made = array_species(o);
+  if (is_undefined(made) && readable_array(o) && start + count <= OBJ(o)->cell.length) {
+    Array* const copy = array_new(count);
+    array_copy(copy, ARR(o), start, count);
+    return object(copy);
+  }
+  const Value a = is_undefined(made) ? array_sized(count) : js_construct(made, 1, ARGUMENTS(number(count)), made);
   for (double k = 0; k < count; k++) {
     const Value v = get_present(o, start + k);
     if (v != HOLE) create_at(a, k, v);
@@ -465,6 +492,11 @@ static Value array_concat(Function* f, Value self, u32 argc, const Value* argv) 
     if (!spread) {
       if (to >= 9007199254740991.0) js_type_error("Invalid array length");
       create_at(a, to++, item);
+      continue;
+    }
+    if (likely(readable_array(item) && plain_array(a) && a != item && to == OBJ(a)->cell.length)) {
+      array_copy(ARR(a), ARR(item), 0, OBJ(item)->cell.length);
+      to += OBJ(item)->cell.length;
       continue;
     }
     const double length = length_of(item);
@@ -606,6 +638,16 @@ static Value search_elements(Value o, double length, u32 argc, const Value* argv
       }
     } else k = relative_index(argv[1], length, 0);
   } else k = mode == SEARCH_LAST ? -1 : 0;
+  if (mode != SEARCH_LAST && readable_array(o) && !is_number(target) && !is_undefined(target)) {
+    // Comparing runs nothing of the program. NaN and undefined, which the two modes treat apart, take the long way.
+    const Array* a = ARR(o);
+    const bool same = is_object(target) || !is_string(target) && !is_bigint(target);
+    for (u32 i = k; i < a->obj.cell.length; i++) {
+      const Value v = a->items->items[i];
+      if (v == target || (!same && js_strict_equal(v, target))) return mode == SEARCH_INCLUDES ? JS_TRUE : integer(i);
+    }
+    return mode == SEARCH_INCLUDES ? JS_FALSE : integer(-1);
+  }
   for (const double step = mode == SEARCH_LAST ? -1 : 1; k >= 0 && k < length; k += step) {
     if (mode == SEARCH_INCLUDES) { if (same_value(get_at(o, k), target, true)) return JS_TRUE; continue; }
     const Value v = get_present(o, k);

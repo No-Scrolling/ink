@@ -47,6 +47,9 @@ static Value js_concat(u32 count, Value* parts) {
     length += s->cell.length;
     wide |= s->cell.flags & STR_WIDE;
   }
+  // Text that a template adds to again and again grows in place, as it does with `+=`.
+  Str* const first = STR(parts[0]);
+  if (first->cell.length >= 256 && first->cell.length >= length / 2) return string(str_concat(first, STR(js_concat(count - 1, parts + 1))));
   Str* s = str_alloc(length, wide);
   for (u32 i = 0, at = 0; i < count; at += STR(parts[i++])->cell.length) copy_units(s, at, STR(parts[i]), 0, STR(parts[i])->cell.length);
   return string(s);
