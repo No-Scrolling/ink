@@ -112,7 +112,6 @@ internal class InkAudioService : Service() {
         val player = session.player
         fun action(icon: Int, title: String, operation: String) = Notification.Action.Builder(
             Icon.createWithResource("android", icon), title, pending(session, operation)).build()
-        val playing = player.playWhenReady && player.state != AudioState.ENDED
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(session.tags.title)
@@ -127,7 +126,7 @@ internal class InkAudioService : Service() {
             .setWhen(System.currentTimeMillis() - player.positionMs)
             .setStyle(Notification.MediaStyle().setMediaSession(session.media.sessionToken).setShowActionsInCompactView(0, 1, 2))
             .addAction(action(android.R.drawable.ic_media_previous, "Seek to previous item", "previous"))
-            .addAction(if (playing) action(android.R.drawable.ic_media_pause, "Pause", "pause")
+            .addAction(if (player.going) action(android.R.drawable.ic_media_pause, "Pause", "pause")
                 else action(android.R.drawable.ic_media_play, "Play", "play"))
             .addAction(action(android.R.drawable.ic_media_next, "Seek to next item", "next"))
         session.media.controller.sessionActivity?.let(builder::setContentIntent)

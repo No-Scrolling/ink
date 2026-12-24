@@ -88,6 +88,8 @@ internal class AudioPlayer(
     val current: AudioItem? get() = queue.getOrNull(index)
     val usage get() = current?.usage ?: sessionUsage
     val playing get() = playWhenReady && state == AudioState.READY && !suppressed
+    /** Whether a button which plays and pauses would pause. Playback which waits for another app's sound can be asked for again. */
+    val going get() = playWhenReady && !suppressed && state != AudioState.ENDED
 
     val durationMs get() = sourceDurationMs.takeIf { it > 0 } ?: current?.duration ?: 0
 
@@ -285,7 +287,7 @@ internal class AudioPlayer(
         if (state == AudioState.ENDED || durationMs > 0 && positionMs >= durationMs) seek(index, 0)
         if (state == AudioState.IDLE) load(resumeMs)
         players.forEach { if (it !== this) it.pause() }
-        if (!playWhenReady) {
+        if (!playWhenReady || suppressed) {
             playWhenReady = true
             if (focus != null) requestFocus()
         }

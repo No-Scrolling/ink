@@ -206,7 +206,7 @@ private class AudioSessionPlayback(
                 sentQueueRevisions[controller] = queueRevision
             }
             "pause" -> player.pause()
-            "toggle" -> if (player.playWhenReady && player.state != AudioState.ENDED) player.pause() else player.play()
+            "toggle" -> if (player.going) player.pause() else player.play()
             "stop" -> {
                 failure = null
                 player.clear()
