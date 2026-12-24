@@ -39,7 +39,7 @@ static Value js_join(Value a, Value b) { return string(str_concat(STR(a), STR(b)
 
 static Value js_concat(u32 count, Value* parts) {
   if (count == 2) { Str* first = js_string(parts[0]); return string(str_concat(first, js_string(parts[1]))); }
-  u32 length = 0;
+  u64 length = 0;
   bool wide = false;
   for (u32 i = 0; i < count; i++) {
     Str* s = js_string(parts[i]);
@@ -50,7 +50,7 @@ static Value js_concat(u32 count, Value* parts) {
   // Text that a template adds to again and again grows in place, as it does with `+=`.
   Str* const first = STR(parts[0]);
   if (first->cell.length >= 256 && first->cell.length >= length / 2) return string(str_concat(first, STR(js_concat(count - 1, parts + 1))));
-  Str* s = str_alloc(length, wide);
+  Str* s = str_alloc(length < UINT32_MAX ? (u32)length : UINT32_MAX, wide);
   for (u32 i = 0, at = 0; i < count; at += STR(parts[i++])->cell.length) copy_units(s, at, STR(parts[i]), 0, STR(parts[i])->cell.length);
   return string(s);
 }

@@ -210,3 +210,14 @@ compiled("a program can catch that a pattern needs too much memory", () => expec
   try { outcome = text.match(/"(?:[^"\\\\]|\\\\.)*"/)[0].length === text.length; } catch (error) { outcome = error instanceof RangeError; }
   post([outcome, "after".replace(/(?:[a-f])+/, "")].join());
 `, "true,ter"), 60_000);
+
+// 64 times 2 ** 26 is as many as 32 bits count, which leaves room for the last three only.
+compiled("a program can catch that a template is too long", () => {
+  const parts = "${part}".repeat(64);
+  return expectPosts(`
+    const part = "x".repeat(2 ** 26);
+    let outcome;
+    try { outcome = \`${parts}abc\`.length; } catch (error) { outcome = error instanceof RangeError; }
+    post(String(outcome));
+  `, "true");
+}, 60_000);
