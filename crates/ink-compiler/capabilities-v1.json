@@ -45,7 +45,7 @@
       "dependencies": [
         "audio"
       ],
-      "permissions": [],
+      "permissions": ["android.permission.WAKE_LOCK"],
       "androidSourceGroup": {
         "enabled": "audioPlayback",
         "disabled": "noAudioPlayback"

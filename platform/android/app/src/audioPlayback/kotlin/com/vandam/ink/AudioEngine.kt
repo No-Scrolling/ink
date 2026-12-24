@@ -424,14 +424,14 @@ internal class AudioEngine(
             // What was loaded plays first.
             if (loader.empty && !pending.hasRemaining() && (played || !playing || !ready)) throw error
         }
-        if (!ready) {
+        val waiting = !ready
+        if (waiting) {
             val threshold = if (rebuffering) { if (loader.network) REBUFFER_US else 0 }
                 else if (loader.network) startupBufferUs else 0
             val buffered = queued + (loader.lastUs - stream.decodedUs).coerceAtLeast(0)
             if ((written > 0 || stream.finished) &&
                 (stream.finished || loader.ended || loader.full || pending.hasRemaining() || buffered >= threshold)) {
                 ready = true
-                emit { events.onReady(serial, true) }
             }
         } else if (playing && !stream.finished && !pending.hasRemaining() && played && loader.empty && !loader.ended && !progressed) {
             ready = false
@@ -451,6 +451,8 @@ internal class AudioEngine(
             }
             head = head(output)
         }
+        // Once the track plays, as the player then stops keeping the phone awake.
+        if (waiting && ready) emit { events.onReady(serial, true) }
         if (drained && !ended && (written == 0L || playing && played)) {
             ended = true
             // A stopped track reads as at its start, so the position is kept without it.

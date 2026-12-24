@@ -8,11 +8,13 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.session.PlaybackState
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.KeyEvent
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
 import org.json.JSONObject
 
 /** What reaches the track: exact decoding, streaming, the cache and audio focus. */
@@ -33,6 +35,7 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         test("audio plays on into another sample rate at another speed", ::rates)
         test("audio reports buffering while a stream stalls, and plays on", ::stall)
         test("audio plays a DASH presentation from start to end", ::dash)
+        test("audio keeps the phone awake only while it waits for sound to play", ::awake)
         test("audio asked to play during another app's sound asks for focus again", ::focusAgain)
         test("audio pauses and resumes as other sounds take focus", ::focus)
         test("audio shows a file's own tags where the item says nothing", ::fileTags)
@@ -367,6 +370,75 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
                 }
                 check(server.requests.map { it.first }.distinct().size == 7) { "Requests: ${server.requests}" }
             }
+        }
+    }
+
+    /** Whether the system lists the player's wake lock. */
+    private fun held() = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("dumpsys power"))
+        .bufferedReader().use { Regex("PARTIAL_WAKE_LOCK +'ink:audio'").containsMatchIn(it.readText()) }
+
+    private fun awake() {
+        val long = wav(16)
+        val answer = CountDownLatch(1)
+        val rest = CountDownLatch(1)
+        AudioServer { path, from, _, output ->
+            when (path) {
+                "/stall.wav" -> {
+                    answer.await()
+                    output.respond(long, from, 192_000)
+                    rest.await()
+                    output.write(long, 192_000, long.size - 192_000)
+                }
+                "/missing.wav" -> output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                // Never answers.
+                else -> Thread.sleep(20_000)
+            }
+        }.use { server ->
+            fun expect(expected: Boolean, during: String) {
+                val deadline = SystemClock.elapsedRealtime() + 2000
+                while (held() != expected) check(SystemClock.elapsedRealtime() < deadline) {
+                    if (expected) "The phone may sleep $during" else "The phone is kept awake $during"
+                }
+            }
+            Streaming().use { stream ->
+                fun tell(action: AudioPlayer.() -> Unit) = instrumentation.onMain { stream.player.action() }
+                expect(false, "before anything loads")
+                tell { setSpeed(4f) }
+                stream.play("${server.url}/stall.wav")
+                expect(true, "while the stream is opened")
+                tell { pause() }
+                expect(false, "while a loading player is paused")
+                tell { play() }
+                expect(true, "once it may play again")
+                answer.countDown()
+                stream.eventually("plays") { it.playing }
+                expect(false, "while the track plays")
+                stream.eventually("runs dry") { it.state == AudioState.BUFFERING }
+                expect(true, "while the stream stalls")
+                whileAnotherTakes(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) { expect(false, "while another app has the sound") }
+                expect(true, "after the other app's sound")
+                rest.countDown()
+                stream.eventually("plays on") { it.playing }
+                expect(false, "while the track plays on")
+                tell { pause() }
+                expect(false, "while playback is paused")
+                tell { play() }
+                stream.finish("ends")
+                expect(false, "after the end")
+
+                stream.play("${server.url}/missing.wav", "missing")
+                expect(true, "between retries")
+                stream.eventually("fails") { it.failure != null }
+                expect(false, "after a failure")
+
+                stream.play("${server.url}/silent.wav", "silent")
+                expect(true, "while a server says nothing")
+                tell { stop() }
+                expect(false, "after a stop")
+                tell { play() }
+                expect(true, "while it is asked again")
+            }
+            expect(false, "after the player was released")
         }
     }
 
