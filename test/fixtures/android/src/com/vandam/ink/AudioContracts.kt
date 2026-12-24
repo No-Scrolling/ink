@@ -7,9 +7,12 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.session.MediaController
 import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.ViewConfiguration
+import java.util.concurrent.CountDownLatch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -24,6 +27,7 @@ internal class AudioContracts(private val instrumentation: Instrumentation) {
         test("audio restores queues saved by earlier versions", ::savedQueues)
         test("audio external controls, attributes and usage follow the current item", ::usage)
         test("audio headset single, double and triple presses and dedicated keys", ::mediaButtons)
+        test("audio joins headset presses by when they were made", ::latePresses)
         test("audio skips from the app, lock screen and headset start playback", ::skipsStartPlayback)
         test("audio previous optionally restarts and plays like the lock screen", ::previousRestarts)
         test("audio content sources play, persist and report access failures", ::contentSources)
@@ -207,15 +211,42 @@ internal class AudioContracts(private val instrumentation: Instrumentation) {
         }
     }
 
-    private fun press(controller: MediaController, code: Int, repeat: Int = 0) {
-        controller.dispatchMediaButtonEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, code, repeat))
-        controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+    /** A key pressed at a time since the device started, or without one as Bluetooth sends it. */
+    private fun press(controller: MediaController, code: Int, repeat: Int = 0, at: Long = 0) {
+        controller.dispatchMediaButtonEvent(KeyEvent(at, at, KeyEvent.ACTION_DOWN, code, repeat))
+        controller.dispatchMediaButtonEvent(KeyEvent(at, at, KeyEvent.ACTION_UP, code, 0))
     }
 
-    private fun headset(controller: MediaController, count: Int) = repeat(count) {
-        press(controller, KeyEvent.KEYCODE_HEADSETHOOK)
-        SystemClock.sleep(40)
+    /**
+     * Presses a headset's button at these times and holds the main thread until each has reached the session's queue.
+     * However slowly they arrive, the player then takes them and runs [then] before its wait for another can end.
+     */
+    private fun headset(controller: MediaController, times: List<Long>, then: () -> Unit = {}) {
+        val held = CountDownLatch(1)
+        val main = Handler(Looper.getMainLooper())
+        main.post(held::await)
+        var result: Result<Unit>? = null
+        try {
+            times.forEach { press(controller, KeyEvent.KEYCODE_HEADSETHOOK, at = it) }
+            val deadline = SystemClock.elapsedRealtime() + 10_000
+            while (true) {
+                var waiting = 0
+                main.looper.dump({ if ("MediaSession\$CallbackMessageHandler" in it) waiting++ }, "")
+                // Each press is a key going down and up.
+                if (waiting >= times.size * 2) break
+                check(SystemClock.elapsedRealtime() < deadline) { "Only $waiting key events arrived for ${times.size} presses" }
+                SystemClock.sleep(5)
+            }
+            main.post { result = runCatching(then) }
+        } finally {
+            held.countDown()
+        }
+        instrumentation.runOnMainSync {}
+        checkNotNull(result).getOrThrow()
     }
+
+    private fun headset(controller: MediaController, count: Int, then: () -> Unit = {}) =
+        headset(controller, List(count) { 0L }, then)
 
     private fun usage() {
         val name = "usage-contract"
@@ -272,10 +303,12 @@ internal class AudioContracts(private val instrumentation: Instrumentation) {
             fun seek(position: Long) = audio.execute("seekTo", JSONObject().put("value", position))
             fun select(index: Int) = audio.execute("playItem", JSONObject().put("id", listOf("a", "b", "c")[index]))
             audio.status("paused")
-            headset(controller, 1)
             // One press waits to see whether another follows.
-            SystemClock.sleep(100)
-            equal(false, audio.state().getBoolean("playWhenReady"))
+            headset(controller, 1) {
+                audio.playback.execute(1, "getState", "{}") {
+                    equal(false, JSONObject((it as NativeResult.Success).value).getBoolean("playWhenReady"))
+                }
+            }
             at("single press plays", 1)
             headset(controller, 1)
             audio.status("paused", "single press pauses")
@@ -313,6 +346,39 @@ internal class AudioContracts(private val instrumentation: Instrumentation) {
             audio.eventually("dedicated stop keeps the queue") {
                 it.getString("status") == "paused" && it.getJSONArray("queue").length() == 3 && controller.playbackState?.state == PlaybackState.STATE_NONE
             }
+        }
+    }
+
+    private fun latePresses() {
+        AudioHarness(instrumentation, "late-contract", detached = true).use { audio ->
+            audio.setQueue(item("a"), item("b"), item("c"), start = 1)
+            val controller = audio.controller()
+            fun at(description: String, index: Int, status: String) =
+                audio.eventually(description) { it.getInt("index") == index && it.getString("status") == status }
+            val timeout = ViewConfiguration.getDoubleTapTimeout().toLong()
+            audio.status("paused")
+            // Each press arrives after the player has acted on those before it.
+            val first = SystemClock.uptimeMillis()
+            headset(controller, listOf(first))
+            at("the first press plays", 1, "playing")
+            headset(controller, listOf(first + 40))
+            at("a late second press skips next", 2, "playing")
+            headset(controller, listOf(first + 80))
+            at("a late third press skips previous", 0, "playing")
+            // A busy phone hands over two slow presses at once.
+            audio.execute("playItem", JSONObject().put("id", "b"))
+            at("chosen", 1, "playing")
+            val second = SystemClock.uptimeMillis()
+            var going = false
+            headset(controller, listOf(second - timeout - 100, second)) {
+                audio.playback.execute(1, "getState", "{}") {
+                    going = JSONObject((it as NativeResult.Success).value).getBoolean("playWhenReady")
+                }
+            }
+            equal(false, going)
+            at("two slow presses pause and play", 1, "playing")
+            SystemClock.sleep(timeout + 200)
+            equal(1, audio.state().getInt("index"))
         }
     }
 
