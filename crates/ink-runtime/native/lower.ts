@@ -735,7 +735,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       return { read: () => property(object, key), write: o => emit(`js_set(${val(object)}, ${key}, ${val(o)});`) };
     }
     let [object, key] = each([node.object, node.property]).map(keptFor);
-    if (twice && !(key.t && within(key.t, ANY & ~OBJECT))) key = value(`js_name_once(${val(object)}, ${val(key)})`, key.t);
+    if (twice && !(key.t && within(key.t, ANY & ~OBJECT))) key = value(`js_name_once(${val(object)}, ${val(key)})`, key.t && (key.t & ~OBJECT | T.string | T.symbol | NUMBER));
     return { read: () => element(object, key), write: o => emit(`js_set_elem(${val(object)}, ${val(key)}, ${val(o)});`) };
   }
 
