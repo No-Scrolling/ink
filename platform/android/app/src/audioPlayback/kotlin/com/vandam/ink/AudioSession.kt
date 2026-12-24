@@ -95,7 +95,7 @@ internal class AudioSession(
     }
 
     private fun toggle() {
-        if (player.playWhenReady && player.state != AudioState.IDLE && player.state != AudioState.ENDED) player.pause()
+        if (player.going && player.state != AudioState.IDLE) player.pause()
         else player.play()
     }
 
@@ -235,7 +235,7 @@ internal class AudioSession(
             paused -> PlaybackState.STATE_PAUSED
             else -> PlaybackState.STATE_PLAYING
         }
-        val showsPlay = !player.playWhenReady || player.state == AudioState.IDLE || player.state == AudioState.ENDED
+        val showsPlay = !player.going || player.state == AudioState.IDLE
         var actions = PlaybackState.ACTION_STOP or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PREPARE or
             PlaybackState.ACTION_SET_PLAYBACK_SPEED or
             if (showsPlay) PlaybackState.ACTION_PLAY else PlaybackState.ACTION_PAUSE

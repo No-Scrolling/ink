@@ -6,8 +6,10 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.SystemClock
+import android.view.KeyEvent
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
@@ -31,6 +33,7 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         test("audio plays on into another sample rate at another speed", ::rates)
         test("audio reports buffering while a stream stalls, and plays on", ::stall)
         test("audio plays a DASH presentation from start to end", ::dash)
+        test("audio asked to play during another app's sound asks for focus again", ::focusAgain)
         test("audio pauses and resumes as other sounds take focus", ::focus)
         test("audio shows a file's own tags where the item says nothing", ::fileTags)
         test("audio on the chip keeps its position when the chip's own count starts again", ::chipClock)
@@ -364,6 +367,35 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
                 }
                 check(server.requests.map { it.first }.distinct().size == 7) { "Requests: ${server.requests}" }
             }
+        }
+    }
+
+    private fun focusAgain() {
+        AudioHarness(instrumentation, "focus-again-contract", detached = true).use { audio ->
+            val controller = audio.controller()
+            audio.setQueue(item("a"))
+            audio.execute("play")
+            audio.status("playing")
+            val ways = mapOf<String, () -> Unit>(
+                "play" to { audio.execute("play") },
+                "toggle" to { audio.execute("toggle") },
+                "a headset" to { controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_HEADSETHOOK)) },
+            )
+            for ((name, press) in ways) whileAnotherTakes(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) {
+                audio.eventually("$name: paused by the other sound") { it.getString("status") == "paused" && it.getBoolean("playWhenReady") }
+                audio.eventually("$name: a play button is offered") {
+                    controller.playbackState?.let { state -> state.actions and PlaybackState.ACTION_PLAY != 0L && state.actions and PlaybackState.ACTION_PAUSE == 0L } == true
+                }
+                press()
+                audio.status("playing", "$name plays again")
+            }
+            // A pause still outlasts the other sound.
+            whileAnotherTakes(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) {
+                audio.status("paused")
+                audio.execute("pause")
+            }
+            SystemClock.sleep(300)
+            equal("paused", audio.state().getString("status"))
         }
     }
 
