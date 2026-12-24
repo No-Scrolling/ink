@@ -66,6 +66,7 @@ const server = Bun.serve<SocketData>({
       },
     }));
     if (path === "/held") return new Response(new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([7])); } }));
+    if (path.startsWith("/clock/")) { await setClock(path.slice("/clock/".length)); return new Response("set"); }
     if (path === "/healthy") return new Response("ready after abort");
     return new Response("Unexpected fixture request", { status: 404 });
   },
@@ -104,6 +105,8 @@ async function command(argv: string[], name: string, timeoutMs = 30_000, env = p
   } finally { clearTimeout(timer); }
 }
 const adb = (args: string[], name: string) => command(["adb", "-s", serial, ...args], name);
+/** Sets the device's 24-hour switch, which `unset` leaves to its language. */
+const setClock = (value: string) => adb(["shell", "settings", ...value === "unset" ? ["delete", "system", "time_12_24"] : ["put", "system", "time_12_24", value]], `clock-${value}`);
 async function appProcess(name: string) {
   // pidof fails when there is no process.
   return (await adb(["shell", `pidof ${packageName} || true`], name)).trim();
@@ -188,7 +191,7 @@ async function observe(expectedPhase: number): Promise<Record<string, unknown>> 
   throw new Error(`SDK phase ${expectedPhase} did not finish; see ${output}`);
 }
 
-let unlock: (() => void) | undefined, installed = false, reversed = false;
+let unlock: (() => void) | undefined, installed = false, reversed = false, clock: string | undefined;
 const toolchain = {
   JAVA_HOME: process.env.JAVA_HOME ?? "",
   ANDROID_HOME: process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? resolve(homedir(), "Library/Android/sdk"),
@@ -245,6 +248,7 @@ try {
     });
   }
   await adb(["reverse", `tcp:${devicePort}`, `tcp:${server.port}`], "reverse"); reversed = true;
+  clock = (await adb(["shell", "settings", "get", "system", "time_12_24"], "clock")).trim();
   await adb(["install", previous ?? apk], "install"); installed = true;
   await adb(["shell", "appops", "set", packageName, "SYSTEM_ALERT_WINDOW", "allow"], "allow-overlays");
   if (previous) {
@@ -306,6 +310,10 @@ try {
   const zone = (await adb(["shell", "getprop", "persist.sys.timezone"], "time-zone")).trim();
   contract("dates, times in other zones and money follow the locale", () => deepStrictEqual(first.formatted, [
     "1 May 2026", "09:05", "-£1,234.50", "morgen", "5/1/2026, 6:35:09 PM", "2569", zone]));
+  contract("times follow the device's 24-hour setting as it changes, unless the app chooses", () => deepStrictEqual(first.clocks, [
+    ["13:05", "1:05 PM", "13:05", "1:05 PM", "13:05", "en-US", "h23"],
+    ["1:05 PM", "1:05 PM", "13:05", "1:05 PM", "13:05", "en-US", "h12"],
+    ["1:05 PM", "1:05 PM", "13:05", "1:05 PM", "13:05", "en-US", "h12"]]));
   contract("names sort by the device's Unicode data", () => deepStrictEqual(first.sorted, {
     names: "adam Adam Edith Édith élan Öst zoe Zoe", swedish: "orm zebra åska ängel öl", taiwan: "一 丁 丙", differences: [] }));
   contract("names sort by the language the app is set to", () => equal(reopened.swedish, "a z å ö"));
@@ -438,6 +446,7 @@ try {
   errors.push(String(error)); console.error(error); process.exitCode = 1;
 } finally {
   server.stop(true);
+  if (clock) try { await setClock(clock === "null" ? "unset" : clock); } catch (error) { errors.push(String(error)); console.error(error); process.exitCode = 1; }
   if (installed) try { await adb(["uninstall", packageName], "uninstall"); } catch (error) { errors.push(String(error)); console.error(error); process.exitCode = 1; }
   if (reversed) try { await adb(["reverse", "--remove", `tcp:${devicePort}`], "remove-reverse"); } catch (error) { errors.push(String(error)); console.error(error); process.exitCode = 1; }
   unlock?.();

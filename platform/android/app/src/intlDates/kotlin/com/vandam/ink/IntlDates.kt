@@ -8,11 +8,22 @@ import android.icu.util.Calendar
 import android.icu.util.GregorianCalendar
 import android.icu.util.TimeZone
 import android.icu.util.ULocale
+import android.provider.Settings
 import java.text.AttributedCharacterIterator
 import java.text.FieldPosition
 import java.util.Date
 
 internal object IntlDates {
+    /** Adds the clock to the device's locale if its owner chose one. Otherwise the locale has its usual clock. */
+    fun withClock(device: String): String {
+        val cycle = when (Settings.System.getString(InkApplication.context.contentResolver, Settings.System.TIME_12_24)) {
+            "24" -> "h23"
+            "12" -> "h12"
+            else -> return device
+        }
+        return device.replaceFirst("\n", "-u-hc-$cycle\n")
+    }
+
     /** The pattern for a date style and a time style, each a digit or `-`, or for a skeleton. */
     fun pattern(locale: ULocale, wanted: String): String {
         if (wanted.length == 2 && wanted.all { it == '-' || it in '0'..'3' }) {

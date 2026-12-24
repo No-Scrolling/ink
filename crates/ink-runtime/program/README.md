@@ -52,7 +52,7 @@ A program formats dates and numbers with `intl`, which takes an operation, a req
 
 | Operation | Request | Value | Answer |
 | --- | --- | --- | --- |
-| 0 | | | The device's locale and time zone, on a line each |
+| 0 | | | The device's locale and time zone, on a line each. If its owner chose a clock, the locale ends in `-u-hc-h12` or `-u-hc-h23` |
 | 3 | A locale | A numbering system, or nothing for the locale's own | Its name, if it has ten digits |
 | 4 | A locale | | The locale's calendar |
 | 5 | A time zone | | Its name as the data spells it |
