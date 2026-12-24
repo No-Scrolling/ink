@@ -508,6 +508,95 @@ conforms("keys keep their place when types change and fragments move", (R, log) 
   return { app: h(App), steps: [() => set(1), () => set(2), () => set(3)] };
 });
 
+function boundary(R: typeof React, log: Log) {
+  return class Boundary extends R.Component<{ children?: React.ReactNode }, { error: Error | null }> {
+    state = { error: null as Error | null };
+    static getDerivedStateFromError(error: Error) { return { error }; }
+    componentDidCatch(error: Error) { log(`caught ${error.message}`); }
+    render() { return this.state.error ? "failed" : this.props.children; }
+  };
+}
+
+conforms("class lifecycles run among the refs and effects of children, siblings and parents", (R, log) => {
+  const h = R.createElement;
+  let set!: (value: number) => void, show!: (value: boolean) => void;
+  class Classed extends R.Component<{ name: string; value: number; children?: React.ReactNode }> {
+    node = R.createRef<unknown>();
+    componentDidMount() { log(`${this.props.name} mount ref ${!!this.node.current}`); }
+    getSnapshotBeforeUpdate(before: { value: number }) { log(`${this.props.name} snapshot ${before.value}`); return `from ${before.value}`; }
+    componentDidUpdate(before: { value: number }, _: unknown, snapshot: string) { log(`${this.props.name} update ${before.value} ${snapshot} ref ${!!this.node.current}`); }
+    componentWillUnmount() { log(`${this.props.name} unmount`); }
+    render() { return h("view", { ref: this.node }, this.props.children); }
+  }
+  // Nothing else of this one asks to be told of a commit.
+  class Leaving extends R.Component { componentWillUnmount() { log("leaving unmount"); } render() { return null; } }
+  function Leaf({ value }: { value: number }) { useLogged(R, log, "leaf", value); return "leaf"; }
+  function App() {
+    const [value, setValue] = R.useState(0);
+    const [shown, setShown] = R.useState(true);
+    const [visible, setVisible] = R.useState(true);
+    set = setValue; show = value => { setShown(value); setVisible(value); };
+    const instance = R.useCallback((instance: unknown) => log(`instance ref ${!!instance}`), []);
+    // The same element, because Ink does not render new props while they are hidden.
+    const hidden = R.useMemo(() => h(Classed, { name: "hidden", value: 0, ref: instance }, h(Leaf, { value: 0 })), []);
+    return h(R.Fragment, null,
+      h(Classed, { name: "outer", value, ref: instance },
+        shown && h(Classed, { name: "gone", value }, h(Leaf, { value })), h(Leaving, { key: value }), h(Classed, { name: "inner", value }), h(Leaf, { value })),
+      h(R.Activity, { mode: visible ? "visible" : "hidden" }, hidden));
+  }
+  return { app: h(App), steps: [() => set(1), () => { set(2); show(false); }, () => set(3), () => show(true)] };
+});
+
+for (const where of ["componentDidMount", "getSnapshotBeforeUpdate", "componentDidUpdate", "componentWillUnmount", "a callback"]) {
+  conforms(`an error in ${where} goes to the boundary and the commit goes on`, (R, log) => {
+    const h = R.createElement;
+    let instance!: React.Component, set!: (value: number) => void;
+    class Faulty extends R.Component { render() { instance = this; return "faulty"; } }
+    class Fine extends R.Component<{ value: number }> {
+      componentDidMount() { log("fine mount"); }
+      componentDidUpdate() { log("fine update"); }
+      componentWillUnmount() { log("fine unmount"); }
+      render() { return h("view", { ref: (element: unknown) => { log(`fine ref ${!!element}`); } }); }
+    }
+    Object.assign(Faulty.prototype, { componentDidUpdate() {}, [where]() { throw new Error(where); } });
+    function App() {
+      const [value, setValue] = R.useState(0);
+      set = setValue;
+      useLogged(R, log, "app", value);
+      return h(R.Fragment, null, h(boundaryOf, null, value < 2 && h(Faulty)), h(Fine, { value }));
+    }
+    const boundaryOf = boundary(R, log);
+    return { app: h(App), steps: [() => set(1), () => instance.setState({}, where === "a callback" ? () => { throw new Error(where); } : undefined), () => set(2)] };
+  });
+}
+
+conforms("a boundary without getDerivedStateFromError is empty until it sets its state", (R, log) => {
+  const h = R.createElement;
+  class Boundary extends R.Component<{ children?: React.ReactNode }, { failed: string }> {
+    state = { failed: "" };
+    componentDidCatch(error: Error) { log(`caught ${error.message}`); this.setState({ failed: error.message }); }
+    render() { return this.state.failed || this.props.children; }
+  }
+  function Throws(): never { throw new Error("render"); }
+  class Mounts extends R.Component { componentDidMount() { throw new Error("mount"); } render() { return null; } }
+  return { app: [h(Boundary, { key: 1 }, h(Throws)), h(Boundary, { key: 2 }, h(Mounts))], steps: [] };
+});
+
+conforms("callbacks of updates made in lifecycles wait for their own commit", (R, log) => {
+  const h = R.createElement;
+  let instance!: React.Component;
+  class Measured extends R.Component<{}, { width: number; height: number }> {
+    state = { width: 0, height: 0 };
+    componentDidMount() { this.setState({ width: 1 }, () => log(`width ${this.state.width}`)); log("mounted"); }
+    componentDidUpdate(_: {}, before: { width: number }) {
+      if (before.width !== this.state.width) this.setState({ height: this.state.width }, () => log(`height ${this.state.height}`));
+      log("updated");
+    }
+    render() { instance = this; return h("view", this.state); }
+  }
+  return { app: h(Measured), steps: [() => instance.setState({ width: 7 }, () => log("own"))] };
+});
+
 // Random edits to nested keyed and unkeyed lists, so that reordering is tried in many shapes.
 for (let seed = 1; seed <= 40; seed++) conforms(`random tree edits ${seed}`, (R, log) => {
   const h = R.createElement;
