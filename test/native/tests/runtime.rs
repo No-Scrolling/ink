@@ -278,7 +278,7 @@ fn stopping_a_program_which_never_yields_releases_it() {
             if (command === "recurse") branch(60);
         };
     "#;
-    let program = compiled_engine().then(|| compile_source(source, &[]));
+    let program = compiled_engine().then(|| compile_source(source));
     let script = || program.map_or_else(|| source.into(), |program| Script::Compiled(program, Entry::App));
     for command in ["loop", "recurse", "return"] {
         let (runtime, events) = spawn(script());
@@ -321,7 +321,7 @@ fn runtimes_of_one_program_share_nothing_while_they_run_at_once() {
             __inkPost(kept.map(entry => entry.message).join());
         };
     "#;
-    let program = compiled_engine().then(|| compile_source(source, &[]));
+    let program = compiled_engine().then(|| compile_source(source));
     let script = || program.map_or_else(|| source.into(), |program| Script::Compiled(program, Entry::App));
     let posted = |events: &ink_runtime::EventReceiver| loop {
         match next_event(events, Instant::now() + WAIT) {
@@ -463,24 +463,6 @@ fn an_entry_of_a_linked_program_evaluates_what_its_modules_extend() {
     for (entry, expected) in [(Entry::App, "2"), (Entry::Worker, "data")] {
         let (_runtime, events) = spawn(Script::Compiled(program, entry));
         assert_eq!(first_message_or_error(&events).unwrap(), Value::from(expected));
-    }
-}
-
-#[test]
-fn a_program_built_as_releases_are_keeps_its_instance_between_calls() {
-    if !compiled_engine() {
-        return;
-    }
-    let program = compile_source(
-        "let count = 0; globalThis.__inkReceive = message => __inkPost(message + ++count); __inkPost('ready');",
-        &["--release"],
-    );
-    let (runtime, events) = spawn(Script::Compiled(program, Entry::App));
-    let posted = || first_message_or_error(&events).unwrap();
-    assert_eq!(posted(), Value::from("ready"));
-    for expected in ["a1", "b2"] {
-        runtime.send(&expected[..1]).unwrap();
-        assert_eq!(posted(), Value::from(expected));
     }
 }
 
@@ -1174,7 +1156,6 @@ fn a_commit_replaces_only_unpaired_surrogates() {
     // An escaped backslash before "ud800" is text, not an escape to replace.
     let (_runtime, events) = spawn(Script::Compiled(compile_source(
         r"__inkCommit([{op:'text', changes:[1, 'a\ud800b\\ud800\\\udc00\ud83d\ude00\udfff']}]);",
-        &[],
     ), Entry::App));
     let deadline = Instant::now() + WAIT;
     let commit = loop {
@@ -1193,7 +1174,6 @@ fn a_commit_carries_properties_named_only_at_run_time() {
     // The compiler numbers the names it can see. "gap" and "nobody" are only in text.
     let (_runtime, events) = spawn(Script::Compiled(compile_source(
         r#"__inkCommit([{op:'create', id:1, type:'Stack', props:{title:'seen', ...JSON.parse('{"gap":10,"nobody":1}'), other:2}}]);"#,
-        &[],
     ), Entry::App));
     let deadline = Instant::now() + WAIT;
     let commit = loop {
@@ -1212,7 +1192,6 @@ fn a_commit_carries_properties_named_only_at_run_time() {
 fn bytes_for_a_program_which_posts_none_are_dropped() {
     let (runtime, events) = spawn(Script::Compiled(compile_source(
         "globalThis.__inkReceive = (message, bytes) => __inkPost(message + ':' + typeof bytes);",
-        &[],
     ), Entry::App));
     runtime.send_bytes("reply", vec![1, 2, 3]).unwrap();
     let deadline = Instant::now() + WAIT;

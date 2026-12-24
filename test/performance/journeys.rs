@@ -177,7 +177,7 @@ impl Assets {
         let library = bundle.with_extension(DLL_EXTENSION);
         if !library.exists() {
             std::fs::write(&bundle, source).unwrap();
-            compile_program(&bundle, &library, &["--release"]);
+            compile_program(&bundle, &library, &[]);
         }
         library
     }

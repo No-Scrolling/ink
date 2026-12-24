@@ -24,6 +24,8 @@ if (values.help) {
 if (!["ink-dev", "release"].includes(values.profile!)) throw new Error("Profile must be ink-dev or release.");
 if (!["quickjs", "compiled"].includes(values.engine!)) throw new Error("Engine must be quickjs or compiled.");
 process.env.INK_ENGINE = values.engine;
+// The suites start hundreds of short Bun processes, which end before the work of JavaScriptCore's last optimiser pays off.
+process.env.BUN_JSC_useFTLJIT = "0";
 for (const suite of suites) if (![...hostSuites, "android", "android-app", "visual", "conformance", "web-platform", "leave-out"].includes(suite)) throw new Error(`Unknown suite: ${suite}`);
 const deviceSuites = suites.filter(suite => ["android", "android-app", "visual"].includes(suite));
 if (deviceSuites.length && !values.serial) throw new Error("Android tests require --serial SERIAL.");
@@ -94,7 +96,8 @@ for (const suite of suites) {
   if (suite === "unit") {
     await run(suite, ["cargo", "test", "--no-fail-fast", "--profile", values.profile!, "--workspace", "--exclude", "ink-test", ...(values.filter ? [values.filter] : [])]);
   } else if (["compiler", "sdk"].includes(suite)) {
-    await run(suite, [process.execPath, "test", `./test/${suite}`, ...(values.filter ? ["--test-name-pattern", values.filter] : [])]);
+    // The files share the processors, so a test may wait a while for its turn.
+    await run(suite, [process.execPath, "test", "--parallel", "--timeout", "60000", `./test/${suite}`, ...(values.filter ? ["--test-name-pattern", values.filter] : [])]);
   } else if (suite === "android") {
     await run(suite, [process.execPath, "test/android/run.ts", "--serial", values.serial!]);
   } else if (suite === "android-app") {

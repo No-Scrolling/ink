@@ -78,17 +78,17 @@ pub fn compile_program(bundle: &Path, library: &Path, options: &[&str]) {
 /// A program written as source, for the selected engine.
 pub fn source_script(source: &str) -> Script {
     if compiled_engine() {
-        Script::Compiled(compile_source(source, &[]), Entry::App)
+        Script::Compiled(compile_source(source), Entry::App)
     } else {
         source.into()
     }
 }
 
-/// Compile source as a program of its own, passing `options` on to `program.ts`.
-pub fn compile_source(source: &str, options: &[&str]) -> &'static Program {
+/// Compile source as a program of its own.
+pub fn compile_source(source: &str) -> &'static Program {
     let bundle = temporary_path("js");
     std::fs::write(&bundle, source).unwrap();
-    let program = load_compiled(&bundle, options);
+    let program = load_compiled(&bundle, &[]);
     std::fs::remove_file(bundle).unwrap();
     program
 }
