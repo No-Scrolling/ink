@@ -7,6 +7,13 @@
 
 #define STACK_BYTES (1u << 20)
 #define STACKS_AT_ONCE 64
+// How many stacks may be taken before looking for the ones that nothing can resume.
+#define FEWEST_STACKS 512
+// The least memory that a stack in use holds.
+#define STACK_LEAST 8192
+// Coroutines that run each other, as when an async function calls itself. Each has a stack to fill, so their
+// number is what a program without end would exhaust.
+#define MOST_NESTED 2048
 // Room for what the runtime, the C library and functions that call each other directly do below the last check.
 #define STACK_MARGIN (192u << 10)
 
@@ -18,9 +25,9 @@ enum { CO_NEW, CO_SUSPENDED, CO_RUNNING, CO_DONE, CO_FAILED };
 typedef struct Coroutine {
   Cell cell;
   u8 *stack, state, mode;
-  u32 argc;
+  u32 argc, depth;
   uintptr_t sp, resumer_sp, resumer_top;
-  struct Coroutine *outer, *next;
+  struct Coroutine *outer, *next, **link;  // `link` points at what points here, in the list of those with stacks.
   Try* top;
   Iterator* iterators;
   Function* function;
@@ -56,6 +63,8 @@ __attribute__((naked, noinline)) static void switch_stack(uintptr_t* from, uintp
 }
 
 static u8* take_stack(void) {
+  if (S->stacks >= S->stacks_kept * 2 + FEWEST_STACKS) gc_collect();
+  S->stacks++;
   if (!S->free_stacks) {
     u8* all = mmap(NULL, (size_t)STACK_BYTES * STACKS_AT_ONCE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (all == MAP_FAILED) out_of_memory();
@@ -71,6 +80,9 @@ static u8* take_stack(void) {
   return (u8*)link + 16 - STACK_BYTES;
 }
 static void give_stack(Coroutine* co) {
+  *co->link = co->next;
+  if (co->next) co->next->link = co->link;
+  S->stacks--;
   void** link = (void**)(co->stack + STACK_BYTES - 16);
   *link = S->free_stacks;
   S->free_stacks = link;
@@ -128,9 +140,13 @@ static Coroutine* coroutine_new(Function* f, Value self, u32 argc, const Value* 
 
 // Runs a coroutine until it stops itself or ends. `state` then tells which, and `sent` holds what it gave.
 static void coroutine_resume(Coroutine* co, Value sent, enum Mode mode) {
+  co->depth = S->running ? S->running->depth + 1 : 0;
+  if (co->depth == MOST_NESTED) js_stack_overflow();
   if (co->state == CO_NEW) {
     co->stack = take_stack();
     co->next = S->coroutines;
+    if (co->next) co->next->link = &co->next;
+    co->link = &S->coroutines;
     S->coroutines = co;
     // As `switch_stack` leaves a stack, with the start of the body to return to.
     u64* saved = (u64*)(co->stack + STACK_BYTES - 16 - 160);
@@ -159,10 +175,7 @@ static void coroutine_resume(Coroutine* co, Value sent, enum Mode mode) {
   S->iterators = iterators;
   S->stack_top = co->resumer_top;
   set_limit(limit);
-  if (co->state >= CO_DONE) {
-    give_stack(co);
-    for (Coroutine** link = &S->coroutines; *link; link = &(*link)->next) if (*link == co) { *link = co->next; break; }
-  }
+  if (co->state >= CO_DONE) give_stack(co);
 }
 
 // Stops the running coroutine, giving `v` to whoever resumed it. Returns what it is resumed with.
@@ -189,12 +202,11 @@ static void mark_coroutine(Coroutine* co) {
 }
 // Takes back the stacks of coroutines that nothing can resume.
 static void sweep_coroutines(void) {
-  for (Coroutine** link = &S->coroutines; *link;) {
-    Coroutine* co = *link;
-    if (is_marked(co)) { link = &co->next; continue; }
-    *link = co->next;
-    give_stack(co);
+  for (Coroutine *co = S->coroutines, *next; co; co = next) {
+    next = co->next;
+    if (!is_marked(co)) give_stack(co);
   }
+  S->stacks_kept = S->stacks;
 }
 
 // Generators
