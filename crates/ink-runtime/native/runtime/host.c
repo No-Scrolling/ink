@@ -150,7 +150,7 @@ static Value host_cancel(Function* f, Value self, u32 argc, const Value* argv) {
   HOST(cancel, (u32)js_number(argv[0]));
   return UNDEFINED;
 }
-//: __inkUrl(3) S
+//: __inkUrl(3) SN
 static Value host_url(Function* f, Value self, u32 argc, const Value* argv) {
   const InkBytes input = host_text(host_string(argv[1]));
   InkBytes base = { NULL, 0 };

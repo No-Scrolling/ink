@@ -28,6 +28,12 @@ async function inspect(command: string) {
   } else if (command === "url") {
     const url = new URL("../café?tag=one&tag=two", "https://EXAMPLE.com/notes/");
     report("url", [url.href, url.hostname, url.searchParams.getAll("tag")]);
+  } else if (command === "invalid-url") {
+    // Making it is what must fail, not reading it.
+    const made = ["not a url", "https://", "https://example.com/"].map(input => {
+      try { new URL(input); return true; } catch { return false; }
+    });
+    report("invalid-url", [made, URL.canParse("not a url"), URL.canParse("https://example.com/"), URL.parse("not a url")]);
   } else if (command === "idna") {
     const hosts = [
       "EXAMPLE.com", "münchen.de", "XN--MNCHEN-3YA.de", "faß.de", "☕.example",

@@ -6,6 +6,9 @@ streams/readable-streams/async-iterator.any.js | Async iterator instances should
 # The bundler renames the test's own class
 streams/queuing-strategies.any.js | <strategy>: subclassing should work correctly
 
+# The bundler renames `DOMException`, and the test reads the name of its constructor
+streams/piping/abort.any.js | an aborted signal should cause the writable stream to reject with an AbortError
+
 # Reader and controller classes are not globals
 streams/readable-byte-streams/construct-byob-request.any.js | (file)
 streams/readable-streams/default-reader.any.js | Constructing a ReadableStreamDefaultReader directly should be OK if the stream is closed
@@ -16,19 +19,12 @@ streams/readable-streams/default-reader.any.js | Getting a ReadableStreamDefault
 streams/readable-streams/default-reader.any.js | ReadableStreamDefaultReader closed should always return the same promise object
 streams/readable-streams/default-reader.any.js | ReadableStreamDefaultReader constructor should get a ReadableStream object as argument
 
-# The test needs structuredClone or WebAssembly
+# The test needs WebAssembly, or structuredClone to transfer a buffer
 streams/readable-byte-streams/enqueue-with-detached-buffer.any.js | enqueue after detaching byobRequest.view.buffer should throw
-streams/readable-byte-streams/general.any.js | ReadableStream with byte source: read(view), then respondWithNewView() with a transferred ArrayBuffer
-streams/readable-byte-streams/general.any.js | ReadableStream with byte source: respondWithNewView() with a transferred non-zero-length view (in the readable state)
-streams/readable-byte-streams/general.any.js | ReadableStream with byte source: respondWithNewView() with a transferred zero-length view (in the closed state)
 streams/readable-byte-streams/non-transferable-buffers.any.js | ReadableStream with byte source: enqueue() with a non-transferable buffer
 streams/readable-byte-streams/non-transferable-buffers.any.js | ReadableStream with byte source: fill() with a non-transferable buffer
 streams/readable-byte-streams/non-transferable-buffers.any.js | ReadableStream with byte source: read() with a non-transferable buffer
 streams/readable-byte-streams/non-transferable-buffers.any.js | ReadableStream with byte source: respondWithNewView() with a non-transferable buffer
-streams/readable-byte-streams/read-min.any.js | ReadableStream with byte source: read({ min }), then respondWithNewView() with a transferred ArrayBuffer
-
-# Compiled apps do not look for a then patched onto Object.prototype when an object resolves a promise
-streams/readable-byte-streams/patched-global.any.js | Patched then() sees byobRequest after filling all pending pull-into descriptors
 
 # Behaviour kept from web-streams-polyfill: from() accepts a string
 streams/readable-streams/from.any.js | ReadableStream.from throws on invalid iterables; specifically a string
