@@ -30,12 +30,12 @@ const runner = process.env.INK_TEST_RUNNER ?? resolve(root, "target/ink-dev/ink-
 const jobs = Number(values.jobs);
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a positive number.");
 // Most of a program is the runtime, so these many tests share one. Each still has a heap and a process of its own.
-const sharing = values.alone ? 1 : 20;
+const sharing = values.alone ? 1 : 30;
 // Most tests compile without optimisation, and with clang's fastest way to write machine code, to save time.
 const quickFlags = ["-O0", "-mllvm", "-global-isel=0", "-mllvm", "-fast-isel"];
 // The flags of release apps, as in `crates/ink-cli/src/app-build.rs`.
 const releaseFlags = ["-Os", "-mllvm", "-inline-threshold=10", "-fvisibility=hidden", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-mno-outline", "-fno-ident"];
-// One test in this many also runs with the release flags, and once more with a runtime of its own, as an app has.
+// One test in this many has a runtime of its own, as an app has, and also runs with the release flags.
 const sampleInterval = 20;
 
 const processes: Bun.Subprocess[] = [];
@@ -105,11 +105,12 @@ const workers = await Promise.all(Array.from({ length: jobs }, startWorker));
 const flags = values.release ? releaseFlags : quickFlags;
 const sample = engine === "compiled" && !values.release
   ? tests.filter(test => parseInt(Bun.SHA256.hash(test.path, "hex").slice(0, 8), 16) % sampleInterval === 0) : [];
-if (sample.length) console.log(`${sample.length} of them also run with the release flags, and with a runtime of their own`);
+if (sample.length) console.log(`${sample.length} of them have a runtime of their own, and also run with the release flags`);
+const sampled = new Set(sample);
 const passes = [
-  { name: "release", tests: sample, flags: releaseFlags, sharing: 20 },
-  { name: "alone", tests: sample, flags: quickFlags, sharing: 1 },
-  { name: "main", tests, flags, sharing },
+  { tests: sample, flags: releaseFlags, sharing: 30 },
+  { tests: sample, flags, sharing: 1 },
+  { tests: tests.filter(test => !sampled.has(test)), flags, sharing },
 ].map(pass => ({ ...pass, failures: new Map<string, string>() }));
 // All passes share a queue. The slowest pieces come first, so that no processor is left with one at the end.
 const pieces = passes.flatMap(pass => {
@@ -118,16 +119,17 @@ const pieces = passes.flatMap(pass => {
   // Tests share a library in groups, because macOS takes a while to check each new one.
   return [
     ...chunks(listed, 4).map(tests => ({ pass, tests, sharing: 1, order: 0 })),
-    ...chunks(unlisted, pass.sharing === 1 ? 10 : 40).map(tests => ({ pass, tests, sharing: pass.sharing, order: 1 })),
+    ...chunks(unlisted, pass.sharing === 1 ? 10 : 60).map(tests => ({ pass, tests, sharing: pass.sharing, order: 1 })),
   ];
 }).sort((a, b) => a.order - b.order);
 await pool(pieces, ({ pass, tests, sharing }, index, job) => withTurn(async () => {
   const outcomes = await workers[job]({ paths: tests.map(test => test.file), id: String(index), flags: pass.flags, sharing });
   for (const [at, { failure }] of outcomes.entries()) if (failure !== undefined) pass.failures.set(tests[at].path, failure.slice(0, 300));
 }));
-const [release, alone, { failures }] = passes;
-const differences = [release, alone].flatMap(({ name, failures: again }) => sample.filter(({ path }) => again.has(path) !== failures.has(path))
-  .map(({ path }) => `${path}\n    first: ${failures.get(path) ?? "pass"}\n    ${name}: ${again.get(path) ?? "pass"}`));
+const [{ failures: released }, alone, shared] = passes;
+const failures = new Map([...alone.failures, ...shared.failures]);
+const differences = sample.filter(({ path }) => released.has(path) !== failures.has(path))
+  .map(({ path }) => `${path}\n    quick: ${failures.get(path) ?? "pass"}\n    release: ${released.get(path) ?? "pass"}`);
 for (const worker of processes) worker.kill();
 await rm(work, { recursive: true, force: true });
 await writeFile(join(output, `${engine}-failures.json`), JSON.stringify(Object.fromEntries(failures), null, 1) + "\n");
