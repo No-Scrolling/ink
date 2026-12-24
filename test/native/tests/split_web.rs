@@ -79,6 +79,11 @@ fn assert_web_globals(runtime: &AppRuntime, events: &EventReceiver) {
             ["one", "two"]
         ])
     );
+    command(runtime, "invalid-url");
+    assert_eq!(
+        message(events, |value| value["label"] == "invalid-url")["value"],
+        json!([[false, false, true], false, true, null])
+    );
     command(runtime, "bodies");
     assert_eq!(
         message(events, |value| value["label"] == "bodies")["value"],

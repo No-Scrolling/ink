@@ -16,7 +16,7 @@ streams/readable-streams/default-reader.any.js | Getting a ReadableStreamDefault
 streams/readable-streams/default-reader.any.js | ReadableStreamDefaultReader closed should always return the same promise object
 streams/readable-streams/default-reader.any.js | ReadableStreamDefaultReader constructor should get a ReadableStream object as argument
 
-# The test needs structuredClone or WebAssembly
+# The test needs WebAssembly, or structuredClone to transfer a buffer
 streams/readable-byte-streams/enqueue-with-detached-buffer.any.js | enqueue after detaching byobRequest.view.buffer should throw
 streams/readable-byte-streams/general.any.js | ReadableStream with byte source: read(view), then respondWithNewView() with a transferred ArrayBuffer
 streams/readable-byte-streams/general.any.js | ReadableStream with byte source: respondWithNewView() with a transferred non-zero-length view (in the readable state)
