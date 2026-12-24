@@ -59,3 +59,12 @@ test("a property that is defined without a value is there", () => {
 test("a generator function says what it is", () => {
   expect(run(`// app.js\nfunction* steps() {}\nvar result = [steps[Symbol.toStringTag] === "GeneratorFunction"];`)).toEqual([true]);
 });
+
+test("a function that is also handed to others keeps the parameter it does not use", () => {
+  // Naming the result of a call at the top of a module asked about the uses before it was known which there are.
+  expect(run(`// app.js
+    const label = (_, index) => index === 0 ? "first" : "other";
+    const heading = label(null, 0);
+    var result = [heading, ...["x", "y"].map(label)];
+  `)).toEqual(["first", "first", "other"]);
+});
