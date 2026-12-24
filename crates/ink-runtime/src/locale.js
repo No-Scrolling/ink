@@ -1,6 +1,6 @@
 // Gives QuickJS the methods that follow a locale. In compiled apps `runtime/locale.c` does.
 const localeText = [];
-const __inkLocale = (kind, text) => { localeText[kind] = text; };
+const __inkSetLocale = (kind, text) => { localeText[kind] = text; };
 
 {
   const define = (prototype, methods) => {

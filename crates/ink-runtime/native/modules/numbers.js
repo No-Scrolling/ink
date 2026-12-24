@@ -82,4 +82,4 @@ function numberToLocale(value, locales, options) {
   return formatNow(HOST_NUMBER, () => { const format = resolveNumbers(locales, options); return roundedFor(text, format.current, format.digits); }, text);
 }
 
-__inkLocale(1, numberToLocale);
+__inkSetLocale(1, numberToLocale);
