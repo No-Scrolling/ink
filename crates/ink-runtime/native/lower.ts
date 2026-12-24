@@ -2,7 +2,8 @@
 //
 // Every function is lowered over and over until the types found for variables, parameters and results
 // stop growing, and the text of the last round is kept. A type is the set of kinds a value can have, and
-// decides whether C holds it as a double, an int, a bool or a `Value`.
+// decides whether C holds it as a double, an int, a bool or a `Value`. No kind at all means that nothing has
+// been found to set it yet. If that is still so when nothing grows any more, it can be of any kind.
 
 import { compileRegExp } from "./regexp.ts";
 import { asksForGlobal, direct, keyText, type Binding, type Func, type Node, type Resolution, type Scope } from "./scope.ts";
@@ -75,6 +76,14 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   // Without a BigInt anywhere in the program, arithmetic can only give numbers.
   const bigints = hasBigInt(ast);
   const ANY = bigints ? EVERY : EVERY & ~T.bigint;
+  /** What this round read or returned before anything was found to set it. */
+  const unset = new Set<() => void>();
+  /** The type of what a map holds, which has to be known by the end. */
+  const settled = <K>(map: Map<K, number>, key: K): number => {
+    const t = map.get(key) ?? 0;
+    if (!t) unset.add(() => join(map, key, ANY));
+    return t;
+  };
 
   const ids = new Map<Binding, number>();
   names.bindings.forEach((binding, index) => ids.set(binding, index));
@@ -191,7 +200,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     if (binding.constant) return expression(binding.constant);
     if (isSelf(binding)) return selfValue();
     const { c, rep } = place(binding);
-    const t = typeOf(binding);
+    const t = settled(types, binding);
     if (binding.checked) return value(`js_checked(${c}, ${atoms.add(binding.name)})`, t);
     if (binding.func === func && binding.storage === "local") return { c, t, rep, mutable: binding.writes || binding.loop || binding.kind === "var" ? binding : undefined };
     if (binding.storage === "local") return op(c, t);
@@ -713,7 +722,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     if (memo && memos.has(memo)) {
       const slot = `${localName(memo)}[${node.property.value}]`;
       return {
-        read: () => { const t = slotTypes.get(slot) ?? 0; return { ...temp(slot, t, "val", t | T.symbol), slot: true }; },
+        read: () => { const t = settled(slotTypes, slot); return { ...temp(slot, t, "val", t | T.symbol), slot: true }; },
         write: o => { join(slotTypes, slot, o.t); emit(`${slot} = ${val(o)};`); },
       };
     }
@@ -1195,6 +1204,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       return nothing ? `js_this(${made})` : `js_constructed(${c}, ${made})`;
     };
     join(results, func, kind === "derived" ? OBJECT : o.t);
+    settled(results, func);
     const c = as(o, returns.rep);
     if (!contexts.some(context => context.kind !== "loop" && context.kind !== "block")) { emit(`return ${done(c)};`); return; }
     returns.label = "result";
@@ -1545,6 +1555,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
 
   for (let round = 0; ; round++) {
     changed = false;
+    unset.clear();
     sites = 0; counter = 0; data.length = 0;
     literals.clear(); literalsLength = 0; infos.clear(); infosLength = 0;
     const seen = called.size;
@@ -1559,6 +1570,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       again = false;
       for (const target of [...reached]) if (!done.has(target)) { done.add(target); visit(target); again = true; }
     }
+    if (!changed && seen === called.size) for (const give of unset) give();
     if (!changed && seen === called.size) {
       // Calls through a value check the stack. Functions that call each other directly must do so themselves.
       for (const target of cycles(calls)) { const text = texts.get(target)!; text.body = `js_enter();\n${text.body}`; }
