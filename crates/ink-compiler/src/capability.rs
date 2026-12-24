@@ -117,6 +117,27 @@ impl Capabilities {
         }
     }
 
+    /// Each permission the app asks for, and which of these capabilities bring it, themselves or through another.
+    pub(crate) fn permissions(&self) -> Result<BTreeMap<String, Vec<Capability>>> {
+        let mut permissions = BTreeMap::<String, Vec<Capability>>::new();
+        for capability in self.iter() {
+            let mut needed = Self::default();
+            needed.insert(capability);
+            needed.resolve_dependencies()?;
+            let names: BTreeSet<String> = needed
+                .iter()
+                .map(|each| serde_json::from_value::<Vec<String>>(catalogue()[each.name()]["permissions"].clone()))
+                .collect::<serde_json::Result<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+                .collect();
+            for name in names {
+                permissions.entry(name).or_default().push(capability);
+            }
+        }
+        Ok(permissions)
+    }
+
     pub(crate) fn leave_out(&mut self, used: &[String]) -> Result<()> {
         let groups: BTreeMap<String, serde::de::IgnoredAny> = serde_json::from_str(include_str!("elements.json"))?;
         let props: Vec<String> = serde_json::from_str(include_str!("../../ink-protocol/src/props.json"))?;
