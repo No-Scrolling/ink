@@ -229,7 +229,7 @@ static Shape* shape_add(Shape* from, Key key, u32 flags) {
   }
   Shape* step = find_step(from, from->proto, key, flags);
   if (step) return step;
-  if (from->cell.length >= MOST_SHARED) return shape_add(shape_unique(from), key, flags);
+  if (from->cell.length >= MOST_SHARED || from->cell.flags & SHAPE_CLOSED) return shape_add(shape_unique(from), key, flags);
   Shape* s = shape_new(from->proto);
   s->props = from->props;
   s->cell.length = from->cell.length;
@@ -256,7 +256,8 @@ static Shape* shape_of_proto(Value proto) {
 }
 
 static void flush_cache(void) { memset((u8*)S - CACHE_BYTES, 0, CACHE_BYTES); }
-// Lookups through a prototype are cached, so changing one forgets them.
+// Lookups through a prototype are cached, so changing which properties one has forgets them. What is cached is
+// where a value is, so giving a property another value does not.
 INLINE void touch(Obj* o) { if (unlikely(o->cell.flags & SHAPE_PROTO)) flush_cache(); }
 
 static Shape* own_shape(Obj* o) {
@@ -539,7 +540,6 @@ static bool js_try_set(Value target, Key key, Value value, Value receiver) {
       const i32 index = shape_find(o->shape, key);
       if (index < 0) return exotic_set(o, key, value) == EX_VALUE;
       *slot(o, index) = value;
-      touch(o);
       return true;
     }
     break;
@@ -567,11 +567,11 @@ __attribute__((noinline)) static void set_missed(Value target, Key key, Value va
     Obj* o = OBJ(target);
     CacheEntry* c = cached(o, key);
     if (likely(c)) {
-      if (likely(c->writable)) { *slot(o, c->slot) = value; touch(o); return; }
-      if (c->absent) { add_absent(o, c, value); return; }
+      if (likely(c->writable)) { *slot(o, c->slot) = value; return; }
+      if (c->absent && !is_closed(o)) { add_absent(o, c, value); return; }
     } else if (o->cell.kind == K_OBJECT) {
       const i32 at = shape_find(o->shape, key);
-      if (at >= 0 && (o->shape->props->items[at].flags & (P_WRITABLE | P_ACCESSOR)) == P_WRITABLE) { *slot(o, at) = value; touch(o); return; }
+      if (at >= 0 && (o->shape->props->items[at].flags & (P_WRITABLE | P_ACCESSOR)) == P_WRITABLE) { *slot(o, at) = value; return; }
     }
   }
   if (!js_try_set(target, key, value, target)) read_only(key);
@@ -580,7 +580,7 @@ static void js_set(Value target, Key key, Value value) {
   if (likely(is_object(target))) {
     Obj* o = OBJ(target);
     const CacheEntry* c = CACHE_AT(o->shape, key);
-    if (likely(c->shape == o->shape && c->key == key && c->writable && c->slot < o->cell.aux && !(o->cell.flags & SHAPE_PROTO))) {
+    if (likely(c->shape == o->shape && c->key == key && c->writable && c->slot < o->cell.aux)) {
       ((Plain*)o)->slots[c->slot] = value;
       return;
     }
@@ -958,8 +958,38 @@ static bool prevent_extensions(Value v) {
   return true;
 }
 
+INLINE u32 sealed_flags(u32 flags, bool frozen) { return flags & (frozen && !(flags & P_ACCESSOR) ? ~(P_CONFIGURABLE | P_WRITABLE) : ~P_CONFIGURABLE); }
+
+// The shape of sealed or frozen objects that were alike before, which they share as well. It is a step without a key.
+enum { STEP_SEALED = 16, STEP_FROZEN = 32 };
+static Shape* shape_sealed(Shape* from, bool frozen) {
+  const u32 step = frozen ? STEP_FROZEN : STEP_SEALED, count = from->cell.length;
+  Shape* s = find_step(from, from->proto, 0, step);
+  if (s) return s;
+  s = shape_new(from->proto);
+  s->cell.flags = SHAPE_CLOSED;
+  s->added.flags = step;
+  if (count) {
+    Props* props = props_new(count);
+    s->props = props;
+    props->cell.length = s->cell.length = count;
+    for (u32 i = 0; i < count; i++) {
+      const Prop p = from->props->items[i];
+      props->items[i] = (Prop){ p.key, is_private(p.key) ? p.flags : sealed_flags(p.flags, frozen) };
+    }
+  }
+  add_step(from, s);
+  return s;
+}
+
 // Object.seal, and with `frozen` Object.freeze.
 static bool seal_object(Value v, bool frozen) {
+  Obj* const plain = OBJ(v);
+  if ((plain->cell.kind == K_OBJECT || plain->cell.kind == K_ARRAY) && !(plain->shape->cell.flags & (SHAPE_UNIQUE | SHAPE_CLOSED)) && !(plain->cell.flags & SHAPE_PROTO)) {
+    if (plain->cell.kind == K_ARRAY) plain->cell.flags |= frozen ? ARRAY_SEALED | ARRAY_FROZEN : ARRAY_SEALED;
+    plain->shape = shape_sealed(plain->shape, frozen);
+    return true;
+  }
   if (!prevent_extensions(v)) return false;
   if (is_kind(v, K_PROXY)) { seal_each(v, frozen); return true; }  //? PROXY
   Obj* o = OBJ(v);
@@ -969,7 +999,7 @@ static bool seal_object(Value v, bool frozen) {
   for (u32 i = 0; i < s->cell.length; i++) {
     Prop* p = &s->props->items[i];
     if (is_private(p->key)) continue;
-    p->flags &= frozen && !(p->flags & P_ACCESSOR) ? ~(P_CONFIGURABLE | P_WRITABLE) : ~P_CONFIGURABLE;
+    p->flags = sealed_flags(p->flags, frozen);
   }
   flush_cache();
   return true;
