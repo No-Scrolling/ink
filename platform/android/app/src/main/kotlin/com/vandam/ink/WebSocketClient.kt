@@ -20,6 +20,8 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.zip.DataFormatException
 import java.util.zip.Deflater
 import java.util.zip.Inflater
@@ -43,6 +45,12 @@ internal class WebSocketRefused(val status: Int) : IOException("The server respo
 /** The server broke the protocol or a limit. It is told [code]. */
 internal class WebSocketViolation(val code: Int, message: String) : IOException(message)
 
+/** [addresses] in the order to try them: the preferred family first, then in turn, as RFC 8305 has it. */
+internal fun alternated(addresses: List<InetAddress>): List<InetAddress> {
+    val (first, second) = addresses.partition { it.javaClass == addresses[0].javaClass }
+    return (0 until maxOf(first.size, second.size)).flatMap { listOfNotNull(first.getOrNull(it), second.getOrNull(it)) }
+}
+
 /** One RFC 6455 connection, with the compression of RFC 7692 when the server offers it. */
 internal class WebSocketClient(
     url: String,
@@ -51,6 +59,7 @@ internal class WebSocketClient(
     private val pingMs: Long,
     private val network: Network?,
     private val events: WebSocketEvents,
+    private val resolve: (String) -> Array<InetAddress> = { network?.getAllByName(it) ?: InetAddress.getAllByName(it) },
 ) {
     private val uri = Uri.parse(url)
     private val secure = uri.scheme.equals("wss", true)
@@ -62,7 +71,8 @@ internal class WebSocketClient(
     private lateinit var writer: Handler
     private lateinit var socket: Socket
     private lateinit var input: DataInputStream
-    private var raw: Socket? = null
+    /** Those which try the host's addresses, and then the one which reached it. */
+    private var sockets = emptyList<Socket>()
     private var deflater: Deflater? = null
     private var inflater: Inflater? = null
     private var keepsInflater = true
@@ -127,7 +137,7 @@ internal class WebSocketClient(
         // This drops the pings and the wait for a server which never closes.
         thread.quitSafely()
         if (says) thread.join(FAREWELL_MS)
-        runCatching { raw?.close() }
+        sockets.forEach { runCatching(it::close) }
         return true
     }
 
@@ -167,23 +177,44 @@ internal class WebSocketClient(
         writer.postDelayed(::ping, pingMs)
     }
 
-    /** Connects to the first of a host's addresses which answers. */
+    /**
+     * Connects to whichever of a host's addresses answers first. Each gets a short time alone, so that one which
+     * never answers, as on a network with broken IPv6, does not hold up the others.
+     */
     private fun dial(name: String, port: Int): Socket {
-        var failure: IOException? = null
-        for (address in network?.getAllByName(name) ?: InetAddress.getAllByName(name)) {
-            val candidate = network?.socketFactory?.createSocket() ?: Socket()
-            synchronized(this) {
-                if (finished) throw IOException("The WebSocket was closed")
-                raw = candidate
+        val addresses = alternated(resolve(name).toList()).iterator()
+        val results = LinkedBlockingQueue<Pair<Socket, Exception?>>()
+        var failure: Exception? = null
+        var trying = 0
+        while (addresses.hasNext() || trying > 0) {
+            if (addresses.hasNext()) {
+                val address = InetSocketAddress(addresses.next(), port)
+                val candidate = network?.socketFactory?.createSocket() ?: Socket()
+                synchronized(this) {
+                    if (finished) throw IOException("The WebSocket was closed")
+                    sockets += candidate
+                }
+                trying++
+                Thread({
+                    results.add(candidate to try {
+                        candidate.tcpNoDelay = true
+                        candidate.connect(address, CONNECT_TIMEOUT_MS)
+                        null
+                    } catch (error: Exception) { error })
+                }, "ink-websocket-dial").start()
             }
-            try {
-                candidate.tcpNoDelay = true
-                candidate.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
+            val (candidate, error) = (if (addresses.hasNext()) results.poll(NEXT_ADDRESS_MS, TimeUnit.MILLISECONDS) else results.take()) ?: continue
+            trying--
+            if (error == null) {
+                val others = synchronized(this) {
+                    if (finished) throw IOException("The WebSocket was closed")
+                    (sockets - candidate).also { sockets = listOf(candidate) }
+                }
+                others.forEach { runCatching(it::close) }
                 return candidate
-            } catch (error: IOException) {
-                candidate.close()
-                failure = failure ?: error
             }
+            candidate.close()
+            failure = failure ?: error
         }
         throw failure ?: IOException("$name has no address")
     }
@@ -371,6 +402,8 @@ internal class WebSocketClient(
         /** Compressing less than this saves nothing. */
         const val MIN_DEFLATED = 1024
         const val CONNECT_TIMEOUT_MS = 30_000
+        /** How long an address is tried before the next one joins it. */
+        const val NEXT_ADDRESS_MS = 250L
         const val HANDSHAKE_TIMEOUT_MS = 30_000
         const val CLOSE_TIMEOUT_MS = 60_000L
         const val FAREWELL_MS = 1_000L

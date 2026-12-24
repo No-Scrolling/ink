@@ -9,11 +9,13 @@ import java.io.EOFException
 import java.io.IOException
 import java.math.BigInteger
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketAddress
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -44,6 +46,8 @@ internal class WebSocketContracts {
         test("a response which is not a WebSocket fails", ::refusals)
         test("a server which stops answering pings is dropped", ::pings)
         test("a WebSocket goes through the phone's proxy", ::proxies)
+        test("a host's addresses are tried by family in turn", ::families)
+        test("a WebSocket reaches whichever address answers and leaves the others", ::races)
         test("a secure WebSocket checks whose certificate it is given", ::certificates)
     }
 
@@ -328,6 +332,86 @@ internal class WebSocketContracts {
         tunnel.send(0x81, 0x01, 0x21)
         tunnel.frame()
     }) { client, events -> events.expect("open "); events.expect("!"); client.close(1000, "") }
+
+    /** The order of RFC 8305, section 4, for the addresses which a phone prefers in this order. */
+    private fun families() {
+        fun order(vararg addresses: String) = alternated(addresses.map(InetAddress::getByName)).map { it.hostAddress }
+        check(order("2001:db8::1", "2001:db8::2", "2001:db8::3", "192.0.2.1", "192.0.2.2") ==
+            listOf("2001:db8::1", "192.0.2.1", "2001:db8::2", "192.0.2.2", "2001:db8::3"))
+        check(order("192.0.2.1", "192.0.2.2", "2001:db8::1") == listOf("192.0.2.1", "2001:db8::1", "192.0.2.2"))
+        check(order("192.0.2.1") == listOf("192.0.2.1") && order().isEmpty())
+    }
+
+    /** An address which never answers: its queue of connections is full, so Linux drops any other. */
+    private class Silent(address: InetAddress, port: Int) : AutoCloseable {
+        private val listener = ServerSocket(port, 1, address)
+        private val waiting = generateSequence {
+            Socket().takeIf { runCatching { it.connect(listener.localSocketAddress, 500) }.isSuccess }
+        }.take(20).toList().also { check(it.size < 20) { "The queue never filled" } }
+        val port get() = listener.localPort
+        /** Lets in those who wait, and tells whether there was anyone else within [time] milliseconds. */
+        fun reached(time: Int): Boolean {
+            repeat(waiting.size) { listener.accept().close() }
+            listener.soTimeout = time
+            return try { listener.accept().close(); true } catch (_: SocketTimeoutException) { false }
+        }
+        override fun close() { waiting.forEach(Socket::close); listener.close() }
+    }
+
+    private fun dialling() = Thread.getAllStackTraces().keys.count { it.name == "ink-websocket-dial" }
+
+    private fun races() {
+        val broken = InetAddress.getByName("::1")
+        val good = InetAddress.getByName("127.0.0.1")
+        fun client(port: Int, events: Events, vararg addresses: InetAddress) =
+            WebSocketClient("ws://chat.example.com:$port/", emptyList(), emptyList(), 60_000, null, events) { arrayOf(*addresses) }
+        Silent(broken, 0).use { silent ->
+            ServerSocket().use { listener ->
+                listener.bind(InetSocketAddress(good, silent.port))
+                listener.soTimeout = 5_000
+                val events = Events()
+                val client = client(silent.port, events, broken, good)
+                val started = System.nanoTime()
+                client.start()
+                listener.accept().use { socket ->
+                    val waited = (System.nanoTime() - started) / 1_000_000
+                    check(waited in 200..2_000) { "The second address was tried after $waited ms" }
+                    val peer = Peer(socket)
+                    check(peer.header("Host") == "chat.example.com:${silent.port}")
+                    peer.accept()
+                    events.expect("open ")
+                    peer.send(0x81, 0x01, 0x21)
+                    events.expect("!")
+                    // The attempt on the other would get through by now, had it not been given up.
+                    check(!silent.reached(4_000)) { "The other address was still being tried" }
+                    check(dialling() == 0) { "${dialling()} threads still dial" }
+                    client.cancel()
+                    events.nothing()
+                }
+            }
+        }
+        // One which refuses gives way at once, and the first reason is kept when none is left.
+        val events = Events()
+        val unused = ServerSocket(0, 1, good).use { it.localPort }
+        val started = System.nanoTime()
+        client(unused, events, broken, good).start()
+        check(events.failure<IOException>().message!!.contains("::1")) { "Another failure was reported" }
+        check(System.nanoTime() - started < 200_000_000) { "Refusals were waited for" }
+        events.nothing()
+        Silent(broken, 0).use { first ->
+            Silent(good, first.port).use {
+                val held = Events()
+                val client = client(first.port, held, broken, good)
+                client.start()
+                val deadline = System.nanoTime() + 5_000_000_000
+                while (dialling() < 2) check(System.nanoTime() < deadline) { "Both addresses were never tried" }
+                client.cancel()
+                while (dialling() > 0) check(System.nanoTime() < deadline) { "A cancelled client still dials" }
+                held.nothing()
+                check(!first.reached(4_000)) { "A cancelled client connected" }
+            }
+        }
+    }
 
     private fun certificates() {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
