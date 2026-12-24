@@ -76,6 +76,14 @@ function note<V>(node: Node, name: string, value: V): V {
 /** The property that a key which is not computed names. */
 export const keyText = (key: Node): string => key.name ?? (key.bigint === undefined ? String(key.value) : BigInt(key.bigint).toString());
 
+/** The text that an expression is, when it is written out. */
+export const textOf = (node: Node): string | undefined =>
+  node.type === "Literal" && typeof node.value === "string" ? node.value : node.type === "TemplateLiteral" && !node.expressions.length ? node.quasis[0].value.cooked : undefined;
+
+/** Whether this is `Function("return this")()`, which is how a library asks for the global object without knowing its name. */
+export const asksForGlobal = ({ type, callee: made }: Node): boolean =>
+  type === "CallExpression" && (made.type === "CallExpression" || made.type === "NewExpression") && made.callee.name === "Function" && made.arguments.length === 1 && /^\s*return this;?\s*$/.test(textOf(made.arguments[0]) ?? "");
+
 const functionTypes = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
 
 /** A part has the statements of one of `places` or of none. */

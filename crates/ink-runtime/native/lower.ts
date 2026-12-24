@@ -5,7 +5,7 @@
 // decides whether C holds it as a double, an int, a bool or a `Value`.
 
 import { compileRegExp } from "./regexp.ts";
-import { direct, keyText, type Binding, type Func, type Node, type Resolution, type Scope } from "./scope.ts";
+import { asksForGlobal, direct, keyText, type Binding, type Func, type Node, type Resolution, type Scope } from "./scope.ts";
 import type { Builtin, Library } from "./library.ts";
 
 export const T = { undefined: 1, null: 2, bool: 4, int: 8, double: 16, string: 32, symbol: 64, bigint: 128, array: 256, function: 512, object: 1024 };
@@ -882,8 +882,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     const { callee: fn, arguments: args } = node;
     if (fn.type === "Super") return superCall(node);
     if (node.immediate && direct(node.immediate)) return callDirect(node.immediate, args);
-    // How a library asks for the global object without knowing its name.
-    if ((fn.type === "CallExpression" || fn.type === "NewExpression") && globalNamed(fn.callee) === "Function" && fn.arguments.length === 1 && /^\s*return this;?\s*$/.test(fn.arguments[0].value)) return op("S->global", T.object);
+    if (asksForGlobal(node) && globalNamed(fn.callee)) return op("S->global", T.object);
     if (fn.type === "Identifier" && !spreads(args) && !node.optional) {
       const binding = names.bindingOf.get(fn);
       if (binding?.known && direct(binding.known)) return callDirect(binding.known, args, binding);

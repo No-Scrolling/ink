@@ -982,6 +982,47 @@ fn a_program_finds_the_global_object_without_its_name() {
     assert_eq!(first_message_or_error(&events).unwrap(), Value::from("true,true"));
 }
 
+/// What the engine of development builds has beyond a release: its own error, and memory that no app can share.
+const DEVELOPMENT_GLOBALS: [&str; 3] = ["InternalError", "SharedArrayBuffer", "Atomics"];
+
+#[test]
+fn a_release_has_the_globals_of_a_development_build_however_a_program_looks_for_them() {
+    let (_runtime, events) = spawn(
+        "__inkPost(JSON.stringify(Object.getOwnPropertyNames(globalThis).map(name => [name, typeof globalThis[name]])));".into(),
+    );
+    let globals: Vec<(String, String)> = serde_json::from_str(first_message_or_error(&events).unwrap().as_str().unwrap()).unwrap();
+    let globals: Vec<_> = globals.iter().filter(|(name, _)| !name.starts_with("__ink") && !DEVELOPMENT_GLOBALS.contains(&name.as_str())).collect();
+    let each = |line: &dyn Fn(&str) -> String| globals.iter().map(|(name, _)| line(name)).collect::<String>();
+    // Each way is a program of its own, because what one looks for is there for the others too.
+    let programs = [
+        each(&|name| format!("found.push(typeof {name});")),
+        each(&|name| format!("found.push(typeof globalThis.{name});")),
+        each(&|name| format!("found.push('{name}' in globalThis ? typeof globalThis['{name}'] : 'missing');")),
+        format!("const root = typeof globalThis === 'object' ? globalThis : {{}}; {}", each(&|name| format!("{{ const {{ {name}: value }} = root; found.push(typeof value); }}"))),
+        format!("(function (root) {{ {} }})(this);", each(&|name| format!("found.push(typeof root.{name});"))),
+        format!("const root = Function('return this')(); for (const name of [{}]) found.push(typeof root[name]);", each(&|name| format!("'{name}',"))),
+    ];
+    std::thread::scope(|scope| {
+        for program in &programs {
+            let globals = &globals;
+            scope.spawn(move || {
+                let found = posted(&format!("const found = []; {program} __inkPost(JSON.stringify(found));"));
+                let found = found.as_array().unwrap();
+                assert_eq!(found.len(), globals.len());
+                for ((name, kind), found) in globals.iter().zip(found) {
+                    assert_eq!(found, kind, "{name} in {}", &program[..60]);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_namespace_is_there_for_a_program_that_names_no_member_of_it() {
+    let (_runtime, events) = spawn(source_script("__inkPost([typeof console, typeof globalThis.performance].join());"));
+    assert_eq!(first_message_or_error(&events).unwrap(), Value::from("object,object"));
+}
+
 #[test]
 fn concat_called_on_the_array_prototype_joins_its_arguments() {
     let (_runtime, events) = spawn(source_script(
