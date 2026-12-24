@@ -18,6 +18,8 @@
         <service android:name="com.vandam.ink.VibrationLightService" android:exported="false">
             <intent-filter><action android:name="com.thelightphone.sdk.action.BIND_SERVICE" /></intent-filter>
         </service>
+        <receiver android:name="com.vandam.ink.InkNotificationAlarmReceiver" android:exported="false" />
+        <receiver android:name="com.vandam.ink.InkNotificationDismissReceiver" android:exported="false" />
         <service android:name="com.vandam.ink.InkAudioService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
         <provider android:name="com.vandam.ink.InkShareProvider" android:authorities="com.vandam.ink.contracttests.ink.files" android:exported="false" android:grantUriPermissions="true" />
         <provider android:name="com.vandam.ink.AudioContractProvider" android:authorities="com.vandam.ink.contracttests.audio" android:exported="false" />
