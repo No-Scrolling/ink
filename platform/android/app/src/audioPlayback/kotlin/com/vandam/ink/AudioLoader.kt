@@ -110,13 +110,18 @@ internal class AudioLoader(
         try {
             load()
         } catch (error: Exception) {
-            if (!synchronized(lock) { closed }) {
-                failure = source?.error ?: error
-                changed()
-            }
+            fail(source?.error ?: error)
+        } catch (error: OutOfMemoryError) {
+            fail(UnsupportedOperationException("Audio needs too much memory"))
         } finally {
             input?.release()
         }
+    }
+
+    private fun fail(error: Exception) {
+        if (synchronized(lock) { closed }) return
+        failure = error
+        changed()
     }
 
     private fun load() {
@@ -145,11 +150,12 @@ internal class AudioLoader(
             if (listen || startUs > 0) extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         }
         lastUs = startUs
+        // The file says this itself. A sample that turns out larger is a playback error.
+        val largest = if (found.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) found.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceIn(64 * 1024, BUFFER_BYTES)
+            else 1024 * 1024
         format = found
         changed()
-        val buffer = ByteBuffer.allocateDirect(
-            if (found.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) found.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(64 * 1024)
-            else 1024 * 1024)
+        val buffer = ByteBuffer.allocateDirect(largest)
         var startedUs = startUs
         while (true) {
             synchronized(lock) {

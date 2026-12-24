@@ -19,6 +19,15 @@ internal class DashAudio(
     val offsetUs: Long,
 )
 
+/** The most elements and segments of a manifest: a day of one-second segments has 86,400. */
+private const val MAX_PARTS = 100_000
+private const val MAX_DEPTH = 32
+private const val MAX_TEMPLATE = 4096
+/** The most characters in the addresses of all segments. */
+private const val MAX_ADDRESSES = 32 * 1024 * 1024L
+
+private fun unsupported(reason: String): Nothing = throw UnsupportedOperationException("Unsupported DASH manifest: $reason")
+
 private class Node(val name: String, val attributes: Map<String, String>) {
     val children = mutableListOf<Node>()
     var text = ""
@@ -30,16 +39,18 @@ private fun tree(bytes: ByteArray): Node {
     val parser = Xml.newPullParser()
     parser.setInput(bytes.inputStream(), null)
     val stack = mutableListOf(Node("", emptyMap()))
+    var count = 0
     while (true) {
         when (parser.next()) {
             XmlPullParser.END_DOCUMENT -> return stack.first()
             XmlPullParser.START_TAG -> {
+                if (++count > MAX_PARTS || stack.size > MAX_DEPTH) unsupported("too many elements")
                 val node = Node(parser.name.substringAfter(':'), (0 until parser.attributeCount)
                     .associate { parser.getAttributeName(it) to parser.getAttributeValue(it) })
                 stack.last().children += node
                 stack += node
             }
-            XmlPullParser.TEXT -> stack.last().text += parser.text
+            XmlPullParser.TEXT -> stack.last().let { if (it.text.length < MAX_TEMPLATE) it.text += parser.text }
             XmlPullParser.END_TAG -> stack.removeAt(stack.lastIndex)
         }
     }
@@ -55,21 +66,27 @@ private fun durationUs(value: String?): Long {
 
 private fun byteRange(value: String?): LongRange? = value?.split('-')?.let { it[0].toLong()..it[1].toLong() }
 
-private val TEMPLATE = Regex("\\$(RepresentationID|Number|Time|Bandwidth|)(%0(\\d+)d)?\\$")
+private val TEMPLATE = Regex("\\$(RepresentationID|Number|Time|Bandwidth|)(%0(\\d{1,2})d)?\\$")
 
-private fun fill(template: String, id: String, bandwidth: Long, number: Long, time: Long) = TEMPLATE.replace(template) {
-    val value = when (it.groupValues[1]) {
-        "RepresentationID" -> id
-        "Number" -> number.toString()
-        "Time" -> time.toString()
-        "Bandwidth" -> bandwidth.toString()
-        else -> "$"
+private fun fill(template: String, id: String, bandwidth: Long, number: Long, time: Long): String {
+    if (template.length > MAX_TEMPLATE || id.length > MAX_TEMPLATE) unsupported("a long address")
+    return TEMPLATE.replace(template) {
+        val value = when (it.groupValues[1]) {
+            "RepresentationID" -> id
+            "Number" -> number.toString()
+            "Time" -> time.toString()
+            "Bandwidth" -> bandwidth.toString()
+            else -> "$"
+        }
+        value.padStart(it.groupValues[3].toIntOrNull() ?: 0, '0')
     }
-    value.padStart(it.groupValues[3].toIntOrNull() ?: 0, '0')
+}
+
+private fun limit(count: Int, address: String) {
+    if (address.length.toLong() * count > MAX_ADDRESSES) unsupported("long addresses")
 }
 
 internal fun parseDash(url: String, bytes: ByteArray): DashAudio {
-    fun unsupported(reason: String): Nothing = throw UnsupportedOperationException("Unsupported DASH manifest: $reason")
     val mpd = tree(bytes).one("MPD") ?: unsupported("no MPD element")
     if (mpd.attributes["type"] == "dynamic") unsupported("live streams")
     val periods = mpd.all("Period")
@@ -100,6 +117,7 @@ internal fun parseDash(url: String, bytes: ByteArray): DashAudio {
     val list = inherited("SegmentList")
     val info = template ?: list
     val timescale = info?.attributes?.get("timescale")?.toLong() ?: 1
+    if (timescale <= 0) unsupported("a timescale of $timescale")
     fun us(units: Long) = (units * 1_000_000.0 / timescale).toLong()
     val offset = info?.attributes?.get("presentationTimeOffset")?.toLong() ?: 0
     val number = info?.attributes?.get("startNumber")?.toLong() ?: 1
@@ -110,13 +128,14 @@ internal fun parseDash(url: String, bytes: ByteArray): DashAudio {
         val entries = node.all("S")
         for ((index, entry) in entries.withIndex()) {
             time = entry.attributes["t"]?.toLong() ?: time
-            val length = entry.attributes["d"]?.toLong() ?: unsupported("a segment without a duration")
+            val length = entry.attributes["d"]?.toLong()?.takeIf { it > 0 } ?: unsupported("a segment without a duration")
             var repeat = entry.attributes["r"]?.toLong() ?: 0
             if (repeat < 0) {
                 val end = entries.getOrNull(index + 1)?.attributes?.get("t")?.toLong()
                     ?: (offset + durationUs * timescale / 1_000_000)
                 repeat = (end - time + length - 1) / length - 1
             }
+            if (repeat >= MAX_PARTS - times.size) unsupported("too many segments")
             for (i in 0..repeat) {
                 times += time
                 time += length
@@ -127,14 +146,15 @@ internal fun parseDash(url: String, bytes: ByteArray): DashAudio {
     if (template != null) {
         val media = template.attributes["media"] ?: unsupported("a template without media")
         val times = timeline ?: run {
-            val length = step ?: unsupported("a template without segment durations")
+            val length = step?.takeIf { it > 0 } ?: unsupported("a template without segment durations")
             val count = (durationUs * timescale / 1_000_000 + length - 1) / length
             if (count <= 0) unsupported("no duration")
+            if (count > MAX_PARTS) unsupported("too many segments")
             List(count.toInt()) { offset + it * length }
         }
-        val parts = times.mapIndexed { index, time ->
-            DashPart(URL(base, fill(media, id, bandwidth, number + index, time)).toString(), startUs = us(time - offset))
-        }
+        fun address(index: Int) = URL(base, fill(media, id, bandwidth, number + index, times[index])).toString()
+        if (times.isNotEmpty()) limit(times.size, address(0))
+        val parts = times.mapIndexed { index, time -> DashPart(address(index), startUs = us(time - offset)) }
         val initialisation = template.attributes["initialization"]
             ?.let { DashPart(URL(base, fill(it, id, bandwidth, number, 0)).toString()) }
             ?: template.one("Initialization")?.let {
@@ -146,7 +166,9 @@ internal fun parseDash(url: String, bytes: ByteArray): DashAudio {
         val initialisation = list.one("Initialization")?.let {
             DashPart(URL(base, it.attributes["sourceURL"] ?: "").toString(), byteRange(it.attributes["range"]))
         }
-        val parts = list.all("SegmentURL").mapIndexed { index, segment ->
+        val segments = list.all("SegmentURL")
+        limit(segments.size, base.toString())
+        val parts = segments.mapIndexed { index, segment ->
             val start = timeline?.getOrNull(index)?.let { it - offset } ?: (index * (step ?: 0))
             DashPart(URL(base, segment.attributes["media"] ?: "").toString(), byteRange(segment.attributes["mediaRange"]), us(start))
         }

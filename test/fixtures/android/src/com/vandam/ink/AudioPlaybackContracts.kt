@@ -14,7 +14,9 @@ import android.view.KeyEvent
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
+import kotlin.math.abs
 import org.json.JSONObject
 
 /** What reaches the track: exact decoding, streaming, the cache and audio focus. */
@@ -35,6 +37,8 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         test("audio plays on into another sample rate at another speed", ::rates)
         test("audio reports buffering while a stream stalls, and plays on", ::stall)
         test("audio plays a DASH presentation from start to end", ::dash)
+        test("audio reports hostile manifests as errors", ::hostileManifests)
+        test("audio plays a file which claims an absurd gap at its end", ::absurdGap)
         test("audio keeps the phone awake only while it waits for sound to play", ::awake)
         test("audio asked to play during another app's sound asks for focus again", ::focusAgain)
         test("audio pauses and resumes as other sounds take focus", ::focus)
@@ -393,6 +397,57 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
                     check(samples.bytes in 4 * 48_000 * 2..4 * 48_000 * 2 + 2048) { "DASH wrote ${samples.bytes} bytes" }
                 }
                 check(server.requests.map { it.first }.distinct().size == 7) { "Requests: ${server.requests}" }
+            }
+        }
+    }
+
+    private fun hostileManifests() {
+        fun manifest(content: String, duration: String = "PT4S", id: String = "0") = "<MPD type=\"static\" mediaPresentationDuration=\"$duration\"><Period>" +
+            "<AdaptationSet contentType=\"audio\"><Representation id=\"$id\" codecs=\"mp4a.40.2\">$content</Representation></AdaptationSet></Period></MPD>"
+        fun timeline(segment: String) = "<SegmentTemplate media=\"\$Number\$.m4s\"><SegmentTimeline>$segment</SegmentTimeline></SegmentTemplate>"
+        val manifests = mapOf(
+            "repeats" to manifest(timeline("<S d=\"1\" r=\"2000000000\"/>")),
+            "fills" to manifest(timeline("<S d=\"1\" r=\"-1\"/>"), "PT2000000000S"),
+            "stands" to manifest(timeline("<S d=\"0\" r=\"-1\"/>")),
+            "divides" to manifest("<SegmentTemplate media=\"\$Number\$.m4s\" timescale=\"1000000\" duration=\"1\"/>", "PT9000S"),
+            "pads" to manifest("<SegmentTemplate media=\"\$Number%02147483000d\$.m4s\" duration=\"1\"/>", "PT90000S"),
+            "expands" to manifest("<SegmentTemplate media=\"${"\$RepresentationID\$".repeat(200)}\" duration=\"1\"/>", "PT90000S", "a".repeat(4000)),
+            "nests" to manifest("<S>".repeat(400_000)),
+            "crowds" to manifest("<S/>".repeat(400_000)),
+        )
+        AudioServer { path, from, _, output ->
+            manifests[path.removePrefix("/").removeSuffix(".mpd")]?.let { output.respond(it.toByteArray(), from) }
+                ?: output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+        }.use { server ->
+            for (name in manifests.keys) Streaming().use { stream ->
+                stream.play("${server.url}/$name.mpd")
+                stream.eventually("$name is reported") { it.failure != null }
+                // The padding is no part of the format, so that address is only one which does not exist.
+                equal("$name: ${if (name == "pads") "source" else "unsupported"}", "$name: ${instrumentation.onMain { stream.player.failure?.kind }}")
+            }
+        }
+    }
+
+    private fun absurdGap() {
+        val tone = context.asset("tone.m4a")
+        fun box(type: String, content: ByteArray) = ByteBuffer.allocate(8 + content.size).putInt(8 + content.size).put(type.toByteArray()).put(content).array()
+        fun find(type: String) = String(tone, Charsets.ISO_8859_1).indexOf(type) - 4
+        // An iTunes tag for a gap at the end which is longer than the file.
+        val gap = " 00000000 00000400 3FFFFFFF 000000000000AC44"
+        val padded = tone + box("udta", box("meta", ByteArray(4) + box("hdlr", ByteArray(8) + "mdirappl".toByteArray() + ByteArray(9)) +
+            box("ilst", box("----", box("mean", ByteArray(4) + "com.apple.iTunes".toByteArray()) + box("name", ByteArray(4) + "iTunSMPB".toByteArray()) +
+                box("data", byteArrayOf(0, 0, 0, 1, 0, 0, 0, 0) + gap.toByteArray())))))
+        // Without its edit list, which would come first.
+        ByteBuffer.wrap(padded).putInt(find("moov"), padded.size - find("moov"))
+        "free".toByteArray().copyInto(padded, find("edts") + 4)
+        AudioServer { _, from, _, output -> output.respond(padded, from) }.use { server ->
+            Streaming().use { stream ->
+                TrackSamples().use { samples ->
+                    stream.play("${server.url}/padded.m4a")
+                    stream.finish("the padded file ends")
+                    // Within the padding of a tone of one second.
+                    check(abs(samples.bytes - 2 * 44_100) <= 2 * 2048) { "The padded file wrote ${samples.bytes} bytes" }
+                }
             }
         }
     }
