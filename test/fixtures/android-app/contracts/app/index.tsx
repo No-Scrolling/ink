@@ -158,6 +158,7 @@ async function observe() {
     } else if (phase === 4) {
       await restoredConnection(details);
     } else if (phase === 2) {
+      details.swedish = ["ö", "z", "å", "a"].sort((a, b) => a.localeCompare(b)).join(" ");
       details.later = await records("later").get();
       details.upgraded = await records("upgraded").get();
       details.persisted = await current.get();
@@ -172,6 +173,15 @@ async function observe() {
         try { return new URL(`https://${host}/`).hostname; }
         catch (error) { if (error instanceof TypeError) return null; throw error; }
       });
+      const sorted = (names: string[], locale?: string) => names.sort((a, b) => a.localeCompare(b, locale)).join(" ");
+      const ascii = Array.from({ length: 95 }, (_, index) => String.fromCharCode(index + 32));
+      details.sorted = {
+        names: sorted(["Zoe", "élan", "zoe", "Édith", "Adam", "Öst", "Edith", "adam"]),
+        swedish: sorted(["zebra", "ängel", "orm", "åska", "öl"], "sv"),
+        taiwan: sorted(["丁", "一", "丙"], "zh-TW"),
+        // Ink compares ASCII itself, and what an accent follows with ICU.
+        differences: ascii.flatMap(a => ascii.filter(b => a.localeCompare(b) !== `${a}é`.localeCompare(`${b}é`)).map(b => a + b)),
+      };
       const old = createStore({ key: "counter", version: 1, initial: 0, decode });
       await old.set(41);
       details.migrated = await current.get();

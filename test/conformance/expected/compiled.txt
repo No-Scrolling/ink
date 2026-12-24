@@ -493,3 +493,6 @@ test/built-ins/Proxy/has/trap-is-undefined.js
 test/language/comments/hashbang/use-strict.js
 test/language/expressions/assignment/destructuring/keyed-destructuring-property-reference-target-evaluation-order.js
 test/language/types/object/S8.6.2_A5_T3.js
+
+# The test also makes an Intl.NumberFormat, which Ink does not have
+test/intl402/Collator/this-value-ignored.js
