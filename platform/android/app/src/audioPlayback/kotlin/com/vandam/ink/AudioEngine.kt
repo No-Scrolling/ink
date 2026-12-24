@@ -728,6 +728,8 @@ internal class AudioEngine(
             val inputRate = found.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             val delay = if (found.containsKey(MediaFormat.KEY_ENCODER_DELAY)) found.getInteger(MediaFormat.KEY_ENCODER_DELAY) else 0
             padding = if (found.containsKey(MediaFormat.KEY_ENCODER_PADDING)) found.getInteger(MediaFormat.KEY_ENCODER_PADDING) else 0
+            // That much is held in memory, and no encoder adds as much as a second.
+            if (padding !in 0..inputRate) padding = 0
             delayUs = if (loader.delayInTimes) 0 else delay * 1_000_000L / inputRate
             rate = inputRate
             channels = found.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
