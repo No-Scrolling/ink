@@ -1,21 +1,22 @@
 // Runs the slice of test262 in `slice.ts` on one engine and compares it with `expected/`.
 // Usage: bun run test conformance [--engine compiled|quickjs] [--filter TEXT]
-//        bun test/conformance/run.ts [--engine ...] [--filter TEXT] [--jobs N] [--release] [--update]
+//        bun test/conformance/run.ts [--engine ...] [--filter TEXT] [--jobs N] [--alone] [--release] [--update]
 import { parseArgs } from "node:util";
 import { mkdir, readFile, rm, writeFile, appendFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
 import { excluded, load, select, type Test } from "./load";
 import { programFlags } from "../native/program";
+import { processors, withTurn } from "../turns";
 
 const { values } = parseArgs({
   options: {
     engine: { type: "string", default: "compiled" },
     filter: { type: "string" },
+    alone: { type: "boolean" },
     release: { type: "boolean" },
     update: { type: "boolean" },
-    jobs: { type: "string", default: String(availableParallelism()) },
+    jobs: { type: "string", default: String(processors) },
   },
 });
 const engine = values.engine!;
@@ -30,6 +31,8 @@ const jobs = Number(values.jobs);
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a positive number.");
 // Compiled tests share a library in groups, because macOS takes a while to check each new one.
 const groupSize = 40;
+// Most of a program is the runtime, so these many tests share one. Each still has a heap and a process of its own.
+const sharing = values.alone || values.release ? 1 : 20;
 // Most tests compile without optimisation, and with clang's fastest way to write machine code, to save time.
 const quickFlags = ["-O0", "-mllvm", "-global-isel=0", "-mllvm", "-fast-isel"];
 // The flags of release apps, as in `crates/ink-cli/src/app-build.rs`.
@@ -37,7 +40,7 @@ const releaseFlags = ["-Os", "-mllvm", "-inline-threshold=10", "-fvisibility=hid
 // On macOS /usr/bin/cc looks up the real compiler each time, which this does once.
 const xcrun = (...argv: string[]) => Bun.spawnSync(["/usr/bin/xcrun", ...argv]).stdout.toString().trim();
 const cc = process.platform === "darwin" ? [xcrun("--find", "clang"), "-isysroot", xcrun("--show-sdk-path")] : ["/usr/bin/cc"];
-// One test in this many also runs with the release flags.
+// One test in this many also runs with the release flags and a runtime of its own, as an app has.
 const sampleInterval = 20;
 
 const sha = (...parts: (string | Uint8Array)[]) => {
@@ -110,65 +113,24 @@ const keyOf = (test: Test, flags: string[], program: string) =>
 // A program's name is all that differs between the C of a test in one place in a group and in another.
 const programName = /(#define INK_PROGRAM |\bink_program_)p\d+\b/g;
 
-function compileWith(compiler: Worker, script: string, name: string) {
+function compileWith(compiler: Worker, scripts: string[], names: string[]) {
   return new Promise<{ source?: string; failure?: string }>((resolve, reject) => {
     compiler.onmessage = ({ data }) => resolve(data);
     compiler.onerror = ({ message }) => reject(new Error(message));
-    compiler.postMessage({ script, name });
+    compiler.postMessage({ scripts, names });
   });
 }
 
-async function execute(group: Test[], id: string, flags: string[], compiler?: Worker): Promise<Outcome[]> {
+async function execute(group: Test[], id: string): Promise<Outcome[]> {
   const directory = join(work, id);
   await mkdir(directory);
   try {
     const outcomes = new Array<Outcome>(group.length);
-    const built: { index: number; name: string; key: string; object: string }[] = [];
     for (const [index, test] of group.entries()) {
-      const name = `p${index}`;
-      const script = join(directory, `${name}.js`);
+      const script = join(directory, `p${index}.js`);
       await writeFile(script, test.script);
-      if (!compiler) {
-        const key = keyOf(test, [], test.script);
-        outcomes[index] = cache.get(key) ?? await run(test, key, [script]);
-        continue;
-      }
-      const source = join(directory, `${name}.c`);
-      const compiled = await compileWith(compiler, script, name);
-      if (compiled.source === undefined) {
-        outcomes[index] = { failure: `compiler: ${compiled.failure}` };
-        continue;
-      }
-      const key = keyOf(test, flags, compiled.source.replace(programName, "$1app"));
-      const cached = cache.get(key);
-      if (cached) {
-        outcomes[index] = cached;
-        continue;
-      }
-      await writeFile(source, compiled.source);
-      const object = join(directory, `${name}.o`);
-      const result = await spawn([...cc, ...programFlags, ...flags, "-w", "-fPIC", "-ffp-contract=off", "-c", source, "-o", object], 600_000);
-      if (result.code !== 0) outcomes[index] = failedStep("C compiler", result);
-      else built.push({ index, name, key, object });
-    }
-    if (!built.length) return outcomes;
-    const extension = process.platform === "darwin" ? "dylib" : "so";
-    const link = (objects: string[], library: string) =>
-      spawn([...cc, "-shared", "-fPIC", ...objects, "-o", library, "-lm"], 600_000);
-    const shared = join(directory, `group.${extension}`);
-    const together = (await link(built.map(program => program.object), shared)).code === 0;
-    for (const { index, name, key, object } of built) {
-      let library = shared;
-      // One program can fail to link, so then each gets a library of its own.
-      if (!together) {
-        library = join(directory, `${name}.${extension}`);
-        const result = await link([object], library);
-        if (result.code !== 0) {
-          outcomes[index] = failedStep("linker", result);
-          continue;
-        }
-      }
-      outcomes[index] = await run(group[index], key, [library, name]);
+      const key = keyOf(test, [], test.script);
+      outcomes[index] = cache.get(key) ?? await run(test, key, [script]);
     }
     return outcomes;
   } finally {
@@ -176,10 +138,71 @@ async function execute(group: Test[], id: string, flags: string[], compiler?: Wo
   }
 }
 
-async function executeAll(tests: Test[], phase: string, flags: string[]) {
+/** Runs tests as programs of `sharing` tests each. One that fails with others runs again alone, which is what counts. */
+async function executeCompiled(group: Test[], id: string, flags: string[], compiler: Worker, sharing: number): Promise<Outcome[]> {
+  const directory = join(work, id);
+  await mkdir(directory);
+  const outcomes = new Array<Outcome>(group.length);
+  try {
+    const extension = process.platform === "darwin" ? "dylib" : "so";
+    const link = (objects: string[], library: string) =>
+      spawn([...cc, "-shared", "-fPIC", ...objects, "-o", library, "-lm"], 600_000);
+    const built: { object: string; tests: { index: number; key: string }[] }[] = [];
+    for (let first = 0; first < group.length; first += sharing) {
+      const indices = group.slice(first, first + sharing).map((_, offset) => first + offset);
+      const fail = (outcome: Outcome) => { for (const index of indices) outcomes[index] = outcome; };
+      const scripts = indices.map(index => join(directory, `p${index}.js`));
+      await Promise.all(indices.map((index, at) => writeFile(scripts[at], group[index].script)));
+      const compiled = await compileWith(compiler, scripts, indices.map(index => `p${index}`));
+      if (compiled.source === undefined) {
+        fail({ failure: `compiler: ${compiled.failure}` });
+        continue;
+      }
+      const program = indices.length > 1 ? compiled.source : compiled.source.replace(programName, "$1app");
+      const tests = indices.map((index, at) => ({ index, key: keyOf(group[index], flags, indices.length > 1 ? `${at} ${program}` : program) }));
+      for (const { index, key } of tests) {
+        const cached = cache.get(key);
+        if (cached) outcomes[index] = cached;
+      }
+      const left = tests.filter(({ index }) => !outcomes[index]);
+      if (!left.length) continue;
+      const source = join(directory, `p${first}.c`), object = join(directory, `p${first}.o`);
+      await writeFile(source, compiled.source);
+      const result = await spawn([...cc, ...programFlags, ...flags, "-w", "-fPIC", "-ffp-contract=off", "-c", source, "-o", object], 600_000);
+      if (result.code !== 0) fail(failedStep("C compiler", result));
+      else built.push({ object, tests: left });
+    }
+    const shared = join(directory, `group.${extension}`);
+    const together = built.length > 0 && (await link(built.map(program => program.object), shared)).code === 0;
+    for (const { object, tests } of built) {
+      let library = shared;
+      // One program can fail to link, so then each gets a library of its own.
+      if (!together) {
+        library = object.replace(/o$/, extension);
+        const result = await link([object], library);
+        if (result.code !== 0) {
+          for (const { index } of tests) outcomes[index] = failedStep("linker", result);
+          continue;
+        }
+      }
+      for (const { index, key } of tests) outcomes[index] = await run(group[index], key, [library, `p${index}`]);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+  const failed = sharing > 1 ? [...group.keys()].filter(index => outcomes[index].failure !== undefined) : [];
+  if (failed.length) {
+    const alone = await executeCompiled(failed.map(index => group[index]), `${id}-alone`, flags, compiler, 1);
+    failed.forEach((index, at) => { outcomes[index] = alone[at]; });
+  }
+  return outcomes;
+}
+
+async function executeAll(tests: Test[], phase: string, flags: string[], sharing: number) {
   const size = engine === "compiled" ? groupSize : 1;
   const groups = Array.from({ length: Math.ceil(tests.length / size) }, (_, index) => tests.slice(index * size, (index + 1) * size));
-  return (await pool(groups, (group, index, job) => execute(group, `${phase}-${index}`, flags, compilers[job]))).flat();
+  return (await pool(groups, (group, index, job) => withTurn(() => engine === "compiled"
+    ? executeCompiled(group, `${phase}-${index}`, flags, compilers[job], sharing) : execute(group, `${phase}-${index}`)))).flat();
 }
 
 async function pool<T, R>(items: T[], run: (item: T, index: number, job: number) => Promise<R>) {
@@ -212,10 +235,27 @@ for (const [reason, count] of [...excluded].sort((a, b) => b[1] - a[1])) console
 
 await openCache();
 
+// The expected failures: a `#` line names the reason for the tests under it.
+const expectedFile = resolve(import.meta.dir, "expected", `${engine}.txt`);
+const groups: { reason: string; paths: string[] }[] = [];
+if (existsSync(expectedFile)) {
+  for (const line of (await readFile(expectedFile, "utf8")).split("\n")) {
+    if (line.startsWith("# ")) groups.push({ reason: line.slice(2), paths: [] });
+    else if (line) groups.at(-1)!.paths.push(line);
+  }
+}
+const expected = new Set(groups.flatMap(group => group.paths));
+
 const started = Date.now();
 const compilers = engine === "compiled" ? Array.from({ length: jobs }, () => new Worker(new URL("compile.ts", import.meta.url).href)) : [];
 const flags = values.release ? releaseFlags : quickFlags;
-const results = await executeAll(tests, "main", flags);
+// With others, a test that should fail could find a part of the runtime that only they name.
+const listed = tests.filter(test => expected.has(test.path)), unlisted = tests.filter(test => !expected.has(test.path));
+const outcomes = new Map([
+  ...(await executeAll(unlisted, "main", flags, sharing)).map((outcome, index) => [unlisted[index], outcome] as const),
+  ...(await executeAll(listed, "listed", flags, 1)).map((outcome, index) => [listed[index], outcome] as const),
+]);
+const results = tests.map(test => outcomes.get(test)!);
 const failures = new Map(tests.flatMap((test, index) =>
   results[index].failure === undefined ? [] : [[test.path, results[index].failure!.slice(0, 300)] as const]));
 
@@ -223,7 +263,7 @@ const differences: string[] = [];
 if (engine === "compiled" && !values.release) {
   const sample = tests.filter(test => parseInt(sha(test.path).slice(0, 8), 16) % sampleInterval === 0);
   console.log(`Running ${sample.length} tests with the release flags`);
-  const release = await executeAll(sample, "release", releaseFlags);
+  const release = await executeAll(sample, "release", releaseFlags, 1);
   for (const [index, test] of sample.entries()) {
     const quick = failures.get(test.path);
     if ((release[index].failure === undefined) !== (quick === undefined)) {
@@ -235,16 +275,6 @@ for (const compiler of compilers) compiler.terminate();
 await rm(work, { recursive: true, force: true });
 await writeFile(join(output, `${engine}-failures.json`), JSON.stringify(Object.fromEntries(failures), null, 1) + "\n");
 
-// The expected failures: a `#` line names the reason for the tests under it.
-const expectedFile = resolve(import.meta.dir, "expected", `${engine}.txt`);
-const groups: { reason: string; paths: string[] }[] = [];
-if (existsSync(expectedFile)) {
-  for (const line of (await readFile(expectedFile, "utf8")).split("\n")) {
-    if (line.startsWith("# ")) groups.push({ reason: line.slice(2), paths: [] });
-    else if (line) groups.at(-1)!.paths.push(line);
-  }
-}
-const expected = new Set(groups.flatMap(group => group.paths));
 const selected = new Set(tests.map(test => test.path));
 const unexpectedFailures = [...failures.keys()].filter(path => !expected.has(path));
 const unexpectedPasses = [...expected].filter(path => selected.has(path) && !failures.has(path));
