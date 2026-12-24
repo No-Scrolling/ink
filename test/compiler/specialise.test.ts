@@ -68,3 +68,15 @@ test("a function that is also handed to others keeps the parameter it does not u
     var result = [heading, ...["x", "y"].map(label)];
   `)).toEqual(["first", "first", "other"]);
 });
+
+test("a loop gives undefined for places of an array that nothing was put in", () => {
+  expect(run(`// app.js
+    const skipped = [, 1], later = [], longer = [1];
+    later[2] = 1;
+    longer.length = 2;
+    var result = [];
+    for (const each of skipped) if (each === undefined) result.push("skipped");
+    for (const each of later) if (each === undefined) result.push("later");
+    for (const each of longer) if (each === undefined) result.push("longer");
+  `)).toEqual(["skipped", "later", "later", "longer"]);
+});
