@@ -18,14 +18,10 @@ streams/readable-streams/default-reader.any.js | ReadableStreamDefaultReader con
 
 # The test needs WebAssembly, or structuredClone to transfer a buffer
 streams/readable-byte-streams/enqueue-with-detached-buffer.any.js | enqueue after detaching byobRequest.view.buffer should throw
-streams/readable-byte-streams/general.any.js | ReadableStream with byte source: read(view), then respondWithNewView() with a transferred ArrayBuffer
-streams/readable-byte-streams/general.any.js | ReadableStream with byte source: respondWithNewView() with a transferred non-zero-length view (in the readable state)
-streams/readable-byte-streams/general.any.js | ReadableStream with byte source: respondWithNewView() with a transferred zero-length view (in the closed state)
 streams/readable-byte-streams/non-transferable-buffers.any.js | ReadableStream with byte source: enqueue() with a non-transferable buffer
 streams/readable-byte-streams/non-transferable-buffers.any.js | ReadableStream with byte source: fill() with a non-transferable buffer
 streams/readable-byte-streams/non-transferable-buffers.any.js | ReadableStream with byte source: read() with a non-transferable buffer
 streams/readable-byte-streams/non-transferable-buffers.any.js | ReadableStream with byte source: respondWithNewView() with a non-transferable buffer
-streams/readable-byte-streams/read-min.any.js | ReadableStream with byte source: read({ min }), then respondWithNewView() with a transferred ArrayBuffer
 
 # Behaviour kept from web-streams-polyfill: from() accepts a string
 streams/readable-streams/from.any.js | ReadableStream.from throws on invalid iterables; specifically a string
