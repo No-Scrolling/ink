@@ -21,6 +21,10 @@ __attribute__((noinline)) static void js_expect(Value v, u32 kinds) {
   }
   if (kind & kinds) return;
   fprintf(stderr, "js_expect: a value of kind %u where the compiler expected %u\n", kind, kinds);
+#if __has_feature(address_sanitizer)
+  void __sanitizer_print_stack_trace(void);
+  __sanitizer_print_stack_trace();
+#endif
   __builtin_trap();
 }
 
