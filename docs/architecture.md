@@ -117,18 +117,24 @@ Scrolling continues natively while JavaScript is busy. New content and actions t
 
 Apps keep importing from `react` and using `@types/react`. The compiler aliases `react`, the JSX runtimes, `react/compiler-runtime` and `react-dom` to Ink’s runtime in `packages/ink/src`. React’s reconciler and scheduler are absent from app bundles.
 
-The runtime reconciles elements straight into Ink’s host tree and sends the native operations. It renders, runs effects and attaches refs in React 19’s order, which `test/compiler/react-conformance.test.ts` checks against React itself. Function components, state, effects and host nodes are the core. Context, classes, `memo`, `Suspense`, `Activity` and portals are separate modules that an app links only if it uses them.
+The runtime reconciles elements straight into Ink’s host tree and sends the native operations. It renders, runs effects and class lifecycle methods, and attaches refs in React 19’s order, which `test/compiler/react-conformance.test.ts` checks against React itself. Function components, state, effects and host nodes are the core. Context, classes, `memo`, `Suspense`, `Activity` and portals are separate modules that an app links only if it uses them.
 
 The React Compiler still targets React 19. Ink supplies its per-component memo cache.
 
 Fast refresh uses Ink’s runtime with Oxc’s refresh registrations and hook signatures. Component body edits retain state; changing the hook signature resets it. The existing development module cache and full-reload compatibility checks remain in place. Ink defers the development root update until refresh has replaced mounted component types.
 
-Renders run to completion on the JavaScript thread. These behaviours differ from React:
+Renders run to completion on the JavaScript thread. As in React, more than 50 nested updates from layout effects or `componentDidUpdate` throw an error that a boundary can catch. Updates from `useEffect` have no limit: Ink handles input between them, renders an endless loop at most once per frame, and logs a warning in development builds.
 
-- There is no concurrent scheduling. Transitions render as ordinary batched updates, and `useDeferredValue` returns the new value at once.
+These behaviours differ from React:
+
+- There is no concurrent scheduling. Transitions render as ordinary batched updates, and `useDeferredValue` returns the new value at once. State that an asynchronous action sets appears immediately, not when the action ends.
+- `useOptimistic` drops an update when the action that made it ends. React waits for all actions in progress.
 - A transition that suspends shows the `Suspense` fallback instead of the previous content.
-- An error that no boundary catches stops the app and leaves the last screen, instead of unmounting the tree.
+- An error that no boundary catches stops the app and leaves the last screen, instead of unmounting the tree. This includes errors from `startTransition` outside a component, which React passes to `reportError`.
+- `getSnapshotBeforeUpdate` runs before refs and effects change, but Ink’s host nodes already have their new props.
 - `react-dom` provides only `createPortal`, `flushSync` and `unstable_batchedUpdates`. A portal’s container is a host node from a ref.
+- `cache` calls its function every time, as it does in React outside Server Components.
+- `act`, `cacheSignal` and `captureOwnerStack` are not available. The build fails if your app uses an export of `react` or `react-dom` that Ink does not have.
 - Ink has no browser DOM, server rendering or React Server Components.
 
 ### Updating the screen
