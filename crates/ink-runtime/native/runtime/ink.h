@@ -120,7 +120,7 @@ typedef struct Shape {
   Props* props;
   Bytes* index;  // Hash table from key to slot + 1, for more than 8 properties.
   struct Shape *children, *sibling;
-  Prop added;
+  Prop added;  // In a unique shape its key counts the gaps that `js_delete` has left.
   struct Steps* steps;  // Finds one of many children. Every collection forgets it.
 } Shape;
 typedef struct Steps { Cell cell; u32 count, mask; Shape* items[]; } Steps;

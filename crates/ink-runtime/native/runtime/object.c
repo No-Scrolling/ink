@@ -646,11 +646,21 @@ static bool js_delete(Value target, Key key) {
   if (at < 0) return true;
   if (!(o->shape->props->items[at].flags & P_CONFIGURABLE)) return false;
   Shape* s = own_shape(o);
-  // The last property takes no moving. Any other leaves a gap for `own_keys` to skip.
+  s->props->items[at] = (Prop){ 0 };
+  *slot(o, at) = UNDEFINED;
+  // This leaves a gap, a property with no key that finds nothing and cannot be listed. Moving the others up
+  // waits until half are gaps, which `added` counts, or until there are too few for an index.
   const u32 count = s->cell.length;
-  for (u32 i = at; i + 1 < count; i++) { s->props->items[i] = s->props->items[i + 1]; *slot(o, i) = *slot(o, i + 1); }
-  *slot(o, count - 1) = UNDEFINED;
-  s->cell.length = s->props->cell.length = count - 1;
+  if (++s->added.key * 2 < count && count > 8) return true;
+  u32 kept = 0;
+  for (u32 i = 0; i < count; i++) {
+    if (!s->props->items[i].key) continue;
+    s->props->items[kept] = s->props->items[i];
+    *slot(o, kept++) = *slot(o, i);
+  }
+  for (u32 i = kept; i < count; i++) *slot(o, i) = UNDEFINED;
+  s->cell.length = s->props->cell.length = kept;
+  s->added.key = 0;
   s->index = NULL;
   return true;
 }
@@ -760,7 +770,7 @@ static Value js_own_keys(Value target, u32 which) {
     if (!(which & pass)) continue;
     for (u32 i = 0; i < s->cell.length; i++) {
       const Prop p = s->props->items[i];
-      if (ATOM(p.key).index != NOT_INDEX || is_private(p.key) || is_symbol_key(p.key) != (pass == KEYS_SYMBOLS)) continue;
+      if (!p.key || ATOM(p.key).index != NOT_INDEX || is_private(p.key) || is_symbol_key(p.key) != (pass == KEYS_SYMBOLS)) continue;
       if ((which & KEYS_ENUMERABLE && !(p.flags & P_ENUMERABLE))) continue;
       array_push(keys, key_value(p.key));
     }
