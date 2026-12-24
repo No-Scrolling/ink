@@ -4,8 +4,9 @@
 enum Operator { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_POW, OP_AND, OP_OR, OP_XOR, OP_SHL, OP_SHR, OP_USHR };
 
 static i32 to_int32(double d) {
-  const i32 i = (i32)d;
-  if (likely(i == d)) return i;
+  // The processor gives the nearest whole number that 64 bits hold, whose lower half is the answer, unless it is an end.
+  const i64 i = (i64)d;
+  if (likely((u64)i + INT64_MAX < UINT64_MAX - 1)) return (i32)i;
   if (!isfinite(d)) return 0;
   d = fmod(trunc(d), 4294967296.0);
   return (i32)(u32)(i64)d;

@@ -70,6 +70,7 @@ static Value js_step(Iterator* it) {
   if (is_native(it, array_iterator_next, IT_ARRAY)) { own = array_iterator_step((Iter*)OBJ(it->source)); direct = true; }  //? ARRAY_ITERATOR
   if (is_native(it, map_iterator_next, IT_MAP)) { own = table_iterator_step((Iter*)OBJ(it->source)); direct = true; }  //? MAP_ITERATOR
   if (is_native(it, set_iterator_next, IT_SET)) { own = table_iterator_step((Iter*)OBJ(it->source)); direct = true; }  //? SET_ITERATOR
+  if (is_native(it, string_iterator_next, IT_STRING)) { own = string_next((Iter*)OBJ(it->source)); direct = true; }  //? STRING_ITERATOR
   if (direct) {
     if (own != HOLE) open_iterator(it);
     return own;

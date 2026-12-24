@@ -440,7 +440,8 @@ static CacheEntry* look_up(Obj* first, Key key) {
   Shape* const shape = first->shape;
   CacheEntry* c = CACHE_AT(shape, key);
   if (c->shape == shape && (c->key & ~(ACCESSOR_KEY | BUILTIN_KEY)) == key) return c;
-  if (shape->cell.flags & SHAPE_UNIQUE) return NULL;
+  // A prototype's own shape can change in place too, but whatever changes it calls `touch`.
+  if (shape->cell.flags & SHAPE_UNIQUE && !(first->cell.flags & SHAPE_PROTO)) return NULL;
   bool ordinary = true;
   for (Obj* o = first;; o = OBJ(o->shape->proto)) {
     if (is_exotic(o)) {
