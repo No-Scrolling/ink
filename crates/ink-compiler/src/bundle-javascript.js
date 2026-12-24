@@ -525,6 +525,14 @@ async function link() {
 }
 if (linking) {
   await link();
+  // What the entries need for a locale shows only in all of them together, as they are compiled.
+  const program = resolve(output, "program.json");
+  const { intlCapabilities } = await nativeTools("link.ts");
+  const bundles = await Promise.all(["app", "worker", "overlay"].map(async name => {
+    const path = resolve(dirname(output), `${name}.js`);
+    return name in JSON.parse(entry) && await Bun.file(path).exists() ? path : undefined;
+  }));
+  await Bun.write(resolve(output, "capabilities.json"), JSON.stringify(intlCapabilities(await Bun.file(program).exists() ? program : "", bundles)));
   process.exit(0);
 }
 
@@ -706,6 +714,8 @@ if (development) {
   bundledCode = await usedIcons.outputs[0].text();
 }
 if (!native) capabilities.add("every-property");
+if (development) for (const name of ["intl", "intl-dates", "intl-numbers"]) capabilities.add(name);
+else for (const name of (await nativeTools("link.ts")).intlCapabilities("", [output])) capabilities.add(name);
 // The groups of elements and properties the program can name: an element by a string which is not
 // only compared with, a `.property` by a key or string it can set, and a `=value` by its string.
 const elements = new Set();

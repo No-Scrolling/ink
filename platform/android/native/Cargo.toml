@@ -34,6 +34,7 @@ memory-diagnostics = ["ink-core/perf", "ink-renderer-vulkan/perf", "dep:serde_js
 image = ["ink-core/image", "ink-renderer-vulkan/image"]
 media-library = ["image", "ink-core/media-library"]
 network = ["ink-runtime/network"]
+intl = ["ink-runtime/intl"]
 camera-photo = ["image"]
 store = ["dep:ink-data", "ink-data/store"]
 crypto = ["dep:ink-data", "ink-data/crypto"]

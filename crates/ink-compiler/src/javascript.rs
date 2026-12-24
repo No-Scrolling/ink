@@ -194,6 +194,9 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
                 .arg(serde_json::Value::Object(entries).to_string())
                 .arg(&linked)
                 .arg("program"))?;
+            let needed: Vec<Capability> =
+                serde_json::from_slice(&fs::read(linked.join("capabilities.json"))?)?;
+            uses.capabilities.extend(needed);
         }
     }
     let mut capabilities = crate::Capabilities::default();

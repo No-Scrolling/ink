@@ -569,6 +569,7 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
             "video" to inkUses("video"),
             "maps" to inkUsesMaps,
             "network" to inkUsesNetwork,
+            "intl" to inkUses("intl"),
             "store" to inkUses("store"),
             "crypto" to inkUses("crypto"),
             "image" to inkUsesImage,
@@ -586,7 +587,7 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
             if (enabled.get()) addAll(listOf("--features", feature))
         }
         // Only native modules and the app's own Kotlin can pass the program a fraction.
-        val integersOnly = setOf("external", "image", "ui-canvas", "ui-lists", "ui-messages", "ui-playing")
+        val integersOnly = setOf("external", "image", "intl", "intl-dates", "intl-numbers", "ui-canvas", "ui-lists", "ui-messages", "ui-playing")
         if (rootProject.findProject(":app-native") != null || inkCapabilities.get().any { it !in integersOnly }) {
             addAll(listOf("--features", "json-numbers"))
         }

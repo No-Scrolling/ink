@@ -45,7 +45,8 @@ kotlin {
             "../../../platform/android/app/src/noLightSdkRingtone/kotlin", "../../../platform/android/app/src/contacts/kotlin",
             "../../../platform/android/app/src/webSockets/kotlin", "../../../platform/android/app/src/overlays/kotlin",
             "../../../platform/android/app/src/barcode/kotlin", "../../../platform/android/app/src/codeScanner/kotlin",
-            "../../../platform/android/app/src/files/kotlin", "../../../platform/android/app/src/textInput/kotlin"))
+            "../../../platform/android/app/src/files/kotlin", "../../../platform/android/app/src/textInput/kotlin",
+            "../../../platform/android/app/src/intl/kotlin", "../../../platform/android/app/src/intlDates/kotlin", "../../../platform/android/app/src/intlNumbers/kotlin"))
         include(
             "**/ContractInstrumentation.kt", "**/ContractTests.kt", "**/NativeAdapter.kt",
             "**/PermissionsAdapter.kt", "**/LightSdkAdapter.kt", "**/PermissionContracts.kt",
@@ -66,6 +67,7 @@ kotlin {
             "**/CodeContracts.kt", "**/InkCodeDecoder.kt", "**/InkBarcodeAdapter.kt", "**/BarcodeAdapter.kt",
             "**/TextEditorContracts.kt", "**/TextInputAdapter.kt", "**/SystemKeyboardAdapter.kt", "**/EditorPixels.kt",
             "**/OverlayWindowContracts.kt", "**/OverlayWindowOptions.kt",
+            "**/IntlContracts.kt", "**/InkIntl.kt", "**/IntlDates.kt", "**/IntlNumbers.kt",
             "**/OfflineImageContracts.kt", "**/InkOfflineImages.kt", "**/InkNetworkAdapter.kt", "**/NetworkAdapter.kt", "**/InkWebSockets.kt", "**/WebSocketClient.kt", "**/WebSocketContracts.kt",
         )
     }
