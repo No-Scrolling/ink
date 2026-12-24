@@ -26,7 +26,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 | [`regexp.ts`](regexp.ts) | Compiles each regular expression literal to a program which the app holds as constant data |
 | [`parse.ts`](parse.ts) | Parses JavaScript with [Oxc](https://oxc.rs) |
 | [`emoji.ts`](emoji.ts) | Lists the strings of properties such as `\p{RGI_Emoji}`, from [`emoji.json`](emoji.json) |
-| [`modules/`](modules) | The globals that Ink writes in JavaScript, such as `AbortController` and `structuredClone` |
+| [`modules/`](modules) | The globals that Ink writes in JavaScript, such as `AbortController`, `structuredClone` and `Intl` |
 | [`runtime/`](runtime) | Values, memory, objects and built-in functions, in C |
 
 - A component or function whose every use is in sight is only given what is written there. A property that no element sets is `undefined`, so what depends on it goes, and with it the native code for a picture in a row or a link in a text.
@@ -43,6 +43,8 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 - A built-in member is linked if its name is in the program, or fits text that the program joins. A name that comes from elsewhere, such as from a file, finds only members that something else names.
 - `import()` of a module that is not in the bundle gives a promise that rejects.
 - A global from `modules/` is linked if the program names it, or may look for it on the global object. `link.ts` follows `globalThis` through variables. Where it cannot, as when a function takes the object, the program may look for any global that it has as text or as the name of a property.
+- `Intl` has only the constructors that the program may look for, which `link.ts` finds in the same way. To add one, write a module in `modules/` and list its name in `intlMembers`.
+- `toLocaleString` and its like are C functions that call JavaScript in `modules/dates.js` and `modules/numbers.js`. A program that names only `toLocaleTimeString` is linked without numbers, and one that never mentions `Date` without dates. `ink-compiler` asks `link.ts` the same question to choose the Kotlin of a release.
 - An app cannot compile code while it runs. `new Function` and `eval` throw an error when they are given source code.
 
 To see why a program contains something, set `INK_WHY` to a function of the runtime, a property such as `.normalize` or a prototype such as `PROTO_REGEXP`. The compiler prints the chain of references that leads to it. Set `INK_TIME=1` to print how long compiling took.

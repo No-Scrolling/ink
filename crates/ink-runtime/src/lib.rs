@@ -7,6 +7,8 @@ mod compiled;
 mod host;
 #[cfg(feature = "network")]
 mod idna;
+#[cfg(feature = "intl")]
+mod intl;
 #[cfg(feature = "network")]
 mod url;
 mod program;
@@ -48,6 +50,8 @@ impl EventReceiver {
 pub use host::{NativeCall, NativeHost, NativeSession, Responder};
 #[cfg(all(target_os = "android", feature = "network"))]
 pub use idna::set_idna;
+#[cfg(all(target_os = "android", feature = "intl"))]
+pub use intl::set_intl;
 pub use jobs::Jobs;
 pub use program::{Entry, Program};
 pub use script::Script;

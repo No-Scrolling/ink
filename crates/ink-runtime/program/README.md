@@ -46,6 +46,31 @@ IDs and numbers are varints. A string is its length in bytes as a varint, then U
 
 Properties are a byte for the name and then a value, for each property, and then a 0 byte. The byte is the name's place in [`props.json`](../../ink-protocol/src/props.json), counted from 1. The compiler numbers the names that a program contains, and a program leaves out those that are not in the list. A name that a program makes while it runs, such as a key of parsed JSON, is the byte 255 and then a string.
 
+## Locales
+
+A program formats dates and numbers with `intl`, which takes an operation, a request and a value, and answers with text or `null`. JavaScript in [`modules/`](../native/modules) checks what an app asks for and makes the request, for QuickJS too. `android.icu` answers on a phone and the system's ICU library on macOS. Other hosts have no locale data, and [`plain.rs`](../src/intl/plain.rs) answers in one plain English form.
+
+| Operation | Request | Value | Answer |
+| --- | --- | --- | --- |
+| 0 | | | The device's locale and time zone, on a line each |
+| 1 | A valid tag | | The tag in its canonical form |
+| 2 | A tag | | The tag, if there is data for it |
+| 3 | A locale | A numbering system, or nothing for the locale's own | Its name, if it has ten digits |
+| 4 | A locale | | The locale's calendar |
+| 5 | A time zone | | Its name as the data spells it |
+| 6 | A locale | A skeleton, or a digit from 0 (full) to 3 (short), or `-`, for the date's style and then the time's | A date pattern |
+| 7 | A currency | | How many digits its fractions have |
+| 8 | A locale | `cardinal` or `ordinal` | The plural categories, separated by spaces |
+| 10, 11 | Zone and pattern | Milliseconds since 1970 | A date as text, or its parts |
+| 12 | Zone and skeleton | Two times | The parts of a range, or `null` if both ends look the same |
+| 13, 14 | Number skeleton | A decimal number | A number as text, or its parts |
+| 15, 16 | A digit for the style, then `always` or `auto` | A digit for the unit, from year to second, then a number | A relative time as text, or its parts |
+| 17 | `cardinal` or `ordinal`, then a number skeleton | A decimal number | The plural category |
+
+A request from operation 10 on has a line for each part. It starts with the device's locale and time zone that it was made for, or two empty lines, and the locale to format in. If the device's settings have changed since, the answer is `null`, and the program asks for them and tries again. This keeps a format to one call.
+
+Parts are runs of a letter and a length in UTF-16, then a new line and the text. The letters of dates are those of patterns, and `l` is a literal. In a range, `<`, `>` or `=` before a run says that it is from the start, the end or both.
+
 ## Shared code
 
 For an app with a worker or overlay, `ink-compiler` also links the entries into chunks that they share, and the compiler takes the `program.json` it writes instead of the bundles. Each module is compiled once. An instance evaluates its entry's modules in the order that the entry's own bundle would, which the order of the chunks does not give.

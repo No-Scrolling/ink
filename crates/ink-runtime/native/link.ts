@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parse } from "./parse.ts";
 import { asksForGlobal, keyText, resolve, textOf, type Binding, type Node, type Resolution } from "./scope.ts";
+import { spelled } from "./spelled.ts";
 
 // In the order of `InkEntry` in `ink_program.h`.
 const entryNames = ["app", "worker", "overlay"];
@@ -19,6 +20,17 @@ const globals: Record<string, string[]> = {
   encoding: ["TextEncoder", "TextDecoder"],
   events: ["DOMException", "Event", "CustomEvent", "EventTarget", "AbortSignal", "AbortController"],
 };
+
+// The members of `Intl`, and the module that has each. Only those that something may look for are linked.
+const intlMembers: Record<string, string> = {
+  getCanonicalLocales: "locale",
+  DateTimeFormat: "date-time-format",
+  NumberFormat: "number-format",
+  PluralRules: "plural-rules",
+  RelativeTimeFormat: "relative-time-format",
+};
+// The modules behind the methods that follow a locale, which the runtime calls.
+const localeMethods: Record<string, string[]> = { toLocaleString: ["dates", "numbers"], toLocaleDateString: ["dates"], toLocaleTimeString: ["dates"] };
 
 export interface Script {
   text: string;
@@ -35,6 +47,22 @@ interface Chunk { text: string; names: Resolution; exports: Map<string, string>;
 
 /** The input is a bundle for each entry, or the manifest of a release whose entries share chunks. Tests link up to 32 entries. */
 export function link(input: string, bundles: (string | undefined)[]): Script {
+  const { chunks, provided, orders, entries } = gather(input, bundles);
+  return join(new Map([...provided, ...chunks]), orders, entries);
+}
+
+/** The capabilities of a release that its use of `Intl` and of the methods that follow a locale needs. */
+export function intlCapabilities(input: string, bundles: (string | undefined)[]): string[] {
+  const { provided } = gather(input, bundles);
+  return [
+    ...provided.has("locale") ? ["intl"] : [],
+    ...provided.has("dates") ? ["intl-dates"] : [],
+    ...["numbers", "plural-rules", "relative-time-format"].some(module => provided.has(module)) ? ["intl-numbers"] : [],
+  ];
+}
+
+/** The program's own chunks, and those that Ink provides for them. */
+function gather(input: string, bundles: (string | undefined)[]) {
   const manifest: Manifest | undefined = input.endsWith(".json") ? JSON.parse(fs.readFileSync(input, "utf8")) : undefined;
   const entries = manifest ? entryNames : bundles.map((_, index) => entryNames[index] ?? `entry${index}`);
   const chunks = new Map<string, Chunk>();
@@ -53,7 +81,7 @@ export function link(input: string, bundles: (string | undefined)[]): Script {
       orders.set(entry, several ? [entry] : []);
     });
   }
-  const provided = new Map<string, Chunk>(), sought = soughtGlobals([...chunks.values()]);
+  const provided = new Map<string, Chunk>(), { sought, members, named } = soughtNames([...chunks.values()]);
   if (sought.has("globalThis")) provided.set("global", script("globalThis.globalThis = globalThis;"));
   for (let again = true; again;) {
     again = false;
@@ -62,67 +90,117 @@ export function link(input: string, bundles: (string | undefined)[]): Script {
       const shown = names.filter(name => sought.has(name));
       if (!users.length && (!shown.length || provided.has(module))) continue;
       if (!provided.has(module)) {
-        const source = fs.readFileSync(path.join(import.meta.dirname, "modules", `${module}.js`), "utf8");
-        provided.set(module, { ...script(source + shown.map(name => `globalThis.${name} = ${name};\n`).join("")), exports: new Map(names.map(name => [name, name])) });
+        provided.set(module, { ...script(readSource(module) + shown.map(name => `globalThis.${name} = ${name};\n`).join("")), exports: new Map(names.map(name => [name, name])) });
       }
       for (const chunk of users) for (const name of names) if (chunk.names.undeclared.has(name)) chunk.imports.set(name, { file: module, name });
       again = true;
     }
   }
-  return join(new Map([...provided, ...chunks]), orders, entries);
+  provideIntl([...chunks.values()], provided, intlModules([...chunks.values()], named), members, sought.has("Intl"));
+  return { chunks, provided, orders, entries };
 }
+
+const readSource = (module: string) => fs.readFileSync(path.join(import.meta.dirname, "modules", `${module}.js`), "utf8");
+
+/** Links `modules`, and `Intl` if something names it or `isShown`, with the modules that those need before them. */
+function provideIntl(chunks: Chunk[], provided: Map<string, Chunk>, modules: string[], members: Set<string>, isShown: boolean) {
+  const users = chunks.filter(chunk => chunk.names.undeclared.has("Intl") && !chunk.imports.has("Intl"));
+  if (!modules.length && !users.length && !isShown) return;
+  const sources = new Map(["locale", "intl", "dates", "digits", "numbers", ...Object.values(intlMembers)].map(module => [module, script(readSource(module))]));
+  const homes = new Map([...sources].flatMap(([module, { names }]) => [...names.program.scope.names.keys()].map(name => [name, module] as const)));
+  const provide = (module: string, chunk = sources.get(module)!) => {
+    if (provided.has(module)) return;
+    chunk.exports = new Map([...chunk.names.program.scope.names.keys()].map(name => [name, name]));
+    for (const name of chunk.names.undeclared.keys()) {
+      const home = homes.get(name);
+      if (!home) continue;
+      provide(home);
+      chunk.imports.set(name, { file: home, name });
+    }
+    provided.set(module, chunk);
+  };
+  for (const module of modules) provide(module);
+  if (!users.length && !isShown) return;
+  provide("Intl", script(`var Intl = intlObject({ ${[...members].join(", ")} });\n${isShown ? "globalThis.Intl = Intl;\n" : ""}`));
+  for (const chunk of users) chunk.imports.set("Intl", { file: "Intl", name: "Intl" });
+}
+
+/** The modules that the program's methods need. Something may name a method with text that it joins as it runs. */
+function intlModules(chunks: Chunk[], named: Set<string>): string[] {
+  const methods = new Set([...Object.keys(localeMethods).filter(name => named.has(name)), ...spelledIn(chunks, named, Object.keys(localeMethods))]);
+  const hasDates = named.has("Date") || chunks.some(chunk => chunk.names.undeclared.has("Date"));
+  return [...new Set([...methods].flatMap(name => localeMethods[name]))].filter(module => module !== "dates" || hasDates);
+}
+
+const spelledIn = (chunks: Chunk[], named: Set<string>, names: string[]) => chunks.flatMap(chunk => spelled(chunk.names.program.node, named, names));
 
 const single = (node: Node, type: string) => node?.type === type ? node : undefined;
 
-/** The names that a program may look for on the global object. Where that object goes out of sight, they are any that the program has as text or as the name of a property. */
-function soughtGlobals(chunks: Chunk[]): Set<string> {
-  const sought = new Set<string>(), named = new Set<string>();
-  let outOfSight = false;
+/**
+ * The names that a program may look for on the global object, and the members it may look for on `Intl`. Where one of
+ * those goes out of sight, they are any that the program has as text or as the name of a property, which `named` lists.
+ */
+function soughtNames(chunks: Chunk[]) {
+  const sought = new Set<string>(), members = new Set<string>(), named = new Set<string>();
+  let outOfSight = false, intlOutOfSight = false;
   for (const { names, exports } of chunks) {
-    const parents = new Map<Node, Node>(), objects = new Set<Node>();
+    const parents = new Map<Node, Node>(), objects = new Set<Node>(), intl = new Set<Node>();
     const walk = (node: Node) => {
       if (node.type === "ThisExpression" ? names.bindingOf.get(node)?.func === names.program : asksForGlobal(node)) objects.add(node);
       const key = node.type === "MemberExpression" ? node.property : node.type === "Property" ? node.key : undefined;
       if (key?.type === "Identifier" && !node.computed) named.add(key.name);
       const text = textOf(node);
-      if (text !== undefined) named.add(text);
+      // The text of a tagged template is `null` where its escapes are wrong.
+      if (typeof text === "string") named.add(text).add(text.replace(/^%?[A-Z]\w*(?:\.prototype)?\.(\w+)%?$/, "$1"));
       for (const field in node) for (const child of Array.isArray(node[field]) ? node[field] : [node[field]]) if (child?.type) { parents.set(child, node); walk(child); }
     };
     walk(names.program.node);
     const exported = new Set(exports.values());
     for (const { node, write } of names.undeclared.get("globalThis") ?? []) if (!write) objects.add(node);
-    // What gives the global object is followed as it is.
-    for (const node of objects) {
+    for (const { node, write } of names.undeclared.get("Intl") ?? []) if (!write) intl.add(node);
+    // What gives one of these objects is followed as it is.
+    const follow = (objects: Set<Node>, sought: Set<string>, lose: () => void) => { for (const node of objects) {
       const parent = parents.get(node)!;
-      const seek = (name: string | undefined) => { if (name === undefined) outOfSight = true; else sought.add(name); };
+      const seek = (name: string | undefined) => { if (name === undefined) lose(); else sought.add(name); };
       switch (parent.type) {
         case "ExpressionStatement": case "UnaryExpression": case "IfStatement": break;
         case "ChainExpression": case "LogicalExpression": objects.add(parent); break;
         case "ConditionalExpression": if (parent.test !== node) objects.add(parent); break;
         case "SequenceExpression": if (parent.expressions.at(-1) === node) objects.add(parent); break;
         case "MemberExpression": {
-          if (parent.object !== node) { outOfSight = true; break; }
+          if (parent.object !== node) { lose(); break; }
           const name = parent.computed ? textOf(parent.property) : parent.property.name, around = parents.get(parent)!;
           if (around.type === "AssignmentExpression" && around.left === parent && around.operator === "=") break;
           seek(name);
+          if (objects === intl) break;
           if (name === "globalThis") objects.add(parent);
+          if (name === "Intl") intl.add(parent);
           break;
         }
-        case "BinaryExpression": if (parent.operator === "in") seek(textOf(parent.left)); else if (!/^[!=]==?$/.test(parent.operator)) outOfSight = true; break;
+        case "BinaryExpression": if (parent.operator === "in") seek(textOf(parent.left)); else if (!/^[!=]==?$/.test(parent.operator)) lose(); break;
         case "VariableDeclarator":
-          if (parent.id.type === "ObjectPattern") for (const property of parent.id.properties) seek(property.type === "RestElement" ? undefined : property.computed ? textOf(property.key) : keyText(property.key));
+          if (parent.id.type === "ObjectPattern") for (const property of parent.id.properties) {
+            const name = property.type === "RestElement" ? undefined : property.computed ? textOf(property.key) : keyText(property.key);
+            seek(name);
+            if (name === "Intl" && objects !== intl) intlOutOfSight = true;
+          }
           else {
             const binding = names.bindingOf.get(parent.id);
-            if (!binding || binding.writes || exported.has(binding.name) && binding.scope === names.program.scope) outOfSight = true;
+            if (!binding || binding.writes || exported.has(binding.name) && binding.scope === names.program.scope) lose();
             else for (const use of binding.uses) if (!use.declares) objects.add(use.node);
           }
           break;
-        default: outOfSight = true;
+        default: lose();
       }
-    }
+    } };
+    follow(objects, sought, () => { outOfSight = true; });
+    follow(intl, members, () => { intlOutOfSight = true; });
   }
-  if (outOfSight) for (const name of named) sought.add(name);
-  return sought;
+  if (outOfSight) { for (const name of named) sought.add(name); if (named.has("Intl")) intlOutOfSight = true; }
+  const known = Object.keys(intlMembers);
+  if (intlOutOfSight) for (const name of [...known.filter(name => named.has(name)), ...spelledIn(chunks, named, known)]) members.add(name);
+  for (const name of members) if (!known.includes(name)) members.delete(name);
+  return { sought, members, named };
 }
 
 /** A classic script. A bundle is one call of a function around everything, which is left out. */

@@ -59,6 +59,13 @@ macro_rules! apps {
     ($($app:ident)*) => {
         $(#[test] fn $app() { check(stringify!($app)) })*
 
+        // Other hosts have no time zones or languages to format with.
+        #[test]
+        #[cfg_attr(not(target_os = "macos"), ignore)]
+        fn time_zones() {
+            check("time_zones");
+        }
+
         #[test]
         fn every_app_is_listed() {
             let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../packages/apps");
@@ -68,7 +75,7 @@ macro_rules! apps {
                 .filter(|name| !name.starts_with(['_', '.']) && name != "zod_published" && name != "longevity")
                 .collect();
             found.sort();
-            let mut listed = vec![$(stringify!($app)),*];
+            let mut listed = vec![$(stringify!($app)),*, "time_zones"];
             listed.sort();
             assert_eq!(found, listed);
         }

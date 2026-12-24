@@ -1804,11 +1804,12 @@ export class Flow {
       return false;
     };
 
-    plain("String.charAt String.slice String.substring String.substr String.trim String.trimStart String.trimEnd String.toLowerCase String.toUpperCase String.toLocaleLowerCase String.toLocaleUpperCase String.padStart String.padEnd String.repeat String.concat String.normalize String.toString String.valueOf Number.toString Number.toFixed Number.toPrecision Number.toExponential Number.toLocaleString Boolean.toString :String :encodeURIComponent :decodeURIComponent :encodeURI :decodeURI String:fromCharCode String:fromCodePoint", TEXT);
+    plain("String.charAt String.slice String.substring String.substr String.trim String.trimStart String.trimEnd String.toLowerCase String.toUpperCase String.toLocaleLowerCase String.toLocaleUpperCase String.padStart String.padEnd String.repeat String.concat String.normalize String.toString String.valueOf Number.toString Number.toFixed Number.toPrecision Number.toExponential Boolean.toString :String :encodeURIComponent :decodeURIComponent :encodeURI :decodeURI String:fromCharCode String:fromCodePoint", TEXT);
     plain("String.charCodeAt String.indexOf String.lastIndexOf String.localeCompare Number.valueOf :parseInt :parseFloat Number:parseInt Number:parseFloat", COUNT);
     plain("String.at", all(TEXT, UNDEFINED));
     plain("String.codePointAt", all(COUNT, UNDEFINED));
     add("String.startsWith String.endsWith String.includes", function (self, args) { this.#convert(self); this.#escape(every(args)); return BOOLEAN; });
+    add("Number.toLocaleString", function (self, args) { this.#convert(self); this.#escape(every(args)); return TEXT; });
     plain(":isNaN :isFinite Number:isNaN Number:isFinite Number:isInteger Number:isSafeInteger Object:isFrozen Object:isSealed Object:isExtensible Boolean.valueOf", BOOLEAN);
     plain(Object.getOwnPropertyNames(Math).filter(name => typeof (Math as never as Record<string, unknown>)[name] === "function" && !["sumPrecise", "f16round"].includes(name)).map(name => `Math:${name}`).join(" "), COUNT);
     add(":Number", function (_, args) { this.#convert(every(args)); return COUNT; });

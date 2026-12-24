@@ -644,6 +644,7 @@ fn arithmetic_on_values_of_unknown_type_keeps_bigints() {
     assert_eq!(report, json!(["bigint", "bigint"]));
 }
 
+// Hosts format as `en-US` does unless they are told otherwise.
 #[test]
 fn dates_have_numeric_locale_formats() {
     let report = posted(
@@ -658,7 +659,7 @@ fn dates_have_numeric_locale_formats() {
     assert_eq!(
         report,
         json!([
-            "01/05/2026, 12:07:09 AM", "01/05/2026", "12:07:09 AM",
+            "1/5/2026, 12:07:09 AM", "1/5/2026", "12:07:09 AM",
             "11/25/2026, 12:30:00 PM", "Invalid Date"
         ])
     );

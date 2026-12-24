@@ -123,7 +123,9 @@ static Value number_to_string(Function* f, Value self, u32 argc, const Value* ar
   return string(number_radix(d, radix));
 }
 //: Number.prototype.toLocaleString(0) S
-static Value number_to_locale_string(Function* f, Value self, u32 argc, const Value* argv) { return string(number_text(number_this(self))); }
+static Value number_to_locale_string(Function* f, Value self, u32 argc, const Value* argv) {
+  return locale_call(LOCALE_NUMBER, 3, (Value[]){ number(number_this(self)), argv[0], argv[1] });
+}
 //: Number.prototype.valueOf(0) D
 static Value number_value_of(Function* f, Value self, u32 argc, const Value* argv) { return number(number_this(self)); }
 

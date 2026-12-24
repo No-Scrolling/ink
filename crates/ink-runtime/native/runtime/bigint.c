@@ -366,6 +366,8 @@ static Value bigint_to_string(Function* f, Value self, u32 argc, const Value* ar
   return string(bigint_text(v, radix));
 }
 //: BigInt.prototype.toLocaleString(0) S
-static Value bigint_to_locale_string(Function* f, Value self, u32 argc, const Value* argv) { return string(bigint_text(bigint_this(self), 10)); }
+static Value bigint_to_locale_string(Function* f, Value self, u32 argc, const Value* argv) {
+  return locale_call(LOCALE_NUMBER, 3, (Value[]){ bigint_this(self), argv[0], argv[1] });
+}
 //: BigInt.prototype.valueOf(0) G
 static Value bigint_value_of(Function* f, Value self, u32 argc, const Value* argv) { return bigint_this(self); }

@@ -672,14 +672,15 @@ static Value array_includes(Function* f, Value self, u32 argc, const Value* argv
   return search_elements(o, length_of(o), argc, argv, SEARCH_INCLUDES);
 }
 
-static Value join_elements(Value o, double length, Value given, bool local) {
+// `local` holds the locales and options of `toLocaleString`, or is NULL for `join`.
+static Value join_elements(Value o, double length, Value given, const Value* local) {
   Str* separator = is_undefined(given) ? NULL : js_string(given);
   Builder b = { 0 };
   for (double i = 0; i < length; i++) {
     if (i) { if (separator) build_str(&b, separator); else build_unit(&b, ','); }
     Value v = get_at(o, i);
     if (is_nullish(v)) continue;
-    if (local) v = js_call0(find_method(v, A_toLocaleString), v);
+    if (local) v = js_call(find_method(v, A_toLocaleString), v, 2, local);  //? array_to_locale_string typed_to_locale_string
     build_str(&b, js_string(v));
   }
   return string(build_end(&b));
@@ -687,12 +688,12 @@ static Value join_elements(Value o, double length, Value given, bool local) {
 //: Array.prototype.join(1) S
 static Value array_join(Function* f, Value self, u32 argc, const Value* argv) {
   const Value o = js_object_of(self);
-  return join_elements(o, length_of(o), argv[0], false);
+  return join_elements(o, length_of(o), argv[0], NULL);
 }
 //: Array.prototype.toLocaleString(0) S
 static Value array_to_locale_string(Function* f, Value self, u32 argc, const Value* argv) {
   const Value o = js_object_of(self);
-  return join_elements(o, length_of(o), UNDEFINED, true);
+  return join_elements(o, length_of(o), UNDEFINED, argv);
 }
 //: Array.prototype.toString(0) *
 //: TypedArray.prototype.toString(0) *
