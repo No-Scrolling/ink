@@ -184,7 +184,7 @@ export function updateRoot(root: Fiber, children: unknown) {
 // An error which nothing catches stops the app, so the last screen is left as it is.
 export function handleError(fiber: Fiber, error: unknown) {
   for (let parent = fiber.parent; parent; parent = parent.parent) {
-    if (parent.kind?.catch?.(parent, error)) return;
+    if (!parent.unmounted && parent.kind?.catch?.(parent, error)) return;
   }
   queueMicrotask(() => { throw error; });
 }
@@ -538,6 +538,8 @@ function sync(fiber: Fiber) {
 export const MUTATION_PHASE = 0, LAYOUT_PHASE = 1, PASSIVE_CLEANUP_PHASE = 2, PASSIVE_SETUP_PHASE = 3;
 /** A class hears when a boundary above it hides and shows it. */
 export const HIDE_PHASE = 4, SHOW_PHASE = 5;
+/** Before anything else in a commit. */
+export const SNAPSHOT_PHASE = 6;
 
 export function isVisible(fiber: Fiber, passive: boolean) {
   for (let scope = fiber.scope; scope; scope = scope.parent)
@@ -545,7 +547,7 @@ export function isVisible(fiber: Fiber, passive: boolean) {
   return true;
 }
 /** A boundary which is being shown again starts the effects below it itself, in tree order. */
-function revealing(fiber: Fiber) {
+export function revealing(fiber: Fiber) {
   for (let scope = fiber.scope; scope; scope = scope.parent) if (scope.revealing) return true;
   return false;
 }
@@ -641,7 +643,10 @@ function commit() {
     flags.push(fibers[i].flags);
     fibers[i].flags = 0;
   }
-  for (let i = 0; i < fibers.length; i++) if (flags[i] & EFFECTS) startEffects(fibers[i], EVENT, false);
+  for (let i = 0; i < fibers.length; i++) {
+    if (flags[i] & EFFECTS) startEffects(fibers[i], EVENT, false);
+    if (flags[i] & COMMIT) fibers[i].kind!.commit!(fibers[i], SNAPSHOT_PHASE);
+  }
   for (let i = 0; i < fibers.length; i++) {
     const fiber = fibers[i];
     if (flags[i] & DELETED) {
@@ -660,8 +665,8 @@ function commit() {
     const fiber = fibers[i];
     if (flags[i] & DELETED || fiber.unmounted) continue;
     if (flags[i] & EFFECTS && isVisible(fiber, false) && !revealing(fiber)) startEffects(fiber, LAYOUT, false);
-    if (flags[i] & REF && !fiber.ref && isVisible(fiber, false) && !revealing(fiber)) attachRef(fiber);
     if (flags[i] & COMMIT) fiber.kind!.commit!(fiber, LAYOUT_PHASE);
+    if (flags[i] & REF && !fiber.ref && isVisible(fiber, false) && !revealing(fiber)) attachRef(fiber);
   }
   for (let i = 0; i < fibers.length; i++) {
     passiveFibers.push(fibers[i]);

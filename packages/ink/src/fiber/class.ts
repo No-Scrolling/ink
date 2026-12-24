@@ -1,5 +1,5 @@
 import {
-  COMMIT, LAYOUT_PHASE, MUTATION_PHASE, HIDE_PHASE, SHOW_PHASE, REF, changed, commitMark, force, forceRender, isVisible, reconcile, request, reset, rollback, schedule, visit, type Fiber, type Kind,
+  COMMIT, LAYOUT_PHASE, MUTATION_PHASE, HIDE_PHASE, SHOW_PHASE, SNAPSHOT_PHASE, REF, changed, commitMark, force, forceRender, handleError, isVisible, reconcile, request, reset, revealing, rollback, schedule, visit, type Fiber, type Kind,
 } from "./core";
 import { SPECIAL } from "./tags";
 import { readContext } from "./context";
@@ -7,9 +7,12 @@ import { shallowEqual } from "./memo";
 
 type Instance = any;
 type State = {
-  instance: Instance; queue: unknown[] | null; callbacks: Function[] | null; forced: boolean;
+  instance: Instance; queue: unknown[] | null; forced: boolean;
+  /** The callbacks of the updates in the queue, and of those which were rendered and have to commit. */
+  waiting: Function[] | null; callbacks: Function[] | null;
   mounted: boolean; previousProps: unknown; previousState: unknown; snapshot: unknown;
-  errors: unknown[] | null; failed: boolean;
+  /** An error came from below this boundary since it rendered. */
+  failed: boolean;
 };
 
 export class Component<P = {}, S = {}> {
@@ -31,7 +34,7 @@ export class Component<P = {}, S = {}> {
     if (!fiber || fiber.unmounted) return;
     const state = fiber.state as State;
     (state.queue ??= []).push(update);
-    if (callback) (state.callbacks ??= []).push(callback);
+    if (callback) (state.waiting ??= []).push(callback);
     schedule(fiber);
   }
   forceUpdate(callback?: () => void) {
@@ -39,7 +42,7 @@ export class Component<P = {}, S = {}> {
     if (!fiber || fiber.unmounted) return;
     const state = fiber.state as State;
     state.forced = true;
-    if (callback) (state.callbacks ??= []).push(callback);
+    if (callback) (state.waiting ??= []).push(callback);
     schedule(fiber);
   }
 }
@@ -72,8 +75,9 @@ function legacy(instance: Instance, type: any, name: string, ...args: unknown[])
 }
 
 function process(state: State, instance: Instance, props: unknown, value: any) {
-  const queue = state.queue;
-  state.queue = null;
+  const { queue, waiting } = state;
+  state.queue = state.waiting = null;
+  if (waiting) state.callbacks = state.callbacks ? [...state.callbacks, ...waiting] : waiting;
   if (queue) for (let i = 0; i < queue.length; i++) {
     const update = queue[i] as any;
     const partial = typeof update === "function" ? update.call(instance, value, props) : update;
@@ -95,8 +99,8 @@ function renderOwn(fiber: Fiber): unknown {
     instance.context = context;
     instance.refs = {};
     state = fiber.state = {
-      instance, queue: null, callbacks: null, forced: false, mounted: false,
-      previousProps: null, previousState: null, snapshot: undefined, errors: null, failed: false,
+      instance, queue: null, forced: false, waiting: null, callbacks: null, mounted: false,
+      previousProps: null, previousState: null, snapshot: undefined, failed: false,
     };
     instance.$fiber = fiber;
     instance.state = derive(instance, type, props, instance.state ?? null);
@@ -117,21 +121,20 @@ function renderOwn(fiber: Fiber): unknown {
       if (skip) {
         instance.props = props;
         instance.state = next;
-        if (state.callbacks) request(fiber, COMMIT);
         return unchanged;
       }
     }
     legacy(instance, type, "componentWillUpdate", props, next, context);
     state.previousProps = previousProps;
     state.previousState = previousState;
-    state.snapshot = instance.getSnapshotBeforeUpdate?.(previousProps, previousState);
     instance.props = props;
     instance.state = next;
     instance.context = context;
   }
-  const instance = state.instance;
-  if (instance.componentDidMount || instance.componentDidUpdate || state.callbacks) request(fiber, COMMIT);
-  return instance.render();
+  const failed = state.failed;
+  state.failed = false;
+  // React leaves a boundary which only hears of errors empty until it sets its state.
+  return failed && !type.getDerivedStateFromError ? null : state.instance.render();
 }
 
 function children(fiber: Fiber, output: unknown) {
@@ -144,10 +147,7 @@ function renderClass(fiber: Fiber) {
   const state = fiber.state as State | null;
   const due = !state || changed(fiber) || state.queue || state.forced;
   // An effect failed below this boundary: React mounts what it renders next afresh.
-  if (state?.failed) {
-    state.failed = false;
-    reconcile(fiber, null);
-  }
+  if (state?.failed) reconcile(fiber, null);
   let output: unknown = unchanged;
   if (due) {
     fiber.reads = null;
@@ -169,19 +169,32 @@ function renderClass(fiber: Fiber) {
       capture(fiber, error);
       reconcile(fiber, null);
       force(() => reconcile(fiber, renderOwn(fiber)));
-      request(fiber, COMMIT);
     }
   }
   fiber.props = fiber.next;
+  // After the children have asked, so that theirs comes first.
+  const { instance, mounted, callbacks, previousProps } = fiber.state as State;
+  if (callbacks || (!mounted || previousProps !== null) && (instance.componentDidUpdate || instance.getSnapshotBeforeUpdate)
+    || !mounted && (instance.componentDidMount || instance.componentWillUnmount)) request(fiber, COMMIT);
   if (fiber.next.ref !== fiber.ref) request(fiber, REF);
 }
 
 function capture(fiber: Fiber, error: unknown) {
-  const state = fiber.state as State;
+  const state = fiber.state as State, { instance } = state;
   const derive = fiber.type.getDerivedStateFromError;
+  state.failed = true;
   if (derive) (state.queue ??= []).push(derive(error));
-  else state.queue ??= [];
-  (state.errors ??= []).push(error);
+  if (instance.componentDidCatch) (state.waiting ??= []).push(() => instance.componentDidCatch(error, { componentStack: "" }));
+}
+
+/** An error from a lifecycle method or a callback goes to the boundary above, and the rest of the commit goes on. */
+function attempt(fiber: Fiber, run: () => void) {
+  try { run(); } catch (error) { handleError(fiber, error); }
+}
+function unmounts(fiber: Fiber, state: State) {
+  if (!state.mounted) return;
+  state.mounted = false;
+  attempt(fiber, () => state.instance.componentWillUnmount?.());
 }
 
 const classKind: Kind = {
@@ -192,39 +205,29 @@ const classKind: Kind = {
   commit(fiber, phase) {
     const state = fiber.state as State | null;
     if (!state) return;
-    const instance = state.instance;
-    if (phase === MUTATION_PHASE) {
-      if (fiber.unmounted && state.mounted) {
-        state.mounted = false;
-        instance.componentWillUnmount?.();
-      }
-    } else if (phase === HIDE_PHASE) {
-      if (state.mounted) instance.componentWillUnmount?.();
-      state.mounted = false;
-    } else if (phase === LAYOUT_PHASE || phase === SHOW_PHASE) {
-      if (!isVisible(fiber, false)) return;
-      if (!state.mounted) {
-        state.mounted = true;
-        instance.componentDidMount?.();
-      } else if (state.previousProps !== null) {
-        instance.componentDidUpdate?.(state.previousProps, state.previousState, state.snapshot);
-      }
-      state.previousProps = null;
-      const errors = state.errors;
-      state.errors = null;
-      if (errors) for (const error of errors) instance.componentDidCatch?.(error, { componentStack: "" });
-      const callbacks = state.callbacks;
-      state.callbacks = null;
-      if (callbacks) for (const callback of callbacks) callback.call(instance);
+    const { instance, previousProps, previousState } = state;
+    if (phase === SNAPSHOT_PHASE) {
+      if (previousProps === null || !instance.getSnapshotBeforeUpdate) return;
+      attempt(fiber, () => { state.snapshot = instance.getSnapshotBeforeUpdate(previousProps, previousState); });
+    } else if (phase === MUTATION_PHASE) {
+      if (fiber.unmounted) unmounts(fiber, state);
+    } else if (phase === HIDE_PHASE) unmounts(fiber, state);
+    else if (phase === LAYOUT_PHASE || phase === SHOW_PHASE) {
+      if (!isVisible(fiber, false) || phase === LAYOUT_PHASE && revealing(fiber)) return;
+      const { mounted, snapshot, callbacks } = state;
+      state.mounted = true;
+      state.previousProps = state.previousState = state.callbacks = null;
+      state.snapshot = undefined;
+      if (!mounted) attempt(fiber, () => instance.componentDidMount?.());
+      else if (previousProps !== null) attempt(fiber, () => instance.componentDidUpdate?.(previousProps, previousState, snapshot));
+      if (callbacks) attempt(fiber, () => { for (const callback of callbacks) callback.call(instance); });
     }
   },
   catch(fiber, error) {
     const state = fiber.state as State;
     if (!fiber.type.getDerivedStateFromError && !state.instance.componentDidCatch) return false;
     capture(fiber, error);
-    state.failed = true;
     fiber.forced = true;
-    request(fiber, COMMIT);
     schedule(fiber);
     return true;
   },

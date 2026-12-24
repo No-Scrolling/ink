@@ -32,8 +32,8 @@ function reconnect(fiber: Fiber, phase: number) {
   if (children) for (let i = 0; i < children.length; i++) reconnect(children[i], phase);
   startEffects(fiber, phase, true);
   if (phase === LAYOUT) {
-    if (!fiber.ref && (fiber.tag === HOST ? fiber.node : fiber.state?.instance)) attachRef(fiber);
     fiber.kind?.commit?.(fiber, SHOW_PHASE);
+    if (!fiber.ref && (fiber.tag === HOST ? fiber.node : fiber.state?.instance)) attachRef(fiber);
   }
 }
 
