@@ -53,10 +53,16 @@ internal class AudioSession(
     private var queuePublished = false
     private val artworkChanged = mutableListOf<() -> Unit>()
 
+    private class Gesture(val presses: Int, val index: Int, val positionMs: Long, val going: Boolean)
+
     private var presses = 0
+    private var pressedAt = 0L
+    /** The gesture just acted on, and what it began from, in case another of its presses arrives late. */
+    private var acted: Gesture? = null
     private val gesture = Runnable {
         val count = presses
         presses = 0
+        acted = if (count < 3) Gesture(count, player.index, player.positionMs, player.going) else null
         when (count) {
             1 -> toggle()
             2 -> player.next()
@@ -283,15 +289,25 @@ internal class AudioSession(
             val code = event.keyCode
             if (code !in KEYS) return false
             if (event.action != KeyEvent.ACTION_DOWN) return true
+            val earlier = acted
+            acted = null
             if (code == KeyEvent.KEYCODE_HEADSETHOOK || code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
                 // A held key does not count.
                 if (event.repeatCount != 0) {
                     flush()
                     return true
                 }
+                // A busy phone can deliver presses late or all at once, so their own times say which belong together.
+                // Bluetooth sends them without a time.
+                val timeout = ViewConfiguration.getDoubleTapTimeout().toLong()
+                val at = event.eventTime.takeIf { it > 0 } ?: SystemClock.uptimeMillis()
+                val joins = at - pressedAt <= timeout
+                pressedAt = at
+                if (!joins) flush()
+                else if (presses == 0 && earlier != null) resume(earlier)
                 handler.removeCallbacks(gesture)
                 if (++presses == 3) gesture.run()
-                else handler.postDelayed(gesture, ViewConfiguration.getDoubleTapTimeout().toLong())
+                else handler.postDelayed(gesture, timeout)
                 return true
             }
             flush()
@@ -313,6 +329,16 @@ internal class AudioSession(
             if (presses == 0) return
             handler.removeCallbacks(gesture)
             gesture.run()
+            acted = null
+        }
+
+        private fun resume(gesture: Gesture) {
+            presses = gesture.presses
+            if (player.index != gesture.index) {
+                player.select(gesture.index)
+                player.seekTo(gesture.positionMs)
+            }
+            if (gesture.going) player.play() else player.pause()
         }
     }
 
