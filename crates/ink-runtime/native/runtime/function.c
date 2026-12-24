@@ -161,8 +161,9 @@ static Value list_of(Value v) {
   if (is_nullish(v)) return js_array(0, NULL);
   if (!is_object(v)) js_type_error("CreateListFromArrayLike called on non-object");
   const u32 length = array_like_length(v);
-  // A real array without holes is copied at once, and the callee cannot change what it was passed.
-  if (is_array(v)) {
+  // An array without holes is copied at once, and the callee cannot change what it was passed. A function's
+  // `arguments` can say that they are more than there are.
+  if (is_array(v) && length <= OBJ(v)->cell.length) {
     const Value list = js_array(length, ARR(v)->items->items);
     for (u32 i = 0; i < length; i++) if (ARR(list)->items->items[i] == HOLE) { const Value item = js_elem(v, number(i)); ARR(list)->items->items[i] = item; }
     return list;
@@ -182,12 +183,13 @@ static Value function_apply(Function* f, Value self, u32 argc, const Value* argv
 // A bound function holds its target, `this` and arguments.
 static Value bound_call(Function* f, Value self, u32 argc, const Value* argv) {
   js_enter();
-  const u32 held = f->obj.cell.length - 2;
-  Value* all = __builtin_alloca((held + argc) * 8 + 8);
+  const u32 held = f->obj.cell.length - 2, count = held + argc;
+  // The stack has room for a few.
+  Value* all = count > 1024 ? vector_new(count)->items : __builtin_alloca(count * 8 + 8);
   memcpy(all, f->captured + 2, held * 8);
   if (argc) memcpy(all + held, argv, argc * 8);
-  if (self == HOLE) { const Value target = js_take_new_target(); return js_construct(f->captured[0], held + argc, all, is_undefined(target) ? f->captured[0] : target); }
-  return js_call(f->captured[0], f->captured[1], held + argc, all);
+  if (self == HOLE) { const Value target = js_take_new_target(); return js_construct(f->captured[0], count, all, is_undefined(target) ? f->captured[0] : target); }
+  return js_call(f->captured[0], f->captured[1], count, all);
 }
 static const FunctionInfo bound_info = { bound_call, A_bound, 0, 0, 0 };
 static const FunctionInfo bound_constructor = { bound_call, A_bound, 0, 0, F_CONSTRUCTOR | F_BUILTIN };
