@@ -184,6 +184,23 @@ async function inspect(path) {
     directory = parent;
   }
 }
+// React Compiler in Oxc 0.149 takes a BigInt literal in a component or hook for `undefined`, without an error.
+function callForBigInts(path, contents) {
+  if (!/\dn\b/i.test(contents)) return contents;
+  const source = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true);
+  const literals = [];
+  function visit(node) {
+    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return;
+    // The name of a property is text already.
+    if (ts.isBigIntLiteral(node) && node.parent.name !== node) literals.push(node);
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  for (const node of literals.reverse()) {
+    contents = `${contents.slice(0, node.getStart())}BigInt("${node.text.slice(0, -1)}")${contents.slice(node.end)}`;
+  }
+  return contents;
+}
 async function addAsset(path) {
   inputs.add(await realpath(path));
   const bytes = await Bun.file(path).bytes();
@@ -337,6 +354,7 @@ function htmlDecoder(...args) {
         contents = compileDataViews(ts, path, contents);
       }
       contents = compileNativeLists(ts, path, contents);
+      if (appSource) contents = callForBigInts(path, contents);
       const refresh = development && !bootstrap && !path.includes("/node_modules/");
       if (appSource || refresh) {
         const cacheKey = path + ":" + refresh;
