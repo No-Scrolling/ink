@@ -24,6 +24,16 @@ bun test/random/components.ts --seed 7 --print   # print a program
 bun test/random/members.ts --programs 100000
 ```
 
+`wide.ts` writes JavaScript programs without types, from what the other programs leave out: generators, async functions, private members, accessors, destructuring, `finally`, proxies, typed arrays, regular expressions and names that are worked out. The runner compares them with Bun, or with the program that `--reference` names, because an engine can have a mistake of its own:
+
+```sh
+bun test/random/run.ts --wide
+bun test/random/run.ts --wide --reference node
+bun test/random/run.ts --specialised              # only what specialise.ts does, without a C compiler
+```
+
+To look for mistakes with memory and types at the same time, set `INK_CHECK=1`. Refer to [Check memory and types](../../crates/ink-runtime/native/README.md#check-memory-and-types).
+
 The suites are not part of the default suites, because each run is different. Add `--programs N` to `run.ts` to run a fixed number of programs in place of `--seconds`.
 
 ## Read a failure
@@ -34,7 +44,7 @@ Fix the rule that is wrong, then add a small test for that rule to the suite whi
 
 ## Change what programs contain
 
-[`generate.ts`](generate.ts) makes every decision by asking `Choices` for a number, and 0 always means the simplest option. To shrink a failure, the runner removes and lowers numbers and generates the program again, so every smaller program is also valid.
+[`generate.ts`](generate.ts) and [`wide.ts`](wide.ts) make every decision by asking `Choices` for a number, and 0 always means the simplest option. To shrink a failure, the runner removes and lowers numbers and generates the program again, so every smaller program is also valid.
 
 Programs must give one right answer:
 
