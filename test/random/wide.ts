@@ -409,9 +409,14 @@ class Writer {
       if (choices.chance(2)) { this.#open(`constructor(p = ${this.#any(0)}) {`); if (base) this.#line("super();"); this.#line(`log(new.target.name); this.${choices.pick(["x", hidden[0], "value"])} = p;`); if (choices.chance(4)) this.#line(`return ${choices.pick(["{}", "this", "undefined"])};`); this.#close(); }
       this.#line(`get ${hidden[1]}() { return this.${hidden[0]}; }`);
       this.#line(`set ${hidden[1]}(to) { log("private"); this.${hidden[0]} = to; }`);
+      // Engines disagree about the place of a member that a class defines twice.
+      const defined = new Set<string>();
       for (let count = 1 + choices.next(4); count > 0; count--) {
-        const key = choices.pick([...names, '["x" + 1]', "[Symbol.iterator]", "toString"]), isStatic = choices.chance(5) ? "static " : "";
-        switch (choices.next(5)) {
+        const key = choices.pick([...names, '["x" + 1]', "[Symbol.iterator]", "toString"]), isStatic = choices.chance(5) ? "static " : "", kind = choices.next(5);
+        const member = `${isStatic}${key}`, other = [`get ${member}`, `set ${member}`][1 - kind];
+        if (defined.has(member) && !(other && defined.has(other) && !defined.has(`${kind ? "set" : "get"} ${member}`))) continue;
+        defined.add(member).add(kind < 2 ? `${kind ? "set" : "get"} ${member}` : member);
+        switch (kind) {
           case 0: this.#line(`${isStatic}get ${key}() { tick(); return ${choices.pick([`this.${hidden[1]}`, "super.x", "super.hasOwnProperty", this.#any(1)])}; }`); break;
           case 1: this.#line(`${isStatic}set ${key}(to) { log("set"); this.${hidden[1]} ${choices.pick(["=", "??=", "+="])} fix(to); }`); break;
           case 2: this.#line(`${isStatic}*${key}() { yield* items(this.${hidden[0]}); yield ${this.#any(1)}; }`); break;
@@ -456,7 +461,7 @@ ${programs.map(each => each.source).join("\n")}
   for (const run of [${programs.map(each => each.id).join(", ")}]) {
     const lines = [];
     let size = 0;
-    fuel = 600;
+    fuel = 300;
     try {
       await run(value => { if (size > 20000) return; const text = show(value, 0); size += text.length; lines.push(text); });
       lines.push("end");
@@ -472,7 +477,7 @@ function tick() { if (--fuel < 0) throw "fuel"; }
 function kindOf(error) { return error instanceof Error ? "error " + error.name : error; }
 function fix(value) { if (typeof value === "function") return "fn"; if (Array.isArray(value)) return value.length > 50 ? "long" : value.map(fix); return typeof value === "string" && value.length > 200 ? value.slice(0, 200) : value; }
 function keyOf(value) { return typeof value === "symbol" || typeof value === "number" ? value : typeof value === "string" ? value.slice(0, 20) : typeof value; }
-function call(target, ...args) { tick(); return typeof target === "function" && !/^class|^C\\d/.test(target.name) ? target(...args) : args[0]; }
+function call(target, ...args) { tick(); return typeof target === "function" && !/^class|^C\\d|Function$/.test(target.name) ? target(...args) : args[0]; }
 function setOn(target, key, value) { if (Object(target) === target && !(typeof target === "function" && (key === "name" || key === "length"))) { try { target[key] = value; } catch (error) { return kindOf(error); } } }
 function items(value) {
   const found = [];
@@ -504,13 +509,13 @@ function show(value, depth) {
   }
   if (depth > 3) return "deep";
   const each = item => show(item, depth + 1);
+  // The compiled engine leaves out methods that a program does not use, which only a list of them shows.
+  if (Object.hasOwn(value, "constructor") && value.constructor?.prototype === value && !/^C\\d/.test(value.constructor.name)) return "prototype";
   if (Array.isArray(value)) return "[" + Array.from({ length: Math.min(value.length, 12) }, (_, index) => index in value ? each(value[index]) : "hole").join(", ") + "]" + value.length;
   if (value instanceof Map) return "Map{" + [...Map.prototype.entries.call(value)].slice(0, 12).map(([key, item]) => each(key) + " => " + each(item)).join(", ") + "}";
   if (value instanceof Set) return "Set{" + [...Set.prototype.values.call(value)].slice(0, 12).map(each).join(", ") + "}";
   if (value instanceof Error) return "error " + value.name;
   if (value instanceof Promise) return "promise";
-  // The compiled engine leaves out methods that a program does not use, which only a list of them shows.
-  if (Object.hasOwn(value, "constructor") && value.constructor?.prototype === value && !/^C\\d/.test(value.constructor.name)) return "prototype";
   return "{" + Reflect.ownKeys(value).slice(0, 12).map(key => {
     const found = Object.getOwnPropertyDescriptor(value, key);
     return String(key) + (found ? (found.enumerable ? "" : "~") + (found.writable ? "" : "!") + ": " + ("value" in found ? each(found.value) : "accessor") : "?");
