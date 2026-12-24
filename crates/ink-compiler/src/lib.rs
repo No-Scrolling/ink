@@ -7,7 +7,7 @@ mod javascript;
 pub use icon::generate_image as generate_icon_image;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -25,6 +25,10 @@ pub struct AppInfo {
     pub icon_variants: usize,
     pub capabilities: Vec<String>,
     pub capability_details: Vec<String>,
+    /// Each Android permission, and the capabilities that need it.
+    pub permissions: BTreeMap<String, Vec<String>>,
+    /// Development builds have all that the packages they import can ask for.
+    pub development: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -129,8 +133,9 @@ impl Project {
     }
 }
 
+/// Compile what a release does, up to machine code.
 pub fn check(project: &Project) -> Result<()> {
-    javascript::bundle(project)?;
+    javascript::bundle_profile(project, Profile::Native)?;
     Ok(())
 }
 
@@ -150,6 +155,8 @@ pub fn inspect(project: &Project) -> Result<Option<AppInfo>> {
         icon_variants: manifest["icons"].as_array().map_or(0, Vec::len),
         capabilities: capabilities.iter().map(|capability| capability.name().to_owned()).collect(),
         capability_details: capabilities.iter().map(|capability| format!("{}: {}", capability.name(), capability.native_cost())).collect(),
+        permissions: serde_json::from_value(manifest["permissions"].clone()).context("cached bundle has no permissions; run ink check to refresh it")?,
+        development: manifest["profile"] == "development",
     }))
 }
 

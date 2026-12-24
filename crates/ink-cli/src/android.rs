@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::IsTerminal,
     path::{Path, PathBuf},
@@ -118,6 +119,16 @@ pub fn build(project: &Project, profile: Profile, verbose: bool) -> Result<Build
         return Err(error);
     }
     Ok(artifact)
+}
+
+/// The permissions of the last compiled app, with those its own Android code declares.
+pub fn permissions(project: &Project) -> Result<BTreeMap<String, Vec<String>>> {
+    let app = ink_compiler::inspect(project)?.context("the app has not been compiled")?;
+    let mut permissions = app.permissions;
+    for name in crate::apk::native_permissions(project)? {
+        permissions.entry(name).or_default().push(crate::apk::NATIVE_MANIFEST.into());
+    }
+    Ok(permissions)
 }
 
 pub fn build_precompiled_for_device(

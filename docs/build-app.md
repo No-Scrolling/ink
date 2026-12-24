@@ -46,7 +46,45 @@ Release APKs use `<app-name>-<version>.apk`; development APKs add `-debug`.
 
 Before distributing an update, increase `version_code` in `ink.toml`. Use `version` for the human-readable version number.
 
-`ink info` shows configuration and built APKs without compiling. Its cached JavaScript size and capabilities describe the last successful compilation; run `ink check` to refresh them.
+`ink info` shows configuration and built APKs without compiling. Its cached JavaScript size, capabilities and permissions describe the last successful compilation; run `ink check` to refresh them.
+
+## Review permissions
+
+`ink check` lists the Android permissions your release will ask for, and a release build lists those of its APK. The capabilities that need each permission follow its name:
+
+```txt
+└── Release permissions
+    ├── POST_NOTIFICATIONS     notifications-schedule
+    └── RECEIVE_BOOT_COMPLETED notifications-schedule
+```
+
+A release includes only what its code can use. An unused import adds no permission, and neither does code that Ink removes, such as a feature behind an `INK_PUBLIC_` variable that is off. The following features ask for more only when you use them:
+
+| Feature | Added permissions |
+| --- | --- |
+| Show or cancel a notification | `POST_NOTIFICATIONS` |
+| Schedule a notification | `RECEIVE_BOOT_COMPLETED` |
+| Schedule with `exact: true` | `SCHEDULE_EXACT_ALARM` |
+| Use the default location | None |
+| Request or watch a position | `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION` |
+| Track in the background | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `POST_NOTIFICATIONS` |
+| Browse images | `READ_MEDIA_IMAGES` |
+| Browse videos | `READ_MEDIA_VIDEO` |
+| Rotate or delete media | `MANAGE_MEDIA`, `MANAGE_EXTERNAL_STORAGE` |
+
+`MediaPicker` also includes `INTERNET` and `ACCESS_NETWORK_STATE`, because it displays images.
+
+When Ink cannot tell which value your code passes, for example a `kind` that you read from storage, it includes the permissions for every value. To keep a permission out, write the value in the call:
+
+```tsx
+<MediaPicker kind="image" onSelect={select} />
+```
+
+Requesting a permission by name with `lightos.requestPermission` also includes that permission when a package you import provides the feature.
+
+Permissions you declare in `android/src/main/AndroidManifest.xml` appear with that path as their reason.
+
+Development builds from `ink dev` and `ink build --debug` include everything an imported package can use, so you can add a call without reinstalling the app. Their permissions do not match those of a release. `ink info` labels permissions from a development build.
 
 ## Read a crash report
 

@@ -12,6 +12,8 @@ use roxmltree::{Document, Node};
 use zip::ZipArchive;
 
 const ANDROID: &str = "http://schemas.android.com/apk/res/android";
+/// Where an app declares what its own Android code needs, from the app's directory.
+pub const NATIVE_MANIFEST: &str = "android/src/main/AndroidManifest.xml";
 
 pub fn expected_certificate(signing: &ReleaseSigning) -> Result<String> {
     let fingerprint = signing.certificate_sha256.as_deref().context(
@@ -39,6 +41,25 @@ fn output(command: &mut Command) -> Result<String> {
 
 fn attribute<'a>(node: Node<'a, 'a>, name: &str) -> Option<&'a str> {
     node.attribute((ANDROID, name))
+}
+
+fn native_manifest(project: &Project) -> Result<String> {
+    let path = project.root().join(NATIVE_MANIFEST);
+    Ok(if path.is_file() { std::fs::read_to_string(path)? } else { "<manifest/>".into() })
+}
+
+fn declared_permissions(manifest: &Document) -> Vec<String> {
+    manifest
+        .descendants()
+        .filter(|n| n.has_tag_name("uses-permission"))
+        .filter_map(|n| n.attribute((ANDROID, "name")).map(str::to_owned))
+        .collect()
+}
+
+/// The permissions that an app declares for its own Android code.
+pub fn native_permissions(project: &Project) -> Result<Vec<String>> {
+    let source = native_manifest(project)?;
+    Ok(declared_permissions(&Document::parse(&source)?))
 }
 
 /// Verify the signed artefact, including merged third-party manifest declarations.
@@ -120,19 +141,9 @@ pub fn verify(project: &Project, apk: &Path, sdk: &Path, signer: &Path) -> Resul
         "{}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         project.package()
     ));
-    let native_manifest = project.root().join("android/src/main/AndroidManifest.xml");
-    let native_source = if native_manifest.is_file() {
-        std::fs::read_to_string(native_manifest)?
-    } else {
-        "<manifest/>".into()
-    };
+    let native_source = native_manifest(project)?;
     let native = Document::parse(&native_source)?;
-    permissions.extend(
-        native
-            .descendants()
-            .filter(|n| n.has_tag_name("uses-permission"))
-            .filter_map(|n| attribute(n, "name").map(str::to_owned)),
-    );
+    permissions.extend(declared_permissions(&native));
     for permission in root
         .children()
         .filter(|n| n.has_tag_name("uses-permission") || n.has_tag_name("uses-permission-sdk-23"))
@@ -140,7 +151,7 @@ pub fn verify(project: &Project, apk: &Path, sdk: &Path, signer: &Path) -> Resul
         let name = attribute(permission, "name").context("APK permission has no name")?;
         ensure!(
             permissions.contains(name),
-            "Unexpected APK permission: {name}; declare native permissions in android/src/main/AndroidManifest.xml"
+            "Unexpected APK permission: {name}; declare native permissions in {NATIVE_MANIFEST}"
         );
     }
     let base = Document::parse(include_str!(

@@ -174,6 +174,9 @@ fn run() -> Result<()> {
                     return Err(error);
                 }
             };
+            if profile == android::Profile::Release {
+                output::tree_permissions("Permissions", &android::permissions(&project)?, false);
+            }
             let size = fs::metadata(&output_path)?.len();
             let relative = output_path
                 .strip_prefix(project.root())
@@ -330,6 +333,10 @@ fn show_info(project: &Project) -> Result<()> {
         capabilities
     };
     output::tree_root_field("Capabilities (cached)", capabilities, false);
+    if let Some(app) = &app {
+        let heading = if app.development { "Permissions (cached development build)" } else { "Permissions (cached)" };
+        output::tree_permissions(heading, &android::permissions(project)?, false);
+    }
     let device = device
         .map(|device| {
             let remembered = if remembered.as_deref() == Some(&device.serial) {

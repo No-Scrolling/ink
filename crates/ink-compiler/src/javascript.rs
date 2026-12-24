@@ -45,10 +45,6 @@ struct Metadata {
     icons: Vec<IconUse>,
 }
 
-pub(super) fn bundle(project: &Project) -> Result<Bundle> {
-    bundle_profile(project, Profile::Release)
-}
-
 /// The build the bundles are for, as `bundle-javascript.js` names it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Profile {
@@ -232,6 +228,8 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         .arg(compiler)
         .args(["--noEmit", "--project", "tsconfig.json"]))?;
 
+    // Asked before the dependencies are added, so that each has the feature it is for as its reason.
+    let permissions = capabilities.permissions()?;
     capabilities.resolve_dependencies()?;
     capabilities.leave_out(&uses.elements)?;
     // Code which declares a capability itself can ask for any format.
@@ -273,7 +271,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         "version": 1, "frameworkVersion": env!("CARGO_PKG_VERSION"), "protocolVersion": 1,
         "inputs": uses.inputs, "assets": uses.assets, "javascriptBytes": source.len(),
         "icons": icons.iter().map(|icon| serde_json::json!({"name": icon.name, "filled": icon.filled})).collect::<Vec<_>>(),
-        "capabilities": capabilities.iter().collect::<Vec<_>>(), "worker": worker.is_some(),
+        "capabilities": capabilities.iter().collect::<Vec<_>>(), "permissions": permissions, "worker": worker.is_some(),
         "devRuntimeHash": uses.dev_runtime_hash,
         "refreshCompatibilityHash": uses.refresh_compatibility_hash,
         "profile": if development { "development" } else { "release" },

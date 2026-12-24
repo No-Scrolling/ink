@@ -99,7 +99,7 @@ beforeAll(() => {
   if (!success) throw new Error(stderr.toString());
 }, 600_000);
 
-interface Built { capabilities: string[]; drawnFormats: string[] | null; scannedFormats: string[] | null }
+interface Built { capabilities: string[]; reasons: Record<string, string[]>; drawnFormats: string[] | null; scannedFormats: string[] | null }
 const catalogue = JSON.parse(await readFile(resolve(repository, "crates/ink-compiler/capabilities-v1.json"), "utf8")).capabilities as Record<string, { permissions: string[] }>;
 const permissionsOf = ({ capabilities }: Built) => [...new Set(capabilities.flatMap(name => catalogue[name].permissions))].map(name => name.replace("android.permission.", "")).sort();
 
@@ -131,7 +131,7 @@ function release({ imports = "", code = "", action = "", element = "" }: App, fi
       const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
       if (exitCode) throw new Error(stdout + stderr);
       const read = async (path: string) => JSON.parse(await readFile(resolve(root, ".ink", path), "utf8"));
-      return await read("android/assets/ink-capabilities-v1.json") as Built;
+      return { ...await read("android/assets/ink-capabilities-v1.json"), reasons: (await read("bundle/ink-bundle-v1.json")).permissions } as Built;
     } finally { await rm(root, { recursive: true, force: true }); }
   });
   turns[turn] = result.then(() => {}, () => {});
@@ -151,6 +151,16 @@ test.concurrent("loading a package on demand brings what importing it does", asy
   expect(onDemand.capabilities).toEqual(imported.capabilities);
   // Neither opens a browser nor shares anything.
   expect(onDemand.capabilities).not.toContain("external");
+}, 120_000);
+
+test.concurrent("each permission has the features that need it as its reason", async () => {
+  const { reasons } = await release({
+    imports: `${notify.imports}\n${locate.imports}`, action: `void notifications.show(${note}); void location.startTracking();`,
+  });
+  // `ink check` and `ink build` print these.
+  expect(reasons["android.permission.POST_NOTIFICATIONS"].sort()).toEqual(["location-tracking", "notifications"]);
+  expect(reasons["android.permission.FOREGROUND_SERVICE_LOCATION"]).toEqual(["location-tracking"]);
+  expect(Object.keys(reasons).map(name => name.replace("android.permission.", "")).sort()).toEqual([...tracking].sort());
 }, 120_000);
 
 test.concurrent("a permission that the app asks for is kept for what its worker and overlay do", async () => {

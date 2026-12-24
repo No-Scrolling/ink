@@ -84,14 +84,15 @@ pub fn check(project: &Project, verbose: bool) -> Result<()> {
     run_step(format_command(project, false), "Format", "passed", verbose, false)?;
     run_step(lint_command(project), "Lint", "no issues", verbose, false)?;
 
-    let progress = output::tree_spinner("Compile", true);
+    let progress = output::tree_spinner("Compile", false);
     let compiled = ink_compiler::check(project);
     progress.finish_and_clear();
     match compiled {
         Ok(()) => {
-            output::tree_step("Compile", "passed", true, true);
-            output::tree_field(true, false, "Bundle", "passed");
-            output::tree_field(true, true, "TypeScript", "no errors");
+            output::tree_step("Compile", "passed", false, true);
+            output::tree_field(false, false, "Bundle", "passed");
+            output::tree_field(false, true, "TypeScript", "no errors");
+            output::tree_permissions("Release permissions", &android::permissions(project)?, true);
         }
         Err(error) => {
             output::tree_step("Compile", "failed", true, false);
