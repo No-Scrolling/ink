@@ -4,7 +4,7 @@ type IntrinsicCalls = {
   map<T, U>(items: readonly T[], transform: (item: T, index: number) => U): U[];
   lower(text: string): string;
   includes(text: string, query: string): boolean;
-  localeCompare(a: string, b: string): number;
+  compareText(a: string, b: string): number;
   dateParse(value: unknown): number;
   jsonParse(source: string, reviver: (this: object, key: string, value: unknown) => unknown): unknown;
   weakMapGet<T>(map: WeakMap<object, T>, key: object): T | undefined;
@@ -242,7 +242,7 @@ export function compiledSort<T>(items: T[], source: string, fallback: (items: T[
     tie: plan.tie ? snapshot[index * width + 1] as string : "" }));
   calls.sort(entries, (a: SortEntry<T>, b: SortEntry<T>) => {
     const order = plan.direction * (a.date - b.date);
-    return order || (plan.tie ? calls.localeCompare(a.tie, b.tie) : 0);
+    return order || (plan.tie ? calls.compareText(a.tie, b.tie) : 0);
   });
   for (let index = 0; index < entries.length; index++) items[index] = entries[index].item;
   return items;

@@ -17,6 +17,7 @@ const entryNames = ["app", "worker", "overlay"];
 // on the global object, which has only those that something may look for.
 const globals: Record<string, string[]> = {
   clone: ["structuredClone"],
+  collator: [],
   encoding: ["TextEncoder", "TextDecoder"],
   events: ["DOMException", "Event", "CustomEvent", "EventTarget", "AbortSignal", "AbortController"],
 };
@@ -82,13 +83,15 @@ function gather(input: string, bundles: (string | undefined)[]) {
     });
   }
   const provided = new Map<string, Chunk>(), { sought, members, named } = soughtNames([...chunks.values()]);
+  const sortsByLocale = [...chunks.values()].some(chunk => givesLocale(chunk.names.program.node));
   if (sought.has("globalThis")) provided.set("global", script("globalThis.globalThis = globalThis;"));
   for (let again = true; again;) {
     again = false;
     for (const [module, names] of Object.entries(globals)) {
       const users = [...chunks.values(), ...provided.values()].filter(chunk => names.some(name => chunk.names.undeclared.has(name) && !chunk.imports.has(name)));
       const shown = names.filter(name => sought.has(name));
-      if (!users.length && (!shown.length || provided.has(module))) continue;
+      const compares = module === "collator" && sortsByLocale && !provided.has(module);
+      if (!users.length && !compares && (!shown.length || provided.has(module))) continue;
       if (!provided.has(module)) {
         provided.set(module, { ...script(readSource(module) + shown.map(name => `globalThis.${name} = ${name};\n`).join("")), exports: new Map(names.map(name => [name, name])) });
       }
@@ -135,6 +138,20 @@ function intlModules(chunks: Chunk[], named: Set<string>): string[] {
 const spelledIn = (chunks: Chunk[], named: Set<string>, names: string[]) => chunks.flatMap(chunk => spelled(chunk.names.program.node, named, names));
 
 const single = (node: Node, type: string) => node?.type === type ? node : undefined;
+
+/** Whether a call of `localeCompare` can have more than the text to compare with, which takes `modules/collator.js`. */
+function givesLocale(node: Node, parent?: Node): boolean {
+  if (!node || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some(each => givesLocale(each, parent));
+  const name = node.type === "MemberExpression" ? node.computed ? textOf(node.property) : node.property.name
+    : node.type === "Property" && parent?.type === "ObjectPattern" ? keyText(node.key) : undefined;
+  if (name === "localeCompare") {
+    const plain = parent?.type === "CallExpression" && parent.callee === node && parent.arguments.length < 2 && parent.arguments[0]?.type !== "SpreadElement";
+    return !plain || givesLocale(node.object, node);
+  }
+  if (textOf(node) === "localeCompare") return true;
+  return Object.keys(node).some(key => key !== "type" && typeof node[key] === "object" && givesLocale(node[key], node));
+}
 
 /**
  * The names that a program may look for on the global object, and the members it may look for on `Intl`. Where one of

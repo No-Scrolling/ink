@@ -1,4 +1,4 @@
-// `normalize`, `localeCompare` and changes of case.
+// `normalize` and changes of case.
 
 enum { FORM_C, FORM_D, FORM_KC, FORM_KD, UPPER_CASE, LOWER_CASE };
 
@@ -40,19 +40,6 @@ static Value string_normalize(Function* f, Value self, u32 argc, const Value* ar
     }
   }
   return string(str_convert(s, form));
-}
-
-//: String.prototype.localeCompare(1) I
-static Value string_locale_compare(Function* f, Value self, u32 argc, const Value* argv) {
-  const Str *a = this_text(self), *b = js_string(argv[0]);
-  // Latin-1 has nothing to compose.
-  if (a->cell.flags & STR_WIDE) a = str_convert(a, FORM_C);
-  if (b->cell.flags & STR_WIDE) b = str_convert(b, FORM_C);
-  for (u32 i = 0, j = 0;;) {
-    if (i == a->cell.length || j == b->cell.length) return integer((i < a->cell.length) - (j < b->cell.length));
-    const u32 x = str_point(a, &i), y = str_point(b, &j);
-    if (x != y) return integer(x < y ? -1 : 1);
-  }
 }
 
 // The text which changes nothing before `*at`, which most text is to its end or nearly.

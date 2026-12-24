@@ -45,7 +45,14 @@ onNativeMessage("test", (message) => {
     }
     queueMicrotask(() => report("pending-sent", message.round));
   } else if (command === "loop") loop(message.value as boolean);
-  else if (command === "echo") report("echo", message.value);
+  else if (command === "sort") {
+    // The compiler gives the first of these a faster way of its own.
+    const rows = message.value as { date: string; title: string }[];
+    report("sorted", [
+      [...rows].sort((a, b) => (Date.parse(b.date ?? "") || 0) - (Date.parse(a.date ?? "") || 0) || a.title.localeCompare(b.title)),
+      [...rows].sort((a, b) => a.title.localeCompare(b.title)),
+    ].map(sorted => sorted.map(row => row.title)));
+  } else if (command === "echo") report("echo", message.value);
 });
 let loop: (value: boolean) => void;
 /** The mistake of an effect without dependencies which sets state every time. */

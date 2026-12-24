@@ -21,6 +21,7 @@ The contracts cover:
 - Outbound binary copy ownership, inbound JavaScript buffer lifetime and consumption exactly once.
 - Per-message and per-binary size rejection, the 16 MiB shared queue budget, the 8 MiB outbound binary budget, and recovery or reclamation.
 - Keyed latest-message coalescing without retaining superseded payloads.
+- Sorting text by locale and options, the errors of invalid ones, and the same order from a list sorted by date and name, which has a faster way of its own. The expected orders are those of CLDR.
 - Terminal unhandled rejections, handled rejections, stopping an infinite microtask chain and closed delivery APIs.
 
 The `split_web` target loads the actual optional compiler output through `AppRuntime::spawn_with_web_loader`. It checks that globals remain lazy, the asset loads once across URL/body/stream use, and a failed asset read permits a later retry. It also runs the genuinely compiled inline bundle without an optional asset loader. Both modes use independent URL, binary body, JSON and transformed stream expectations.

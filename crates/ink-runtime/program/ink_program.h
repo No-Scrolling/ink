@@ -3,6 +3,7 @@
 #ifndef INK_PROGRAM_H
 #define INK_PROGRAM_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -14,6 +15,13 @@ typedef struct InkBytes {
   const uint8_t *data;
   size_t length;
 } InkBytes;
+
+// Text as a program holds it, borrowed for one call: UTF-16 units if `wide`, and otherwise Latin-1.
+typedef struct InkText {
+  const void *units;
+  size_t length;
+  bool wide;
+} InkText;
 
 // Host calls that can fail return the class of error to throw. Its message comes from `error`.
 enum { INK_OK = 0, INK_ERROR = 1, INK_TYPE_ERROR = 2, INK_RANGE_ERROR = 3 };
@@ -41,6 +49,16 @@ typedef struct InkHostCalls {
   // Locale data and formatting, as `README.md` describes. Null data means that the platform has
   // none for this request. The result lives until the next host call.
   InkBytes (*intl)(void *context, uint32_t operation, InkBytes request, const InkBytes *value);
+  // Answers a question about the language tag `tag`. For 0 the answer is its canonical form, or the
+  // default locale if it is empty. For 1 it is how the locale orders text: the case that comes first,
+  // or `false`, then whether it ignores punctuation, then its other orders. Null data means there is
+  // no such locale. The result lives until the next host call.
+  InkBytes (*locale)(void *context, uint32_t question, InkBytes tag);
+  // The number of a collator for a language tag, whose `-u-` part holds its options. It lives as
+  // long as the instance.
+  uint32_t (*collator)(void *context, InkBytes tag);
+  // -1, 0 or 1, by the collator with that number. 0 is that of the default locale.
+  int32_t (*compare)(void *context, uint32_t collator, const InkText *a, const InkText *b);
 } InkHostCalls;
 
 typedef struct InkHost {

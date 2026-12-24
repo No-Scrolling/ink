@@ -37,7 +37,6 @@ Without `Intl`, these methods ignore the locale and options that you pass:
 | `date.toLocaleDateString()` | `01/05/2026`, with the month first |
 | `date.toLocaleTimeString()` | `02:03:09 PM` |
 | `number.toLocaleString()` | `1234567.891`, without separators |
-| `a.localeCompare(b)` | Compares character codes, so `Z` comes before `a` and `é` comes after `z` |
 
 Write the format yourself:
 
@@ -49,14 +48,34 @@ export function formatTime(date: Date) {
 }
 ```
 
-To sort names without regard to case or accents, compare a simplified form:
+## Sort text
+
+`localeCompare` sorts text in the order that readers of a language expect. Without a locale, it uses the device's language:
 
 ```ts
-const simplified = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-
-const names = ["Zoe", "élan", "adam"];
-names.sort((a, b) => simplified(a).localeCompare(simplified(b)));
+const names = ["Zoe", "Édith", "adam"];
+names.sort((a, b) => a.localeCompare(b)); // adam, Édith, Zoe
 ```
+
+Pass a locale, options or both to change the order:
+
+```ts
+const tracks = ["Track 10", "Track 9"];
+tracks.sort((a, b) => a.localeCompare(b, undefined, { numeric: true })); // Track 9, Track 10
+
+const words = ["ö", "z", "o"];
+words.sort((a, b) => a.localeCompare(b, "sv")); // o, z, ö
+```
+
+To find text that differs only in case or accents, use `{ sensitivity: "base" }`. The result is `0` for a match:
+
+```ts
+"Édith".localeCompare("edith", undefined, { sensitivity: "base" }); // 0
+```
+
+`localeCompare` supports the options and [language tags](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/Collator/Collator) of `Intl.Collator`. An invalid tag or option throws a `RangeError`.
+
+The order comes from Android's own language data, so it does not add that data to your app. It can change slightly between Android versions. Do not save it or depend on it for identifiers. [Design exports](/design-export) and tests that run on your computer use US English.
 
 ## Differences in releases
 

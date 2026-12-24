@@ -1,5 +1,6 @@
 //! Runs JavaScript source in development builds.
 mod array;
+mod collation;
 mod commit;
 mod data_views;
 mod encoding;
@@ -281,6 +282,7 @@ fn install<'js>(ctx: &Ctx<'js>, bridge: Rc<Bridge>) -> rquickjs::Result<()> {
         })?)?;
         evaluate::<()>(ctx, INTL, "ink/intl.js")?;
     }
+    collation::install(ctx)?;
     data_views::install(ctx)
 }
 

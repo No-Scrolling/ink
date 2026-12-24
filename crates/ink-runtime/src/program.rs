@@ -13,6 +13,15 @@ pub struct Bytes {
     pub length: usize,
 }
 
+/// Text as a program holds it: UTF-16 units if `wide`, and otherwise Latin-1.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Text {
+    pub units: *const c_void,
+    pub length: usize,
+    pub wide: bool,
+}
+
 #[repr(C)]
 pub struct Host {
     pub context: *mut c_void,
@@ -33,6 +42,9 @@ pub struct HostCalls {
     pub now: unsafe extern "C" fn(*mut c_void) -> f64,
     pub url: unsafe extern "C" fn(*mut c_void, u32, Bytes, *const Bytes) -> Bytes,
     pub intl: unsafe extern "C" fn(*mut c_void, u32, Bytes, *const Bytes) -> Bytes,
+    pub locale: unsafe extern "C" fn(*mut c_void, u32, Bytes) -> Bytes,
+    pub collator: unsafe extern "C" fn(*mut c_void, Bytes) -> u32,
+    pub compare: unsafe extern "C" fn(*mut c_void, u32, *const Text, *const Text) -> i32,
 }
 
 /// One run of a program, with a heap and variables of its own.

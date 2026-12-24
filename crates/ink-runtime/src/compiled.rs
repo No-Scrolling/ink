@@ -14,9 +14,10 @@ use ink_protocol::Value;
 use crate::{
     Engine,
     bridge::{Bridge, Thrown},
+    collation,
     commit,
     host::NativeResult,
-    program::{ABI, Bytes, Entry, FAILED, Host, HostCalls, Instance, PENDING, Program},
+    program::{self, ABI, Bytes, Entry, FAILED, Host, HostCalls, Instance, PENDING, Program},
 };
 
 /// The instance a runtime is running, which other threads may interrupt.
@@ -180,6 +181,9 @@ static CALLS: HostCalls = HostCalls {
     now: ink_host_now,
     url: ink_host_url,
     intl: ink_host_intl,
+    locale: ink_host_locale,
+    collator: ink_host_collator,
+    compare: ink_host_compare,
 };
 
 // The host calls. Each `context` is the `State` of a live `Compiled`. A program linked with the
@@ -196,7 +200,6 @@ unsafe fn slice<'a>(bytes: Bytes) -> &'a [u8] {
     unsafe { std::slice::from_raw_parts(bytes.data, bytes.length) }
 }
 
-#[cfg(any(feature = "network", feature = "intl"))]
 unsafe fn text<'a>(bytes: Bytes) -> Result<&'a str, Thrown> {
     std::str::from_utf8(unsafe { slice(bytes) }).map_err(|_| Thrown::Type("string is not valid UTF-8".into()))
 }
@@ -311,4 +314,39 @@ unsafe extern "C" fn ink_host_intl(context: *mut c_void, operation: u32, request
     #[cfg(not(feature = "intl"))]
     let result = { let _ = (operation, request, value); None };
     answer(context, result)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_locale(_context: *mut c_void, question: u32, tag: Bytes) -> Bytes {
+    thread_local!(static ANSWER: RefCell<String> = const { RefCell::new(String::new()) });
+    match unsafe { text(tag) }.ok().and_then(|tag| collation::ask(question, tag)) {
+        Some(answer) => ANSWER.with_borrow_mut(|result| {
+            *result = answer;
+            borrow(result.as_bytes())
+        }),
+        None => Bytes { data: std::ptr::null(), length: 0 },
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_collator(_context: *mut c_void, tag: Bytes) -> u32 {
+    collation::open(unsafe { text(tag) }.unwrap_or_default())
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ink_host_compare(
+    _context: *mut c_void,
+    collator: u32,
+    a: *const program::Text,
+    b: *const program::Text,
+) -> i32 {
+    let [a, b] = [a, b].map(|text| unsafe {
+        let program::Text { units, length, wide } = *text;
+        if wide {
+            collation::Text::Wide(std::slice::from_raw_parts(units.cast(), length))
+        } else {
+            collation::Text::Latin1(std::slice::from_raw_parts(units.cast(), length))
+        }
+    });
+    collation::compare(collator, a, b) as i32
 }

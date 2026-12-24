@@ -16,7 +16,7 @@
         calls: Object.freeze({
             filter: uncurry(a.filter), sort: uncurry(a.sort), map: uncurry(a.map),
             join: uncurry(a.join), lower: uncurry(s.toLowerCase),
-            includes: uncurry(s.includes), localeCompare: uncurry(s.localeCompare),
+            includes: uncurry(s.includes), compareText: uncurry(s.localeCompare),
             dateParse: Date.parse.bind(Date), jsonParse: JSON.parse.bind(undefined),
             weakMapGet: uncurry(WeakMap.prototype.get), weakMapSet: uncurry(WeakMap.prototype.set),
             mapGet: uncurry(Map.prototype.get), mapSet: uncurry(Map.prototype.set)
