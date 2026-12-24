@@ -3,6 +3,8 @@
 
 #define HEAP_BYTES (512ull << 20)
 #define HEAP_LIMIT (128u << 20)
+// The part of that which large cells leave, so that a program can go on after it catches that one does not fit.
+#define HEAP_SPARE (4u << 20)
 // How much a program allocates between collections.
 #define LEAST_BETWEEN (8u << 20)
 #define MOST_BETWEEN (64u << 20)
@@ -32,6 +34,8 @@ typedef struct Heap {
   u32 used, lowest;
   u32 touched;            // Blocks from here on hold no memory.
   size_t allocated, limit, live;
+  // What the cell which the next one takes the place of holds, and by how much the two may exceed the limit.
+  size_t replaced, lent;
   // What `allocated` was when the host was last idle, and when it became that.
   size_t seen;
   double quiet_since;
@@ -55,7 +59,7 @@ INLINE u32 class_of(size_t bytes) {
   return SMALL_CLASSES + c;
 }
 
-// The first gap that is wide enough, so that blocks already in memory serve again.
+// The first gap that is wide enough, so that blocks already in memory serve again. 0 if there is none.
 static u32 take_blocks(u32 count) {
   u32 gap = 0;
   for (u32 i = H->lowest; i < H->used; i++) {
@@ -65,7 +69,7 @@ static u32 take_blocks(u32 count) {
     return i + 1 - count;
   }
   const u32 start = H->used - gap;
-  if (start + count > BLOCKS) out_of_memory();
+  if (start + count > BLOCKS) return 0;
   H->used = start + count;
   if (H->touched < H->used) H->touched = H->used;
   if (count == 1) H->lowest = H->used;
@@ -102,6 +106,7 @@ COLD static void next_run(u32 class) {
     return;
   }
   index = take_blocks(1);
+  if (!index) out_of_memory();
   Block* block = block_at(index);
   ALLOW(block, BLOCK_BYTES);
   memset(block, 0, BLOCK_BYTES);
@@ -119,12 +124,33 @@ COLD static void next_run(u32 class) {
   run->full = true;
 }
 
+// Whether a large cell fits beside what is alive, which is found again if that could help.
+static bool has_room(size_t bytes) {
+  const size_t most = HEAP_LIMIT - HEAP_SPARE + H->replaced;
+  if (bytes > HEAP_LIMIT) return false;
+  if (H->live + H->allocated + bytes > most && (H->live + bytes > most || H->allocated + bytes > HEAP_SPARE / 2)) {
+    gc_collect();
+    if (H->live + bytes > most) return false;
+  }
+  if (H->replaced > H->lent) H->lent = H->replaced;
+  return true;
+}
+
+static u32 take_room(u32 count) {
+  if (!has_room((size_t)count * BLOCK_BYTES)) return 0;
+  const u32 index = take_blocks(count);
+  if (index) return index;
+  gc_collect();
+  return take_blocks(count);
+}
+
 COLD static void* alloc_slow(size_t bytes) {
   if (H->allocated >= H->limit) gc_collect();
   if (bytes > cell_sizes[CLASSES - SMALL_CLASSES - 1]) {
     const u32 count = (bytes + BLOCK_HEADER + BLOCK_BYTES - 1) / BLOCK_BYTES;
-    if (bytes > HEAP_LIMIT) out_of_memory();
-    const u32 index = take_blocks(count);
+    const u32 index = take_room(count);
+    H->replaced = 0;
+    if (!index) js_error(PROTO_RANGE_ERROR, "Out of memory");
     Block* block = block_at(index);
     ALLOW(block, BLOCK_HEADER + bytes);
     memset(block, 0, BLOCK_HEADER + bytes);
@@ -164,6 +190,19 @@ static void* gc_alloc(size_t bytes, enum Kind kind) {
   ALLOW(cell, bytes - GAP);
   if (GAP) FORBID((u8*)cell + bytes - GAP, GAP);
   cell->kind = kind;
+  return cell;
+}
+
+// Memory for a cell that takes the place of `old`, which is garbage once its contents are copied. A program can
+// then fill the heap with one text or list, though both are alive for a moment.
+static void* gc_replace(size_t bytes, enum Kind kind, const void* old) {
+  if (old && in_heap(old)) {
+    u32 index = ((u8*)old - H->base) / BLOCK_BYTES;
+    if (H->state[index] == 3) index -= H->span[index];
+    if (H->state[index] == 2) H->replaced = (size_t)H->span[index] * BLOCK_BYTES;
+  }
+  void* cell = gc_alloc(bytes, kind);
+  H->replaced = 0;
   return cell;
 }
 
@@ -399,7 +438,8 @@ __attribute__((noinline)) static void collect_from(uintptr_t stack) {
   H->allocated = 0;
   // Collecting less often as more is alive keeps its cost for each new object the same.
   H->limit = live * 2 < LEAST_BETWEEN ? LEAST_BETWEEN : live * 2 > MOST_BETWEEN ? MOST_BETWEEN : live * 2;
-  if (live > HEAP_LIMIT) out_of_memory();
+  if (live <= HEAP_LIMIT) H->lent = 0;
+  else if (live > HEAP_LIMIT + H->lent) out_of_memory();
 }
 
 __attribute__((noinline)) static void gc_collect(void) {

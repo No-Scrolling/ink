@@ -243,6 +243,7 @@ typedef struct Instance {
   const InkHost* host;
   struct Out { u8* data; size_t length, capacity; } out;  // Messages being written.
   InkBytes in;                  // What is left of the one being read.
+  bool in_short;                // Whether only the start of each of its texts is wanted.
   u32 entry;
   bool failed, started;
   bool indexed;                 // Whether an object's shape has ever had an index for a name.

@@ -111,7 +111,7 @@ static void mark_program(void) {
 __attribute__((noreturn)) static void die(const char* message) {
   snprintf(S->message, sizeof S->message, "%s", message);
   S->failed = true;
-  unwind_to(&S->guard);
+  unwind_to(&S->guard, UINTPTR_MAX);
 }
 static bool host_stopped(void) { return __atomic_load_n(S->host->stopped, __ATOMIC_SEQ_CST); }
 
@@ -225,13 +225,43 @@ static int32_t start_body(void* context) {
 }
 static int32_t program_start(InkInstance* instance) { return enter(instance, start_body, NULL); }
 
+static Value read_message(InkBytes message, bool in_short) {
+  S->in = message;
+  S->in_short = in_short;
+  return read_value(*in_bytes(1));
+}
+
+// What the program gets in place of a message that there is no room for: an answer becomes one that failed, and
+// anything else is left out, as nothing waits for it.
+#define NO_ROOM "There is not enough memory for the answer"
+static Value refused_message(InkBytes message) {
+  const Value start = read_message(message, true);
+  if (!is_object(start) || !is_number(js_get(start, A_id)) || js_atom(string(js_string(js_get(start, A_type)))) != A_result) {
+    console_write(TEXT(error), 1, ARGUMENTS(string(str_latin("There was not enough memory for a message", 41))));  //? console_write
+    return UNDEFINED;
+  }
+  const Value answer = js_plain();
+  js_define(answer, A_type, TEXT(result), P_PLAIN);
+  js_define(answer, A_id, js_get(start, A_id), P_PLAIN);
+  js_define(answer, A_kind, TEXT(memory), P_PLAIN);
+  js_define(answer, A_message, string(str_latin(NO_ROOM, sizeof NO_ROOM - 1)), P_PLAIN);
+  return answer;
+}
+
 typedef struct Delivery { InkBytes message; const InkBytes* bytes; } Delivery;
 static int32_t receive_body(void* context) {
   const Delivery* input = context;
-  S->in = input->message;
-  const Value message = read_value(*in_bytes(1));
-  Value bytes = UNDEFINED;
-  if (input->bytes) bytes = typed_from_bytes(input->bytes->data, input->bytes->length);  //? UINT8
+  Value message, bytes = UNDEFINED;
+  Try frame;
+  if (js_try(&frame) == 0) {
+    message = read_message(input->message, false);
+    if (input->bytes) bytes = typed_from_bytes(input->bytes->data, input->bytes->length);  //? UINT8
+    js_leave(&frame);
+  } else {
+    message = refused_message(input->message);
+    if (is_undefined(message)) return INK_DONE;
+    bytes = UNDEFINED;
+  }
   js_run2(js_get(S->global, A___inkReceive), message, bytes);
   return INK_DONE;
 }
@@ -241,7 +271,18 @@ typedef struct Settlement { double id; const InkBytes *value, *kind, *message; i
 static Value optional_text(const InkBytes* text) { return text ? string(str_utf8(text->data, text->length)) : UNDEFINED; }
 static int32_t resolve_body(void* context) {
   const Settlement* result = context;
-  Value argv[5] = { number(result->id), optional_text(result->value), optional_text(result->kind), optional_text(result->message), result->retryable < 0 ? UNDEFINED : boolean(result->retryable) };
+  Value argv[5] = { number(result->id), UNDEFINED, UNDEFINED, UNDEFINED, result->retryable < 0 ? UNDEFINED : boolean(result->retryable) };
+  Try frame;
+  if (js_try(&frame) == 0) {
+    argv[1] = optional_text(result->value);
+    argv[2] = optional_text(result->kind);
+    argv[3] = optional_text(result->message);
+    js_leave(&frame);
+  } else {
+    argv[1] = UNDEFINED;
+    argv[2] = TEXT(memory);
+    argv[3] = string(str_latin(NO_ROOM, sizeof NO_ROOM - 1));
+  }
   const Value resolver = js_get(S->global, A___inkResolveNativeResult);
   if (is_callable(resolver)) { js_call(resolver, UNDEFINED, 5, argv); return INK_DONE; }
   // A program can take messages without Ink's SDK.

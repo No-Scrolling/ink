@@ -12,7 +12,7 @@ static u8* out_space(size_t size) {
     size_t capacity = out->capacity ? out->capacity : 4096;
     while (size > capacity - out->length) capacity *= 2;
     u8* data = realloc(out->data, capacity);
-    if (!data) out_of_memory();
+    if (!data) js_error(PROTO_RANGE_ERROR, "Out of memory");
     out->data = data;
     out->capacity = capacity;
   }
@@ -156,7 +156,9 @@ static u64 in_varint(void) {
   }
   return v;
 }
-static Str* in_text(size_t length) { return str_utf8(in_bytes(length), length); }
+// The start of a text says enough about a message that does not fit.
+#define SHORT_TEXT 256
+static Str* in_text(size_t length) { return str_utf8(in_bytes(length), S->in_short && length > SHORT_TEXT ? SHORT_TEXT : length); }
 
 static Value read_value(u8 tag) {
   switch (tag) {

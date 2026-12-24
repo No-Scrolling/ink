@@ -220,11 +220,10 @@ static void add_step(Shape* from, Shape* s) {
 static Shape* shape_add(Shape* from, Key key, u32 flags) {
   if (ATOM(key).index != NOT_INDEX) S->indexed = true;
   if (from->cell.flags & SHAPE_UNIQUE) {
+    // Room for the index comes first, because there may be none.
+    if (from->index && (from->cell.length + 1) * 2 > from->index->cell.length / 4) index_build(from, from->cell.length + 1);
     props_push(from, (Prop){ key, flags });
-    if (from->index) {
-      if (from->cell.length * 2 > from->index->cell.length / 4) index_build(from, from->cell.length);
-      else index_add(from, key, from->cell.length - 1);
-    }
+    if (from->index) index_add(from, key, from->cell.length - 1);
     return from;
   }
   Shape* step = find_step(from, from->proto, key, flags);
@@ -340,6 +339,12 @@ static void add_absent(Obj* o, CacheEntry* c, Value v) {
 
 INLINE Vector* vector_new(u32 length) {
   Vector* v = gc_alloc(sizeof(Vector) + (size_t)length * 8, K_VECTOR);
+  v->cell.length = length;
+  return v;
+}
+
+static Vector* vector_replace(u32 length, const Vector* old) {
+  Vector* v = gc_replace(sizeof(Vector) + (size_t)length * 8, K_VECTOR, old);
   v->cell.length = length;
   return v;
 }
