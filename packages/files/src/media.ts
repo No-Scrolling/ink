@@ -28,7 +28,9 @@ function decodePage(value: string): MediaPage {
   return page as MediaPage;
 }
 
-export function MediaPicker({ kind = "all", title = kind === "image" ? "Photos" : kind === "video" ? "Videos" : "Photos and videos", selectionOrder = "library", multiple = true, onSelect }: MediaPickerProps) {
+export function MediaPicker({ kind = "all", title: givenTitle, selectionOrder = "library", multiple = true, onSelect }: MediaPickerProps) {
+  // Not a default that reads `kind`, which would keep a release from knowing the kind, and so which permission it needs.
+  const title = givenTitle === undefined ? kind === "image" ? "Photos" : kind === "video" ? "Videos" : "Photos and videos" : givenTitle;
   const [items, setItems] = useState<MediaItem[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const toggleSelected = useCallback((id: string) => setSelected(previous => {

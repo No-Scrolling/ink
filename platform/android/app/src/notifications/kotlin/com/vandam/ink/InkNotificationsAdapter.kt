@@ -46,7 +46,7 @@ private class InkNotificationsAdapter(
         payload: String,
         complete: NativeResultHandler,
     ) {
-        if (activity == null && operation !in setOf("exact-status", "schedule", "cancel", "permission-status")) {
+        if (activity == null && operation !in setOf("exact-status", "show", "schedule", "cancel", "permission-status")) {
             complete(NativeResult.Failure(NativeErrorKind.UNAVAILABLE, "This notification operation requires an active app", false))
             return
         }
@@ -60,6 +60,7 @@ private class InkNotificationsAdapter(
                     Uri.parse("package:${activity.packageName}")))
                 complete(NativeResult.Success(""))
             }
+            "show" -> complete(NativeResult.Success(show(payload).toString()))
             "schedule" -> complete(NativeResult.Success(schedule(null, payload).toString()))
             "cancel" -> complete(NativeResult.Success(cancel(null, payload).toString()))
             "permission-status" -> complete(NativeResult.Success(permissionStatus()))
@@ -152,11 +153,27 @@ private class InkNotificationsAdapter(
         lightPush?.handleIntent(intent)
     }
 
-    private fun schedule(controller: Long?, payload: String): JSONObject {
-        val request = runCatching { LocalNotification.parse(JSONObject(payload)) }.getOrElse {
+    private fun show(payload: String): JSONObject = post(null, "show", payload, { it.put("delayMs", 0) }) { request ->
+        cancelNotificationAlarm(context, request.id)
+        presentNow(context, request.id)
+    }
+
+    private fun schedule(controller: Long?, payload: String): JSONObject = post(controller, "schedule", payload) { request ->
+        check(scheduleNotification(context, request.id, request.triggerAtMs, request.exact)) { "Scheduled notifications are not included in this app" }
+    }
+
+    /** Stores a notification for when it is tapped or has to be scheduled again, and hands it over. */
+    private fun post(
+        controller: Long?,
+        operation: String,
+        payload: String,
+        prepare: (JSONObject) -> JSONObject = { it },
+        deliver: (LocalNotification) -> Unit,
+    ): JSONObject {
+        val request = runCatching { LocalNotification.parse(prepare(JSONObject(payload))) }.getOrElse {
             return updateOperation(
                 controller,
-                "schedule",
+                operation,
                 runCatching { JSONObject(payload).optString("id") }.getOrDefault(""),
                 OperationError("invalid-request", it.message ?: "Invalid notification", false),
             )
@@ -165,26 +182,26 @@ private class InkNotificationsAdapter(
         if (permission != "granted") {
             return updateOperation(
                 controller,
-                "schedule",
+                operation,
                 request.id,
                 OperationError("permission-$permission", "Notification permission is $permission", false),
             )
         }
-        if (request.exact && !context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) {
+        if (operation == "schedule" && request.exact && !context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) {
             return updateOperation(controller, "schedule", request.id,
                 OperationError("permission-exact", "Exact alarm access has not been granted", false))
         }
         val error = runCatching {
             InkNotificationStore(context).upsert(request)
-            InkNotificationScheduler.schedule(context, request)
+            deliver(request)
         }.exceptionOrNull()
         return updateOperation(
             controller,
-            "schedule",
+            operation,
             request.id,
             error?.let {
                 val kind = if (it is NotificationCapacityException) "capacity" else "storage"
-                OperationError(kind, it.message ?: "Could not schedule notification", kind == "storage")
+                OperationError(kind, it.message ?: "Could not $operation notification", kind == "storage")
             },
         )
     }
@@ -202,7 +219,7 @@ private class InkNotificationsAdapter(
         }
         val error = runCatching {
             InkNotificationStore(context).remove(id)
-            InkNotificationScheduler.cancel(context, id)
+            cancelNotificationAlarm(context, id)
             InkNotificationPresenter.cancel(context, id)
         }.exceptionOrNull()
         return updateOperation(
@@ -463,36 +480,10 @@ internal class InkNotificationStore(context: Context) {
     }
 }
 
-private object InkNotificationScheduler {
-    fun schedule(context: Context, notification: LocalNotification) {
-        cancel(context, notification.id)
-        InkNotificationPresenter.cancel(context, notification.id)
-        if (notification.triggerAtMs <= System.currentTimeMillis()) {
-            InkNotificationPresenter.present(context, InkNotificationStore(context).markDisplayed(notification.id) ?: return)
-            return
-        }
-        val alarms = context.getSystemService(AlarmManager::class.java)
-        if (notification.exact) {
-            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, notification.triggerAtMs,
-                alarmIntent(context, notification.id))
-        } else {
-            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, notification.triggerAtMs,
-                alarmIntent(context, notification.id))
-        }
-    }
-
-    fun cancel(context: Context, id: String) {
-        context.getSystemService(AlarmManager::class.java).cancel(alarmIntent(context, id))
-    }
-
-    private fun alarmIntent(context: Context, id: String): PendingIntent = PendingIntent.getBroadcast(
-        context,
-        id.hashCode(),
-        Intent(context, InkNotificationAlarmReceiver::class.java)
-            .setData(Uri.parse("ink-notification://alarm/${Uri.encode(id)}"))
-            .putExtra(EXTRA_NOTIFICATION_ID, id),
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
+/** Shows a stored notification, and marks it as shown. */
+internal fun presentNow(context: Context, id: String) {
+    InkNotificationPresenter.cancel(context, id)
+    InkNotificationPresenter.present(context, InkNotificationStore(context).markDisplayed(id) ?: return)
 }
 
 internal object InkNotificationPresenter {
@@ -577,33 +568,10 @@ internal object InkNotificationPresenter {
     }
 }
 
-class InkNotificationAlarmReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        val id = intent.getStringExtra(EXTRA_NOTIFICATION_ID) ?: return
-        val notification = runCatching { InkNotificationStore(context).markDisplayed(id) }.getOrNull() ?: return
-        InkNotificationPresenter.present(context, notification)
-    }
-}
-
 class InkNotificationDismissReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra(EXTRA_NOTIFICATION_ID) ?: return
         runCatching { InkNotificationStore(context).remove(id) }
-    }
-}
-
-class InkNotificationBootReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
-            intent.action != AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) return
-        runCatching { InkNotificationStore(context).scheduled() }
-            .getOrDefault(emptyList())
-            .forEach { notification ->
-                if (!notification.exact || context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) {
-                    runCatching { InkNotificationScheduler.schedule(context, notification) }
-                        .onFailure { android.util.Log.w("InkNotifications", "Could not restore scheduled notification", it) }
-                }
-            }
     }
 }
 

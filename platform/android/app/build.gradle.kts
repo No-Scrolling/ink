@@ -98,11 +98,13 @@ val inkUsesCodeScanner = inkUses("code-scanner")
 val inkUsesBarcodeGenerate = inkUses("barcode-generate")
 val inkUsesImage = inkUses("image")
 val inkUsesMicrophonePermission = inkUses("microphone-permission")
-val inkUsesLocation = inkUses("location")
+val inkUsesLocationTracking = inkUses("location-tracking")
 val inkUsesNfc = inkUses("nfc")
 val inkUsesBackground = inkUses("background")
 val inkUsesConnectionsForeground = inkUses("connections-foreground")
 val inkUsesNotifications = inkUses("notifications")
+val inkUsesScheduledNotifications = inkUses("notifications-schedule")
+val inkUsesExactNotifications = inkUses("notifications-exact")
 val inkUsesOverlays = inkUses("overlays")
 val inkUsesApplicationOverlays = inkUses("overlays-application")
 val inkUsesAccessibilityOverlays = inkUses("overlays-accessibility-service")
@@ -171,6 +173,9 @@ val generateInkPermissionManifest by tasks.registering {
         "components",
         listOf(
             inkUsesNotifications.get(),
+            inkUsesScheduledNotifications.get(),
+            inkUsesExactNotifications.get(),
+            inkUsesLocationTracking.get(),
             inkUsesLightSdkRingtone.get(),
             inkUsesLightSdkPush.get(),
             inkUsesToolManager.get(),
@@ -204,7 +209,7 @@ val generateInkPermissionManifest by tasks.registering {
                 inkUsesOverlays.get() ||
                 inkUsesNotifications.get() ||
                 inkUsesLightSdkRingtone.get() || inkUsesLightSdkPush.get() || inkUsesToolManager.get() ||
-                inkUsesLocation.get() || inkUsesNfc.get() || inkUsesNetwork.get() ||
+                inkUsesLocationTracking.get() || inkUsesNfc.get() || inkUsesNetwork.get() ||
                 inkUsesDownloads.get() || inkUsesFiles.get() || inkAuthRedirectUri.get().isNotEmpty()
             if (hasInkComponents) {
                 val networkSecurity = if (inkUsesLightSdkPush.get() || inkUsesNetwork.get()) {
@@ -258,7 +263,7 @@ val generateInkPermissionManifest by tasks.registering {
                 appendLine("            <property android:name=\"android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE\" android:value=\"Display an interactive window over other apps at the user's request\" />")
                 appendLine("        </service>")
             }
-            if (inkUsesLocation.get()) {
+            if (inkUsesLocationTracking.get()) {
                 appendLine("        <service android:name=\"com.vandam.ink.InkLocationService\" android:exported=\"false\" android:foregroundServiceType=\"location\" />")
             }
             if (inkUsesNfc.get()) {
@@ -268,12 +273,16 @@ val generateInkPermissionManifest by tasks.registering {
                 appendLine("        </service>")
             }
             if (inkUsesNotifications.get()) {
-                appendLine("        <receiver android:name=\"com.vandam.ink.InkNotificationAlarmReceiver\" android:exported=\"false\" />")
                 appendLine("        <receiver android:name=\"com.vandam.ink.InkNotificationDismissReceiver\" android:exported=\"false\" />")
+            }
+            if (inkUsesScheduledNotifications.get()) {
+                appendLine("        <receiver android:name=\"com.vandam.ink.InkNotificationAlarmReceiver\" android:exported=\"false\" />")
                 appendLine("        <receiver android:name=\"com.vandam.ink.InkNotificationBootReceiver\" android:exported=\"true\">")
                 appendLine("            <intent-filter>")
                 appendLine("                <action android:name=\"android.intent.action.BOOT_COMPLETED\" />")
-                appendLine("                <action android:name=\"android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED\" />")
+                if (inkUsesExactNotifications.get()) {
+                    appendLine("                <action android:name=\"android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED\" />")
+                }
                 appendLine("            </intent-filter>")
                 appendLine("        </receiver>")
             }

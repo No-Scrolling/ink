@@ -62,7 +62,7 @@ Imports determine native modules automatically. Import `@ink/lightos` to include
 
 Use `[network] allow_cleartext = true` only when your app needs unencrypted HTTP. See [Network](/network). Configure background entry points and authentication redirects on their module pages.
 
-The top-level `capabilities` array remains an advanced override for app-local native extensions. Ordinary apps do not need to repeat imported features there. Existing `network-cleartext` entries can be replaced with the network policy above.
+The top-level `capabilities` array remains an advanced override for app-local native extensions. Ordinary apps do not need to repeat imported features there. List each part your own code needs: `location` does not include `location-tracking`, `notifications` does not include `notifications-schedule` or `notifications-exact`, and `media-library` does not include `media-images` or `media-videos`. Existing `network-cleartext` entries can be replaced with the network policy above.
 
 Android asks users to confirm each photo an app rotates or deletes. Add `capabilities = ["media-location"]` to let users turn this off over ADB. After the user allows photo and video access, run:
 

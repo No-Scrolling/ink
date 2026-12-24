@@ -174,7 +174,7 @@ test.concurrent("media location is an explicit opt-in for media changes", async 
   await withProject(async root => {
     await writeFile(resolve(root, "ink.toml"), 'name = "Compiler contract"\npackage = "dev.ink.compilercontract"\ncapabilities = ["media-location"]\n');
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external", "files", "image", "media-library", "media-library-manage", "media-location"] });
+    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external", "files", "image", "media-images", "media-library", "media-library-manage", "media-location"] });
   });
 }, 60_000);
 

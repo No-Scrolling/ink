@@ -39,7 +39,7 @@ kotlin {
     sourceSets.getByName("main").kotlin.apply {
         setSrcDirs(listOf("src", "../../../platform/android/app/src/main/kotlin", "../../../platform/android/app/src/network/kotlin",
             "../../../platform/android/app/src/audioPlayback/kotlin", "../../../platform/android/app/src/audioDetached/kotlin", "../../../platform/android/app/src/lightSdkPush/kotlin",
-            "../../../platform/android/app/src/notifications/kotlin", "../../../platform/android/app/src/crypto/kotlin",
+            "../../../platform/android/app/src/notifications/kotlin", "../../../platform/android/app/src/notificationsSchedule/kotlin", "../../../platform/android/app/src/crypto/kotlin",
             "../../../platform/android/app/src/noBackground/kotlin", "../../../platform/android/app/src/lightSdkToolManager/kotlin",
             "../../../platform/android/app/src/vibration/kotlin", "../../../platform/android/app/src/lightSdk/kotlin",
             "../../../platform/android/app/src/noLightSdkRingtone/kotlin", "../../../platform/android/app/src/contacts/kotlin",
@@ -57,7 +57,7 @@ kotlin {
             "**/InkAudioService.kt", "**/VoiceAudioProcessor.kt", "**/QuietAudioProcessor.kt",
             "**/AudioSource.kt", "**/InkMediaSources.kt", "**/AudioContractProvider.kt",
             "**/PushContracts.kt", "**/InkLightPushAdapter.kt", "**/LightPushAdapter.kt",
-            "**/InkNotificationsAdapter.kt", "**/NotificationsAdapter.kt", "**/InkCipher.kt",
+            "**/InkNotificationsAdapter.kt", "**/InkNotificationSchedule.kt", "**/NotificationsAdapter.kt", "**/InkCipher.kt",
             "**/ToolManagerContracts.kt", "**/ToolManagerAdapter.kt", "**/InkSharedFiles.kt", "**/InkToolManagerAdapter.kt",
             "**/NoBackgroundAdapter.kt", "**/BackgroundAdapter.kt",
             "**/VibrationContracts.kt", "**/VibrationAdapter.kt", "**/InkVibrationAdapter.kt",
