@@ -1322,7 +1322,7 @@ export class Flow {
         const value = node.argument ? this.#expression(node.argument) : UNDEFINED, func = this.#unit.func!;
         if (func.async) { this.#escape(value); return ANY; }
         const generator = this.#thing(func.node, "generator", made => { made.base = "Generator"; });
-        if (!node.delegate) { this.#give(this.#inside(generator, "items"), value); return this.#read(this.#inside(generator, "sent")); }
+        if (!node.delegate) { this.#give(this.#inside(generator, "items"), value); return all(this.#read(this.#inside(generator, "sent")), UNDEFINED); }
         this.#give(this.#inside(generator, "items"), this.#iterate(value));
         const into = new Value();
         for (const each of value.objects ?? []) if (each.base === "Generator") into.take(this.#read(this.#inside(each, "returned"))); else { if (each.base !== "Array" || each.prototype) this.#escapeThing(each); into.take(ANY); }

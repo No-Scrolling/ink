@@ -32,3 +32,11 @@ test("a number's format runs the getters of its options", () => {
     var result = [format(0.5, of("percent")), format(3, { style: "currency", get currency() { return "GBP"; } })];
   `)).toEqual(["50%", "£3.00"]);
 });
+
+test("a generator gets nothing from a loop, and goes on after that", () => {
+  expect(run(`// app.js
+    function* steps() { const sent = yield "first"; if (sent === undefined) yield "second"; yield "third"; }
+    var result = [];
+    for (const step of steps()) result.push(step === "first" ? 1 : step === "second" ? 2 : 3);
+  `)).toEqual([1, 2, 3]);
+});
