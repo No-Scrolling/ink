@@ -569,6 +569,8 @@ export class Flow {
     }
     this.#give(from, value);
     if (value.any) this.#others(into);
+    // Text has a property for each of its characters.
+    else if (value.kinds & STRING || [...value.consts ?? []].some(each => typeof each === "string")) this.#give(this.#others(into), TEXT);
     for (const each of value.objects ?? []) {
       this.#read(each.form);
       for (const { get } of each.accessors?.values() ?? []) if (get) this.#call(this.#read(get), thing(each), { list: [] }, each.node);
@@ -1818,7 +1820,10 @@ export class Flow {
     add("String.split", function (self, args, node, make) {
       this.#convert(self); this.#escape(every(args));
       const text = self.only?.is, by = args.list.length === 1 ? args.list[0].only?.is : undefined;
-      return this.#array(node, make, typeof text === "string" && typeof by === "string" ? constant(...text.split(by)) : TEXT);
+      if (typeof text === "string" && typeof by === "string") return this.#array(node, make, constant(...text.split(by)));
+      // What a group of a regular expression did not match is in it too.
+      const first = argument(args, 0);
+      return this.#array(node, make, first.any || first.objects?.size ? all(TEXT, UNDEFINED) : TEXT);
     });
     handlers.String = handlers[":String"];
     handlers.Number = handlers[":Number"];
@@ -1863,6 +1868,8 @@ export class Flow {
       for (const each of target.objects ?? []) {
         if (each.builtin) { this.#patch(each, names); this.#escape(given); continue; }
         if (!simple || isList(each) || names.some(name => hasPower(each, name)) || each.func && names.some(name => name === "name" || name === "length")) { this.#escapeThing(each); this.#escape(given); continue; }
+        // Without a value, a new property is `undefined`.
+        if (![...given.objects ?? []].every(one => one.sure.has("value"))) for (const name of names) this.#give(this.#property(each, name), UNDEFINED);
         for (const name of names) for (const part of ["value", "get", "set"]) {
           if (![...given.objects ?? []].some(one => this.#mentions(one, part))) continue;
           const value = this.#member(given, part);

@@ -40,3 +40,18 @@ test("a generator gets nothing from a loop, and goes on after that", () => {
     for (const step of steps()) result.push(step === "first" ? 1 : step === "second" ? 2 : 3);
   `)).toEqual([1, 2, 3]);
 });
+
+test("a group that did not match is undefined in what split gives", () => {
+  expect(run(`// app.js\nvar result = "a1b".split(/(x)|1/).map(part => part === undefined ? "none" : part);`)).toEqual(["a", "none", "b"]);
+});
+
+test("objects get the characters of text that is copied into them", () => {
+  expect(run(`// app.js
+    const assigned = Object.assign({}, "ab"), { 0: first, ...rest } = "abc";
+    var result = [assigned[1] ? "assigned" : "", rest[2] ? "rest" : ""];
+  `)).toEqual(["assigned", "rest"]);
+});
+
+test("a property that is defined without a value is there", () => {
+  expect(run(`// app.js\nconst made = {};\nObject.defineProperty(made, "x", { enumerable: true });\nvar result = ["x" in made, made.x === undefined];`)).toEqual([true, true]);
+});
