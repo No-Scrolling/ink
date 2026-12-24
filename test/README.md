@@ -32,7 +32,7 @@ Android suites also work with a headless emulator. Start `emulator -avd Light_Ph
 | `android-app` | Public store, network, background and overlay SDKs through a real Android app, Rust/JNI and Kotlin, from a release APK or, with `--engine quickjs`, a development one. Uses SQLite, a local HTTP server and process restarts. See `android/app.md`. |
 | `conformance` | A slice of test262 on either engine, through Ink's compiler and `AppRuntime`. See [conformance/README.md](conformance/README.md). |
 | `random` | Random programs that must give the same output on both engines. They run on their own with `bun test/random/run.ts` and `bun test/random/components.ts`. See [random/README.md](random/README.md). |
-| `leave-out` | Many small apps with one element or property each, bundled as releases. Each runs with everything and then without what its release leaves out, and must draw and do the same. It compares scenes and events, not pixels. Bundling the apps takes about 10 minutes of processor time. |
+| `leave-out` | Many small apps with one element or property each, bundled as releases. Each runs with everything and then without what its release leaves out, and must draw and do the same. It compares scenes and events, not pixels. It takes about 20 seconds. |
 | `web-platform` | The Web Platform Tests for URLs and streams, bundled with `@ink/network` and run by `AppRuntime` on either engine. See [web-platform/README.md](web-platform/README.md). |
 | `visual` | Saved pixels from the real Android renderer, compared with explicitly reviewed references. Requires prior approval; see `visual/README.md`. |
 

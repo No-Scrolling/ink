@@ -4,9 +4,10 @@
 import { parseArgs } from "node:util";
 import { mkdir, readFile, rm, writeFile, appendFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
 import { excluded, load, select, type Test } from "./load";
-import { programCompiler, programFlags } from "../native/program";
+import { programFlags } from "../native/program";
 
 const { values } = parseArgs({
   options: {
@@ -14,7 +15,7 @@ const { values } = parseArgs({
     filter: { type: "string" },
     release: { type: "boolean" },
     update: { type: "boolean" },
-    jobs: { type: "string", default: "5" },
+    jobs: { type: "string", default: String(availableParallelism()) },
   },
 });
 const engine = values.engine!;
@@ -28,11 +29,14 @@ const runner = process.env.INK_TEST_RUNNER ?? resolve(root, "target/ink-dev/ink-
 const jobs = Number(values.jobs);
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a positive number.");
 // Compiled tests share a library in groups, because macOS takes a while to check each new one.
-const groupSize = 10;
-// Most tests compile without optimisation to save time.
-const quickFlags = ["-O0"];
+const groupSize = 40;
+// Most tests compile without optimisation, and with clang's fastest way to write machine code, to save time.
+const quickFlags = ["-O0", "-mllvm", "-global-isel=0", "-mllvm", "-fast-isel"];
 // The flags of release apps, as in `crates/ink-cli/src/app-build.rs`.
 const releaseFlags = ["-Os", "-mllvm", "-inline-threshold=10", "-fvisibility=hidden", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-mno-outline", "-fno-ident"];
+// On macOS /usr/bin/cc looks up the real compiler each time, which this does once.
+const xcrun = (...argv: string[]) => Bun.spawnSync(["/usr/bin/xcrun", ...argv]).stdout.toString().trim();
+const cc = process.platform === "darwin" ? [xcrun("--find", "clang"), "-isysroot", xcrun("--show-sdk-path")] : ["/usr/bin/cc"];
 // One test in this many also runs with the release flags.
 const sampleInterval = 20;
 
@@ -67,7 +71,7 @@ const cacheFile = join(output, `${engine}.cache`);
 let tools: string;
 
 async function openCache() {
-  const compiler = engine === "compiled" ? (await spawn(["/usr/bin/cc", "--version"], 10_000)).stdout : "";
+  const compiler = engine === "compiled" ? (await spawn([...cc, "--version"], 10_000)).stdout : "";
   tools = sha(await readFile(runner), compiler);
   if (!existsSync(cacheFile)) return;
   for (const line of (await readFile(cacheFile, "utf8")).split("\n")) {
@@ -106,7 +110,15 @@ const keyOf = (test: Test, flags: string[], program: string) =>
 // A program's name is all that differs between the C of a test in one place in a group and in another.
 const programName = /(#define INK_PROGRAM |\bink_program_)p\d+\b/g;
 
-async function execute(group: Test[], id: string, flags: string[]): Promise<Outcome[]> {
+function compileWith(compiler: Worker, script: string, name: string) {
+  return new Promise<{ source?: string; failure?: string }>((resolve, reject) => {
+    compiler.onmessage = ({ data }) => resolve(data);
+    compiler.onerror = ({ message }) => reject(new Error(message));
+    compiler.postMessage({ script, name });
+  });
+}
+
+async function execute(group: Test[], id: string, flags: string[], compiler?: Worker): Promise<Outcome[]> {
   const directory = join(work, id);
   await mkdir(directory);
   try {
@@ -116,32 +128,33 @@ async function execute(group: Test[], id: string, flags: string[]): Promise<Outc
       const name = `p${index}`;
       const script = join(directory, `${name}.js`);
       await writeFile(script, test.script);
-      if (engine === "quickjs") {
+      if (!compiler) {
         const key = keyOf(test, [], test.script);
         outcomes[index] = cache.get(key) ?? await run(test, key, [script]);
         continue;
       }
       const source = join(directory, `${name}.c`);
-      const compiled = await spawn([process.execPath, programCompiler, script, source, name], 600_000);
-      if (compiled.code !== 0) {
-        outcomes[index] = failedStep("compiler", compiled);
+      const compiled = await compileWith(compiler, script, name);
+      if (compiled.source === undefined) {
+        outcomes[index] = { failure: `compiler: ${compiled.failure}` };
         continue;
       }
-      const key = keyOf(test, flags, (await readFile(source, "utf8")).replace(programName, "$1app"));
+      const key = keyOf(test, flags, compiled.source.replace(programName, "$1app"));
       const cached = cache.get(key);
       if (cached) {
         outcomes[index] = cached;
         continue;
       }
+      await writeFile(source, compiled.source);
       const object = join(directory, `${name}.o`);
-      const result = await spawn(["/usr/bin/cc", ...programFlags, ...flags, "-w", "-fPIC", "-ffp-contract=off", "-c", source, "-o", object], 600_000);
+      const result = await spawn([...cc, ...programFlags, ...flags, "-w", "-fPIC", "-ffp-contract=off", "-c", source, "-o", object], 600_000);
       if (result.code !== 0) outcomes[index] = failedStep("C compiler", result);
       else built.push({ index, name, key, object });
     }
     if (!built.length) return outcomes;
     const extension = process.platform === "darwin" ? "dylib" : "so";
     const link = (objects: string[], library: string) =>
-      spawn(["/usr/bin/cc", "-shared", "-fPIC", ...objects, "-o", library, "-lm"], 600_000);
+      spawn([...cc, "-shared", "-fPIC", ...objects, "-o", library, "-lm"], 600_000);
     const shared = join(directory, `group.${extension}`);
     const together = (await link(built.map(program => program.object), shared)).code === 0;
     for (const { index, name, key, object } of built) {
@@ -166,16 +179,16 @@ async function execute(group: Test[], id: string, flags: string[]): Promise<Outc
 async function executeAll(tests: Test[], phase: string, flags: string[]) {
   const size = engine === "compiled" ? groupSize : 1;
   const groups = Array.from({ length: Math.ceil(tests.length / size) }, (_, index) => tests.slice(index * size, (index + 1) * size));
-  return (await pool(groups, (group, index) => execute(group, `${phase}-${index}`, flags))).flat();
+  return (await pool(groups, (group, index, job) => execute(group, `${phase}-${index}`, flags, compilers[job]))).flat();
 }
 
-async function pool<T, R>(items: T[], run: (item: T, index: number) => Promise<R>) {
+async function pool<T, R>(items: T[], run: (item: T, index: number, job: number) => Promise<R>) {
   const results = new Array<R>(items.length);
   let next = 0, done = 0, reported = Date.now();
-  await Promise.all(Array.from({ length: jobs }, async () => {
+  await Promise.all(Array.from({ length: jobs }, async (_, job) => {
     while (next < items.length) {
       const index = next++;
-      results[index] = await run(items[index], index);
+      results[index] = await run(items[index], index, job);
       done++;
       if (Date.now() - reported > 30_000) {
         reported = Date.now();
@@ -200,6 +213,7 @@ for (const [reason, count] of [...excluded].sort((a, b) => b[1] - a[1])) console
 await openCache();
 
 const started = Date.now();
+const compilers = engine === "compiled" ? Array.from({ length: jobs }, () => new Worker(new URL("compile.ts", import.meta.url).href)) : [];
 const flags = values.release ? releaseFlags : quickFlags;
 const results = await executeAll(tests, "main", flags);
 const failures = new Map(tests.flatMap((test, index) =>
@@ -217,6 +231,7 @@ if (engine === "compiled" && !values.release) {
     }
   }
 }
+for (const compiler of compilers) compiler.terminate();
 await rm(work, { recursive: true, force: true });
 await writeFile(join(output, `${engine}-failures.json`), JSON.stringify(Object.fromEntries(failures), null, 1) + "\n");
 

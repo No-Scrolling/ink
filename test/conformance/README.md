@@ -12,11 +12,11 @@ bun run test conformance
 bun run test conformance --engine quickjs
 ```
 
-The suite is not part of the default suites. On a 12-core Mac, QuickJS takes under a minute. The compiled engine takes about 18 minutes with nine jobs. Later runs are faster, because only tests whose generated C changed are built and run again.
+The suite is not part of the default suites. On a 12-core Mac, QuickJS takes under a minute. The compiled engine takes about eight minutes. Later runs are faster, because only tests whose generated C changed are built and run again. When none changed, a run takes about 30 seconds.
 
 Add `--filter TEXT` to run the tests whose path contains the text.
 
-The runner uses five jobs. To change that, add `--jobs N` to `bun test/conformance/run.ts`. Compiled tests share a library in groups of ten, because macOS takes a while to check each new library. Each test still compiles on its own, the way an app does, and runs its own program in its own process.
+The runner uses as many jobs as there are processors. To change that, add `--jobs N` to `bun test/conformance/run.ts`. Compiled tests share a library in groups of 40, because macOS takes a while to check each new library. One loaded compiler compiles many tests, but each still becomes a program of its own, the way an app does, and runs its own program in its own process.
 
 ## What the suite checks
 
@@ -26,7 +26,7 @@ The runner uses five jobs. To change that, add `--jobs N` to `bun test/conforman
 
 Each test runs in its own process, so a crash or a hang fails only that test. Both engines run tests as strict code, which is how they run apps.
 
-Most compiled tests build with `-O0` to save time. One test in 20 also builds with the flags of release apps, and a run fails if the two builds disagree. Add `--release` to build every test with the release flags:
+Most compiled tests build with `-O0` and the fastest of clang's code generators to save time. One test in 20 also builds with the flags of release apps, and a run fails if the two builds disagree. Add `--release` to build every test with the release flags:
 
 ```sh
 bun test/conformance/run.ts --release

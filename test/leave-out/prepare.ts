@@ -106,7 +106,7 @@ if (await Bun.spawn(["cargo", "build", "--profile", "ink-dev", "-p", "ink-compil
 await rm(output, { recursive: true, force: true });
 const names = Object.keys(views);
 let next = 0;
-await Promise.all(Array.from({ length: Math.min(8, availableParallelism()) }, async () => {
+await Promise.all(Array.from({ length: availableParallelism() }, async () => {
   while (next < names.length) {
     const name = names[next++], view = views[name], directory = resolve(output, name);
     const used = [...new Set(view.match(/<[A-Z]\w+/g)?.map(tag => tag.slice(1)))], whole = screens.has(used[0]) || /Playing|Picker/.test(view);
@@ -118,9 +118,9 @@ await Promise.all(Array.from({ length: Math.min(8, availableParallelism()) }, as
     await symlink(dirname(Bun.resolveSync("react/package.json", resolve(root, "packages/ink"))), resolve(directory, "node_modules/react"));
     await Bun.write(resolve(directory, "ink.toml"), 'name = "Leave out"\npackage = "dev.ink.leaveout"\n');
     await Bun.write(resolve(directory, "package.json"), '{ "name": "leave-out", "private": true, "dependencies": { "ink": "workspace:*", "react": "19.2.8" } }\n');
-    await Bun.write(resolve(directory, "tsconfig.json"), '{ "compilerOptions": { "jsx": "react-jsx", "module": "ESNext", "moduleResolution": "bundler", "target": "ES2022", "noEmit": true, "skipLibCheck": true } }\n');
-    await Bun.write(resolve(directory, "app/index.tsx"), `// @ts-nocheck
-import { cloneElement, createElement, useState } from "react";
+    // Types are not what this tests, and checking them would take most of the time.
+    await Bun.write(resolve(directory, "tsconfig.json"), '{ "compilerOptions": { "noCheck": true, "noResolve": true, "types": [], "jsx": "react-jsx", "module": "ESNext", "moduleResolution": "bundler", "target": "ES2022", "noEmit": true, "skipLibCheck": true } }\n');
+    await Bun.write(resolve(directory, "app/index.tsx"), `import { cloneElement, createElement, useState } from "react";
 import { ${[...imports].join(", ")} } from "ink";
 import { onNativeMessage } from "ink/native";
 ${/\bsettings\b/.test(view) ? 'import { settings } from "ink/icons";\n' : ""}
