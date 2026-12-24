@@ -13,7 +13,7 @@ These globals are `undefined` in development builds and releases:
 
 | API | Use instead |
 | --- | --- |
-| `Intl`, `Temporal` | Write formats in your code. See [Format dates and numbers](#format-dates-and-numbers). |
+| `Temporal` | `Date`, and `Intl` to [format dates](#format-dates-and-numbers) |
 | `crypto` | [`@ink/crypto`](/crypto) encrypts text. It does not replace the Web Crypto API. |
 | `window`, `document`, `DOMParser` | [Ink components](/screens) |
 | `localStorage`, `indexedDB` | [Store](/store) or [Data](/data) |
@@ -30,23 +30,44 @@ These globals are `undefined` in development builds and releases:
 
 ## Format dates and numbers
 
-Without `Intl`, these methods ignore the locale and options that you pass:
-
-| Method | Result |
-| --- | --- |
-| `date.toLocaleDateString()` | `01/05/2026`, with the month first |
-| `date.toLocaleTimeString()` | `02:03:09 PM` |
-| `number.toLocaleString()` | `1234567.891`, without separators |
-
-Write the format yourself:
+`toLocaleString`, `toLocaleDateString` and `toLocaleTimeString` follow the locale and options that you pass. Without them, they use the device's language and time zone:
 
 ```ts
-const twoDigits = (value: number) => String(value).padStart(2, "0");
+const date = new Date("2026-05-01T13:05:00Z");
 
-export function formatTime(date: Date) {
-  return `${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}`;
-}
+date.toLocaleDateString("en-GB", { dateStyle: "long", timeZone: "UTC" }); // 1 May 2026
+date.toLocaleTimeString("en-GB", { timeStyle: "short", timeZone: "America/New_York" }); // 09:05
+(1234.5).toLocaleString("en-GB", { style: "currency", currency: "GBP" }); // £1,234.50
 ```
+
+To format many values in the same way, keep a formatter from `Intl`:
+
+```ts
+const days = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+
+days.format(-1, "day"); // yesterday
+```
+
+`Intl` has these members:
+
+| Member | Not available |
+| --- | --- |
+| `Collator` | None |
+| `DateTimeFormat` | None |
+| `NumberFormat` | `formatRange`, `formatRangeToParts` |
+| `PluralRules` | `selectRange` |
+| `RelativeTimeFormat` | None |
+| `getCanonicalLocales` | None |
+
+`Intl.DisplayNames`, `Intl.DurationFormat`, `Intl.ListFormat`, `Intl.Locale`, `Intl.Segmenter` and `Intl.supportedValuesOf` are `undefined`. An invalid locale, time zone or option throws a `RangeError`.
+
+The text comes from Android's own language data, so it does not add that data to your app. This has some effects:
+
+- Spaces, punctuation and abbreviations can change between Android versions. Do not save the text, compare it or read values back from it.
+- The language decides between a 12-hour and a 24-hour clock. The device's **Use 24-hour format** setting has no effect. To choose, pass `hour12`.
+- For Thai, Persian and other languages with a calendar of their own, Android uses the Gregorian calendar. To choose another, add it to the locale, for example `th-u-ca-buddhist`.
+
+[Design exports](/design-export) and tests that run on your computer use US English unless you pass a locale. On Linux, there is no language data, so dates and numbers have one plain English form and only the computer's own time zone and UTC are correct.
 
 ## Sort text
 

@@ -39,8 +39,7 @@ import { Stack, Text } from "ink";
 import { defineOverlay } from "@ink/overlays";
 
 function currentTime() {
-  const now = new Date();
-  return [now.getHours(), now.getMinutes()].map(value => String(value).padStart(2, "0")).join(":");
+  return new Date().toLocaleTimeString([], { timeStyle: "short" });
 }
 
 function LockScreen({ battery }: { battery: number }) {
