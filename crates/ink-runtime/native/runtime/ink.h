@@ -41,6 +41,21 @@ i32 unorm2_normalize(const void* form, const u16* from, i32 length, u16* to, i32
 #define likely(x) __builtin_expect(!!(x), 1)
 #define unlikely(x) __builtin_expect(!!(x), 0)
 #define COLD __attribute__((cold, noinline))
+
+// AddressSanitizer knows nothing of this heap, or of stacks that a program switches between. A build with it
+// is told here what is in use, and leaves a gap after each cell. See "Check memory and types" in ../README.md.
+#if __has_feature(address_sanitizer)
+#include <sanitizer/asan_interface.h>
+#define GAP 16
+#define UNCHECKED __attribute__((no_sanitize("address")))
+#define ALLOW(from, bytes) __asan_unpoison_memory_region(from, bytes)
+#define FORBID(from, bytes) __asan_poison_memory_region(from, bytes)
+#else
+#define GAP 0
+#define UNCHECKED
+#define ALLOW(from, bytes) ((void)0)
+#define FORBID(from, bytes) ((void)0)
+#endif
 #define INLINE __attribute__((always_inline)) static inline
 
 // Values

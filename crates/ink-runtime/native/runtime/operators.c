@@ -3,6 +3,27 @@
 // Runs in every turn of a loop, so that the host can stop a program that never returns.
 INLINE void js_poll(void) { js_enter(); }
 
+// For tests: stops a program at a value of a kind that the compiler did not expect. The bits are those of `T` in ../lower.ts.
+__attribute__((noinline)) static void js_expect(Value v, u32 kinds) {
+  u32 kind = 0;
+  if (is_number(v)) {
+    const double d = to_double(v);
+    // An int can be held as one, which has no -0.
+    kind = d == (i32)d && !(d == 0 && signbit(d)) ? 8 | 16 : 16;
+  } else switch (tag(v)) {
+    case T_UNDEFINED: kind = v == UNDEFINED ? 1 : 0; break;
+    case T_NULL: kind = 2; break;
+    case T_BOOL: kind = 4; break;
+    case T_STRING: kind = 32; break;
+    case T_SYMBOL: kind = 64; break;
+    case T_BIGINT: kind = 128; break;
+    default: kind = is_kind(v, K_ARRAY) ? OBJ(v)->cell.flags & ARRAY_ARGUMENTS ? 1024 : 256 : is_kind(v, K_FUNCTION) ? 512 : 1024;
+  }
+  if (kind & kinds) return;
+  fprintf(stderr, "js_expect: a value of kind %u where the compiler expected %u\n", kind, kinds);
+  __builtin_trap();
+}
+
 static Value js_cell(Value v) {
   Box* box = gc_alloc(sizeof(Box), K_CELL);
   box->value = v;

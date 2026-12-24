@@ -96,11 +96,14 @@ COLD static void next_run(u32 class) {
     run->end = (u8*)cell_start(block, cell);
     run->block = index;
     run->cell = cell;
+    ALLOW(run->next, run->end - run->next);
     memset(run->next, 0, run->end - run->next);
+    FORBID(run->next, run->end - run->next);
     return;
   }
   index = take_blocks(1);
   Block* block = block_at(index);
+  ALLOW(block, BLOCK_BYTES);
   memset(block, 0, BLOCK_BYTES);
   block->cell = class < SMALL_CLASSES ? (class + 1) * 16 : cell_sizes[class - SMALL_CLASSES];
   block->count = (BLOCK_BYTES - BLOCK_HEADER) / block->cell;
@@ -111,6 +114,7 @@ COLD static void next_run(u32 class) {
   H->state[index] = 1;
   run->next = (u8*)block + BLOCK_HEADER;
   run->end = run->next + (size_t)block->count * block->cell;
+  FORBID(run->next, BLOCK_BYTES - BLOCK_HEADER);
   run->block = index;
   run->full = true;
 }
@@ -122,7 +126,9 @@ COLD static void* alloc_slow(size_t bytes) {
     if (bytes > HEAP_LIMIT) out_of_memory();
     const u32 index = take_blocks(count);
     Block* block = block_at(index);
+    ALLOW(block, BLOCK_HEADER + bytes);
     memset(block, 0, BLOCK_HEADER + bytes);
+    FORBID((u8*)block + BLOCK_HEADER + bytes, (size_t)count * BLOCK_BYTES - BLOCK_HEADER - bytes);
     H->state[index] = 2;
     H->span[index] = count;
     for (u32 i = 1; i < count; i++) { H->state[index + i] = 3; H->span[index + i] = i; }
@@ -143,6 +149,7 @@ COLD static void* alloc_slow(size_t bytes) {
 // Zeroed memory for a cell. Collecting happens only here.
 static void* gc_alloc(size_t bytes, enum Kind kind) {
   Cell* cell;
+  bytes += GAP;
 #ifdef COLLECT_EVERY
   // For tests: collecting this often finds the values that marking misses.
   static u32 count;
@@ -154,6 +161,8 @@ static void* gc_alloc(size_t bytes, enum Kind kind) {
     if (likely(run->next != run->end)) { cell = (Cell*)run->next; run->next += rounded; }
     else cell = alloc_slow(bytes);
   } else cell = alloc_slow(bytes);
+  ALLOW(cell, bytes - GAP);
+  if (GAP) FORBID((u8*)cell + bytes - GAP, GAP);
   cell->kind = kind;
   return cell;
 }
@@ -176,7 +185,7 @@ INLINE bool in_heap(const void* p) { return (size_t)((u8*)p - H->base) < HEAP_BY
 INLINE void mark_name(Key key) { if (key >= ATOM_COUNT && key < S->atom_count) mark(S->atoms[key].value); }
 
 // Either half of a word can be a key.
-static void mark_stack(uintptr_t from, uintptr_t to) {
+UNCHECKED static void mark_stack(uintptr_t from, uintptr_t to) {
   for (const u64* word = (const u64*)((from + 7) & ~7ull); (uintptr_t)word < to; word++) {
     mark_word(*word);
     mark_name((Key)*word);
@@ -204,7 +213,7 @@ INLINE void mark(Value v) {
 }
 
 // Marks the cell that a word from the stack may point at, or into.
-static void mark_word(u64 word) {
+UNCHECKED static void mark_word(u64 word) {
   u8* p = pointer(word);
   if (!in_heap(p)) return;
   u32 index = (p - H->base) / BLOCK_BYTES;
@@ -313,7 +322,7 @@ static bool prune(Shape* shape) {
 
 // Clears the kind of each cell that the last collection found dead and nobody has been given since. What it
 // points at may belong to others by now, so an old pointer to it on the stack must not bring it back.
-ONCE static void forget_dead(void) {
+UNCHECKED ONCE static void forget_dead(void) {
   for (u32 class = 0; class < CLASSES; class++) {
     const Run* run = &H->runs[class];
     if (run->full) continue;
@@ -325,6 +334,24 @@ ONCE static void forget_dead(void) {
       }
     }
   }
+}
+
+// For tests: fills what a collection found dead, so that nothing can go on using it unnoticed.
+static void spoil_dead(void) {
+#if defined(COLLECT_EVERY) || __has_feature(address_sanitizer)
+  for (u32 i = 1; i < H->used; i++) {
+    Block* block = block_at(i);
+    if (!H->state[i]) { FORBID(block, BLOCK_BYTES); continue; }
+    if (H->state[i] != 1) continue;
+    for (u32 cell = 0; (cell = next_cell(block, cell, false)) < block->count; cell++) {
+      Cell* dead = cell_start(block, cell);
+      ALLOW(dead, block->cell);
+      memset(dead, 0xdb, block->cell);
+      dead->kind = K_FREE;
+      FORBID(dead, block->cell);
+    }
+  }
+#endif
 }
 
 __attribute__((noinline)) static void collect_from(uintptr_t stack) {
@@ -365,6 +392,7 @@ __attribute__((noinline)) static void collect_from(uintptr_t stack) {
     if (H->state[i]) used = i + count;
     i += count - 1;
   }
+  spoil_dead();
   H->used = used;
   H->lowest = 1;
   H->live = live;
@@ -414,6 +442,7 @@ static Heap* heap_create(void) {
 }
 
 static void heap_destroy(Heap* heap) {
+  ALLOW(heap->base, HEAP_BYTES);
   munmap(heap->base, HEAP_BYTES);
   free(heap->stack);
   free(heap);

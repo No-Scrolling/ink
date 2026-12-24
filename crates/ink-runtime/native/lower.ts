@@ -8,6 +8,9 @@ import { compileRegExp } from "./regexp.ts";
 import { asksForGlobal, direct, keyText, type Binding, type Func, type Node, type Resolution, type Scope } from "./scope.ts";
 import type { Builtin, Library } from "./library.ts";
 
+/** Has a program check, as it runs, that each value is of a kind which the compiler found. For tests: see README.md. */
+const CHECKS_TYPES = !!process.env.INK_CHECK;
+
 export const T = { undefined: 1, null: 2, bool: 4, int: 8, double: 16, string: 32, symbol: 64, bigint: 128, array: 256, function: 512, object: 1024 };
 const NUMBER = T.int | T.double, NULLISH = T.undefined | T.null, OBJECT = T.array | T.function | T.object, EVERY = 2047;
 
@@ -128,6 +131,8 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   function temp(c: string, t: number, rep: Rep): Op {
     const name = fresh();
     emit(`${cType[rep]} ${name} = ${c};`);
+    // Keys and methods to call are not values yet.
+    if (CHECKS_TYPES && rep === "val" && !/^js_(key|atom|method)\(/.test(c)) emit(`js_expect(${name}, ${t});`);
     return op(name, t, rep);
   }
   const value = (c: string, t = ANY) => temp(c, t, "val");
@@ -934,7 +939,12 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
     if (target.captures.length || target.selfUsed) self = target === func ? "self" : binding ? `FUNCTION(${val(read(binding))})` : `FUNCTION(${closure(target).c})`;
     const t = results.get(target) ?? 0, rep = repOf(t);
     const c = `known_${target.id}(${[self, "UNDEFINED", ...given].join(", ")})`;
-    return t === 0 || within(t, T.undefined) ? (emit(`${c};`), t ? undefinedOp : op("UNDEFINED", 0)) : temp(c, t, rep);
+    if (t === 0 || within(t, T.undefined)) {
+      if (!CHECKS_TYPES || !t) emit(`${c};`);
+      if (CHECKS_TYPES) emit(t ? `js_expect(${c}, ${t});` : "js_expect(UNDEFINED, 0);");
+      return t ? undefinedOp : op("UNDEFINED", 0);
+    }
+    return temp(c, t, rep);
   }
   function builtinCall(known: Builtin, args: Node[]): Op {
     if (known.code === "symbol_for" && typeof args[0]?.value === "string") return op(`SYMBOL(FOR_${atoms.add(args[0].value)})`, T.symbol);

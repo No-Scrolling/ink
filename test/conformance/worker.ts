@@ -4,7 +4,7 @@ import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { compile, readLibrary } from "../../crates/ink-runtime/native/compile";
-import { programFlags } from "../native/program";
+import { checkedEnvironment, firstError, programFlags } from "../native/program";
 import { load, type Test } from "./load";
 
 export interface Work { paths: string[]; id: string; flags: string[]; sharing: number }
@@ -36,8 +36,9 @@ function programs(scripts: string[], names: string[]): string {
 ${start}${name} = { INK_PROGRAM_ABI, 1, create_${name}, ${calls} };`).join("\n"));
 }
 
-async function spawn(argv: string[], timeout: number) {
-  const child = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", timeout, killSignal: "SIGKILL" });
+const isChecking = !!process.env.INK_CHECK, environment = checkedEnvironment();
+async function spawn(argv: string[], timeout: number, env?: typeof environment) {
+  const child = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", timeout, killSignal: "SIGKILL", env });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return { stdout, stderr, code, signal: child.signalCode, timedOut: child.signalCode === "SIGKILL" };
 }
@@ -56,7 +57,7 @@ function judge(test: Test, kind: string, text: string): Outcome {
 // and the script, or for a compiled test the C it compiles to.
 const cache = new Map<string, Outcome>();
 const cacheFile = join(output, `${engine}.cache`);
-const tools = sha(await readFile(runner), engine === "compiled" ? (await spawn([...cc, "--version"], 10_000)).stdout : "");
+const tools = sha(await readFile(runner), engine === "compiled" ? (await spawn([...cc, "--version"], 10_000)).stdout : "", ...isChecking ? programFlags : []);
 if (existsSync(cacheFile)) for (const line of (await readFile(cacheFile, "utf8")).split("\n")) {
   if (!line) continue;
   const [key, outcome] = JSON.parse(line);
@@ -64,12 +65,12 @@ if (existsSync(cacheFile)) for (const line of (await readFile(cacheFile, "utf8")
 }
 
 async function run(test: Test, key: string, argv: string[]): Promise<Outcome> {
-  const result = await spawn([runner, engine, ...argv], 10_000);
+  const result = await spawn([runner, engine, ...argv], isChecking ? 120_000 : 10_000, environment);
   // A timeout can come from a busy machine, so it is not cached.
   if (result.timedOut) return { failure: "timed out" };
   let outcome: Outcome;
   if (result.signal || result.code !== 0) {
-    outcome = { failure: `crashed: ${result.signal ?? `exit ${result.code}`} ${result.stderr.trim().split("\n")[0]}` };
+    outcome = { failure: `crashed: ${result.signal ?? `exit ${result.code}`} ${firstError(result.stderr)}` };
   } else {
     const [kind, ...text] = result.stdout.split("\t");
     outcome = judge(test, kind, text.join("\t"));
@@ -117,7 +118,7 @@ async function executeCompiled(group: Test[], id: string, flags: string[], shari
   try {
     const extension = process.platform === "darwin" ? "dylib" : "so";
     const link = (objects: string[], library: string) =>
-      spawn([...cc, "-shared", "-fPIC", ...objects, "-o", library, "-lm"], 600_000);
+      spawn([...cc, ...programFlags, "-shared", "-fPIC", ...objects, "-o", library, "-lm"], 600_000);
     const built: { object: string; tests: { index: number; key: string }[] }[] = [];
     for (let first = 0; first < group.length; first += sharing) {
       const indices = group.slice(first, first + sharing).map((_, offset) => first + offset);
