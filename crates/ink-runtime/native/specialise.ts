@@ -25,16 +25,27 @@ type Shape = Map<string, Property>;
 /** What is known of a value: the primitive it always is, that it is an object, that and its only properties, or that it counts as false. */
 type Value = { is: Primitive } | { shape?: Shape } | { falsy: true } | undefined;
 
+/** A place in the text, and the module whose code it is. */
+export interface Place { start: number; end: number; module: string }
+
 /** An element that a module makes of a type which is not a component, with the properties it can be given. What is not known is absent. */
-export interface Element { type?: string; props?: Set<string>; module: string }
+export interface Element extends Place { type?: string; props?: Set<string>; /** The values that a property can have, if they are known. */ values: (name: string) => Primitive[] | undefined }
+
+/** A call of native code, or something else done with what makes those. What is not known is absent. */
+export interface NativeCall extends Place { target?: string[]; operation?: string[]; /** The values that a property of its payload can have, if they are known. */ values: (name: string) => Primitive[] | undefined }
+
+/** A use of what scans barcodes, with the formats that it asks for if they are known. */
+export interface Scan extends Place { formats?: string[] }
 
 export interface Specialised {
   text: string;
   elements: Element[];
-  /** The modules that make elements with properties whose names are not written in the program. */
-  unnamed: Set<string>;
-  /** The modules with something left. */
-  modules: Set<string>;
+  calls: NativeCall[];
+  scans: Scan[];
+  /** Where elements are made with properties whose names are not written in the program. */
+  unnamed: Place[];
+  /** The statements that are left. */
+  statements: Place[];
 }
 
 export interface Sources {
@@ -104,7 +115,7 @@ export function specialise(text: string, sources: Sources): Specialised {
     if (next === text || round === ROUNDS) {
       const elements = pass.elements(), known = answers;
       answers = sources.answers?.(elements) ?? {};
-      if (round === ROUNDS || Object.keys(answers).every(name => name in known)) return { text, elements, unnamed: pass.unnamed(), modules: pass.modules() };
+      if (round === ROUNDS || Object.keys(answers).every(name => name in known)) return { text, elements, calls: pass.calls(), scans: pass.scans(), unnamed: pass.unnamed(), statements: pass.statements() };
     }
     text = next;
   }
@@ -185,7 +196,25 @@ class Pass {
     return this.heads[low - 1]?.path ?? "";
   }
 
-  modules(): Set<string> { return new Set([...this.live].map(node => this.moduleAt(node.start))); }
+  #placeOf(node: Node): Place { return { start: node.start, end: node.end, module: this.moduleAt(node.start) }; }
+
+  statements(): Place[] {
+    // For a module that is loaded on demand, Bun starts those it imports even when it leaves out all else of it.
+    const starts = (node: Node): boolean => {
+      switch (node?.type) {
+        case "ExpressionStatement": return node.expression.type === "CallExpression" && !node.expression.arguments.length && !!this.#lazy(this.#initial(node.expression.callee));
+        case "VariableDeclaration": return node.declarations.every(starts);
+        case "VariableDeclarator": return !!this.#lazy(node.init)?.body.body?.every(starts);
+        default: return false;
+      }
+    };
+    return [...this.live].filter(node => !starts(node)).map(node => this.#placeOf(node));
+  }
+
+  /** The function that starts a module which is loaded on demand, in what makes its name. */
+  #lazy(made?: Node): Node | undefined {
+    return made?.type === "CallExpression" && made.callee.type === "Identifier" && made.callee.name === "__esm" && functionTypes.has(made.arguments[0]?.type) ? made.arguments[0] : undefined;
+  }
 
   run(): string {
     let text = "", at = 0;
@@ -238,7 +267,7 @@ class Pass {
       case "CallExpression": {
         if (isNullish(this.evaluate(node.callee))) return this.#endsEarly(node) && this.#isPure(node.callee);
         if (!node.arguments.every((each: Node) => each.type !== "SpreadElement" && this.#isPure(each))) return false;
-        if (this.#isMarkedPure(node)) return true;
+        if (this.#isMarkedPure(node) || this.#isGlobalSymbol(node.callee) && node.arguments.every((each: Node) => each.type === "Literal")) return true;
         const func = this.#plain(node.callee);
         if (!func || func.async || func.generator || this.#busy.has(node) || !func.node.params.every((each: Node) => each.type === "Identifier")) return false;
         const { body } = func.node, only = body.type !== "BlockStatement" ? { argument: body } : body.body.length === 1 && body.body[0].type === "ReturnStatement" ? body.body[0] : undefined;
@@ -254,10 +283,11 @@ class Pass {
 
   #isMarkedPure(node: Node): boolean { return /\/\* ?[@#]__PURE__ ?\*\/ *$/.test(this.text.slice(Math.max(0, node.start - 24), node.start)); }
 
+  #isGlobalSymbol(node: Node): boolean { return node?.type === "Identifier" && node.name === "Symbol" && !this.reads.get(node); }
+
   #isSymbol(node: Node): boolean {
-    const global = (name: Node) => name?.type === "Identifier" && name.name === "Symbol" && !this.reads.get(name);
     const made = this.#initial(node);
-    return node.type === "MemberExpression" ? global(node.object) : made?.type === "CallExpression" && global(made.callee);
+    return node.type === "MemberExpression" ? this.#isGlobalSymbol(node.object) : made?.type === "CallExpression" && this.#isGlobalSymbol(made.callee);
   }
 
   /** The class that a statement only sets something on, and the member it defines. */
@@ -1018,7 +1048,8 @@ class Pass {
     if (found) return found;
     const unneeded = new Set<number>(), { open, sites } = this.#usesOf(func), { params } = func.node;
     this.#unneeded.set(func, unneeded);
-    if (open || sites.some(site => site.element || site.shared || site.call.arguments.some((each: Node) => each.type === "SpreadElement"))) return unneeded;
+    // The capabilities of an app are read off the arguments of its native calls.
+    if (open || this.#isNativeCaller(func) || sites.some(site => site.element || site.shared || site.call.arguments.some((each: Node) => each.type === "SpreadElement"))) return unneeded;
     if (params.some((each: Node) => each.type === "RestElement") || !/\(\s*$/.test(this.text.slice(func.node.start, params[0]?.start))) return unneeded;
     params.forEach((parameter: Node, index: number) => {
       const isEmpty = parameter.type === "ObjectPattern" && !parameter.properties.length;
@@ -1094,27 +1125,161 @@ class Pass {
       if (maker !== "jsx" && maker !== "createElement") return;
       const shape = shapeOf(this.#propsOf({ call: node, element: maker, shared: false }));
       const props = shape && new Set([...shape].filter(([, { value }]) => !isAbsent(value)).map(([name]) => name));
-      for (const type of this.#typesOf(node.arguments[0])) found.push({ type, props, module: this.moduleAt(node.start) });
+      const values = (name: string) => this.#valuesOf(node.arguments[1], name);
+      for (const type of this.#typesOf(node.arguments[0])) found.push({ ...this.#placeOf(node), type, props, values });
     });
     return found;
   }
 
-  unnamed(): Set<string> {
-    const found = new Set<string>(), makes = /^(jsxs?|createElement|cloneElement)$/;
+  /** Whether a function takes the name of a native module first and then what it is asked to do. */
+  #isNativeCaller(func: Func): boolean {
+    return func.node.type === "FunctionDeclaration" && /^(callNative|callNativeBytes|postNative|attachNativeController)\d*$/.test(func.node.id.name)
+      && /\/ink\/src\/(native|controller)\.ts$/.test(this.moduleAt(func.node.start)) && this.sources.own(this.moduleAt(func.node.start));
+  }
+
+  calls(): NativeCall[] {
+    const found: NativeCall[] = [], unknown = () => undefined;
+    for (const statement of this.body) if (this.live.has(statement)) visit(statement, node => {
+      const func = node.type === "Identifier" && this.reads.has(node) ? this.#plain(node) : undefined;
+      if (!func || !this.#isNativeCaller(func)) return;
+      const call = this.parents.get(node);
+      if (call.type !== "CallExpression" || call.callee !== node) { found.push({ ...this.#placeOf(node), values: unknown }); return; }
+      const [target, operation, payload] = call.arguments, isSpread = call.arguments.slice(0, 3).some((each: Node) => each.type === "SpreadElement");
+      const texts = (of: Node) => isSpread || !of ? undefined : this.#textsOf(of);
+      // A controller is started with what it is for, and only then asked for anything.
+      const starts = /^attach/.test(func.node.id.name), given = starts ? operation : payload;
+      found.push({ ...this.#placeOf(call), target: texts(target), operation: starts ? ["activate"] : texts(operation), values: isSpread ? unknown : name => this.#valuesOf(given, name) });
+    });
+    return found;
+  }
+
+  scans(): Scan[] {
+    const found: Scan[] = [];
+    for (const statement of this.body) if (this.live.has(statement)) visit(statement, node => {
+      const func = node.type === "Identifier" && this.reads.has(node) ? this.#plain(node) : undefined;
+      if (func?.node.type !== "FunctionDeclaration" || !/^useCodeScanner\d*$/.test(func.node.id.name) || !this.sources.own(this.moduleAt(func.node.start))) return;
+      const call = this.parents.get(node), asked = call.type === "CallExpression" && call.callee === node && call.arguments[0];
+      const formats = asked ? this.#madeOf(asked)?.map(made => {
+        const items = this.#flow?.itemsOf(made, "formats"), names = [...items?.consts ?? []];
+        return items?.hasOnlyKnownPrimitives && !items.objects?.size && names.every(name => typeof name === "string") ? names as string[] : undefined;
+      }) : undefined;
+      found.push({ ...this.#placeOf(node), formats: formats?.every(names => names) ? (formats as string[][]).flat() : undefined });
+    });
+    return found;
+  }
+
+  /** The expressions that make whatever another can be, also when a component keeps it in the slots of the React Compiler. */
+  #madeOf(node: Node, depth = 0): Node[] | undefined {
+    const every = (nodes: Node[]): Node[] | undefined => {
+      const made = nodes.map(each => this.#madeOf(each, depth + 1));
+      return made.every(each => each) ? (made as Node[][]).flat() : undefined;
+    };
+    if (depth > 8) return undefined;
+    switch (node.type) {
+      case "ObjectExpression": return [node];
+      case "ParenthesizedExpression": return this.#madeOf(node.expression, depth + 1);
+      case "ConditionalExpression": return every([node.consequent, node.alternate]);
+      case "MemberExpression": {
+        const given = this.#keptIn(node);
+        return given?.length ? this.#asked.has(node) ? [] : this.#asking(node, () => every(given)) : undefined;
+      }
+      case "Identifier": {
+        const binding = this.reads.get(node);
+        if (!binding || binding.checked) return undefined;
+        if (this.#asked.has(binding)) return [];
+        const initial = this.#initial(node);
+        if (initial) return this.#madeOf(initial, depth + 1);
+        const given: Node[] = [];
+        for (const { node: use, declares, write } of binding.uses) {
+          const parent = this.parents.get(use);
+          if (declares && parent.type === "VariableDeclarator" && parent.id === use && !parent.init) continue;
+          if (!write || declares) { if (declares) return undefined; continue; }
+          if (parent.type !== "AssignmentExpression" || parent.operator !== "=" || parent.left !== use) return undefined;
+          given.push(parent.right);
+        }
+        // It has none of those until it is set, which the compiler does on both sides of an `if`.
+        return given.length && this.#isSetBefore(binding, node) ? this.#asking(binding, () => every(given)) : undefined;
+      }
+      default: return undefined;
+    }
+  }
+
+  #asking<T>(key: Node | Binding, ask: () => T): T {
+    this.#asked.add(key);
+    const answer = ask();
+    this.#asked.delete(key);
+    return answer;
+  }
+
+  /** Whether an `if` before the statement of a use sets a name whichever way it goes. */
+  #isSetBefore(binding: Binding, use: Node): boolean {
+    const sets = (node?: Node): boolean => {
+      switch (node?.type) {
+        case "BlockStatement": return node.body.some(sets);
+        case "ExpressionStatement": return sets(node.expression);
+        case "SequenceExpression": return node.expressions.some(sets);
+        case "AssignmentExpression": return node.left.type === "Identifier" && this.names.bindingOf.get(node.left) === binding;
+        case "IfStatement": return sets(node.consequent) && sets(node.alternate);
+        default: return false;
+      }
+    };
+    for (let at = use, parent = this.parents.get(at); parent && !functionTypes.has(at.type); at = parent, parent = this.parents.get(at)) {
+      if (parent.type === "BlockStatement" && parent.body.slice(0, parent.body.indexOf(at)).some(sets)) return true;
+    }
+    return false;
+  }
+
+  /** All that a component puts in one place of the slots that the React Compiler has it keep. */
+  #keptIn(node: Node): Node[] | undefined {
+    const binding = node.object.type === "Identifier" && node.computed && node.property.type === "Literal" ? this.reads.get(node.object) : undefined;
+    const slots = binding && this.#initial(node.object), maker = slots?.type === "CallExpression" && slots.callee.type === "Identifier" ? this.#plain(slots.callee) : undefined;
+    if (!binding || !maker || !/\/compiler-runtime\.ts$/.test(this.moduleAt(maker.node.start))) return undefined;
+    const given: Node[] = [];
+    for (const { node: use, declares } of binding.uses) {
+      const place = this.parents.get(use), parent = this.parents.get(place);
+      if (declares) continue;
+      if (place.type !== "MemberExpression" || place.object !== use || place.property.type !== "Literal") return undefined;
+      if (place.property.value !== node.property.value || !this.#isTarget(place)) continue;
+      if (parent.type !== "AssignmentExpression" || parent.operator !== "=") return undefined;
+      given.push(parent.right);
+    }
+    return given;
+  }
+
+  /** The texts that an expression can be, if it can be nothing else. */
+  #textsOf(node: Node): string[] | undefined {
+    const value = this.evaluate(node);
+    if (isKnown(value)) return typeof value.is === "string" ? [value.is] : undefined;
+    const followed = this.#flow?.valueOf(node), texts = followed?.hasOnlyKnownPrimitives && !followed.objects?.size ? [...followed.consts ?? []] : [];
+    return texts.length && texts.every(text => typeof text === "string") ? texts as string[] : undefined;
+  }
+
+  /** The values that a property of an object can have, if they are known. */
+  #valuesOf(node: Node, name: string): Primitive[] | undefined {
+    if (!node || node.type === "SpreadElement") return undefined;
+    const shape = shapeOf(this.evaluate(node)), found = shape?.get(name);
+    if (shape && !found) return [undefined];
+    if (found && !found.maybe && isKnown(found.value)) return [found.value.is];
+    const value = this.#flow?.propertyOf(node, name);
+    return value?.hasOnlyKnownPrimitives && !value.isEmpty && !value.objects?.size ? [...value.consts!] : undefined;
+  }
+
+  unnamed(): Place[] {
+    const found: Place[] = [], makes = /^(jsxs?|createElement|cloneElement)$/;
     for (const statement of this.body) if (this.live.has(statement)) {
-      const module = this.moduleAt(statement.start), own = this.sources.own(module);
+      const own = this.sources.own(this.moduleAt(statement.start));
       visit(statement, node => {
         if (node.type === "CallExpression") {
           const { callee, arguments: [type, config] } = node, name = callee.type === "MemberExpression" && !callee.computed && keyText(callee.property);
           const maker = this.#maker(callee) ?? this.#likelyMaker(callee) ?? (name === "cloneElement" ? name : undefined);
-          if (maker && maker !== "memo" && type && (type.type === "SpreadElement" || config && !this.#isNamed(config))) found.add(module);
+          if (maker && maker !== "memo" && type && (type.type === "SpreadElement" || config && !this.#isNamed(config))) found.push(this.#placeOf(node));
         } else if (own) return;
         else if (node.type === "ObjectExpression" || node.type === "ObjectPattern") {
           // An element that is written out, or another name for what makes them.
-          if (node.properties.some((each: Node) => each.key && !each.computed && (keyText(each.key) === "$$typeof" || node.type === "ObjectPattern" && makes.test(keyText(each.key) ?? "")))) found.add(module);
+          if (node.properties.some((each: Node) => each.key && !each.computed && (keyText(each.key) === "$$typeof" || node.type === "ObjectPattern" && makes.test(keyText(each.key) ?? "")))) found.push(this.#placeOf(node));
         } else if (node.type === "MemberExpression" ? !node.computed && makes.test(keyText(node.property) ?? "") : node.type === "Identifier" && this.reads.has(node) && this.#maker(node) && this.#maker(node) !== "memo") {
           const parent = this.parents.get(node);
-          if (parent.type !== "CallExpression" || parent.callee !== node) found.add(module);
+          if (parent.type !== "CallExpression" || parent.callee !== node) found.push(this.#placeOf(node));
         }
       });
     }
@@ -1153,11 +1318,7 @@ class Pass {
 
   /** Asks something of all that a name or place is ever given, which can be what it already holds. */
   #everGiven(key: Node | Binding, ask: () => boolean): boolean {
-    if (this.#asked.has(key)) return true;
-    this.#asked.add(key);
-    const answer = ask();
-    this.#asked.delete(key);
-    return answer;
+    return this.#asked.has(key) || this.#asking(key, ask);
   }
 
   /** Whether what a name for a whole object, or for the rest of one, is given here has only names that are written somewhere. */
@@ -1175,16 +1336,7 @@ class Pass {
 
   /** Whether that is so of all that a component keeps in one place of an array between its runs, as the React Compiler has it do. */
   #isKept(node: Node, depth: number): boolean {
-    const binding = node.object.type === "Identifier" && node.computed && node.property.type === "Literal" ? this.reads.get(node.object) : undefined;
-    const slots = binding && this.#initial(node.object), maker = slots?.type === "CallExpression" && slots.callee.type === "Identifier" ? this.#plain(slots.callee) : undefined;
-    if (!binding || !maker || !/\/compiler-runtime\.ts$/.test(this.moduleAt(maker.node.start))) return false;
-    return binding.uses.every(({ node: use, declares }) => {
-      const place = this.parents.get(use), parent = this.parents.get(place);
-      if (declares) return true;
-      if (place.type !== "MemberExpression" || place.object !== use || place.property.type !== "Literal") return false;
-      if (place.property.value !== node.property.value || !this.#isTarget(place)) return true;
-      return parent.type === "AssignmentExpression" && parent.operator === "=" && this.#everGiven(parent, () => this.#isNamed(parent.right, depth + 1));
-    });
+    return !!this.#keptIn(node)?.every(given => this.#everGiven(given, () => this.#isNamed(given, depth + 1)));
   }
 
   /** Whether nothing can give an object a property through this name for it whose own name is not written there. */

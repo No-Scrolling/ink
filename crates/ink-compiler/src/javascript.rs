@@ -36,6 +36,9 @@ struct Metadata {
     inputs: Vec<std::path::PathBuf>,
     assets: Vec<Asset>,
     capabilities: Vec<Capability>,
+    /// What native calls need, if any of the bundles offers it.
+    asked: Vec<Capability>,
+    offered: Vec<Capability>,
     elements: Vec<String>,
     drawn_formats: Vec<String>,
     scanned_formats: Vec<String>,
@@ -83,6 +86,8 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     write_if_changed(&project.work_path().join("data-views.js"), include_bytes!("data-views.js"))?;
     write_if_changed(&project.work_path().join("native-lists.js"), include_bytes!("native-lists.js"))?;
     write_if_changed(&project.work_path().join("code-formats.js"), include_bytes!("code-formats.js"))?;
+    write_if_changed(&project.work_path().join("shipped.js"), include_bytes!("shipped.js"))?;
+    write_if_changed(&project.work_path().join("native-calls.js"), include_bytes!("native-calls.js"))?;
     write_if_changed(&project.work_path().join("elements.json"), include_bytes!("elements.json"))?;
     write_if_changed(&project.work_path().join("web-usage.js"), include_bytes!("web-usage.js"))?;
     write_if_changed(&project.work_path().join("file-routes.js"), include_bytes!("file-routes.js"))?;
@@ -123,6 +128,8 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         uses.inputs.extend(worker.inputs);
         uses.assets.extend(worker.assets);
         uses.capabilities.extend(worker.capabilities);
+        uses.asked.extend(worker.asked);
+        uses.offered.extend(worker.offered);
         uses.elements.extend(worker.elements);
         uses.drawn_formats.extend(worker.drawn_formats);
         uses.scanned_formats.extend(worker.scanned_formats);
@@ -152,6 +159,8 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         uses.inputs.extend(overlay.inputs);
         uses.assets.extend(overlay.assets);
         uses.capabilities.extend(overlay.capabilities);
+        uses.asked.extend(overlay.asked);
+        uses.offered.extend(overlay.offered);
         uses.elements.extend(overlay.elements);
         uses.drawn_formats.extend(overlay.drawn_formats);
         uses.scanned_formats.extend(overlay.scanned_formats);
@@ -194,6 +203,14 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     }
     for capability in &uses.capabilities {
         capabilities.insert(*capability);
+    }
+    let mut offered = capabilities.clone();
+    for capability in &uses.offered {
+        offered.insert(*capability);
+    }
+    offered.resolve_dependencies()?;
+    for capability in offered.iter().filter(|capability| uses.asked.contains(capability)) {
+        capabilities.insert(capability);
     }
     if worker.is_some() {
         capabilities.insert(Capability::Background);
