@@ -2,7 +2,8 @@
 
 static void read_atoms(void) {
   rehash_atoms(1024);
-  S->atom_count = 1;
+  // What a gap among an object's properties has for a key.
+  add_atom(UNDEFINED, 0);
   const u8* at = atom_text;
   for (u32 i = 0; i < STRING_COUNT; i++) {
     u32 length = 0;
