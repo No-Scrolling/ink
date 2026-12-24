@@ -85,6 +85,9 @@ struct AndroidEngine {
     sent_video_portal: Option<Option<MapPortal>>,
     #[cfg(feature = "text-input")]
     editor: Option<ink_renderer_vulkan::EditorImage>,
+    /// How many images text fields have had. A new field goes on from the last one, whose pixels the renderer may still show.
+    #[cfg(feature = "text-input")]
+    editor_generation: u64,
     #[cfg(feature = "audio")]
     audio: crate::audio::AudioRuntime,
     #[cfg(feature = "benchmark")]
@@ -201,6 +204,8 @@ impl AndroidEngine {
             sent_video_portal: None,
             #[cfg(feature = "text-input")]
             editor: None,
+            #[cfg(feature = "text-input")]
+            editor_generation: 0,
             #[cfg(feature = "audio")]
             audio: crate::audio::AudioRuntime::default(),
             #[cfg(feature = "benchmark")]
@@ -1030,10 +1035,11 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTextEditor(
     };
     // Kotlin keeps the buffer, which holds at least `size` bytes, for the length of this call.
     let pixels = unsafe { std::slice::from_raw_parts(pixels, size) };
-    let (generation, mut kept) = engine.editor.take().map_or((0, Vec::new()), |editor| (editor.generation, editor.pixels));
+    let mut kept = engine.editor.take().map_or_else(Vec::new, |editor| editor.pixels);
     kept.clear();
     kept.extend_from_slice(pixels);
-    engine.editor = Some(ink_renderer_vulkan::EditorImage { generation: generation + 1, x, y, width, height, pixels: kept });
+    engine.editor_generation += 1;
+    engine.editor = Some(ink_renderer_vulkan::EditorImage { generation: engine.editor_generation, x, y, width, height, pixels: kept });
 }
 
 #[unsafe(no_mangle)]
