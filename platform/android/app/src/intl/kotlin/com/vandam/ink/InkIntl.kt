@@ -30,8 +30,6 @@ internal class InkIntl {
     @Synchronized
     fun answer(operation: Int, request: String, value: String): String? = when (operation) {
         0 -> device()
-        1 -> ULocale.createCanonical(ULocale.forLanguageTag(request)).toLanguageTag()
-        2 -> request.takeIf(::isAvailable)
         3 -> numbering(request, value)
         4 -> Calendar.getKeywordValuesForLocale("calendar", ULocale.forLanguageTag(request), true).firstOrNull()
         5 -> android.icu.util.TimeZone.getAvailableIDs().firstOrNull { it.equals(request, ignoreCase = true) }
@@ -66,16 +64,6 @@ internal class InkIntl {
             device = "${locale.stripExtensions().toLanguageTag()}\n$zone"
         }
         return device
-    }
-
-    private fun isAvailable(tag: String): Boolean {
-        val name = tag.replace('-', '_')
-        val region = name.substringAfter('_', "")
-        // ICU lists `zh_Hant_TW`, and knows `zh_TW` as another name for it.
-        val isShort = region.length == 2 || region.length == 3
-        return ULocale.getAvailableLocales().any {
-            it.name == name || isShort && it.script.isNotEmpty() && it.country == region && it.language == name.substringBefore('_')
-        }
     }
 
     private fun numbering(tag: String, name: String): String? {

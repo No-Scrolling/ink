@@ -1,16 +1,5 @@
 // https://tc39.es/ecma402/#locales-currencies-tz
-// Locales, options and what the formatters share. The host has the data (see `../../program/README.md`).
-const HOST_DEFAULTS = 0, HOST_CANONICAL = 1, HOST_AVAILABLE = 2, HOST_NUMBERING = 3;
-
-const answers = new Map();
-
-/** What the host answers to a question about its data, which never changes. */
-function ask(operation, request, value = "") {
-  const key = `${operation} ${request} ${value}`;
-  let answer = answers.get(key);
-  if (answer === undefined) keep(answers, key, answer = __inkIntl(operation, request, value));
-  return answer;
-}
+// Locales and options, as sorting and formatting both take them.
 
 function keep(cache, key, value) {
   if (cache.size >= 256) cache.clear();
@@ -18,86 +7,65 @@ function keep(cache, key, value) {
   return value;
 }
 
-let device;
+const tagForms = new Map(), knownTags = new Map();
 
-/** The device's locale and time zone, which its owner can change while the app runs. */
-function defaults(fresh) {
-  if (!device || fresh) {
-    const text = __inkIntl(HOST_DEFAULTS, "", "");
-    if (text !== device?.text) {
-      const [locale, zone] = text.split("\n");
-      device = { text, locale: available(locale) ?? "en-US", zone };
-    }
-  }
-  return device;
+/** The canonical form of a language tag. */
+function canonicalTag(tag) {
+  const known = tagForms.get(tag) ?? (isLanguageTag(tag.split("-")) ? __inkLocale(0, tag) : null);
+  if (known === null) throw new RangeError(`Incorrect locale information provided: ${tag}`);
+  return keep(tagForms, tag, known);
 }
 
-/** What asks for a format: `fixed` always, and `current` only while the device's settings are the ones it was made for. */
-const requests = (usesDevice, request) => ({ fixed: `\n\n${request}`, current: `${usesDevice ? defaults().text : "\n"}\n${request}` });
-
-/** Formats a value the way a method such as `toLocaleString` does, which follows the device as it changes. */
-function formatNow(operation, resolve, value) {
-  const text = __inkIntl(operation, resolve(), value) ?? (defaults(true), __inkIntl(operation, resolve(), value));
-  return checked(text);
-}
-
-function checked(text) {
-  if (text === null) throw new Error("This device cannot format the value");
-  return text;
-}
-
-const isDigits = text => every(text, code => code >= 48 && code < 58);
-const isLetters = text => every(text, code => code >= 97 && code < 123);
-const isWord = text => every(text, code => code >= 48 && code < 58 || code >= 97 && code < 123);
-
-function every(text, test) {
-  for (let at = 0; at < text.length; at++) if (!test(text.charCodeAt(at))) return false;
-  return text.length > 0;
-}
-
-/** ASCII in lower case. `toLowerCase` also makes ASCII of other letters. */
-function lower(text) {
-  return every(text, code => code < 128) ? text.toLowerCase() : text;
-}
-
-// https://unicode.org/reports/tr35/#Unicode_locale_identifier
-function isTag(words) {
-  let at = 0;
-  const has = (test, least, most = least) => at < words.length && words[at].length >= least && words[at].length <= most && test(words[at]);
-  const language = () => {
-    if (!has(isLetters, 2, 3) && !has(isLetters, 5, 8)) return false;
-    at++;
-    if (has(isLetters, 4)) at++;
-    if (has(isLetters, 2) || has(isDigits, 3)) at++;
-    const from = at;
-    while (has(isWord, 5, 8) || has(isWord, 4) && isDigits(words[at][0])) if (words.indexOf(words[at], from) < at++) return false;
-    return true;
-  };
-  const values = () => { const from = at; while (has(isWord, 3, 8)) at++; return at > from; };
-  if (!language()) return false;
-  const singletons = [];
-  while (at < words.length) {
-    const singleton = words[at];
-    if (!has(isWord, 1) || singletons.includes(singleton)) return false;
-    singletons.push(singleton);
-    const from = ++at;
-    if (singleton === "x") { while (has(isWord, 1, 8)) at++; return at > from && at === words.length; }
-    if (singleton === "u") {
-      values();
-      while (has(isWord, 2) && isLetters(words[at][1])) { at++; values(); }
-    } else if (singleton === "t") {
-      if (has(isLetters, 2, 8) && !language()) return false;
-      while (has(isWord, 2) && isLetters(words[at][0]) && isDigits(words[at][1])) { at++; if (!values()) return false; }
-    } else while (has(isWord, 2, 8)) at++;
-    if (at === from) return false;
+/** Whether text has from `least` to `most` characters, each an ASCII letter or digit as `letters` and `digits` allow. */
+function consists(text, least, most, letters, digits) {
+  if (text === undefined || text.length < least || text.length > most) return false;
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at);
+    if (code >= 48 && code <= 57 ? !digits : !letters || (code | 32) < 97 || (code | 32) > 122) return false;
   }
   return true;
 }
+const isWord = (text, least, most) => consists(text, least, most, true, true);
+const isName = (text, least, most) => consists(text, least, most, true, false);
+const isDigit = text => consists(text, 1, 1, false, true);
 
-function canonicalTag(tag) {
-  const plain = lower(tag), canonical = isTag(plain.split("-")) ? ask(HOST_CANONICAL, plain) : null;
-  if (canonical === null) throw new RangeError(`Incorrect locale information provided: ${tag}`);
-  return canonical;
+/** https://unicode.org/reports/tr35/#Unicode_locale_identifier, without the same variant or extension twice. */
+function isLanguageTag(parts) {
+  let at = 0;
+  const once = seen => {
+    const part = parts[at++].toLowerCase();
+    return !seen.includes(part) && seen.push(part) > 0;
+  };
+  const words = least => {
+    const start = at;
+    while (isWord(parts[at], least, 8)) at++;
+    return at > start;
+  };
+  const language = () => {
+    if (!isName(parts[at], 2, 3) && !isName(parts[at], 5, 8)) return false;
+    if (isName(parts[++at], 4, 4)) at++;
+    if (isName(parts[at], 2, 2) || consists(parts[at], 3, 3, false, true)) at++;
+    const variants = [];
+    while (isWord(parts[at], 5, 8) || isWord(parts[at], 4, 4) && isDigit(parts[at][0])) if (!once(variants)) return false;
+    return true;
+  };
+  if (!language()) return false;
+  const extensions = [];
+  while (isWord(parts[at], 1, 1) && parts[at].toLowerCase() !== "x") {
+    const kind = parts[at].toLowerCase();
+    if (!once(extensions)) return false;
+    const start = at;
+    if (kind === "u") {
+      words(3);
+      while (isWord(parts[at], 2, 2) && !isDigit(parts[at][1])) { at++; words(3); }
+    } else if (kind === "t") {
+      if (isName(parts[at], 2, 8) && !language()) return false;
+      while (isWord(parts[at], 2, 2) && !isDigit(parts[at][0]) && isDigit(parts[at][1])) { at++; if (!words(3)) return false; }
+    } else words(2);
+    if (at === start) return false;
+  }
+  if (parts[at]?.toLowerCase() === "x") { at++; if (!words(1)) return false; }
+  return at === parts.length;
 }
 
 /** CanonicalizeLocaleList, which is also `Intl.getCanonicalLocales`. */
@@ -116,9 +84,12 @@ function getCanonicalLocales(locales) {
   return tags;
 }
 
+/** Whether the host has data for exactly this tag. */
+const isKnown = tag => knownTags.get(tag) ?? keep(knownTags, tag, __inkLocale(1, tag) !== null);
+
 /** The longest beginning of a tag that the host has data for. */
 function available(tag) {
-  while (ask(HOST_AVAILABLE, tag) === null) {
+  while (!isKnown(tag)) {
     let end = tag.lastIndexOf("-");
     if (end < 0) return undefined;
     if (tag[end - 2] === "-") end -= 2;
@@ -127,58 +98,23 @@ function available(tag) {
   return tag;
 }
 
-/** A tag without its `-u-` extension, and the words of that. */
-function withoutExtension(tag) {
-  const words = tag.split("-"), start = words.indexOf("u"), own = words.indexOf("x");
-  if (start < 0 || own >= 0 && own < start) return { tag, extension: [] };
-  let end = start + 1;
-  while (end < words.length && words[end].length > 1) end++;
-  return { tag: [...words.slice(0, start), ...words.slice(end)].join("-"), extension: words.slice(start + 1, end) };
-}
-
-/**
- * ResolveLocale. `keys` are those of the extension that matter, in order, `options` what the options say for each,
- * and `supported` gives the form of a value that the locale can have, if it can. An option of `null` leaves out what
- * the tag says.
- */
-function resolveLocale(tags, keys, options, supported) {
-  let base, extension = [];
-  for (const each of tags) {
-    const asked = withoutExtension(each);
-    base = available(asked.tag);
-    if (base !== undefined) { extension = asked.extension; break; }
+/** A tag without its Unicode extension, and the keywords of that. */
+function splitTag(tag) {
+  const parts = tag.split("-"), start = parts.indexOf("u"), own = parts.indexOf("x"), keywords = { __proto__: null };
+  if (start < 0 || own >= 0 && own < start) return [tag, keywords];
+  let end = start + 1, key;
+  for (; end < parts.length && parts[end].length > 1; end++) {
+    const part = parts[end];
+    if (part.length === 2) keywords[key = part] = "";
+    else if (key !== undefined) keywords[key] += keywords[key] ? `-${part}` : part;
   }
-  base ??= defaults().locale;
-  let shown = "";
-  const values = keys.map((key, index) => {
-    const at = extension.indexOf(key), option = options[index];
-    let value;
-    if (at >= 0) {
-      let end = at + 1;
-      while (end < extension.length && extension[end].length > 2) end++;
-      value = supported(base, key, extension.slice(at + 1, end).join("-"));
-    }
-    if (option === null) return undefined;
-    const chosen = option === undefined ? undefined : supported(base, key, lower(option));
-    if (chosen !== undefined && chosen !== value) return chosen;
-    if (value !== undefined) shown += `-${key}-${value}`;
-    return value;
-  });
-  return { base, locale: shown ? `${base}-u${shown}` : base, values };
+  return [[...parts.slice(0, start), ...parts.slice(end)].join("-"), keywords];
 }
-
-const numbering = (base, name) => ask(HOST_NUMBERING, base, name) ?? undefined;
-
-/** How `resolveLocale` looks at a numbering system. */
-const supportsNumbering = (base, key, name) => name ? numbering(base, name) : undefined;
-
-/** The numbering system that a locale has unless another is asked for. */
-const defaultNumbering = base => numbering(base, "") ?? "latn";
 
 function supportedLocales(locales, options) {
   const tags = getCanonicalLocales(locales);
   matcher(objectOf(options));
-  return tags.filter(tag => available(withoutExtension(tag).tag) !== undefined);
+  return tags.filter(tag => available(splitTag(tag)[0]) !== undefined);
 }
 
 /** CoerceOptionsToObject */
@@ -186,12 +122,6 @@ function objectOf(options) {
   if (options === undefined) return Object.create(null);
   if (options === null) throw new TypeError("The options are null");
   return Object(options);
-}
-
-/** GetOptionsObject */
-function strictObjectOf(options) {
-  if (options !== undefined && (typeof options !== "object" && typeof options !== "function" || options === null)) throw new TypeError("The options must be an object");
-  return options ?? Object.create(null);
 }
 
 const refuse = (name, value) => { throw new RangeError(`Value ${value} out of range for options property ${name}`); };
@@ -206,40 +136,3 @@ function choice(options, name, values, fallback) {
 function matcher(options) {
   choice(options, "localeMatcher", ["lookup", "best fit"], "best fit");
 }
-
-/** An option such as `calendar`, whose value has the form of one in a tag. */
-function typeOption(options, name) {
-  const value = options[name];
-  if (value === undefined) return undefined;
-  const text = `${value}`;
-  return lower(text).split("-").every(word => word.length >= 3 && word.length <= 8 && isWord(word)) ? text : refuse(name, text);
-}
-
-function numberOption(options, name, least, most, fallback) {
-  return numberBetween(options[name], name, least, most, fallback);
-}
-
-function numberBetween(value, name, least, most, fallback) {
-  if (value === undefined) return fallback;
-  const number = Number(value);
-  return number >= least && number <= most ? Math.floor(number) : refuse(name, number);
-}
-
-/**
- * The parts of an answer: runs of a letter that `names` knows and a length, a line's end, and the text. The runs of
- * a range begin with which end they are from.
- */
-function readParts(answer, nameOf, isRange) {
-  const parts = [], end = checked(answer).indexOf("\n");
-  for (let at = 0, from = end + 1; at < end;) {
-    const source = isRange ? answer[at++] : "", letter = answer[at++];
-    let length = 0;
-    while (at < end && isDigits(answer[at])) length = length * 10 + Number(answer[at++]);
-    const part = { type: nameOf(letter), value: answer.slice(from, from += length) };
-    if (isRange) part.source = source === "<" ? "startRange" : source === ">" ? "endRange" : "shared";
-    parts.push(part);
-  }
-  return parts;
-}
-
-const textOf = answer => checked(answer).slice(answer.indexOf("\n") + 1);

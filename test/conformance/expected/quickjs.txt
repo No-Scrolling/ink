@@ -204,6 +204,3 @@ test/language/statements/class/elements/syntax/valid/grammar-field-named-get-fol
 test/language/statements/class/elements/syntax/valid/grammar-field-named-set-followed-by-generator-asi.js
 test/language/statements/continue/labeled-continue-label-set-nested.js
 test/language/statements/continue/labeled-continue-label-set.js
-
-# The test also makes an Intl.NumberFormat, which Ink does not have
-test/intl402/Collator/this-value-ignored.js

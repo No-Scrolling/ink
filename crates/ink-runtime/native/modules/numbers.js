@@ -23,7 +23,7 @@ function resolveNumbers(locales, given) {
   let currency = options.currency;
   if (currency !== undefined) {
     currency = `${currency}`;
-    if (currency.length !== 3 || !isLetters(lower(currency))) throw new RangeError(`Invalid currency code : ${currency}`);
+    if (!isName(currency, 3, 3)) throw new RangeError(`Invalid currency code : ${currency}`);
     currency = currency.toUpperCase();
   } else if (style === "currency") throw new TypeError("Currency code is required with currency style.");
   const currencyDisplay = choice(options, "currencyDisplay", ["code", "symbol", "narrowSymbol", "name"], "symbol");

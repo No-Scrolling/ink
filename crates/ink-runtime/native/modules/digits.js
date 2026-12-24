@@ -84,8 +84,8 @@ function decimalOf(value) {
     const text = value.trim(), number = Number(text);
     const start = text[0] === "-" || text[0] === "+" ? 1 : 0, second = text[start + 1];
     // Not one with a base, such as `0x1F`.
-    if (Number.isFinite(number) && text !== "" && (second === undefined || !isLetters(lower(second)) || lower(second) === "e")) {
-      const exponent = lower(text).split("e")[1];
+    if (Number.isFinite(number) && text !== "" && (second === undefined || !isName(second, 1, 1) || second.toLowerCase() === "e")) {
+      const exponent = text.toLowerCase().split("e")[1];
       // The rest have so many zeros that ICU would take a long time.
       if (!exponent || Number(exponent) > -10000) return text[0] === "+" ? text.slice(1) : text;
     }

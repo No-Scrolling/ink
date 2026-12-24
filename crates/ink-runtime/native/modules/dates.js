@@ -36,7 +36,7 @@ function pieces(pattern) {
   const all = [];
   let isQuoted = false;
   for (let at = 0; at < pattern.length;) {
-    const letter = pattern[at], isLetter = !isQuoted && isLetters(lower(letter));
+    const letter = pattern[at], isLetter = !isQuoted && isName(letter, 1, 1);
     let end = at + 1;
     if (letter === "'") isQuoted = !isQuoted;
     else if (isLetter) while (pattern[end] === letter) end++;
@@ -56,7 +56,7 @@ function skeletonOf(pattern) {
   return pieces(pattern).map(({ letter, text }) => letter === "a" ? "" : letter === "L" ? "M".repeat(text.length) : letter === "c" ? "E".repeat(text.length) : letter ? text : "").join("");
 }
 
-const isTwo = (text, most) => text.length === 2 && isDigits(text) && Number(text) < most;
+const isTwo = (text, most) => consists(text, 2, 2, false, true) && Number(text) < most;
 
 /** A time zone as an app sees it, and what ICU calls it. */
 function resolveZone(zone) {

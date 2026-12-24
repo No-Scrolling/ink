@@ -1,17 +1,14 @@
 use rquickjs::{Ctx, Error, Function, Result, Value, qjs};
 
-use crate::collation::{Text, ask, compare, open};
+use super::answer;
+use crate::{collation::{Text, compare, describe, open}, locale::ask};
 
-pub(super) fn install(ctx: &Ctx<'_>) -> Result<()> {
+pub(super) fn install<'js>(ctx: &Ctx<'js>) -> Result<()> {
     let global = ctx.globals();
-    global.set("__inkLocale", Function::new(ctx.clone(), |question: u32, tag: String| ask(question, &tag))?)?;
+    global.set("__inkLocale", Function::new(ctx.clone(), |ctx: Ctx<'js>, question: u32, tag: String| answer(&ctx, ask(question, &tag)))?)?;
     global.set("__inkCollator", Function::new(ctx.clone(), |tag: String| open(&tag))?)?;
     global.set("__inkCompare", Function::new(ctx.clone(), compare_values)?)?;
-    super::evaluate(
-        ctx,
-        concat!("(() => {", include_str!("../locale_compare.js"), include_str!("../../native/modules/collator.js"), "})()"),
-        "ink/collator.js",
-    )
+    global.set("__inkOrders", Function::new(ctx.clone(), |ctx: Ctx<'js>, tag: String| answer(&ctx, describe(&tag)))?)
 }
 
 fn compare_values(collator: u32, a: Value<'_>, b: Value<'_>) -> Result<i32> {

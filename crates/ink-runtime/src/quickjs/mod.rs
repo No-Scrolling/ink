@@ -18,7 +18,6 @@ use std::{
 use ink_error::{Error, Result, error};
 #[cfg(debug_assertions)]
 use rquickjs::CatchResultExt;
-#[cfg(any(feature = "network", feature = "intl"))]
 use rquickjs::IntoJs;
 #[cfg(feature = "network")]
 use rquickjs::function::Opt;
@@ -213,7 +212,6 @@ fn url<'js>(ctx: Ctx<'js>, operation: u32, input: String, base: Opt<Option<Strin
     answer(&ctx, crate::url::url(operation, &input, base.0.flatten().as_deref()))
 }
 
-#[cfg(any(feature = "network", feature = "intl"))]
 fn answer<'js>(ctx: &Ctx<'js>, text: Option<String>) -> rquickjs::Result<Value<'js>> {
     match text {
         Some(text) => text.into_js(ctx),
@@ -275,24 +273,23 @@ fn install<'js>(ctx: &Ctx<'js>, bridge: Rc<Bridge>) -> rquickjs::Result<()> {
         concat!("(() => {", include_str!("../../native/modules/clone.js"), "globalThis.structuredClone = structuredClone; })()"),
         "ink/clone.js",
     )?;
-    #[cfg(feature = "intl")]
-    {
-        global.set("__inkIntl", Function::new(ctx.clone(), |ctx: Ctx<'js>, operation: u32, request: String, value: String| {
-            answer(&ctx, crate::intl::intl(operation, &request, &value))
-        })?)?;
-        evaluate::<()>(ctx, INTL, "ink/intl.js")?;
-    }
+    global.set("__inkIntl", Function::new(ctx.clone(), |ctx: Ctx<'js>, operation: u32, request: String, value: String| {
+        answer(&ctx, crate::intl::intl(operation, &request, &value))
+    })?)?;
     collation::install(ctx)?;
+    evaluate::<()>(ctx, INTL, "ink/intl.js")?;
     data_views::install(ctx)
 }
 
 /// `Intl` and the methods that follow a locale, whose modules use each other's names.
-#[cfg(feature = "intl")]
 const INTL: &str = concat!(
     "(() => {",
     include_str!("../locale.js"),
     include_str!("../../native/modules/locale.js"),
+    include_str!("../../native/modules/formats.js"),
     include_str!("../../native/modules/intl.js"),
+    include_str!("../../native/modules/collation.js"),
+    include_str!("../../native/modules/collator.js"),
     include_str!("../../native/modules/dates.js"),
     include_str!("../../native/modules/digits.js"),
     include_str!("../../native/modules/numbers.js"),
@@ -300,5 +297,5 @@ const INTL: &str = concat!(
     include_str!("../../native/modules/number-format.js"),
     include_str!("../../native/modules/plural-rules.js"),
     include_str!("../../native/modules/relative-time-format.js"),
-    "Object.defineProperty(globalThis, 'Intl', { value: intlObject({ getCanonicalLocales, DateTimeFormat, NumberFormat, PluralRules, RelativeTimeFormat }), writable: true, configurable: true }); })()",
+    "Object.defineProperty(globalThis, 'Intl', { value: intlObject({ getCanonicalLocales, Collator, DateTimeFormat, NumberFormat, PluralRules, RelativeTimeFormat }), writable: true, configurable: true }); })()",
 );

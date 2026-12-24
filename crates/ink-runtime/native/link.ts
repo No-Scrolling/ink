@@ -17,7 +17,6 @@ const entryNames = ["app", "worker", "overlay"];
 // on the global object, which has only those that something may look for.
 const globals: Record<string, string[]> = {
   clone: ["structuredClone"],
-  collator: [],
   encoding: ["TextEncoder", "TextDecoder"],
   events: ["DOMException", "Event", "CustomEvent", "EventTarget", "AbortSignal", "AbortController"],
 };
@@ -25,6 +24,7 @@ const globals: Record<string, string[]> = {
 // The members of `Intl`, and the module that has each. Only those that something may look for are linked.
 const intlMembers: Record<string, string> = {
   getCanonicalLocales: "locale",
+  Collator: "collator",
   DateTimeFormat: "date-time-format",
   NumberFormat: "number-format",
   PluralRules: "plural-rules",
@@ -52,11 +52,11 @@ export function link(input: string, bundles: (string | undefined)[]): Script {
   return join(new Map([...provided, ...chunks]), orders, entries);
 }
 
-/** The capabilities of a release that its use of `Intl` and of the methods that follow a locale needs. */
+/** The capabilities of a release that the way it formats for a locale needs. Sorting needs none. */
 export function intlCapabilities(input: string, bundles: (string | undefined)[]): string[] {
   const { provided } = gather(input, bundles);
   return [
-    ...provided.has("locale") ? ["intl"] : [],
+    ...provided.has("formats") ? ["intl"] : [],
     ...provided.has("dates") ? ["intl-dates"] : [],
     ...["numbers", "plural-rules", "relative-time-format"].some(module => provided.has(module)) ? ["intl-numbers"] : [],
   ];
@@ -83,15 +83,13 @@ function gather(input: string, bundles: (string | undefined)[]) {
     });
   }
   const provided = new Map<string, Chunk>(), { sought, members, named } = soughtNames([...chunks.values()]);
-  const sortsByLocale = [...chunks.values()].some(chunk => givesLocale(chunk.names.program.node));
   if (sought.has("globalThis")) provided.set("global", script("globalThis.globalThis = globalThis;"));
   for (let again = true; again;) {
     again = false;
     for (const [module, names] of Object.entries(globals)) {
       const users = [...chunks.values(), ...provided.values()].filter(chunk => names.some(name => chunk.names.undeclared.has(name) && !chunk.imports.has(name)));
       const shown = names.filter(name => sought.has(name));
-      const compares = module === "collator" && sortsByLocale && !provided.has(module);
-      if (!users.length && !compares && (!shown.length || provided.has(module))) continue;
+      if (!users.length && (!shown.length || provided.has(module))) continue;
       if (!provided.has(module)) {
         provided.set(module, { ...script(readSource(module) + shown.map(name => `globalThis.${name} = ${name};\n`).join("")), exports: new Map(names.map(name => [name, name])) });
       }
@@ -109,7 +107,7 @@ const readSource = (module: string) => fs.readFileSync(path.join(import.meta.dir
 function provideIntl(chunks: Chunk[], provided: Map<string, Chunk>, modules: string[], members: Set<string>, isShown: boolean) {
   const users = chunks.filter(chunk => chunk.names.undeclared.has("Intl") && !chunk.imports.has("Intl"));
   if (!modules.length && !users.length && !isShown) return;
-  const sources = new Map(["locale", "intl", "dates", "digits", "numbers", ...Object.values(intlMembers)].map(module => [module, script(readSource(module))]));
+  const sources = new Map(["locale", "formats", "intl", "collation", "dates", "digits", "numbers", ...Object.values(intlMembers)].map(module => [module, script(readSource(module))]));
   const homes = new Map([...sources].flatMap(([module, { names }]) => [...names.program.scope.names.keys()].map(name => [name, module] as const)));
   const provide = (module: string, chunk = sources.get(module)!) => {
     if (provided.has(module)) return;
@@ -132,14 +130,15 @@ function provideIntl(chunks: Chunk[], provided: Map<string, Chunk>, modules: str
 function intlModules(chunks: Chunk[], named: Set<string>): string[] {
   const methods = new Set([...Object.keys(localeMethods).filter(name => named.has(name)), ...spelledIn(chunks, named, Object.keys(localeMethods))]);
   const hasDates = named.has("Date") || chunks.some(chunk => chunk.names.undeclared.has("Date"));
-  return [...new Set([...methods].flatMap(name => localeMethods[name]))].filter(module => module !== "dates" || hasDates);
+  const modules = [...new Set([...methods].flatMap(name => localeMethods[name]))].filter(module => module !== "dates" || hasDates);
+  return chunks.some(chunk => givesLocale(chunk.names.program.node)) || spelledIn(chunks, named, ["localeCompare"]).length ? [...modules, "collation"] : modules;
 }
 
 const spelledIn = (chunks: Chunk[], named: Set<string>, names: string[]) => chunks.flatMap(chunk => spelled(chunk.names.program.node, named, names));
 
 const single = (node: Node, type: string) => node?.type === type ? node : undefined;
 
-/** Whether a call of `localeCompare` can have more than the text to compare with, which takes `modules/collator.js`. */
+/** Whether a call of `localeCompare` can have more than the text to compare with, which takes `modules/collation.js`. */
 function givesLocale(node: Node, parent?: Node): boolean {
   if (!node || typeof node !== "object") return false;
   if (Array.isArray(node)) return node.some(each => givesLocale(each, parent));
@@ -149,7 +148,7 @@ function givesLocale(node: Node, parent?: Node): boolean {
     const plain = parent?.type === "CallExpression" && parent.callee === node && parent.arguments.length < 2 && parent.arguments[0]?.type !== "SpreadElement";
     return !plain || givesLocale(node.object, node);
   }
-  if (textOf(node) === "localeCompare") return true;
+  if (/^(?:%?String\.prototype\.)?localeCompare%?$/.test(textOf(node) ?? "")) return true;
   return Object.keys(node).some(key => key !== "type" && typeof node[key] === "object" && givesLocale(node[key], node));
 }
 
