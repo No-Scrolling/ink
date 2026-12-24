@@ -173,29 +173,33 @@ static void copy_units(Str* to, u32 at, const Str* from, u32 start, u32 count) {
   widen((u16*)to->chars + at, chars + start, count);
 }
 
-// Text that grows by `+=` would copy itself each time, so a long result keeps room to grow in place.
-// `aux` marks a string with room, whose `hash` place holds how much is in use until it is full.
+// Text that grows by `+=` would copy itself each time, so a long result keeps room to grow in place, at the
+// end where the shorter text went. Only slices of a string with room are ever seen, and its `hash` place
+// holds where the room starts or, before the text, where it ends.
 static Str* str_concat(Str* a, Str* b) {
   if (!a->cell.length) return b;
   if (!b->cell.length) return a;
   const u32 length = a->cell.length + b->cell.length;
   const bool wide = (a->cell.flags | b->cell.flags) & STR_WIDE;
   if (length >= 256) {
-    Str* owner = a->cell.flags & STR_SLICE ? a->slice.owner : NULL;
-    const bool grows = owner && owner->cell.aux && owner->hash == (u32)(((a->slice.data - owner->chars) >> wide) + a->cell.length)
-      && (owner->cell.flags & STR_WIDE) == wide && owner->hash + b->cell.length <= owner->cell.length;
-    if (!grows) {
+    const bool before = a->cell.length < b->cell.length;
+    const Str *const text = before ? b : a, *const added = before ? a : b;
+    const u32 size = text->cell.length, flags = (before ? STR_ROOM_BEFORE : STR_ROOM_AFTER) | wide;
+    Str* owner = text->cell.flags & STR_SLICE ? text->slice.owner : NULL;
+    u32 start = owner ? (text->slice.data - owner->chars) >> wide : 0;
+    if (!owner || owner->cell.flags != flags || owner->hash != (before ? start : start + size) || added->cell.length > (before ? start : owner->cell.length - owner->hash)) {
       owner = str_alloc(length * 2, wide);
-      owner->cell.aux = 1;
-      copy_units(owner, 0, a, 0, a->cell.length);
-      owner->hash = a->cell.length;
+      owner->cell.flags = flags;
+      start = before ? length * 2 - size : 0;
+      copy_units(owner, start, text, 0, size);
     }
-    copy_units(owner, owner->hash, b, 0, b->cell.length);
-    owner->hash += b->cell.length;
+    copy_units(owner, before ? start - added->cell.length : start + size, added, 0, added->cell.length);
+    if (before) start -= added->cell.length;
+    owner->hash = before ? start : start + length;
     Str* s = gc_alloc(sizeof(Str), K_STRING);
     s->cell.flags = STR_SLICE | wide;
     s->cell.length = length;
-    s->slice.data = grows ? a->slice.data : owner->chars;
+    s->slice.data = owner->chars + ((size_t)start << wide);
     s->slice.owner = owner;
     return s;
   }
@@ -205,21 +209,37 @@ static Str* str_concat(Str* a, Str* b) {
   return s;
 }
 
+// How much `str_slice` copies out of one string, in 1024ths of it.
+#define MOST_COPIED 8192
+
+// A part of a text, which shares its characters if it can. Sharing keeps the whole of the owner alive, so a part
+// that is little of it is a copy, unless so much has been copied that sharing is what makes slicing cheap.
 static Str* str_slice(Str* s, u32 start, u32 end) {
   if (start >= end) return STR(EMPTY_STRING);
   const u32 length = end - start;
   if (length == s->cell.length) return s;
-  const bool wide = s->cell.flags & STR_WIDE;
-  if (length >= 64) {
-    Str* slice = gc_alloc(sizeof(Str), K_STRING);
-    slice->cell.flags = STR_SLICE | wide;
-    slice->cell.length = length;
-    slice->slice.data = str_chars(s) + ((size_t)start << wide);
-    slice->slice.owner = s->cell.flags & STR_SLICE ? s->slice.owner : s;
-    return slice;
+  Str* owner = s->cell.flags & STR_SLICE ? s->slice.owner : s;
+  bool shares = length >= 64 && length >= owner->cell.length / 8;
+  if (!shares && length > 1024) {
+    shares = owner->cell.aux >= MOST_COPIED;
+    if (!shares) owner->cell.aux += length / (owner->cell.length / 1024) + 1;
   }
+  if (!shares) return str_copy(s, start, end);
+  const bool wide = s->cell.flags & STR_WIDE;
+  Str* slice = gc_alloc(sizeof(Str), K_STRING);
+  slice->cell.flags = STR_SLICE | wide;
+  slice->cell.length = length;
+  slice->slice.data = str_chars(s) + ((size_t)start << wide);
+  slice->slice.owner = owner;
+  return slice;
+}
+
+static Str* str_copy(const Str* s, u32 start, u32 end) {
+  if (start >= end) return STR(EMPTY_STRING);
+  const u32 length = end - start;
+  const bool wide = s->cell.flags & STR_WIDE;
   bool narrow = !wide;
-  if (wide) {
+  if (wide && length < 64) {
     narrow = true;
     for (u32 i = start; i < end && narrow; i++) narrow = str_at(s, i) < 256;
   }

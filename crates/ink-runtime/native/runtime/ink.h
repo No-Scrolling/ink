@@ -89,10 +89,10 @@ enum Kind {
 
 typedef struct Cell { u8 kind, flags; u16 aux; u32 length; } Cell;
 
-enum { STR_WIDE = 1, STR_SLICE = 2 };
+enum { STR_WIDE = 1, STR_SLICE = 2, STR_ROOM_AFTER = 4, STR_ROOM_BEFORE = 8 };
 // Characters are Latin-1 bytes or, with STR_WIDE, UTF-16 units. They follow the header, or with
 // STR_SLICE are at `data` inside the string `owner`. `hash` is 0 until it is needed, and `atom` is
-// 0 until the string is used as a property key.
+// 0 until the string is used as a property key. `aux` is how much `str_slice` has copied out of it.
 typedef struct Str { Cell cell; u32 hash, atom; union { u8 chars[8]; struct { const u8* data; struct Str* owner; } slice; }; } Str;
 typedef struct Box { Cell cell; Value value; } Box;
 typedef struct Vector { Cell cell; Value items[]; } Vector;
