@@ -7,21 +7,23 @@ import { memo, forwardRef } from "./fiber/memo";
 import { Activity } from "./fiber/activity";
 import { Suspense, SuspenseList, lazy, use } from "./fiber/suspense";
 import { useSyncExternalStore, useImperativeHandle, useEffectEvent } from "./fiber/store";
-import { startTransition, useTransition, useDeferredValue, useId } from "./fiber/transitions";
+import { startTransition, useActionState, useDeferredValue, useId, useOptimistic, useTransition } from "./fiber/transitions";
 import { Children } from "./fiber/children";
 
 const version = "19.2.8";
+/** React only remembers results in server components. */
+const cache = (create: (...args: unknown[]) => unknown) => (...args: unknown[]) => create(...args);
 export {
   Activity, Children, Component, Fragment, Profiler, PureComponent, StrictMode, Suspense, SuspenseList,
-  cloneElement, createContext, createElement, createRef, forwardRef, isValidElement, lazy, memo, startTransition, use,
-  useCallback, useContext, useDebugValue, useDeferredValue, useEffect, useEffectEvent, useId, useImperativeHandle,
-  useInsertionEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, useTransition, version,
+  cache, cloneElement, createContext, createElement, createRef, forwardRef, isValidElement, lazy, memo, startTransition, use,
+  useActionState, useCallback, useContext, useDebugValue, useDeferredValue, useEffect, useEffectEvent, useId, useImperativeHandle,
+  useInsertionEffect, useLayoutEffect, useMemo, useOptimistic, useReducer, useRef, useState, useSyncExternalStore, useTransition, version,
   flushSync, batched as unstable_batchedUpdates,
 };
 const React = /* @__PURE__ */ Object.assign({}, {
   Activity, Children, Component, Fragment, Profiler, PureComponent, StrictMode, Suspense, SuspenseList,
-  cloneElement, createContext, createElement, createRef, forwardRef, isValidElement, lazy, memo, startTransition, use,
-  useCallback, useContext, useDebugValue, useDeferredValue, useEffect, useEffectEvent, useId, useImperativeHandle,
-  useInsertionEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, useTransition, version,
+  cache, cloneElement, createContext, createElement, createRef, forwardRef, isValidElement, lazy, memo, startTransition, use,
+  useActionState, useCallback, useContext, useDebugValue, useDeferredValue, useEffect, useEffectEvent, useId, useImperativeHandle,
+  useInsertionEffect, useLayoutEffect, useMemo, useOptimistic, useReducer, useRef, useState, useSyncExternalStore, useTransition, version,
 });
 export default React;

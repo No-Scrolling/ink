@@ -625,6 +625,104 @@ conforms("nested updates have a limit in layout effects and none in passive ones
   return { app: h(App), steps: [() => go(1), () => limit(Infinity)] };
 });
 
+conforms("errors of transitions reach the boundary and not the caller", (R, log) => {
+  const h = R.createElement;
+  const Boundary = boundary(R, log);
+  const starts: ((action: () => unknown) => void)[] = [];
+  function Action({ index }: { index: number }) {
+    const [pending, start] = R.useTransition();
+    starts[index] = start as typeof starts[0];
+    log(`${index} ${pending}`);
+    return h("view", { pending });
+  }
+  return { app: [0, 1, 2].map(index => h(Boundary, { key: index }, h(Action, { index }))), steps: [
+    () => { try { starts[0](() => { throw new Error("sync"); }); } catch { log("thrown"); } },
+    () => starts[1](async () => { await null; throw new Error("async"); }),
+    () => starts[2](async () => { await null; }),
+  ] };
+});
+
+conforms("useActionState runs calls in order and shows the last state when all are done", (R, log) => {
+  const h = R.createElement;
+  const Boundary = boundary(R, log);
+  let call!: (payload: string) => void, add!: (by: number) => void;
+  const resolvers: (() => void)[] = [];
+  function Form() {
+    const [state, dispatch, pending] = R.useActionState(async (state: string, payload: string) => {
+      log(`run ${payload} on ${state}`);
+      await new Promise<void>(resolve => resolvers.push(resolve));
+      if (payload === "bad") throw new Error("bad");
+      return state + payload;
+    }, "");
+    call = payload => R.startTransition(() => dispatch(payload));
+    // React renders and abandons more often while it waits.
+    return h("form", { state, pending });
+  }
+  function Counter() {
+    const [count, dispatch, pending] = R.useActionState((count: number, by: number) => count + by, 10);
+    add = dispatch;
+    log(`count ${count} ${pending}`);
+    return h("count", { count, pending });
+  }
+  return { app: [h(Boundary, { key: 1 }, h(Form)), h(Counter, { key: 2 })], steps: [
+    () => { call("a"); call("b"); }, () => resolvers[0](), () => resolvers[1](),
+    () => R.startTransition(() => { add(1); add(2); }), () => add(4),
+    () => { call("bad"); call("never"); }, () => resolvers[2](), () => call("ignored"),
+  ] };
+});
+
+conforms("useOptimistic shows updates over the newest state until their action ends", (R, log) => {
+  const h = R.createElement;
+  let send!: (text: string) => void, receive!: (text: string) => void, flash!: () => void;
+  const resolvers: (() => void)[] = [];
+  function Thread() {
+    const [messages, setMessages] = R.useState(["hello"]);
+    const [shown, addMessage] = R.useOptimistic(messages, (list: string[], text: string) => [...list, text + "…"]);
+    const [likes, setLikes] = R.useState(1);
+    const [liked, setLiked] = R.useOptimistic(likes);
+    receive = text => setMessages(list => [...list, text]);
+    send = text => R.startTransition(async () => {
+      addMessage(text);
+      await new Promise<void>(resolve => resolvers.push(resolve));
+      if (text !== "lost") R.startTransition(() => setMessages(list => [...list, text]));
+    });
+    flash = () => R.startTransition(() => { setLiked(count => count + 1); setLikes(5); });
+    log(`${shown.join()} ${liked}`);
+    return h("view", { shown, liked });
+  }
+  return { app: h(Thread), steps: [
+    () => send("one"), () => receive("other"), () => resolvers[0](), () => send("lost"), () => resolvers[1](), () => flash(),
+  ] };
+});
+
+conforms("useOptimistic lasts through every call which useActionState has waiting", (R, log) => {
+  const h = R.createElement;
+  let send!: (text: string) => void;
+  const resolvers: (() => void)[] = [];
+  function Thread() {
+    const [messages, dispatch, pending] = R.useActionState(async (list: string[], text: string) => {
+      await new Promise<void>(resolve => resolvers.push(resolve));
+      return [...list, text];
+    }, []);
+    const [shown, add] = R.useOptimistic(messages, (list: string[], text: string) => [...list, text + "…"]);
+    send = text => R.startTransition(() => { add(text); dispatch(text); });
+    return h("view", { shown, pending });
+  }
+  return { app: h(Thread), steps: [() => send("one"), () => send("two"), () => resolvers[0](), () => resolvers[1]()] };
+});
+
+// React passes them to `reportError`. In Ink they are like any other error which nothing catches.
+test("startTransition outside a component reports errors and does not throw them", async () => {
+  const errors: string[] = [], microtask = globalThis.queueMicrotask;
+  globalThis.queueMicrotask = run => microtask(() => { try { run(); } catch (error) { errors.push((error as Error).message); } });
+  try {
+    Ink.startTransition(() => { throw new Error("sync"); });
+    Ink.startTransition(async () => { throw new Error("async"); });
+    await settle();
+  } finally { globalThis.queueMicrotask = microtask; }
+  expect(errors).toEqual(["sync", "async"]);
+});
+
 // Random edits to nested keyed and unkeyed lists, so that reordering is tried in many shapes.
 for (let seed = 1; seed <= 40; seed++) conforms(`random tree edits ${seed}`, (R, log) => {
   const h = R.createElement;
