@@ -165,4 +165,4 @@ function dateToLocale(shown, time, locales, options) {
   return formatNow(HOST_DATE, () => resolveDates(locales, options, shown, shown).current, String(time));
 }
 
-__inkLocale(0, dateToLocale);
+__inkSetLocale(0, dateToLocale);
