@@ -41,6 +41,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 - The program names its functions, object literals and strings by number, and tables in the output say what each one is. A number is one instruction, where an address takes two.
 - Calls that read a property go through a register, `js_read` in [`runtime/ink.h`](runtime/ink.h). They are the commonest calls, and this makes them the same instruction, which compresses well.
 - A built-in member is linked if its name is in the program, or fits text that the program joins. A name that comes from elsewhere, such as from a file, finds only members that something else names.
+- `localeCompare` asks the host, which has the device's ICU. A call that can have a locale or options also links [`modules/collator.js`](modules/collator.js), which works out what they mean.
 - `import()` of a module that is not in the bundle gives a promise that rejects.
 - A global from `modules/` is linked if the program names it, or may look for it on the global object. `link.ts` follows `globalThis` through variables. Where it cannot, as when a function takes the object, the program may look for any global that it has as text or as the name of a property.
 - `Intl` has only the constructors that the program may look for, which `link.ts` finds in the same way. To add one, write a module in `modules/` and list its name in `intlMembers`.

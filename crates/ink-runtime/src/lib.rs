@@ -2,6 +2,7 @@
 pub mod cpu_affinity;
 mod binary;
 mod bridge;
+mod collation;
 mod commit;
 mod compiled;
 mod host;

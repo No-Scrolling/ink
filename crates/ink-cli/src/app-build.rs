@@ -67,7 +67,7 @@ fn main() {
 /// Hidden, the ones that nothing calls go.
 fn hide_unused() {
     // Only the program calls these, from inside the library.
-    let host = ["error", "fail", "commit", "post", "post_bytes", "next_id", "schedule", "cancel", "now", "url", "intl"];
+    let host = ["error", "fail", "commit", "post", "post_bytes", "next_id", "schedule", "cancel", "now", "url", "intl", "locale", "collator", "compare"];
     let mut hidden: Vec<_> = host.iter().map(|name| format!("ink_host_{name}")).collect();
     // Those whose Kotlin declarations R8 removed.
     println!("cargo:rerun-if-env-changed=INK_REMOVED_NATIVE");

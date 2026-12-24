@@ -666,6 +666,86 @@ fn dates_have_numeric_locale_formats() {
 }
 
 #[test]
+fn text_sorts_as_readers_of_a_language_expect() {
+    let report = posted(
+        r#"
+        const sorted = (words, ...rest) => words.toSorted((a, b) => a.localeCompare(b, ...rest)).join(" ");
+        const names = ["Zoe", "élan", "zoe", "Édith", "Adam", "Öst", "Edith", "adam", "O'Hara", "Ohara"];
+        __inkPost(JSON.stringify([
+            names.toSorted((a, b) => a.localeCompare(b)).join(" "),
+            sorted(["zebra", "ängel", "orm", "åska", "öl", "ara"]),
+            sorted(["zebra", "ängel", "orm", "åska", "öl", "ara"], "sv"),
+            sorted(["zebra", "ängel", "orm", "åska", "öl", "ara"], ["tlh", "sv-SE"]),
+            sorted(["chata", "cihla", "hora", "dům"], "cs"),
+            sorted(["Äd", "Ad", "Af"], "de-u-co-phonebk"),
+            sorted(["丁", "一", "丙"], "zh-CN"), sorted(["丁", "一", "丙"], "zh-TW"),
+        ]));
+    "#,
+    );
+    assert_eq!(report, json!([
+        "adam Adam Edith Édith élan O'Hara Ohara Öst zoe Zoe",
+        "ängel ara åska öl orm zebra", "ara orm zebra åska ängel öl", "ara orm zebra åska ängel öl",
+        "cihla dům hora chata", "Ad Äd Af", "丙 丁 一", "一 丁 丙",
+    ]));
+}
+
+#[test]
+fn comparisons_of_text_follow_their_options() {
+    let report = posted(
+        r#"
+        const compare = (a, b, options) => a.localeCompare(b, undefined, options);
+        const sensitivity = ["base", "accent", "case", "variant"].map(sensitivity =>
+            [["a", "b"], ["a", "á"], ["a", "A"], ["a", "a"]].map(([a, b]) => compare(a, b, { sensitivity })));
+        const changing = { numeric: true }, before = compare("Track 9", "Track 10", changing);
+        changing.numeric = false;
+        const uncurried = Function.prototype.call.bind(String.prototype.localeCompare);
+        __inkPost(JSON.stringify([
+            sensitivity, before, compare("Track 9", "Track 10", changing), "9".localeCompare("10", "en-u-kn"),
+            compare("a", "A", { caseFirst: "upper" }), "a".localeCompare("A", "da"),
+            compare("co-op", "coop", { ignorePunctuation: true }), "é".localeCompare("é"),
+            "AE".localeCompare("Ä", "de", { usage: "search", sensitivity: "base" }),
+            uncurried("a", "A", "en", { sensitivity: "base" }), "undefined".localeCompare(),
+        ]));
+    "#,
+    );
+    assert_eq!(report, json!([
+        [[-1, 0, 0, 0], [-1, -1, 0, 0], [-1, 0, -1, 0], [-1, -1, -1, 0]],
+        -1, 1, -1, 1, 1, 0, 0, 0, 0, 0
+    ]));
+}
+
+#[test]
+fn comparisons_of_text_refuse_what_the_specification_does() {
+    let report = posted(
+        r#"
+        const refusal = run => { try { return String(run()); } catch (error) { return error.name; } };
+        __inkPost(JSON.stringify([
+            ...["de_DE", "i", "", "en-u", "de-1996-1996", null, [1]].map(locales => refusal(() => "a".localeCompare("b", locales))),
+            ...[null, { usage: "find" }, { sensitivity: "loose" }, { caseFirst: "none" }, { localeMatcher: "exact" }, { collation: "x" }]
+                .map(options => refusal(() => "a".localeCompare("b", "en", options))),
+            refusal(() => String.prototype.localeCompare.call(null, "b")), refusal(() => "a".localeCompare(Symbol("b"))),
+            refusal(() => "a".localeCompare("b", "tlh")), refusal(() => "a".localeCompare("b", [])),
+        ]));
+    "#,
+    );
+    let refused = "RangeError RangeError RangeError RangeError RangeError TypeError TypeError \
+        TypeError RangeError RangeError RangeError RangeError RangeError TypeError TypeError -1 -1";
+    assert_eq!(report, json!(refused.split_whitespace().collect::<Vec<_>>()));
+}
+
+#[test]
+fn a_list_sorted_by_date_and_name_orders_names_as_any_other() {
+    let (runtime, events) = compiled_runtime("runtime", "bridge");
+    let rows = [("2026-02-01", "Zoe"), ("2026-02-01", "Édith"), ("2026-02-01", "adam"), ("2026-03-01", "Öst"), ("2026-02-01", "Edith")]
+        .map(|(date, title)| json!({ "date": date, "title": title }));
+    runtime.send(parsed(json!({ "type": "test", "command": "sort", "value": rows }))).unwrap();
+    assert_eq!(
+        message(&events, |value| value["label"] == "sorted")["value"],
+        json!([["Öst", "adam", "Edith", "Édith", "Zoe"], ["adam", "Edith", "Édith", "Öst", "Zoe"]])
+    );
+}
+
+#[test]
 fn list_checks_accept_only_plain_elements() {
     // `List` reads rows directly once these pass, so a getter must not run and a hole must not count.
     let report = posted(

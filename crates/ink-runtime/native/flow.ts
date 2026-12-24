@@ -1805,7 +1805,8 @@ export class Flow {
     };
 
     plain("String.charAt String.slice String.substring String.substr String.trim String.trimStart String.trimEnd String.toLowerCase String.toUpperCase String.toLocaleLowerCase String.toLocaleUpperCase String.padStart String.padEnd String.repeat String.concat String.normalize String.toString String.valueOf Number.toString Number.toFixed Number.toPrecision Number.toExponential Boolean.toString :String :encodeURIComponent :decodeURIComponent :encodeURI :decodeURI String:fromCharCode String:fromCodePoint", TEXT);
-    plain("String.charCodeAt String.indexOf String.lastIndexOf String.localeCompare Number.valueOf :parseInt :parseFloat Number:parseInt Number:parseFloat", COUNT);
+    plain("String.charCodeAt String.indexOf String.lastIndexOf Number.valueOf :parseInt :parseFloat Number:parseInt Number:parseFloat", COUNT);
+    add("String.localeCompare", function (self, args) { this.#convert(self); this.#escape(every(args)); return COUNT; });
     plain("String.at", all(TEXT, UNDEFINED));
     plain("String.codePointAt", all(COUNT, UNDEFINED));
     add("String.startsWith String.endsWith String.includes", function (self, args) { this.#convert(self); this.#escape(every(args)); return BOOLEAN; });
