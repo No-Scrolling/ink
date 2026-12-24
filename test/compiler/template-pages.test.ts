@@ -73,7 +73,7 @@ async function record(source: string) {
     Math.random = () => (seed = seed * 48271 % 2147483647) / 2147483647;`, context);
   const settle = async () => {
     for (let turn = 0; turn < 20; turn++) {
-      await new Promise(done => setTimeout(done, 0));
+      await new Promise(done => setImmediate(done));
       for (const id of calls.splice(0)) runInContext(`__inkResolveNativeResult(${id}, undefined, "unavailable", "Unavailable", false)`, context);
       clock += 50;
       for (const [id, timer] of [...timers]) {
