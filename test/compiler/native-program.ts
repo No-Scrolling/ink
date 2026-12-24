@@ -2,12 +2,12 @@ import { expect } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { programCompiler, programFlags } from "../native/program";
+import { checkedEnvironment, programCompiler, programFlags } from "../native/program";
 
 const repository = resolve(import.meta.dir, "../..");
 
-function run(command: string[]) {
-  const { exitCode, signalCode, stdout, stderr, resourceUsage } = Bun.spawnSync(command, { stdout: "pipe", stderr: "pipe", timeout: 50_000 });
+function run(command: string[], env = process.env) {
+  const { exitCode, signalCode, stdout, stderr, resourceUsage } = Bun.spawnSync(command, { stdout: "pipe", stderr: "pipe", timeout: 50_000, env });
   return { ended: signalCode ?? exitCode, stdout: stdout.toString(), stderr: stderr.toString(), memory: resourceUsage.maxRSS };
 }
 
@@ -27,7 +27,7 @@ export async function expectPosts(source: string, expected: string, flags: strin
     expect(run([process.execPath, programCompiler, `${output}/app.js`, `${output}/app.c`, "test"]).stderr).toBe("");
     const built = run(["cc", "-w", "-O1", ...flags, ...programFlags, `-I${repository}/crates/ink-runtime/program`, "-o", `${output}/app`, `${import.meta.dir}/native-host.c`, `${output}/app.c`, "-lm"]);
     expect(built.stderr).toBe("");
-    const { ended, stdout, stderr, memory } = run([`${output}/app`]);
+    const { ended, stdout, stderr, memory } = run([`${output}/app`], checkedEnvironment());
     expect(stderr).toBe("");
     expect(ended).toBe(0);
     expect(stdout).toContain(expected);
