@@ -36,8 +36,6 @@ interface Constant { holder: string; name: string; value: string }
 const letters: Record<string, number> = {
   U: T.undefined, N: T.null, B: T.bool, I: T.int, D: T.double | T.int, S: T.string, Y: T.symbol, G: T.bigint, A: T.array, F: T.function, O: T.object,
 };
-/** What `new` makes, by the prototype, if that is not always a plain object. `new Object(list)` gives `list` itself. */
-const madeBy: Record<string, number> = { ARRAY: T.array, OBJECT: T.object | T.array | T.function, PROXY: T.object | T.array | T.function };
 
 /** C for `Math` functions whose arguments are numbers. */
 const arithmetic: Record<string, (args: string[]) => string> = {
@@ -124,7 +122,10 @@ export class Library {
     const dot = full.lastIndexOf(".");
     const holder = symbol ? full : dot < 0 ? "" : full.slice(0, dot), name = symbol ? `@${symbol}` : full.slice(dot + 1);
     const [proto, returns] = kind === "new" ? rest.split(" ") : [undefined, rest];
-    const t = [...returns ?? ""].reduce((all, letter) => all | (letters[letter] ?? 0), 0), made = madeBy[proto!] ?? T.object;
+    const kinds = [...returns ?? "*"], wrong = kinds.find(letter => letter !== "*" && !Object.hasOwn(letters, letter));
+    if (wrong) throw new Error(`${where}: "${wrong}" is not a kind of value`);
+    // Nothing here says what `new` makes other than that it is an object, and `new Object(list)` gives `list` itself.
+    const t = kinds.includes("*") ? 0 : kinds.reduce((all, letter) => all | letters[letter], 0), made = proto === "ARRAY" ? T.array : T.object | T.array | T.function;
     const builtin: Builtin = { code, id: `B_${code}`, holder, name, kind: kind as Builtin["kind"], length: Number(length), proto, type: any => t || (kind === "new" ? made : any), made };
     if (holder === "Math" && arithmetic[name]) {
       const wanted = name === "random" ? 0 : ["min", "max", "pow", "atan2"].includes(name) ? 2 : 1;
