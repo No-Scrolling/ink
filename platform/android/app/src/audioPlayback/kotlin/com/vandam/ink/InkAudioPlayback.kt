@@ -135,7 +135,7 @@ private class AudioSessionPlayback(
     }
 
     init {
-        if (detached) InkAudioService.attach(1)
+        if (detached) InkAudioService.attach(activity, 1)
         progressing = player.playing
         if (progressing) handler.postDelayed(progress, PROGRESS_INTERVAL_MS)
     }
@@ -154,7 +154,7 @@ private class AudioSessionPlayback(
         unobserve()
         handler.removeCallbacks(progress)
         handler.removeCallbacks(publishScheduledState)
-        if (detached) InkAudioService.attach(-1) else session.release()
+        if (detached) InkAudioService.attach(activity, -1) else session.release()
     }
 
     fun pause() {

@@ -1,7 +1,9 @@
 package com.vandam.ink
 
+import android.app.ActivityManager
 import android.app.Instrumentation
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.session.MediaController
 import android.media.session.PlaybackState
@@ -18,6 +20,7 @@ internal class AudioContracts(private val instrumentation: Instrumentation) {
     fun run(test: (String, () -> Unit) -> Unit) {
         test("audio state coalesces changes and sends the queue only when it changes", ::queueUpdates)
         test("detached audio outlives its activity and keeps a long queue", ::detachedQueue)
+        test("detached audio plays after Android stops its idle service", ::stoppedService)
         test("audio restores queues saved by earlier versions", ::savedQueues)
         test("audio external controls, attributes and usage follow the current item", ::usage)
         test("audio headset single, double and triple presses and dedicated keys", ::mediaButtons)
@@ -137,6 +140,22 @@ internal class AudioContracts(private val instrumentation: Instrumentation) {
                 equal("paused", state.getString("status"))
                 restored.shutdown()
             }
+        }
+    }
+
+    private fun stoppedService() {
+        AudioHarness(instrumentation, "stopped-contract", detached = true).use { audio ->
+            audio.setQueue(item("one"))
+            audio.status("paused")
+            // Android does this once the app has been in the background for a minute.
+            context.stopService(Intent(context, InkAudioService::class.java))
+            SystemClock.sleep(500)
+            audio.execute("play")
+            audio.eventually("plays") { it.getString("status") == "playing" && it.getLong("positionMs") > 500 }
+            @Suppress("DEPRECATION")
+            val service = context.getSystemService(ActivityManager::class.java).getRunningServices(10)
+                .singleOrNull { it.service.className == InkAudioService::class.java.name }
+            equal(true, service?.foreground)
         }
     }
 

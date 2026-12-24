@@ -11,6 +11,6 @@ internal class InkAudioService : Service() {
     companion object {
         // Also built into apps without audio, which have none of its types.
         fun session(_context: Context, _name: String, _options: Any): Nothing? = null
-        fun attach(_change: Int) = Unit
+        fun attach(_context: Context, _change: Int) = Unit
     }
 }

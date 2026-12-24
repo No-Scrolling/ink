@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Handler
@@ -66,8 +68,11 @@ internal class InkAudioService : Service() {
     override fun onDestroy() {
         running = null
         handler.removeCallbacksAndMessages(null)
-        sessions.values.forEach(AudioSession::release)
-        sessions.clear()
+        // The next activity may have joined already, and started the service again.
+        if (attached == 0) {
+            sessions.values.forEach(AudioSession::release)
+            sessions.clear()
+        }
         getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
         super.onDestroy()
     }
@@ -138,6 +143,11 @@ internal class InkAudioService : Service() {
         private val sessions = LinkedHashMap<String, AudioSession>()
         private var running: InkAudioService? = null
         private var attached = 0
+        /** Bound while an activity is joined, as Android stops a started service once its app has been in the background for a minute. */
+        private val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) = Unit
+            override fun onServiceDisconnected(name: ComponentName) = Unit
+        }
 
         /** The session [name], started if need be. Null if it runs with other options or there are too many. */
         fun session(context: Context, name: String, options: AudioSessionOptions): AudioSession? {
@@ -154,8 +164,11 @@ internal class InkAudioService : Service() {
         }
 
         /** An activity has joined (1) or left (-1) a session. Sessions stay while any is joined. */
-        fun attach(change: Int) {
+        fun attach(context: Context, change: Int) {
+            val application = context.applicationContext
+            if (attached == 0) application.bindService(Intent(application, InkAudioService::class.java), connection, BIND_AUTO_CREATE)
             attached += change
+            if (attached == 0) application.unbindService(connection)
             running?.refresh()
         }
     }
