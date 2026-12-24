@@ -9,6 +9,9 @@ declare global {
   function clearTimeout(id?: number): void;
   function clearInterval(id?: number): void;
   function queueMicrotask(callback: () => void): void;
+  function structuredClone<T>(value: T): T;
+  function atob(data: string): string;
+  function btoa(data: string): string;
   const performance: { now(): number; readonly timeOrigin: number };
   const console: { log(...values: unknown[]): void; info(...values: unknown[]): void; warn(...values: unknown[]): void; error(...values: unknown[]): void; debug(...values: unknown[]): void };
 
