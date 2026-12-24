@@ -101,6 +101,20 @@ export default function App() {
   });
 });
 
+// Both ways of importing leave a missing property undefined, so the app would stop as it calls it.
+test("a build fails when the app uses something of React that Ink does not have", async () => {
+  await project(async (_root, build) => {
+    for (const imported of ["* as React", "React"]) for (const development of [false, true]) {
+      const app = (use: string) => `import ${imported} from "react";
+interface Props extends React.Attributes { label: string }
+class Label extends React.Component<Props> { render() { return ${use} ? this.props.label : null; } }
+export default () => <Label label="x" />;`;
+      await expect(build(app("React.captureOwnerStack()"), development)).rejects.toThrow('app.tsx:3: Ink does not have `captureOwnerStack` from "react"');
+      await build(app("React.useOptimistic"), development);
+    }
+  });
+});
+
 test("production JSX and compiler caches deliver current callbacks and batched text edits", async () => {
   await project(async (_root, build) => {
     const app = runtime();

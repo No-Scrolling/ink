@@ -57,6 +57,9 @@ function capabilitiesOf(type, packageName, props) {
 // What an element of a type that is not known can need.
 const everyElement = ["every-element", "ui-canvas", "ui-lists", "ui-playing", "ui-messages", "image", "network", "text-input"];
 const inspectedNativeModules = new Set();
+// What modules take from React that Ink does not have. By name it fails as any import does, but as a property it would only be undefined.
+const missingFromReact = new Map();
+const reactExports = async file => new Set(new Bun.Transpiler({ loader: "ts" }).scan(await Bun.file(resolve(frameworkDirectory, file)).text()).exports);
 // Modules which make elements of types that are not written there.
 const makersOfAny = new Set();
 const assets = new Map();
@@ -252,13 +255,26 @@ function htmlDecoder(...args) {
         // Local names bound to defineConnection, including aliased imports. Imports are hoisted,
         // so collect them before visiting calls.
         const connectionFactories = new Set(["defineConnection"]);
+        const reactFiles = { react: "react-compat.ts", "react-dom": "react-dom.ts" }, reactNames = new Map();
         for (const statement of source.statements) {
           const bindings = ts.isImportDeclaration(statement) ? statement.importClause?.namedBindings : undefined;
           if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) {
             if ((element.propertyName ?? element.name).text === "defineConnection") connectionFactories.add(element.name.text);
           }
+          const from = ts.isImportDeclaration(statement) && Object.hasOwn(reactFiles, statement.moduleSpecifier.text) ? statement.moduleSpecifier.text : undefined;
+          if (from) for (const name of [statement.importClause?.name, bindings && ts.isNamespaceImport(bindings) && bindings.name]) {
+            if (name) reactNames.set(name.text, { from, exports: await reactExports(reactFiles[from]) });
+          }
         }
         function visit(node) {
+          if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && !ts.isPartOfTypeNode(node)) {
+            const react = reactNames.get(node.expression.text), name = node.name.text;
+            if (react && !react.exports.has(name) && !(name in Object.prototype)) {
+              const { line } = source.getLineAndCharacterOfPosition(node.getStart());
+              const own = path.startsWith(root + "/") && !path.includes("/node_modules/");
+              missingFromReact.set(path, [...missingFromReact.get(path) ?? [], { own, text: `${path}:${line + 1}: Ink does not have \`${name}\` from "${react.from}"` }]);
+            }
+          }
           // The web shim installs all globals lazily. Only consumers need the
           // optional socket transport; inspecting the shim itself would retain it.
           if (packageName !== "@ink/network" && packageName !== "ink" && ts.isIdentifier(node)) {
@@ -576,6 +592,13 @@ if (!development && networkEntry && result.success) {
   for (const name of moduleCapabilities.get(networkEntry) ?? []) capabilities.add(name);
 }
 if (!result.success) { for (const log of result.logs) console.error(log); process.exit(1); }
+{
+  const used = new Set(Object.values(result.metafile.outputs).flatMap(({ inputs }) => Object.keys(inputs).filter(path => inputs[path].bytesInOutput).map(path => resolve(bundleDirectory, path))));
+  const missing = [...missingFromReact].flatMap(([path, items]) => used.has(path) ? items : []);
+  for (const { text, own } of missing) console.error(`${own ? "error" : "warning"}: ${text}`);
+  // A package may ask whether React has something and do without it.
+  if (missing.some(({ own }) => own)) process.exit(1);
+}
 const formats = { Barcode: { asked: false, open: development, names: new Set() }, useCodeScanner: { asked: false, open: development, names: new Set() } };
 if (!development) {
   for (const bundle of Object.values(result.metafile.outputs)) {
