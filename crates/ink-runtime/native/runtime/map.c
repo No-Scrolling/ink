@@ -1,20 +1,22 @@
 // Map, Set and the collections that hold objects weakly. Entries are in a table in the order they
 // were added, with a hash index beside them.
 
-// `table` is a vector: what replaced it, then its index, then `stride` values for each entry, of
-// which the first is the key. A key is HOLE when there is no entry. A table is never compacted in
-// place: a new one replaces it, and whoever is part of the way through the old one follows.
+// `table` is a vector: what replaced it, its index, how many entries at the start are gone, then `stride`
+// values for each entry, of which the first is the key. A key is HOLE when there is no entry. A table is
+// never compacted in place: a new one replaces it, and whoever is part of the way through the old one follows.
 typedef struct Collection { Obj obj; Vector* table; u32 used, live, stride; struct Collection* next_weak; } Collection;
-#define TABLE_HEADER 2
+#define TABLE_HEADER 3
 #define TABLE_NEXT(t) ((t)->items[0])
 #define TABLE_INDEX(t) ((u32*)((Bytes*)pointer((t)->items[1]))->bytes)
+#define TABLE_GONE(t) ((t)->items[2])
 
 INLINE u32 table_capacity(const Vector* t, u32 stride) { return (t->cell.length - TABLE_HEADER) / stride; }
 
 INLINE u32 key_hash(Value key) {
   if (is_string(key)) return str_hash(STR(key));
   if (is_bigint(key)) return 0;  //? BIGINT
-  return (u32)((key * 0x9e3779b97f4a7c15ull) >> 32);
+  // A whole number has nothing in its lower half.
+  return ((key ^ key >> 32) * 0x9e3779b97f4a7c15ull) >> 32;
 }
 
 // The one form of a key that `SameValueZero` calls equal.
@@ -56,6 +58,7 @@ static void table_replace(Collection* c, u32 capacity) {
   index->cell.length = capacity * 8;
   t->items[0] = UNDEFINED;
   t->items[1] = object(index);
+  TABLE_GONE(t) = 0;
   for (u32 i = TABLE_HEADER; i < t->cell.length; i++) t->items[i] = HOLE;
   Vector* const old = c->table;
   c->table = t;
@@ -92,6 +95,9 @@ static bool table_delete(Collection* c, Value key) {
   entry[0] = HOLE;
   if (c->stride == 2) entry[1] = UNDEFINED;
   c->live--;
+  // So that taking the oldest entry again and again does not look at all that were taken before.
+  Vector* t = c->table;
+  while (TABLE_GONE(t) < c->used && t->items[TABLE_HEADER + TABLE_GONE(t) * c->stride] == HOLE) TABLE_GONE(t)++;
   return true;
 }
 
@@ -105,6 +111,7 @@ static Value* table_next(Vector** table, u32* at, u32 stride) {
     *at = kept;
     *table = t = pointer(TABLE_NEXT(t));
   }
+  if (*at < TABLE_GONE(t)) *at = TABLE_GONE(t);
   while (*at < table_capacity(t, stride)) {
     Value* entry = &t->items[TABLE_HEADER + (size_t)(*at)++ * stride];
     if (entry[0] != HOLE) return entry;
