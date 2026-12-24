@@ -1023,6 +1023,58 @@ fn a_namespace_is_there_for_a_program_that_names_no_member_of_it() {
     assert_eq!(first_message_or_error(&events).unwrap(), Value::from("object,object"));
 }
 
+// https://dom.spec.whatwg.org/#abort-signal-garbage-collection
+#[test]
+fn a_dependent_abort_signal_lasts_while_something_listens_to_it() {
+    let source = r#"
+        const { AbortController } = globalThis;
+        const source = new AbortController(), other = new AbortController(), quiet = [];
+        const fired = { listener: 0, property: 0, timeout: 0, option: 0 };
+        const listener = () => {}, watch = signal => (quiet.push(new WeakRef(signal)), signal);
+        function listen() {
+            for (let i = 0; i < 20; i++) {
+                AbortSignal.any([source.signal, other.signal]).addEventListener("abort", () => fired.listener++);
+                AbortSignal.any([AbortSignal.any([source.signal])]).onabort = () => fired.property++;
+                AbortSignal.any([AbortSignal.timeout(20)]).addEventListener("abort", () => fired.timeout++);
+                const target = new EventTarget(), type = "event" + i;
+                target.addEventListener(type, () => fired.option++, { signal: AbortSignal.any([source.signal]) });
+                targets.push(() => target.dispatchEvent(new Event(type)));
+            }
+        }
+        function listenNoMore() {
+            for (let i = 0; i < 200; i++) {
+                watch(AbortSignal.any([source.signal]));
+                const removed = watch(AbortSignal.any([source.signal]));
+                removed.addEventListener("abort", listener);
+                removed.removeEventListener("abort", listener);
+                const cleared = watch(AbortSignal.any([source.signal]));
+                cleared.onabort = listener;
+                cleared.onabort = null;
+                const target = new EventTarget();
+                target.addEventListener("event", listener, { signal: watch(AbortSignal.any([source.signal])) });
+                target.removeEventListener("event", listener);
+                const aborted = new AbortController();
+                watch(AbortSignal.any([source.signal, aborted.signal])).addEventListener("abort", listener);
+                aborted.abort();
+            }
+        }
+        const targets = [];
+        listen();
+        listenNoMore();
+        let turns = 0, junk;
+        (function churn() {
+            for (let i = 0; i < 100000; i++) { junk = { i, list: [i, {}] }; junk.self = junk; }
+            if (++turns < 6) return setTimeout(churn, 10);
+            const kept = quiet.filter(signal => signal.deref()).length;
+            source.abort();
+            targets.forEach(dispatch => dispatch());
+            // Something on the stack can look like a pointer to one of them.
+            __inkPost(JSON.stringify({ ...fired, collected: kept < 10 }));
+        })();
+    "#;
+    assert_eq!(posted(source), json!({"listener": 20, "property": 20, "timeout": 20, "option": 0, "collected": true}));
+}
+
 #[test]
 fn concat_called_on_the_array_prototype_joins_its_arguments() {
     let (_runtime, events) = spawn(source_script(
