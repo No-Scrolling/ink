@@ -613,12 +613,15 @@ if (!development && networkEntry && result.success) {
   for (const name of moduleCapabilities.get(networkEntry) ?? []) capabilities.add(name);
 }
 if (!result.success) { for (const log of result.logs) console.error(log); process.exit(1); }
+const warnings = [];
 {
   const used = new Set(Object.values(result.metafile.outputs).flatMap(({ inputs }) => Object.keys(inputs).filter(path => inputs[path].bytesInOutput).map(path => resolve(bundleDirectory, path))));
   const missing = [...missingFromReact].flatMap(([path, items]) => used.has(path) ? items : []);
-  for (const { text, own } of missing) console.error(`${own ? "error" : "warning"}: ${text}`);
+  const failures = missing.filter(({ own }) => own);
+  for (const { text } of failures) console.error(`error: ${text}`);
+  if (failures.length) process.exit(1);
   // A package may ask whether React has something and do without it.
-  if (missing.some(({ own }) => own)) process.exit(1);
+  warnings.push(...new Set(missing.map(({ text }) => text)));
 }
 const formats = { Barcode: { asked: false, open: development, names: new Set() }, useCodeScanner: { asked: false, open: development, names: new Set() } };
 if (!development) {
@@ -712,4 +715,4 @@ function collect(node) {
   ts.forEachChild(node, collect);
 }
 collect(ts.createSourceFile(output, bundledCode, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
-await Bun.write(`${output}.metadata.json`, JSON.stringify({ devRuntimeHash, refreshCompatibilityHash: development ? new Bun.CryptoHasher("sha256").update(JSON.stringify([...persistentModules].sort())).digest("hex") : undefined, inputs: [...inputs].sort(), capabilities: [...capabilities].sort(), asked: [...asked].sort(), offered: [...offered].sort(), drawnFormats: formatsOf("Barcode", "barcode-generate"), scannedFormats: formatsOf("useCodeScanner", "code-scanner"), elements: [...elements].sort(), assets: [...assets].map(([name,path])=>({name,path})), icons: [...icons.values()] }));
+await Bun.write(`${output}.metadata.json`, JSON.stringify({ devRuntimeHash, refreshCompatibilityHash: development ? new Bun.CryptoHasher("sha256").update(JSON.stringify([...persistentModules].sort())).digest("hex") : undefined, inputs: [...inputs].sort(), capabilities: [...capabilities].sort(), asked: [...asked].sort(), offered: [...offered].sort(), drawnFormats: formatsOf("Barcode", "barcode-generate"), scannedFormats: formatsOf("useCodeScanner", "code-scanner"), elements: [...elements].sort(), assets: [...assets].map(([name,path])=>({name,path})), icons: [...icons.values()], warnings }));

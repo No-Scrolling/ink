@@ -43,6 +43,7 @@ struct Metadata {
     drawn_formats: Vec<String>,
     scanned_formats: Vec<String>,
     icons: Vec<IconUse>,
+    warnings: Vec<String>,
 }
 
 /// The build the bundles are for, as `bundle-javascript.js` names it.
@@ -130,6 +131,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         uses.drawn_formats.extend(worker.drawn_formats);
         uses.scanned_formats.extend(worker.scanned_formats);
         uses.icons.extend(worker.icons);
+        uses.warnings.extend(worker.warnings);
         Some(fs::read(output)?)
     } else {
         None
@@ -161,6 +163,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         uses.drawn_formats.extend(overlay.drawn_formats);
         uses.scanned_formats.extend(overlay.scanned_formats);
         uses.icons.extend(overlay.icons);
+        uses.warnings.extend(overlay.warnings);
         Some(fs::read(output)?)
     } else {
         None
@@ -265,6 +268,8 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     }
     uses.inputs.sort();
     uses.inputs.dedup();
+    uses.warnings.sort();
+    uses.warnings.dedup();
     uses.assets.sort_by(|a, b| a.name.cmp(&b.name));
     uses.assets.dedup_by(|a, b| a.name == b.name);
     let manifest = serde_json::to_vec_pretty(&serde_json::json!({
@@ -275,6 +280,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         "devRuntimeHash": uses.dev_runtime_hash,
         "refreshCompatibilityHash": uses.refresh_compatibility_hash,
         "profile": if development { "development" } else { "release" },
+        "warnings": uses.warnings,
     }))?;
     write_if_changed(
         &project.work_path().join("bundle/ink-bundle-v1.json"),

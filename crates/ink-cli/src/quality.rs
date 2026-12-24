@@ -93,6 +93,7 @@ pub fn check(project: &Project, verbose: bool) -> Result<()> {
             output::tree_field(false, false, "Bundle", "passed");
             output::tree_field(false, true, "TypeScript", "no errors");
             output::tree_permissions("Release permissions", &android::permissions(project)?, true);
+            android::show_warnings(project)?;
         }
         Err(error) => {
             output::tree_step("Compile", "failed", true, false);

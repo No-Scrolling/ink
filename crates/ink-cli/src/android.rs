@@ -118,7 +118,16 @@ pub fn build(project: &Project, profile: Profile, verbose: bool) -> Result<Build
         output::tree_root_field("Verify", "failed", true);
         return Err(error);
     }
+    show_warnings(project)?;
     Ok(artifact)
+}
+
+/// What the last compilation warned of in the packages of the app.
+pub fn show_warnings(project: &Project) -> Result<()> {
+    for warning in ink_compiler::inspect(project)?.into_iter().flat_map(|app| app.warnings) {
+        output::warning(warning);
+    }
+    Ok(())
 }
 
 /// The permissions of the last compiled app, with those its own Android code declares.

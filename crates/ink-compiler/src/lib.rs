@@ -29,6 +29,8 @@ pub struct AppInfo {
     pub permissions: BTreeMap<String, Vec<String>>,
     /// Development builds have all that the packages they import can ask for.
     pub development: bool,
+    /// What may go wrong in code that is not the app's own.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -157,6 +159,7 @@ pub fn inspect(project: &Project) -> Result<Option<AppInfo>> {
         capability_details: capabilities.iter().map(|capability| format!("{}: {}", capability.name(), capability.native_cost())).collect(),
         permissions: serde_json::from_value(manifest["permissions"].clone()).context("cached bundle has no permissions; run ink check to refresh it")?,
         development: manifest["profile"] == "development",
+        warnings: serde_json::from_value(manifest["warnings"].clone()).unwrap_or_default(),
     }))
 }
 
