@@ -120,7 +120,7 @@ function release({ imports = "", code = "", action = "", element = "" }: App, fi
       for (const [name, text] of Object.entries({
         "package.json": '{"name":"permissions","private":true}\n',
         // Types are checked by other suites, and take most of a compile.
-        "tsconfig.json": JSON.stringify({ compilerOptions: { jsx: "react-jsx", module: "ESNext", moduleResolution: "bundler", noEmit: true, skipLibCheck: true, noCheck: true, target: "ES2022" }, include: ["app/**/*.tsx", "*.ts", "*.tsx"] }),
+        "tsconfig.json": JSON.stringify({ compilerOptions: { jsx: "react-jsx", module: "ESNext", moduleResolution: "bundler", noEmit: true, skipLibCheck: true, noCheck: true, noResolve: true, types: [], target: "ES2022" }, include: ["app/**/*.tsx", "*.ts", "*.tsx"] }),
         "ink.toml": `name = "Permissions"\npackage = "dev.ink.permissions"\n${config}`,
         "app/index.tsx": `import { Screen, Text } from "ink";\n${imports}\n${code}\nexport default function Page() { return <Screen><Text onPress={() => { ${action} }}>Press</Text>${element}</Screen>; }\n`,
         ...files,

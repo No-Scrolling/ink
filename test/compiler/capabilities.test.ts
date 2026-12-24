@@ -6,6 +6,11 @@ import { dirname, resolve } from "node:path";
 const repository = resolve(import.meta.dir, "../..");
 const plainPage = 'import { Screen, Text } from "ink";\nexport default function Page() { return <Screen><Text>Compiler contract</Text></Screen>; }\n';
 
+const types = (options: object) => JSON.stringify({
+  compilerOptions: { jsx: "react-jsx", module: "ESNext", moduleResolution: "bundler", noEmit: true, skipLibCheck: true, target: "ES2022", ...options },
+  include: ["app/**/*.tsx"],
+});
+
 async function withProject(run: (root: string) => Promise<void>) {
   const output = resolve(repository, ".test-output");
   await mkdir(output, { recursive: true });
@@ -24,10 +29,8 @@ async function withProject(run: (root: string) => Promise<void>) {
       ["react", dirname(Bun.resolveSync("react/package.json", resolve(repository, "packages/ink")))],
     ] as const) await symlink(path, resolve(root, "node_modules", name));
     await writeFile(resolve(root, "package.json"), '{"name":"compiler-contract","private":true}\n');
-    await writeFile(resolve(root, "tsconfig.json"), JSON.stringify({
-      compilerOptions: { jsx: "react-jsx", module: "ESNext", moduleResolution: "bundler", noEmit: true, skipLibCheck: true, strict: true, target: "ES2022" },
-      include: ["app/**/*.tsx"],
-    }));
+    // Only the test of type errors is about types, and checking them would take most of a compile.
+    await writeFile(resolve(root, "tsconfig.json"), types({ noCheck: true, noResolve: true, types: [] }));
     await writeFile(resolve(root, "ink.toml"), 'name = "Compiler contract"\npackage = "dev.ink.compilercontract"\n');
     await writeFile(resolve(root, "app/index.tsx"), plainPage);
     await run(root);
@@ -234,6 +237,7 @@ test.concurrent("an Ink package missing its native requirements declaration cann
 
 test.concurrent("a TypeScript error rejects an otherwise bundleable application before publishing assets", async () => {
   await withProject(async root => {
+    await writeFile(resolve(root, "tsconfig.json"), types({ strict: true }));
     await writeFile(resolve(root, "app/index.tsx"), 'const title: string = 123;\nimport { Screen, Text } from "ink";\nexport default function Page() { return <Screen><Text>{title}</Text></Screen>; }\n');
     const result = await compile(root);
     expect(result.exitCode).not.toBe(0);
