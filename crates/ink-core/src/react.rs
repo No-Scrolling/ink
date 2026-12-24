@@ -992,8 +992,9 @@ impl ReactTree {
             if *double_tap || *swipe || *long_press {
                 // Gestures cover the whole text block, like a pressable Stack, so the block also
                 // takes onPress. Link regions would sit above it without the gestures.
+                // It has the element's identity as well, so that an update replaces all of it.
                 if let NodeKind::Text { links, .. } = node.kind_mut() { links.clear(); }
-                return Ok(Some(Node { identity: NodeIdentity(0), kind: NodeKind::Pressable {
+                return Ok(Some(Node { identity: NodeIdentity(id), kind: NodeKind::Pressable {
                     children: vec![node], selected: false, haptic: true,
                     long_action: long_press.then(|| event(id, prop!("onLongPress"), vec![])),
                     action: on_press.then(|| event(id, prop!("onPress"), vec![])),

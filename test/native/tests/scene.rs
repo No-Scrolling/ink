@@ -626,6 +626,27 @@ fn a_second_tap_calls_on_double_tap_instead_of_on_press() {
     assert!(app.engine.take_native_request().is_none());
 }
 
+#[test]
+fn text_with_gestures_can_change_thousands_of_times() {
+    let mut app = gestures();
+    for count in 1..=4000 {
+        command(&app.runtime, "count");
+        let label = format!("Count {count}");
+        app.pump_until(|app| app.labels().contains(&label));
+    }
+
+    let (_, x, y) = app.visible_label("Count ");
+    assert!(!tap(&mut app, (x, y)));
+    assert!(tap(&mut app, (x, y)));
+    deliver(&mut app, "tapped 4000");
+    assert!(drag(&mut app, (x, y), (-60.0, 0.0)));
+    deliver(&mut app, "tapped 4000, swiped left 4000");
+    app.engine.pointer_down(1, x, y);
+    assert!(app.engine.pointer_long_press(1, x, y).activated);
+    app.engine.pointer_up(1, x, y);
+    deliver(&mut app, "tapped 4000, swiped left 4000, held 4000");
+}
+
 struct Parts {
     seed: u32,
     made: usize,
