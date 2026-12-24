@@ -8,10 +8,10 @@
 #include "ink.h"
 
 static jmp_buf rejected;
-static struct { size_t live; } heap;
-#define H (&heap)
-#define HEAP_LIMIT SIZE_MAX
+#define BLOCK_BYTES 65536u
+static bool has_room(size_t bytes) { return true; }
 static void* gc_alloc(size_t bytes, enum Kind kind) { return calloc(1, bytes); }
+static void* gc_replace(size_t bytes, enum Kind kind, const void* old) { return calloc(1, bytes); }
 static void die(const char* message) { puts(message); exit(1); }
 static void js_poll(void) {}
 static void js_enter(void) {}
