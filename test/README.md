@@ -4,6 +4,7 @@ Run host correctness checks from the repository root with the installed Rust too
 
 ```sh
 bun run test
+bun run test changed
 bun run test compiler
 bun run test runtime scene --profile release
 bun run test scene --filter prepending
@@ -16,6 +17,8 @@ bun run test leave-out
 ```
 
 The default suites are `unit`, `compiler`, `sdk`, `runtime`, `scene`, `audio` and `packages`. `--profile` selects `ink-dev` (default) or `release`; `--filter` selects a Rust test-name substring or Bun test-name regular expression. A host suite selecting no tests fails. Suites that run an app compile it to machine code with the C flags of a release. `--engine quickjs` runs them on the engine of development builds instead. Device suites are opt-in and require an explicit serial. The [conformance](conformance/README.md), [Web Platform Tests](web-platform/README.md) and `leave-out` suites are also opt-in. Run `bun run test --help` for available options.
+
+`bun run test changed` runs only the suites that the branch can break: those that read a file which differs from where the branch started, committed or not. In a worktree the branch starts at its closest commit in the main checkout or `origin/main`, and in the main checkout at its closest commit in its upstream or `origin/main`. `--base REF` names another. A suite that already passed on the same files in this checkout does not run again. The command includes `leave-out` and `web-platform`, and names `conformance` and the Android suites without running them when they may be affected. [`changed.ts`](changed.ts) lists what each suite reads; add the paths of a new suite or fixture there. A file that the list does not name runs every suite.
 
 Android suites also work with a headless emulator. Start `emulator -avd Light_Phone_III -writable-system -no-window`, wait for boot, then run the same commands with `--serial`. ADB still supplies input and captures rendered screenshots. The test runners leave emulator startup and shutdown to the caller.
 

@@ -1,6 +1,8 @@
 ## Rules
 
 - Tests must protect an observable contract, catch a realistic defect and use independent expected results. Exercise the relevant production path; do not duplicate the implementation or mock the behaviour being tested.
+- In a worktree, test with `bun run test changed`, which runs only the suites that the branch can break. Run a suite by name to work on it, and every suite only when asked: whoever merges the branch runs them once.
+- Run one heavy job at a time, with at most 4 jobs in all for work outside `bun run test`. If tests time out while the load average is above the number of processors, wait and repeat only those tests.
 - Use `emulator -avd Light_Phone_III -writable-system` for the emulator
 - Before reporting a visual defect or changing rendering code, verify the saved screenshot by comparing pixels in the affected region. An image preview alone is not sufficient evidence. If the preview and file evidence disagree, investigate the inspection tooling first.
 - When updating docs use the Cloudflare Style guide (https://developers.cloudflare.com/style-guide/)

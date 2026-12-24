@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { affected, changedFiles, inputHash } from "./changed";
 import { withAllTurns } from "./turns";
 
 const root = resolve(import.meta.dir, "..");
@@ -11,41 +12,67 @@ const { values, positionals } = parseArgs({
     profile: { type: "string", default: "ink-dev" },
     engine: { type: "string", default: "compiled" },
     filter: { type: "string" },
+    base: { type: "string" },
     serial: { type: "string" },
     help: { type: "boolean" },
   },
 });
 const hostSuites = ["unit", "compiler", "sdk", "runtime", "scene", "audio", "packages"];
-const suites = positionals.length ? [...new Set(positionals)] : hostSuites;
+const onlyChanged = positionals.includes("changed");
+let suites = positionals.length ? [...new Set(positionals)] : hostSuites;
 if (values.help) {
   console.log("Usage: bun run test [unit|compiler|sdk|runtime|scene|audio|packages|android|android-app|visual|conformance|web-platform|leave-out ...] [--profile ink-dev|release] [--engine compiled|quickjs] [--filter NAME] [--serial SERIAL]");
+  console.log("       bun run test changed [--base REF]  Runs the suites that the branch's changes can break, unless they passed on the same files.");
   console.log("Default: host correctness suites. Android requires an explicit serial. Performance is not timed by this runner.");
   process.exit(0);
 }
 if (!["ink-dev", "release"].includes(values.profile!)) throw new Error("Profile must be ink-dev or release.");
 if (!["quickjs", "compiled"].includes(values.engine!)) throw new Error("Engine must be quickjs or compiled.");
+if (onlyChanged && (positionals.length > 1 || values.filter || values.serial)) throw new Error("changed chooses the suites itself; omit other suites, --filter and --serial.");
+if (values.base && !onlyChanged) throw new Error("--base requires changed.");
 process.env.INK_ENGINE = values.engine;
 // The suites start hundreds of short Bun processes, which end before the work of JavaScriptCore's last optimiser pays off.
 process.env.BUN_JSC_useFTLJIT = "0";
-for (const suite of suites) if (![...hostSuites, "android", "android-app", "visual", "conformance", "web-platform", "leave-out"].includes(suite)) throw new Error(`Unknown suite: ${suite}`);
+if (!onlyChanged) for (const suite of suites) if (![...hostSuites, "android", "android-app", "visual", "conformance", "web-platform", "leave-out"].includes(suite)) throw new Error(`Unknown suite: ${suite}`);
 const deviceSuites = suites.filter(suite => ["android", "android-app", "visual"].includes(suite));
 if (deviceSuites.length && !values.serial) throw new Error("Android tests require --serial SERIAL.");
 if (values.serial && !deviceSuites.length) throw new Error("--serial requires an Android suite.");
 if (values.filter && deviceSuites.length) throw new Error("Android contract filtering is not supported; omit --filter.");
 
-const output = resolve(root, ".test-output", new Date().toISOString().replaceAll(":", "-") + `-${process.pid}`);
-await mkdir(output, { recursive: true });
 const git = (...args: string[]) => {
   const result = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0) throw new Error(result.stderr.toString());
   return result.stdout.toString();
 };
-const files = git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split("\0").filter(Boolean);
-const sourceHashes: Record<string, string> = {};
-for (const file of new Set(files)) {
-  if (!existsSync(resolve(root, file))) continue;
-  sourceHashes[file] = new Bun.CryptoHasher("sha256").update(await readFile(resolve(root, file))).digest("hex");
+async function hashSources() {
+  const files = git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split("\0").filter(Boolean);
+  const hashes: Record<string, string> = {};
+  for (const file of new Set(files)) {
+    if (!existsSync(resolve(root, file))) continue;
+    hashes[file] = new Bun.CryptoHasher("sha256").update(await readFile(resolve(root, file))).digest("hex");
+  }
+  return hashes;
 }
+const sourceHashes = await hashSources();
+
+// What each suite last passed on in this checkout, for `changed`.
+const passedFile = resolve(root, ".test-output/passed.json");
+const readPassed = async (): Promise<Record<string, string>> => existsSync(passedFile) ? JSON.parse(await readFile(passedFile, "utf8")) : {};
+const passedOn = (suite: string) => `${suite} ${values.engine} ${values.profile} ${Bun.version}`;
+if (onlyChanged) {
+  const { base, files } = changedFiles(git, root, values.base);
+  const found = affected(files), passed = await readPassed();
+  suites = found.suites.filter(suite => passed[passedOn(suite)] !== inputHash(suite, sourceHashes));
+  const again = found.suites.filter(suite => !suites.includes(suite));
+  console.log(`${files.length} files differ from ${base.slice(0, 8)}.`);
+  if (again.length) console.log(`Already passed on these files: ${again.join(", ")}`);
+  if (found.others.length) console.log(`May be affected too, but not run: ${found.others.join(", ")}`);
+  console.log(suites.length ? `Running: ${suites.join(", ")}` : "No suites to run.");
+  if (!suites.length) process.exit(0);
+}
+
+const output = resolve(root, ".test-output", new Date().toISOString().replaceAll(":", "-") + `-${process.pid}`);
+await mkdir(output, { recursive: true });
 await writeFile(resolve(output, "source-hashes.json"), JSON.stringify(sourceHashes, null, 2) + "\n");
 await writeFile(resolve(output, "tracked-changes.patch"), git("diff", "--binary", "HEAD"));
 const report = {
@@ -122,5 +149,14 @@ for (const suite of suites) {
   }
 }
 await writeFile(resolve(output, "result.json"), JSON.stringify({ ...report, failures, completedAt: new Date().toISOString() }, null, 2) + "\n");
+if (!values.filter) {
+  // Files may have changed during a long run, and then nothing says which of them a suite read.
+  const hashes = await hashSources(), passed = await readPassed();
+  for (const { name, exitCode } of report.commands) {
+    const hash = inputHash(name, sourceHashes);
+    if (exitCode === 0 && suites.includes(name) && hash === inputHash(name, hashes)) passed[passedOn(name)] = hash;
+  }
+  await writeFile(passedFile, JSON.stringify(passed, null, 2) + "\n");
+}
 console.log(failures.length ? `\nFailed: ${failures.join(", ")}. Evidence: ${output}` : "\nAll selected suites passed.");
 process.exitCode = failures.length ? 1 : 0;
