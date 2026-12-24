@@ -8,6 +8,8 @@ A program finds the host's functions in a table. A release links the program and
 
 The host compiles the output with one C compiler and no extra libraries but `libm`. On arm64 it must pass `-ffixed-x27 -ffixed-x28`. A program uses at most 128 MiB of heap and 1 MiB of stack below the frame that entered it. It runs in strict mode, as the modules it comes from do.
 
+A single request for memory that does not fit, such as a very long string, throws a `RangeError` that the program can catch. When small objects fill the heap, the program ends, and the reason says that the app ran out of memory. If there is no room for the answer to a native call, the call fails with a `NativeError` of kind `memory`. Any other message without room is left out, and an app that uses `console` logs that.
+
 A release compiles the app, its worker and its overlay into one program, so that they share the runtime and the built-ins. `create` takes the entry to evaluate, and each instance evaluates only that entry's code, with its own heap and globals. A patch to a built-in prototype in one bundle costs the others the fast paths that depend on it, but they do not see the patch.
 
 ## Values

@@ -9,6 +9,14 @@ static Str* str_alloc(u32 length, bool wide) {
   return s;
 }
 
+static Str* str_replace(u32 length, bool wide, const void* old) {
+  if (length > 0x1fffffff) js_error(PROTO_RANGE_ERROR, "Invalid string length");
+  Str* s = gc_replace(offsetof(Str, chars) + ((size_t)length << wide), K_STRING, old);
+  s->cell.length = length;
+  s->cell.flags = wide;
+  return s;
+}
+
 static Str* str_latin(const char* text, size_t length) {
   Str* s = str_alloc(length, false);
   memcpy(s->chars, text, length);
@@ -188,7 +196,7 @@ static Str* str_concat(Str* a, Str* b) {
     Str* owner = text->cell.flags & STR_SLICE ? text->slice.owner : NULL;
     u32 start = owner ? (text->slice.data - owner->chars) >> wide : 0;
     if (!owner || owner->cell.flags != flags || owner->hash != (before ? start : start + size) || added->cell.length > (before ? start : owner->cell.length - owner->hash)) {
-      owner = str_alloc(length * 2, wide);
+      owner = str_replace(length * 2, wide, owner ? owner : text);
       owner->cell.flags = flags;
       start = before ? length * 2 - size : 0;
       copy_units(owner, start, text, 0, size);
@@ -257,7 +265,7 @@ static void build_reserve(Builder* b, u32 more, bool wide) {
   const bool wider = b->wide || wide;
   const u32 units = b->length + more <= capacity ? capacity : (b->length + more) * 2 + 24;
   if (units > 0x3fffffff) js_error(PROTO_RANGE_ERROR, "Invalid string length");
-  Bytes* bytes = gc_alloc(sizeof(Bytes) + ((size_t)units << wider), K_BYTES);
+  Bytes* bytes = gc_replace(sizeof(Bytes) + ((size_t)units << wider), K_BYTES, b->bytes);
   bytes->cell.length = units << wider;
   if (b->bytes) {
     if (b->wide == wider) memcpy(bytes->bytes, b->bytes->bytes, (size_t)b->length << wider);
@@ -296,7 +304,7 @@ static void build_text(Builder* b, const char* text) {
 
 static Str* build_end(Builder* b) {
   if (!b->length) return STR(EMPTY_STRING);
-  Str* s = str_alloc(b->length, b->wide);
+  Str* s = b->length < LARGE ? str_alloc(b->length, b->wide) : str_replace(b->length, b->wide, b->bytes);
   memcpy(s->chars, b->bytes->bytes, (size_t)b->length << b->wide);
   return s;
 }

@@ -44,13 +44,14 @@ static void add_job(Value kind, Value v) {
 static void settle(Value promise, u32 state, Value v) {
   Promise* p = PROMISE(promise);
   Value waiting = p->reactions, ordered = UNDEFINED;
-  STATE(p) = state;
-  p->result = v;
-  p->reactions = UNDEFINED;
+  // This comes first, because there may be no room for it.
   if (state == REJECTED && !(p->obj.cell.flags & PROMISE_HANDLED)) {
     if (is_undefined(S->rejected)) S->rejected = js_array(0, NULL);
     array_push(ARR(S->rejected), promise);
   }
+  STATE(p) = state;
+  p->result = v;
+  p->reactions = UNDEFINED;
   while (!is_undefined(waiting)) { Reaction* r = pointer(waiting); const Value next = r->next; r->next = ordered; ordered = waiting; waiting = next; }
   for (; !is_undefined(ordered); ordered = ((Reaction*)pointer(ordered))->next) add_job(ordered | (state == REJECTED), v);
 }

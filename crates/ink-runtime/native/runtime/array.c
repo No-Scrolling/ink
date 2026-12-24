@@ -18,7 +18,7 @@ static Value js_array(u32 count, const Value* items) {
 static void array_reserve(Array* a, u32 capacity) {
   if (capacity <= a->items->cell.length) return;
   if (capacity > MOST_ELEMENTS) js_error(PROTO_RANGE_ERROR, "Invalid array length");
-  Vector* items = vector_new(capacity + capacity / 2 + 4);
+  Vector* items = vector_replace(capacity + capacity / 2 + 4, a->items);
   memcpy(items->items, a->items->items, a->obj.cell.length * 8);
   a->items = items;
 }
@@ -79,7 +79,7 @@ static void array_copy(Array* a, const Array* from, u32 start, u32 count) {
   const u32 length = a->obj.cell.length;
   if (count > a->items->cell.length - length) {
     if (length + count > MOST_ELEMENTS) js_error(PROTO_RANGE_ERROR, "Invalid array length");
-    Vector* items = vector_new(length + count + 4);
+    Vector* items = vector_replace(length + count + 4, a->items);
     memcpy(items->items, a->items->items, length * 8);
     a->items = items;
   }

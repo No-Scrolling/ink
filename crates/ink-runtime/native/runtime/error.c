@@ -23,7 +23,8 @@ __attribute__((naked, noinline, returns_twice)) static int js_try(Try* frame) {
     "mov w0, #0\n"
     "ret\n");
 }
-__attribute__((naked, noinline, noreturn)) static void unwind_to(Try* frame) {
+// Clears the stack from `dead` up to where it goes back to, which would otherwise go on holding what was there.
+__attribute__((naked, noinline, noreturn)) static void unwind_to(Try* frame, uintptr_t dead) {
   __asm__(
     "ldp x19, x20, [x0, #16]\n"
     "ldp x21, x22, [x0, #32]\n"
@@ -35,7 +36,11 @@ __attribute__((naked, noinline, noreturn)) static void unwind_to(Try* frame) {
     "ldp d10, d11, [x0, #128]\n"
     "ldp d12, d13, [x0, #144]\n"
     "ldp d14, d15, [x0, #160]\n"
-    "mov sp, x9\n"
+    "1: cmp x1, x9\n"
+    "b.hs 2f\n"
+    "stp xzr, xzr, [x1], #16\n"
+    "b 1b\n"
+    "2: mov sp, x9\n"
     "mov w0, #1\n"
     "ret\n");
 }
@@ -54,7 +59,7 @@ __attribute__((noreturn)) static void js_throw(Value v) {
   S->exception = v;
   S->top = frame->up;
   ALLOW(__builtin_frame_address(0), (uintptr_t)frame - (uintptr_t)__builtin_frame_address(0));
-  unwind_to(frame);
+  unwind_to(frame, (uintptr_t)__builtin_frame_address(0));
 }
 
 static Value error_new(enum Proto type, Str* message) {
@@ -70,7 +75,7 @@ COLD __attribute__((noreturn)) static void throw_text(enum Proto type, Str* mess
 COLD __attribute__((noreturn)) static void js_error(enum Proto type, const char* message) { throw_text(type, str_latin(message, strlen(message))); }
 COLD __attribute__((noreturn)) static void js_type_error(const char* message) { js_error(PROTO_TYPE_ERROR, message); }
 
-COLD __attribute__((noreturn)) static void out_of_memory(void) { die("InternalError: out of memory"); }
+COLD __attribute__((noreturn)) static void out_of_memory(void) { die("InternalError: the app ran out of memory"); }
 
 COLD __attribute__((noreturn)) static void js_stack_overflow(void) {
   __atomic_thread_fence(__ATOMIC_ACQUIRE);

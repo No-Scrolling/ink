@@ -53,7 +53,7 @@ static void table_link(Collection* c, Value key, u32 entry) {
 static void table_replace(Collection* c, u32 capacity) {
   if (capacity > MOST_ELEMENTS / 4) js_error(PROTO_RANGE_ERROR, "Collection maximum size exceeded");
   const u32 stride = c->stride;
-  Vector* t = vector_new(TABLE_HEADER + capacity * stride);
+  Vector* t = vector_replace(TABLE_HEADER + capacity * stride, c->table);
   Bytes* index = gc_alloc(sizeof(Bytes) + capacity * 8, K_BYTES);
   index->cell.length = capacity * 8;
   t->items[0] = UNDEFINED;

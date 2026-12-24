@@ -22,12 +22,13 @@ static double to_index(Value v) {
   return i;
 }
 
-static Bytes* bytes_new(double length) {
+static Bytes* bytes_replace(double length, const Bytes* old) {
   if (length > MOST_BYTES) js_error(PROTO_RANGE_ERROR, "Array buffer allocation failed");
-  Bytes* data = gc_alloc(sizeof(Bytes) + (size_t)length, K_BYTES);
+  Bytes* data = gc_replace(sizeof(Bytes) + (size_t)length, K_BYTES, old);
   data->cell.length = length;
   return data;
 }
+static Bytes* bytes_new(double length) { return bytes_replace(length, NULL); }
 
 static Buffer* buffer_new(double length) {
   Bytes* data = bytes_new(length);
@@ -94,7 +95,7 @@ static Value buffer_resizable(Function* f, Value self, u32 argc, const Value* ar
 static Value buffer_detached(Function* f, Value self, u32 argc, const Value* argv) { return boolean(buffer_of(self)->detached); }
 
 static void buffer_set_length(Buffer* b, u32 length) {
-  Bytes* data = bytes_new(length);
+  Bytes* data = bytes_replace(length, b->data);
   memcpy(data->bytes, b->data->bytes, length < b->length ? length : b->length);
   b->data = data;
   b->length = length;
