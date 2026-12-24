@@ -8,6 +8,9 @@
 #include "ink.h"
 
 static jmp_buf rejected;
+static struct { size_t live; } heap;
+#define H (&heap)
+#define HEAP_LIMIT SIZE_MAX
 static void* gc_alloc(size_t bytes, enum Kind kind) { return calloc(1, bytes); }
 static void die(const char* message) { puts(message); exit(1); }
 static void js_poll(void) {}
@@ -15,6 +18,7 @@ static void js_enter(void) {}
 static void build_text(Builder* b, const char* text) {}
 static Str* build_end(Builder* b) { return NULL; }
 static _Noreturn void throw_text(enum Proto type, Str* message) { longjmp(rejected, 1); }
+static _Noreturn void js_error(enum Proto type, const char* message) { longjmp(rejected, 1); }
 static u32 str_point(const Str* s, u32* at) {
   const u32 unit = str_at(s, (*at)++);
   if ((unit & 0xfc00) != 0xd800 || *at >= s->cell.length || (str_at(s, *at) & 0xfc00) != 0xdc00) return unit;
