@@ -46,6 +46,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 - A global from `modules/` is linked if the program names it, or may look for it on the global object. `link.ts` follows `globalThis` through variables. Where it cannot, as when a function takes the object, the program may look for any global that it has as text or as the name of a property.
 - `Intl` has only the constructors that the program may look for, which `link.ts` finds in the same way. To add one, write a module in `modules/` and list its name in `intlMembers`.
 - `toLocaleString` and its like are C functions that call JavaScript in `modules/dates.js` and `modules/numbers.js`. A program that names only `toLocaleTimeString` is linked without numbers, and one that never mentions `Date` without dates. `ink-compiler` asks `link.ts` the same question to choose the Kotlin of a release.
+- A regular expression goes back and tries again, as most engines do. A search that has gone back far more often than its text is long starts to keep track of the states it has been in, so that a pattern such as `/(a+)+$/` does not take for ever. A state has at most 126 bits, so a pattern with many back references can still take that long. The host can stop it.
 - An app cannot compile code while it runs. `new Function` and `eval` throw an error when they are given source code.
 
 To see why a program contains something, set `INK_WHY` to a function of the runtime, a property such as `.normalize` or a prototype such as `PROTO_REGEXP`. The compiler prints the chain of references that leads to it. Set `INK_TIME=1` for `ink check` or `ink build` to print how long each step took.
@@ -85,6 +86,7 @@ Built-in functions follow these rules:
 - `self` is `this`. In a constructor it is `HOLE` when the function is called with `new`. Call `js_take_new_target()` first, and use `shape_for(target, PROTO_X)` for the new object so that classes can extend the constructor.
 - Throw with `js_type_error("…")` or `js_error(PROTO_RANGE_ERROR, "…")`. Throwing does not return.
 - Any call into the program can collect garbage, throw, or change the object that you are working on. Values in local variables are safe. Read lengths and pointers to elements again after each call.
+- An allocation of more than 8 KB that does not fit throws a `RangeError`, which the program can catch. Allocate before you change an object, so that it is whole if that happens. To grow a cell, call `gc_replace` with the old one, which then does not count towards what is in use.
 - Memory from `gc_alloc` is zeroed, and zero is the number `0`. Set each `Value` field that must be undefined.
 - An object with fields that hold values needs a line in `mark_kind` in [`runtime/heap.c`](runtime/heap.c).
 

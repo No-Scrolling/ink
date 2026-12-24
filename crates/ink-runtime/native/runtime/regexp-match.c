@@ -8,6 +8,8 @@ enum { RE_BACK = 0x100, RE_LAZY = 0x200, RE_ICASE = 0x400, RE_LINES = 0x800, RE_
 enum { GO_CHOICE, GO_SLOT, GO_GREEDY, GO_LAZY };
 typedef struct ReBack { u32 kind, pc; i32 pos, other; } ReBack;
 
+typedef struct ReState { u64 low, high; } ReState;
+
 typedef struct ReMatch {
   const u32 *program, *code;
   const u8* chars;
@@ -15,7 +17,14 @@ typedef struct ReMatch {
   bool wide, unicode;
   i32* slots;  // The bounds of each group, then the registers.
   ReBack *stack, small[32];
-  u32 depth, capacity, turns;
+  u32 depth, capacity;
+  u64 turns, patience;
+  u32 look, looks;  // The number of the assertion being tried, or 0, and how many there have been.
+  // Once a search has lost its patience: a table of the states it has been in, and the places of the loops and
+  // back references in the code.
+  ReState* seen;
+  u32 *notable, notables, code_bits, seen_count, seen_mask;
+  bool full;        // Whether the table cannot grow.
 } ReMatch;
 
 INLINE u32 re_unit(const ReMatch* m, i32 at) { return m->wide ? ((const u16*)m->chars)[at] : m->chars[at]; }
@@ -84,8 +93,7 @@ static bool re_backreference(const ReMatch* m, const u32* code, i32* pos) {
 
 static void re_grow(ReMatch* m) {
   const size_t size = (size_t)m->capacity * 2 * sizeof(ReBack);
-  if (H->live + size >= HEAP_LIMIT) js_error(PROTO_RANGE_ERROR, "Regular expression too complex");
-  Bytes* bytes = gc_alloc(sizeof(Bytes) + size, K_BYTES);
+  Bytes* bytes = gc_replace(sizeof(Bytes) + size, K_BYTES, m->stack);
   bytes->cell.length = size;
   memcpy(bytes->bytes, m->stack, m->depth * sizeof(ReBack));
   m->stack = (ReBack*)bytes->bytes;
@@ -113,6 +121,95 @@ static bool re_word(const ReMatch* m, i32 at, bool wide) {
 
 static bool re_newline(u32 c) { return c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029; }
 
+// Some patterns can reach one place in a text in more ways than could ever be tried, such as /(a+)+$/. What
+// follows from a state is always the same, so a search that is in one again need not go on: the first time either
+// failed, or would have ended the search. A state is a place in the code and in the text, and what the registers
+// and groups say that can still matter. Keeping them all takes time and memory, so a search only starts to when it
+// has gone back far more often than its text is long.
+
+#define RE_PATIENCE 4096
+#define MOST_SEEN (1u << 20)
+
+INLINE u32 bits_of(u32 most) { return most ? 32 - __builtin_clz(most) : 0; }
+
+// Lists where the loops and back references are, if there is a list, and returns how many there are.
+static u32 re_notable(ReMatch* m, u32* list) {
+  u32 count = 0;
+  for (u32 pc = 0, look_end = 0;;) {
+    static const u8 sizes[] = { 1, 2, 2, 2, 2, 2, 3, 1, 1, 1, 1, 2, 2, 2, 5, 2, 4, 2, 3 };
+    const u32 *at = m->code + pc, op = at[0] & 0xff;
+    if (op == RE_LOOP || op == RE_BACKREF) { if (list) list[count] = pc; count++; }
+    if (op == RE_LOOK && pc + at[1] > look_end) look_end = pc + at[1];
+    // Assertions end with one of these too.
+    if (op == RE_MATCH && pc >= look_end) { m->code_bits = bits_of(pc); return count; }
+    pc += sizes[op] + (op == RE_SET ? at[1] * 2 : op == RE_BACKREF ? at[1] : 0);
+  }
+}
+
+static ReState* re_place(const ReMatch* m, ReState state) {
+  u32 at = (state.low ^ state.high * 0x9e3779b97f4a7c15ull) * 0xff51afd7ed558ccdull >> 32 & m->seen_mask;
+  while (m->seen[at].low && (m->seen[at].low != state.low || m->seen[at].high != state.high)) at = (at + 1) & m->seen_mask;
+  return &m->seen[at];
+}
+
+// Makes the table twice as large, or the first one. Without room for that, the search goes on with what it has.
+static void re_remember(ReMatch* m) {
+  const u32 size = m->seen ? (m->seen_mask + 1) * 2 : 1024;
+  if (m->full) return;
+  if (size > MOST_SEEN || !has_room(size * sizeof(ReState) + BLOCK_BYTES)) { m->full = true; return; }
+  if (!m->seen) {
+    m->notables = re_notable(m, NULL);
+    m->notable = (u32*)((Bytes*)gc_alloc(sizeof(Bytes) + (size_t)m->notables * 4, K_BYTES))->bytes;
+    re_notable(m, m->notable);
+  }
+  const ReState* old = m->seen;
+  const u32 count = old ? m->seen_mask + 1 : 0;
+  m->seen = (ReState*)((Bytes*)gc_alloc(sizeof(Bytes) + (size_t)size * sizeof(ReState), K_BYTES))->bytes;
+  m->seen_mask = size - 1;
+  for (u32 i = 0; i < count; i++) if (old[i].low) *re_place(m, old[i]) = old[i];
+}
+
+// Whether the search has been in this state before. One that does not fit in 128 bits counts as new.
+__attribute__((noinline)) static bool re_been(ReMatch* m, u32 pc, i32 pos) {
+  unsigned __int128 state = 1;
+  u32 room = 126;
+  #define ADD(value, bits) ({ const u32 wide = bits; if (wide > room) return false; room -= wide; state = state << wide | (u32)(value); })
+  const u32 place = bits_of(m->length + 1), *registers = (const u32*)m->slots + m->program[1] * 2;
+  ADD(pc, m->code_bits);
+  ADD(pos, place);
+  // What an assertion found is only known to fail within the same try, as it can also have succeeded.
+  if (m->looks) ADD(m->look, 32);
+  for (u32 i = 0; i < m->notables; i++) {
+    const u32 at = m->notable[i], *code = m->code + at;
+    if ((code[0] & 0xff) == RE_BACKREF) {
+      for (u32 j = 0; j < code[1] * 2; j++) ADD(m->slots[code[2 + j / 2] * 2 + j % 2] + 1, place);
+    } else if (at <= pc && pc < at + code[4]) {
+      // A loop without an end only asks whether there have been enough turns, and each whether this one is empty so far.
+      const u32 turns = registers[code[1]], most = code[3] == 0xffffffff ? code[2] : code[3];
+      ADD(turns < most ? turns : most, bits_of(most));
+      if (at < pc) ADD(registers[code[6]] == pos, 1);
+    }
+  }
+  #undef ADD
+  // Never 0, which is an empty place in the table.
+  const ReState key = { state << 1 | 1, state >> 63 };
+  ReState* found = re_place(m, key);
+  if (found->low) return true;
+  if (m->seen_count * 2 > m->seen_mask) {
+    re_remember(m);
+    if (m->seen_count * 4 > m->seen_mask * 3ull) return false;
+    found = re_place(m, key);
+  }
+  *found = key;
+  m->seen_count++;
+  return false;
+}
+
+COLD static void re_pause(ReMatch* m) {
+  js_poll();
+  if (!m->seen && m->turns > m->patience) re_remember(m);
+}
+
 // Matches from `pc` at `*end`. On success the stack keeps what undoes the captures; on failure it is
 // as it was, and so are they.
 static bool re_run(ReMatch* m, u32 pc, i32* end) {
@@ -128,10 +225,11 @@ static bool re_run(ReMatch* m, u32 pc, i32* end) {
         pc += re_size(at);
         continue;
       case RE_JMP:
-        if (unlikely(!(++m->turns & 1023))) js_poll();
+        if (unlikely(!(++m->turns & 1023))) re_pause(m);
         pc += (i32)at[1];
         continue;
       case RE_SPLIT:
+        if (unlikely(m->seen) && re_been(m, pc, pos)) goto fail;
         re_push(m, GO_CHOICE, pc + at[1], pos, 0);
         pc += 2;
         continue;
@@ -159,9 +257,11 @@ static bool re_run(ReMatch* m, u32 pc, i32* end) {
         pc += 2 + at[1];
         continue;
       case RE_LOOK: {
-        const u32 mark = m->depth;
+        const u32 mark = m->depth, look = m->look;
         i32 inner = pos;
+        m->look = ++m->looks;
         const bool found = re_run(m, pc + 2, &inner), negate = op & RE_NEGATE;
+        m->look = look;
         if (found && negate) {
           while (m->depth > mark) {
             const ReBack* back = &m->stack[--m->depth];
@@ -186,6 +286,7 @@ static bool re_run(ReMatch* m, u32 pc, i32* end) {
         pc += 4;
         continue;
       case RE_LOOP: {
+        if (unlikely(m->seen) && re_been(m, pc, pos)) goto fail;
         const u32 count = m->slots[m->program[1] * 2 + at[1]], out = pc + at[4];
         if (count < at[2]) pc += 5;
         else if (count >= at[3]) pc = out;
@@ -194,6 +295,7 @@ static bool re_run(ReMatch* m, u32 pc, i32* end) {
         continue;
       }
       case RE_RUN: {
+        if (unlikely(m->seen) && re_been(m, pc, pos)) goto fail;
         const u32 min = at[1], max = at[2], *one = at + 3;
         const u32 next = pc + 3 + re_size(one);
         u32 count = 0;
@@ -214,7 +316,7 @@ static bool re_run(ReMatch* m, u32 pc, i32* end) {
       default: __builtin_unreachable();
     }
   fail:
-    if (unlikely(!(++m->turns & 1023))) js_poll();
+    if (unlikely(!(++m->turns & 1023))) re_pause(m);
     for (;;) {
       if (m->depth == base) return false;
       ReBack* back = &m->stack[m->depth - 1];
@@ -245,7 +347,8 @@ static bool re_run(ReMatch* m, u32 pc, i32* end) {
 // group, followed by room for the registers.
 static bool re_search(const u32* program, const Str* s, u32 from, bool sticky, i32* slots) {
   ReMatch m = { .program = program, .code = program + program[3], .chars = str_chars(s), .length = s->cell.length, .wide = s->cell.flags & STR_WIDE,
-    .unicode = program[0] & (RE_UNICODE | RE_UNICODE_SETS), .slots = slots, .capacity = 32 };
+    .unicode = program[0] & (RE_UNICODE | RE_UNICODE_SETS), .slots = slots, .capacity = 32,
+    .patience = RE_PATIENCE + (u64)s->cell.length * 16 };
   m.stack = m.small;
   // Most patterns start with a character or a set, which says where it is worth trying.
   const u32* first = m.code + 2;

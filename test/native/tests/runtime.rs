@@ -288,11 +288,12 @@ fn stopping_a_program_which_never_yields_releases_it() {
             __inkPost(command);
             if (command === "loop") for (;;) {}
             if (command === "recurse") branch(60);
+            if (command === "match") /^(?:(a)|(a)|(a)|(a)|(a)|(a)|(a)|(a)|(a))*\1\2\3\4\5\6\7\8\9!$/.test("a".repeat(4000));
         };
     "#;
     let program = compiled_engine().then(|| compile_source(source));
     let script = || program.map_or_else(|| source.into(), |program| Script::Compiled(program, Entry::App));
-    for command in ["loop", "recurse", "return"] {
+    for command in ["loop", "recurse", "match", "return"] {
         let (runtime, events) = spawn(script());
         runtime.send(command).unwrap();
         loop {
