@@ -55,3 +55,7 @@ test("objects get the characters of text that is copied into them", () => {
 test("a property that is defined without a value is there", () => {
   expect(run(`// app.js\nconst made = {};\nObject.defineProperty(made, "x", { enumerable: true });\nvar result = ["x" in made, made.x === undefined];`)).toEqual([true, true]);
 });
+
+test("a generator function says what it is", () => {
+  expect(run(`// app.js\nfunction* steps() {}\nvar result = [steps[Symbol.toStringTag] === "GeneratorFunction"];`)).toEqual([true]);
+});
