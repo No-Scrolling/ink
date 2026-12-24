@@ -1,0 +1,23 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "Set up worktree",
+      "command": "scripts/setup-worktree",
+      "icon": "configure",
+      "runOnWorktreeCreate": true,
+      "async": false
+    },
+    {
+      "name": "Test changes",
+      "command": "bun run test changed",
+      "icon": "test"
+    },
+    {
+      "name": "Delete build output",
+      "command": "rm -rf \"${T3CODE_WORKTREE_PATH:?}/target\"",
+      "icon": "build",
+      "runOnSettle": true
+    }
+  ]
+}
