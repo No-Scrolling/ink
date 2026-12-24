@@ -5,6 +5,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { specialise } from "../../crates/ink-runtime/native/specialise";
 import { programCompiler, programFlags } from "../native/program";
+import { withTurn } from "../turns";
 import { Choices, program, script, smaller } from "./generate";
 
 const { values } = parseArgs({
@@ -66,7 +67,9 @@ async function execute(argv: string[]): Promise<Result> {
 }
 
 let builds = 0;
-async function runBoth(cases: Case[]): Promise<{ expected: Result; actual: Result }> {
+const runBoth = (cases: Case[]) => withTurn(() => buildAndRun(cases));
+
+async function buildAndRun(cases: Case[]): Promise<{ expected: Result; actual: Result }> {
   const directory = join(work, String(builds++));
   await mkdir(directory, { recursive: true });
   const file = (extension: string) => join(directory, `random.${extension}`);

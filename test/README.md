@@ -38,6 +38,8 @@ Android suites also work with a headless emulator. Start `emulator -avd Light_Ph
 
 Native fixtures are compiled afresh before their selected suites, as many at a time as there are processors. Rust profiles select native optimisation settings; fixture preparation uses production JavaScript bundling, compiling the web fixture with `INK_SPLIT_WEB=0` and `1`, and the other host fixtures with `0`. Device suites build development APKs, except `android-app`, which builds a release APK unless it is given `--engine quickjs`. The runner continues independent suites and Cargo targets after failures and returns a non-zero status if preparation or a suite fails.
 
+Runs of the tests share the processors, from every checkout on the computer. Each piece of work waits for a turn, of which there are as many as processors, and a suite that fills the computer by itself waits for all of them. A run that has waited for five seconds says so. [`turns.ts`](turns.ts) holds the turns as file locks, which end with their process. Run a new suite's heavy work through `withTurn`, and pass `env: process.env` to the processes it starts. Android suites, benchmarks and direct `bun test` or Cargo runs take no turns.
+
 `bun test` runs only the TypeScript suites; use `bun run test` to include Rust and scene integration. Direct Cargo integration runs require prepared fixtures:
 
 ```sh

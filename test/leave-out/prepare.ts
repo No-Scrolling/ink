@@ -1,8 +1,8 @@
 // Bundles many small apps as a release does. Each has one element or property, because leaving out too
 // much only shows in an app which has nothing else that needs what is gone.
 import { mkdir, rm, symlink } from "node:fs/promises";
-import { availableParallelism } from "node:os";
 import { dirname, resolve } from "node:path";
+import { processors, withTurn } from "../turns";
 
 const words = "A long sentence with enough words in it that no screen of this width can show all of it on one line";
 const text = (props: string) => `<Text ${props}>${words}</Text>`;
@@ -106,7 +106,7 @@ if (await Bun.spawn(["cargo", "build", "--profile", "ink-dev", "-p", "ink-compil
 await rm(output, { recursive: true, force: true });
 const names = Object.keys(views);
 let next = 0;
-await Promise.all(Array.from({ length: availableParallelism() }, async () => {
+await Promise.all(Array.from({ length: processors }, async () => {
   while (next < names.length) {
     const name = names[next++], view = views[name], directory = resolve(output, name);
     const used = [...new Set(view.match(/<[A-Z]\w+/g)?.map(tag => tag.slice(1)))], whole = screens.has(used[0]) || /Playing|Picker/.test(view);
@@ -135,8 +135,10 @@ ${local.includes("Rest") ? "function Rest({ children, ...rest }) { return <Text 
 ${local.includes("PlayingNext") ? `function PlayingNext() { const [track, setTrack] = useState(0); return ${player("image={`https://ink.invalid/${track}.jpg`} onTitlePress={() => setTrack(track + 1)}")}; }` : ""}
 export default function App() { return ${whole ? view.replace(/^\{(.*)\}$/, "$1") : `<Stack>${view}</Stack>`}; }
 `);
-    const child = Bun.spawn([compiler, "native", resolve(directory, "ink.toml")], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    if (await child.exited) throw new Error(`${name}: ${await new Response(child.stderr).text()}`);
+    await withTurn(async () => {
+      const child = Bun.spawn([compiler, "native", resolve(directory, "ink.toml")], { cwd: root, stdout: "pipe", stderr: "pipe" });
+      if (await child.exited) throw new Error(`${name}: ${await new Response(child.stderr).text()}`);
+    });
   }
 }));
 console.log(`${names.length} apps`);
