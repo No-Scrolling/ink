@@ -27,7 +27,7 @@ class Writer {
   constructor(private readonly choices: Choices) {}
 
   program(id: string): string {
-    const { choices } = this, async = choices.chance(3);
+    const { choices } = this, module = Array.from({ length: choices.next(4) }, (_, index) => this.#moduleLevel(`${id}_${index}`)), async = choices.chance(3);
     this.#at.async = async;
     for (let step = 0; step < 8 && (!step || choices.next(6)); step++) {
       // What is in a step is out of reach of the next, except the variable that it sets.
@@ -42,7 +42,19 @@ class Writer {
       this.#line(`log(${kept});`);
       this.#at.scope.push(kept);
     }
-    return `${async ? "async " : ""}function ${id}(log) {\n${this.#lines.join("\n")}\n}\n`;
+    return `${module.map(each => `${each}\n`).join("")}${async ? "async " : ""}function ${id}(log) {\n${this.#lines.join("\n")}\n}\n`;
+  }
+
+  /** A function, class or constant beside the program, which the compiler can know every use of. */
+  #moduleLevel(name: string): string {
+    const { choices } = this, { scope } = this.#at, before = [...scope], constant = () => choices.pick(["undefined", "null", "0", "1", '"a"', "true", "[1, 2]", "{ a: 1 }", "() => 1"]);
+    scope.push(name);
+    if (before.length && choices.chance(2)) {
+      const other = choices.pick(before), given = this.#list(3, constant).replaceAll("null", "0");
+      return choices.pick([`const ${name} = call(${other}, ${given || 0});`, `const ${name} = typeof ${other} === "function" ? ${other}(${given}) : ${other};`, `const ${name} = typeof ${other} === "function" ? [${given}].map(${other}) : 0;`, `const ${name} = { a: ${other}, b: ${constant()} };`, `let ${name} = ${constant()}; if (${other}) ${name} = ${constant()};`]);
+    }
+    const [a, b, c] = ["p", "q", "r"], test = choices.pick([`${b} === undefined`, `${b} === 0`, `!${b}`, `typeof ${b} === "number"`, `${b} == null`, `${a} && ${b}`, `${c} === undefined`]);
+    return choices.pick([`const ${name} = (${a}, ${b}, ${c}) => ${test} ? ${constant().replace(/^\{.*\}$/, "($&)")} : ${choices.pick([a, b, c])};`, `function ${name}(${a}, ${b} = ${constant()}, ${c}) { if (${test}) return ${constant()}; return [${b}]; }`, `const ${name} = ({ ${a}, a: ${b} = ${constant()} } = {}, ${c}) => ${test} ? ${b} : ${c};`]);
   }
 
   #line(text: string) { this.#lines.push("  ".repeat(this.#indent) + text); }
@@ -142,9 +154,9 @@ class Writer {
 
   /** What is made by some part of the library. */
   #made(depth: number): string {
-    const { choices } = this, any = () => this.#any(depth - 1), list = () => `items(${any()})`, call = () => this.#function(depth - 1), text = () => this.#text(depth - 1);
+    const { choices } = this, any = () => this.#any(depth - 1), calm = () => { let text = ""; this.#within({ async: false, yields: false }, () => { text = any(); }); return text; }, list = () => `items(${any()})`, call = () => this.#function(depth - 1), text = () => this.#text(depth - 1);
     return choices.pick([
-      () => `new Map(${list()}.map((q, i) => [${choices.pick(["q", "i", "String(i % 2)"])}, ${any()}]))`,
+      () => `new Map(${list()}.map((q, i) => [${choices.pick(["q", "i", "String(i % 2)"])}, ${calm()}]))`,
       () => `new Set(${list()})`,
       () => `${list()}.${choices.pick(["map", "filter", "find", "findLast", "findIndex", "some", "every", "flatMap", "forEach", "findLastIndex"])}(${call()})`,
       () => `${list()}.${choices.pick(["reduce", "reduceRight"])}((p, q) => [p, q].length${choices.pick(["", " + 1", " && q"])}, ${any()})`,
@@ -165,11 +177,11 @@ class Writer {
       () => `JSON.parse(JSON.stringify(${any()}) ?? "null")`,
       () => `JSON.stringify(${any()}${choices.pick(["", ", null, 2", ', ["a", "b", 0]', ", (key, value) => typeof value === \"bigint\" ? 1 : value", ', null, "--"'])})`,
       () => `new ${choices.pick(typed)}(${choices.pick([() => String(choices.next(5)), () => `items(${any()}).map(fix)`, () => `[1, -1, 300, 2.5, NaN]`, () => `[1n, -1n]`, () => "new ArrayBuffer(16), 8", () => "new ArrayBuffer(16), 8, 1"])()})`,
-      () => `new ${choices.pick(typed)}([${choices.pick(["3, 1, 2", "1n, 2n, 3n", "-1, 70000, 0.5"])}]).${choices.pick(["subarray(1)", "slice(-2)", "map(q => q)", "sort()", "fill(7)", "reverse()", "set([1], 1)", "at(-1)", "toSorted()", "with(0, 9)", 'join("+")', "copyWithin(0, 1)", "indexOf(2)", "entries()", "buffer.byteLength", "length = 1", "findLast(q => q)", "toReversed()"])}`,
+      () => `new ${choices.pick(typed)}([${choices.pick(["3, 1, 2", "1n, 2n, 3n", "-1, 70000, 0.5"])}]).${choices.pick(["subarray(1)", "slice(-2)", "map(q => q)", "sort()", "fill(7)", "reverse()", "set([1], 1)", "at(-1)", "toSorted()", "with(0, 9)", 'join("+")', "copyWithin(0, 1)", "indexOf(2)", "entries()", "buffer.byteLength", "findLast(q => q)", "toReversed()"])}`,
       () => `new DataView(new Uint8Array([1, 2, 128, 255, 5, 6, 7, 240, 9]).buffer).${choices.pick(["getInt8(3)", "getUint16(1)", "getInt16(2, true)", "getUint32(1)", "getInt32(4, true)", "getFloat32(2)", "getFloat64(1, true)", "getBigInt64(0)", "getBigUint64(1, true)", "getUint8(9)"])}`,
       () => `new Proxy(${choices.pick([() => this.#object(depth - 1), () => this.#array(depth - 1)])()}, { ${this.#list(3, () => choices.pick(["get(t, k, r) { log(typeof k); return Reflect.get(t, k, r); }", "has(t, k) { log(\"has\"); return k in t; }", "ownKeys(t) { log(\"keys\"); return Reflect.ownKeys(t); }", "set(t, k, v) { log(\"put\"); t[k] = v; return true; }", "deleteProperty(t, k) { return delete t[k]; }", "getOwnPropertyDescriptor(t, k) { return Reflect.getOwnPropertyDescriptor(t, k); }"]))} })`,
       () => `${call()}.${choices.pick(["bind", "call", "apply"])}(${any()}${choices.pick(["", ", [1, 2]"])})`,
-      () => { let given = ""; this.#within({ async: false, yields: false }, () => { given = any(); }); return `new (class { constructor() { this.a = new.target.name; this.x = ${given}; } })()`; },
+      () => `new (class { constructor() { this.a = new.target.name; this.x = ${calm()}; } })()`,
       () => `new ${choices.pick(["Error", "TypeError", "RangeError"])}(${this.#text(0)}, { cause: ${any()} }).${choices.pick(["cause", "message", "name"])}`,
       () => `Reflect.${choices.pick([`get(Object(${any()}), ${this.#key(0)})`, `has(Object(${any()}), ${this.#key(0)})`, `set({ a: 1 }, ${this.#key(0)}, ${any()})`, `construct(function () { this.a = new.target === Array; }, [], Array)`, `apply(${call()}, null, items(${any()}))`])}`,
       () => `iteratorOf(${any()}).${choices.pick(["map(q => [q])", "filter(q => q)", "take(2)", "drop(1)", "flatMap(q => [q, q])", "take(1).toArray()", "drop(1).map((q, i) => i)", "some(q => q)", "find(q => !q)"])}`,
@@ -429,7 +441,7 @@ class Writer {
         return;
       case 2: this.#new(`await Promise.${choices.pick(["all", "allSettled", "race", "any"])}([${this.#list(3, () => choices.pick([this.#any(1), "Promise.reject(1)", `Promise.resolve(${this.#any(1)})`, "{ then(yes) { log(\"thenable\"); yes(4); } }"]))}, 0])`); return;
       case 3: this.#line(`for await (const q of [${this.#list(3, () => choices.pick([this.#any(1), "Promise.resolve(2)"]))}]) { tick(); log(q); }`); return;
-      default: this.#within({ async: false }, () => this.#line(`await new Promise((yes, no) => { ${choices.pick(["yes", "no", "queueMicrotask(() => yes(1)); void"])}(${this.#any(1)}); }).then(q => { log(q); return ${this.#any(1)}; }).catch(e => log(kindOf(e)));`));
+      default: this.#within({ async: false, yields: false }, () => this.#line(`await new Promise((yes, no) => { ${choices.pick(["yes", "no", "queueMicrotask(() => yes(1)); void"])}(${this.#any(1)}); }).then(q => { log(q); return ${this.#any(1)}; }).catch(e => log(kindOf(e)));`));
     }
   }
 }
