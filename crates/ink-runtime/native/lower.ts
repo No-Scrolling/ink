@@ -52,6 +52,8 @@ export interface Program {
   wide: boolean;
   globals: number;
   names: Resolution;
+  /** What the program calls each of its functions, by the number that C has for it. */
+  functions: Map<number, string>;
 }
 
 /** The strings and symbols of a program, by the C name of their number. */
@@ -104,7 +106,9 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   const literals = new Map<string, { at: number; row: string }>(), infos = new Map<Func, number>();
   let literalsLength = 0, infosLength = 0;
 
-  const emit = (line: string) => { out.push(line); };
+  /** The place in the text of what is being lowered, which each line of C ends with for `compile.ts`. */
+  let at = 0;
+  const emit = (line: string) => { out.push(`${line}//@${at}`); };
   const capture = (body: () => void): Line[] => { const outer = out; out = []; body(); const lines = out; out = outer; return lines; };
   const fresh = (prefix = "t") => `${prefix}${++counter}`;
 
@@ -251,10 +255,10 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   function choose(body: (give: (o: Op) => void) => void): Op {
     const name = fresh();
     let t = 0;
-    const gives: { line: { text: string }; o: Op }[] = [];
-    const lines = capture(() => body(o => { t |= o.t; const line = { text: "" }; gives.push({ line, o }); out.push(line); }));
+    const gives: { line: { text: string }; o: Op; at: number }[] = [];
+    const lines = capture(() => body(o => { t |= o.t; const line = { text: "" }; gives.push({ line, o, at }); out.push(line); }));
     const rep = repOf(t);
-    for (const give of gives) give.line.text = `${name} = ${as(give.o, rep)};`;
+    for (const give of gives) give.line.text = `${name} = ${as(give.o, rep)};//@${give.at}`;
     emit(`${cType[rep]} ${name};`);
     out.push(...lines);
     return op(name, t, rep);
@@ -271,6 +275,15 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   };
 
   function expression(node: Node): Op {
+    const outer = at;
+    // What a chain of calls does last is not where the chain starts.
+    const member = node.type === "CallExpression" ? node.callee : node;
+    at = (member.type === "MemberExpression" ? member.property : node).start ?? at;
+    const o = lowerExpression(node);
+    at = outer;
+    return o;
+  }
+  function lowerExpression(node: Node): Op {
     switch (node.type) {
       case "Literal": return literal(node);
       case "Identifier": return identifier(node);
@@ -1096,7 +1109,12 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
       return { head: `ONCE static void run_part_${index}(void)`, body: written(body) };
     });
     locals = outer;
-    const run = (place: number) => parts.forEach((part, index) => { if (part.place === place) emit(`run_part_${index}();`); });
+    const run = (place: number) => parts.forEach((part, index) => {
+      if (part.place !== place) return;
+      // A part that ends with a call may leave the stack to it.
+      at = part.nodes.at(-1)?.start ?? at;
+      emit(`run_part_${index}();`);
+    });
     run(-1);
     if (!entries) return;
     emit("switch (S->entry) {");
@@ -1106,6 +1124,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
   let pieces: { head: string; body: string }[] = [];
 
   function statement(node: Node, labels: string[] = []): void {
+    at = node.start ?? at;
     switch (node.type) {
       case "EmptyStatement": case "FunctionDeclaration": case "DebuggerStatement": return;
       case "ExpressionStatement": {
@@ -1440,7 +1459,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
 
   // Whole functions
 
-  const texts = new Map<Func, { head: string; body: string; info: string; prototype: string }>();
+  const texts = new Map<Func, { head: string; body: string; info: string; prototype: string; start: number }>();
 
   /** Whether giving a generator's parameters their values can run code. */
   const prepares = (target: Func) => target.generator && target.node.params.some((param: Node) => param.type !== "Identifier" && !(param.type === "RestElement" && param.argument.type === "Identifier"));
@@ -1453,6 +1472,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
 
   function lowerFunction(target: Func) {
     func = target;
+    at = target.node.start ?? 0;
     calls.set(target, new Set());
     contexts = [];
     locals = new Map();
@@ -1533,7 +1553,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
         text += `\n}\n${heads[0]} {\nreturn ${as(op(result, results.get(target) ?? 0, returns.rep), "val")};`;
       }
     } else head = `${cold}static Value fn_${target.id}(Function* self, Value this_value, u32 argc, const Value* argv)`;
-    texts.set(target, { head, body: text, info, prototype: [head, ...heads].map(each => `${each};`).join("\n") });
+    texts.set(target, { head, body: text, info, start: node.start ?? 0, prototype: [head, ...heads].map(each => `${each};`).join("\n") });
   }
 
   function lowerFields(target: Func) {
@@ -1581,8 +1601,8 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
           "static const FunctionInfo infos[] = {", ...[...infos.keys()].map(target => texts.get(target)!.info), "{ 0 } };",
           "static const Small literals[] = {", ...[...literals.values()].map(literal => literal.row), "0 };",
         ].join("\n"),
-        code: [...data, ...[...pieces, ...kept].map(text => `${text.head} {\n${text.body}\n}`)].join("\n"),
-        atoms, sites, globals: names.globals, names,
+        code: [...data, ...pieces.map(text => `${text.head} {\n${text.body}\n}`), ...kept.map(text => `${text.head} {//@${text.start}\n${text.body}\n}`)].join("\n"),
+        atoms, sites, globals: names.globals, names, functions: new Map(order.map(target => [target.id, target.name || target.binding?.name || ""])),
         wide: [...infos.keys()].some(({ node, captures }) => node.params?.length > 255 || captures.length > 65535),
       };
     }

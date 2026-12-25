@@ -36,6 +36,9 @@ const intlMembers: Record<string, string> = {
 // The modules behind the methods that follow a locale, which the runtime calls.
 const localeMethods: Record<string, string[]> = { toLocaleString: ["dates", "numbers"], toLocaleDateString: ["dates"], toLocaleTimeString: ["dates"] };
 
+/** The text from `at` on is that of a file, if it has one, from `from` on. */
+export interface Origin { at: number; file?: string; from: number }
+
 export interface Script {
   text: string;
   /** Where each segment is in the text. What is outside them runs in every entry. */
@@ -44,11 +47,21 @@ export interface Script {
   entries: number[][];
   /** A bit for each entry the program has. */
   mask: number;
+  origins: Origin[];
 }
 
 /** A release whose entries share a script, and the modules that each entry evaluates in it. */
 interface Manifest { web?: string; program: string; entries: Record<string, string[]> }
-interface Chunk { text: string; names: Resolution; exports: Map<string, string>; imports: Map<string, { file: string; name: string }>; segment?: string }
+interface Chunk { text: string; names: Resolution; exports: Map<string, string>; imports: Map<string, { file: string; name: string }>; segment?: string; /** The file it is from, and where in it the text starts. */ file?: string; base?: number }
+interface Piece { text: string; origins: Script["origins"] }
+
+/** What a build says of a bundle: the files it was made from, which of them and which line each part of its text comes from, and what the app calls what has another name at a place. */
+export interface Sources { files: string[]; parts: [at: number, file: number, line: number][]; names: [at: number, name: string][] }
+
+export function sourcesOf(bundle?: string): Sources | undefined {
+  const file = `${bundle}.sources.json`;
+  return bundle && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : undefined;
+}
 
 /** The input is a bundle for each entry, or the manifest of a release whose entries share chunks. Tests link up to 32 entries. */
 export function link(input: string, bundles: (string | undefined)[]): Script {
@@ -56,11 +69,11 @@ export function link(input: string, bundles: (string | undefined)[]): Script {
   return join(new Map([...provided, ...chunks]), orders, entries);
 }
 
-/** Joins the ES modules of a release into one script. The path of each module still heads its code. */
-export function joinModules(directory: string, entries: Record<string, { file: string; order: string[] }>): string {
+/** Joins the ES modules of a release into one script, and says where its text comes from. The path of each module still heads its code. */
+export function joinModules(directory: string, entries: Record<string, { file: string; order: string[] }>): Pick<Script, "text" | "origins"> {
   const chunks = new Map<string, Chunk>();
   for (const { file } of Object.values(entries)) readModule(directory, file, chunks);
-  return join(chunks, new Map(Object.entries(entries).map(([entry, { order }]) => [entry, order])), entryNames).text;
+  return join(chunks, new Map(Object.entries(entries).map(([entry, { order }]) => [entry, order])), entryNames);
 }
 
 /** The capabilities of a release that the way it formats for a locale needs. Sorting needs none. */
@@ -81,14 +94,14 @@ function gather(input: string, bundles: (string | undefined)[]) {
   const orders = new Map<string, string[]>();
   if (manifest) {
     const directory = path.dirname(input);
-    if (manifest.web) chunks.set(manifest.web, script(fs.readFileSync(path.join(directory, manifest.web), "utf8")));
-    chunks.set(manifest.program, script(fs.readFileSync(path.join(directory, manifest.program), "utf8")));
+    for (const file of [manifest.web, manifest.program]) if (file) chunks.set(file, { ...script(fs.readFileSync(path.join(directory, file), "utf8")), file: path.join(directory, file) });
     for (const [entry, order] of Object.entries(manifest.entries)) orders.set(entry, order);
   } else {
     const several = bundles.filter(Boolean).length > 1;
     entries.forEach((entry, index) => {
       if (!bundles[index]) return;
       const chunk = script(fs.readFileSync(bundles[index], "utf8"));
+      chunk.file = bundles[index];
       if (several) chunk.segment = entry;
       chunks.set(entry, chunk);
       orders.set(entry, several ? [entry] : []);
@@ -103,7 +116,7 @@ function gather(input: string, bundles: (string | undefined)[]) {
       const shown = names.filter(name => sought.has(name));
       if (!users.length && (!shown.length || provided.has(module))) continue;
       if (!provided.has(module)) {
-        provided.set(module, { ...script(readSource(module) + shown.map(name => `globalThis.${name} = ${name};\n`).join("")), exports: new Map(names.map(name => [name, name])) });
+        provided.set(module, { ...script(readSource(module) + shown.map(name => `globalThis.${name} = ${name};\n`).join("")), file: sourceFile(module), exports: new Map(names.map(name => [name, name])) });
       }
       for (const chunk of users) for (const name of names) if (chunk.names.undeclared.has(name)) chunk.imports.set(name, { file: module, name });
       again = true;
@@ -113,13 +126,14 @@ function gather(input: string, bundles: (string | undefined)[]) {
   return { chunks, provided, orders, entries };
 }
 
-const readSource = (module: string) => fs.readFileSync(path.join(import.meta.dirname, "modules", `${module}.js`), "utf8");
+const sourceFile = (module: string) => path.join(import.meta.dirname, "modules", `${module}.js`);
+const readSource = (module: string) => fs.readFileSync(sourceFile(module), "utf8");
 
 /** Links `modules`, and `Intl` if something names it or `isShown`, with the modules that those need before them. */
 function provideIntl(chunks: Chunk[], provided: Map<string, Chunk>, modules: string[], members: Set<string>, isShown: boolean) {
   const users = chunks.filter(chunk => chunk.names.undeclared.has("Intl") && !chunk.imports.has("Intl"));
   if (!modules.length && !users.length && !isShown) return;
-  const sources = new Map(["locale", "formats", "intl", "collation", "dates", "digits", "numbers", ...Object.values(intlMembers)].map(module => [module, script(readSource(module))]));
+  const sources = new Map(["locale", "formats", "intl", "collation", "dates", "digits", "numbers", ...Object.values(intlMembers)].map(module => [module, { ...script(readSource(module)), file: sourceFile(module) } as Chunk]));
   const homes = new Map([...sources].flatMap(([module, { names }]) => [...names.program.scope.names.keys()].map(name => [name, module] as const)));
   const provide = (module: string, chunk = sources.get(module)!) => {
     if (provided.has(module)) return;
@@ -233,14 +247,15 @@ function soughtNames(chunks: Chunk[]) {
 
 /** A classic script. A bundle is one call of a function around everything, which is left out. */
 function script(source: string): Chunk {
-  let text = source.replace(/^#!.*/, ""), tree = parse(text, "script");
+  let text = source.replace(/^#!.*/, ""), tree = parse(text, "script"), base = source.length - text.length;
   const [statement, ...others] = tree.body.filter((node: Node) => node.type !== "EmptyStatement" && node.directive === undefined);
   const call = single(single(statement, "ExpressionStatement")?.expression, "CallExpression"), around = single(call?.callee, "ArrowFunctionExpression");
   if (!others.length && around && !around.async && !around.params.length && !call.arguments.length && around.body.type === "BlockStatement" && !around.body.body.some(returns)) {
     text = text.slice(around.body.start + 1, around.body.end - 1);
+    base += around.body.start + 1;
     tree = parse(text, "script");
   }
-  return { text, names: resolve(tree), exports: new Map(), imports: new Map() };
+  return { text, names: resolve(tree), exports: new Map(), imports: new Map(), base };
 }
 
 function returns(node: Node): boolean {
@@ -268,7 +283,7 @@ function readModule(directory: string, file: string, chunks: Map<string, Chunk>)
     text = text.slice(0, statement.start) + " ".repeat(statement.end - statement.start) + text.slice(statement.end);
     return false;
   });
-  chunks.set(file, { text, names: resolve(tree), exports, imports });
+  chunks.set(file, { text, names: resolve(tree), exports, imports, file: path.join(directory, file) });
 }
 
 function join(chunks: Map<string, Chunk>, orders: Map<string, string[]>, entries: string[]): Script {
@@ -295,7 +310,7 @@ function join(chunks: Map<string, Chunk>, orders: Map<string, string[]>, entries
   };
 
   const listed = [...new Set(["app", "overlay", "worker"].flatMap(entry => orders.get(entry) ?? []))];
-  const shared: string[] = [], pieces: { segment: string; text: string }[] = [];
+  const shared: Piece[] = [], pieces: ({ segment: string } & Piece)[] = [];
   for (const [file, chunk] of chunks) {
     const { program, undeclared, bindingOf, scopeOf } = chunk.names;
     const own = unique.get(file)!, edits = new Map<number, { end: number; name: string }>(), shorthand = new Set<number>();
@@ -317,27 +332,34 @@ function join(chunks: Map<string, Chunk>, orders: Map<string, string[]>, entries
     };
     if ([...own].some(([name, free]) => name !== free) || edits.size) walk(program.node.body);
     const ordered = [...edits].sort(([a], [b]) => a - b);
-    const rewrite = (start: number, end: number) => {
+    const rewrite = (start: number, end: number): Piece => {
       let text = "", at = start;
+      const origins: Piece["origins"] = [], origin = (from: number) => { origins.push({ at: text.length, file: chunk.file, from: from + (chunk.base ?? 0) }); };
+      origin(start);
       for (const [from, { end: to, name }] of ordered) if (from >= start && from < end) {
         text += chunk.text.slice(at, from) + (shorthand.has(from) ? `${chunk.text.slice(from, to)}: ` : "") + name;
         at = to;
+        origin(to);
       }
-      return text + chunk.text.slice(at, end);
+      return { text: text + chunk.text.slice(at, end), origins };
     };
-    if (chunk.segment) { pieces.push({ segment: chunk.segment, text: rewrite(0, chunk.text.length) }); continue; }
+    if (chunk.segment) { pieces.push({ segment: chunk.segment, ...rewrite(0, chunk.text.length) }); continue; }
     // Bun heads each module's code with its path.
     const heads = listed.length ? [...chunk.text.matchAll(/^\/\/ (.+)$/gm)].filter(match => listed.includes(match[1])) : [];
     shared.push(rewrite(0, heads[0]?.index ?? chunk.text.length));
-    heads.forEach((head, index) => pieces.push({ segment: head[1], text: rewrite(head.index, heads[index + 1]?.index ?? chunk.text.length) }));
+    heads.forEach((head, index) => pieces.push({ segment: head[1], ...rewrite(head.index, heads[index + 1]?.index ?? chunk.text.length) }));
   }
 
   // The app has most of the segments, and in its order what comes earlier in the text needs no check.
   pieces.sort((a, b) => listed.indexOf(a.segment) - listed.indexOf(b.segment));
-  let text = `"use strict";${shared.join("\n;\n")}\n;\n`;
-  const places = pieces.map(piece => { const start = text.length; text += `${piece.text}\n;\n`; return { start, end: text.length }; });
+  let text = '"use strict";';
+  const origins: Script["origins"] = [];
+  const add = (piece: Piece) => { for (const origin of piece.origins) origins.push({ ...origin, at: origin.at + text.length }); text += `${piece.text}\n;\n`; };
+  shared.forEach(add);
+  if (!shared.length) text += "\n;\n";
+  const places = pieces.map(piece => { const start = text.length; add(piece); return { start, end: text.length }; });
   return {
-    text, places,
+    text, places, origins,
     entries: entries.map(entry => (orders.get(entry) ?? []).flatMap(segment => pieces.flatMap((piece, index) => piece.segment === segment ? [index] : []))),
     mask: entries.reduce((mask, entry, index) => orders.has(entry) ? mask | 1 << index : mask, 0) >>> 0,
   };

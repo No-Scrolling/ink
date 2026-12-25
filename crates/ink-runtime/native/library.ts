@@ -23,7 +23,7 @@ import { T } from "./lower.ts";
 import { spelled } from "./spelled.ts";
 import type { Program } from "./lower.ts";
 
-interface Chunk { names: string[]; text: string; tokens: string[]; conditions: { needs: string[]; tokens: string[] }[]; prototype?: string; always: boolean; order: number }
+interface Chunk { names: string[]; text: string; tokens: string[]; conditions: { needs: string[]; tokens: string[] }[]; prototype?: string; always: boolean; order: number; where: string }
 
 export interface Builtin {
   code: string; id: string; holder: string; name: string; kind: "method" | "get" | "set" | "new"; length: number; proto?: string;
@@ -94,7 +94,7 @@ export class Library {
     const order = this.chunks.size + this.always.length;
     const conditions = [...text.matchAll(/^(.*)\/\/\?\s+(.+)$/gm)].map(match => ({ needs: match[2].trim().split(" "), tokens: words(match[1]) }));
     const code = text.replace(/\/\/.*$/gm, "");
-    const chunk: Chunk = { names: [], text, tokens: words(text.replace(/^.*\/\/\?.*$/gm, "").replace(/\/\/.*$/gm, "")), conditions, always: false, order };
+    const chunk: Chunk = { names: [], text, tokens: words(text.replace(/^.*\/\/\?.*$/gm, "").replace(/\/\/.*$/gm, "")), conditions, always: false, order, where };
     const bare = code.replace(/__attribute__\s*\(\(.*?\)\)\)?/g, m => " ".repeat(m.length));
     if (/^#(include|if)|^(typedef|enum|struct|_Static_assert)\b/.test(text)) {
       if (text.startsWith("#if")) chunk.names = [...code.matchAll(/^[^\s#][^\n]*?\b(\w+)\s*\((?=[^\n]*\{$)/gm)].map(match => match[1]);
@@ -310,6 +310,11 @@ export class Library {
     const isDefine = (chunk: Chunk) => chunk.text.startsWith("#define");
     const isFunction = (chunk: Chunk) => !!chunk.prototype;
     const present = (text: string) => text.replace(/^.*\/\/\?\s+(.+)\n/gm, (line, list) => list.trim().split(" ").some(here) ? line : "");
+    // Says for the symbols of a release where a function is, with a blank line for each that is left out.
+    const placed = ({ text, where }: Chunk) => {
+      const [file, line] = where.split(":");
+      return `#line ${line} "runtime/${file}"\n${text.replace(/^.*\/\/\?\s+(.+)$/gm, (line, list) => list.trim().split(" ").some(here) ? line : "")}`;
+    };
     // Only a very large program has more names and sites, or a function with more parts, than its tables can hold.
     const wide = keys.length + program.sites >= 65535 || program.wide;
     return [
@@ -336,7 +341,7 @@ export class Library {
       `#define SYMBOL_COUNT ${descriptions.length}`,
       `#define NAMED_SYMBOLS ${shared.size}`,
       ...chunks.filter(chunk => !isDefine(chunk) && !isFunction(chunk)).map(chunk => present(chunk.text)),
-      ...chunks.filter(isFunction).map(chunk => present(chunk.text)),
+      ...chunks.filter(isFunction).map(placed), '#line 1 "app.c"',
       program.code,
     ].join("\n");
   }
