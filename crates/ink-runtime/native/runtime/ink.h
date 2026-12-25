@@ -7,6 +7,9 @@
 #include <string.h>
 #include <stddef.h>
 #include <sys/mman.h>
+#ifndef __APPLE__
+#include <elf.h>
+#endif
 #include "ink_program.h"
 
 typedef uint8_t u8;
@@ -209,12 +212,15 @@ enum Proto {
 // The functions behind methods such as `toLocaleString`, which `modules/` gives.
 enum { LOCALE_DATE, LOCALE_NUMBER, LOCALE_TEXT, LOCALE_COUNT };  //? locale_set
 
+#define PLACES 32
+
 typedef struct Instance {
   Try* top;             // These two come first, for js_try.
   Iterator* iterators;
   Value (*read)(Value v, Key key);  // For `js_read`.
   uintptr_t stack_limit;
   Value exception;
+  Value thrown;                 // What was thrown last that is not an error, or HOLE once memory ran out.
   struct Heap* heap;
   uintptr_t stack_top;
   uintptr_t main_top;           // The end of the stack the host calls on.
@@ -245,10 +251,11 @@ typedef struct Instance {
   InkBytes in;                  // What is left of the one being read.
   bool in_short;                // Whether only the start of each of its texts is wanted.
   u32 entry;
+  u32 places[PLACES], place_count;  // Where `thrown` was thrown.
   bool failed, started;
   bool indexed;                 // Whether an object's shape has ever had an index for a name.
   Try guard;                    // Where a call from the host resumes after `die`.
-  char message[128];
+  char message[128 + 32 + PLACES * 9];
   Value globals[GLOBAL_COUNT + 1];
   Value texts[STRING_COUNT + 1];  // The values of the program's own atoms, where one instruction can read them.
   Obj* nothing;                 // The holder of properties that are not there.

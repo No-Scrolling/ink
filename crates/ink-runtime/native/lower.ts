@@ -1150,7 +1150,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
         const o = node.argument ? expression(node.argument) : undefinedOp;
         return leave(node.argument && func.async && func.generator ? value(`js_await(${val(o)})`) : o);
       }
-      case "ThrowStatement": emit(`js_throw(${val(expression(node.argument))});`); return;
+      case "ThrowStatement": emit(`${node.argument.type === "NewExpression" ? "js_throw" : "js_throw_new"}(${val(expression(node.argument))});`); return;
       case "LabeledStatement": return statement(node.body, [...labels, node.label.name]);
       case "BreakStatement": case "ContinueStatement": return jump(node);
       case "ForStatement": return loopFor(node, labels);

@@ -16,8 +16,6 @@ use std::{
 };
 
 use ink_error::{Error, Result, error};
-#[cfg(debug_assertions)]
-use rquickjs::CatchResultExt;
 use rquickjs::IntoJs;
 #[cfg(feature = "network")]
 use rquickjs::function::Opt;
@@ -27,7 +25,8 @@ use crate::{Engine, Script, WebLoader, bridge::{Bridge, Thrown}, host::NativeRes
 
 pub(crate) struct QuickJs {
     // Fields drop in this order: saved values and the context must go before the runtime.
-    rejections: Rc<RefCell<HashMap<Persistent<Value<'static>>, String>>>,
+    /// Promises that were rejected with nothing to handle that, and the reasons.
+    rejections: Rc<RefCell<HashMap<Persistent<Value<'static>>, Persistent<Value<'static>>>>>,
     context: Context,
     runtime: Runtime,
 }
@@ -45,7 +44,7 @@ impl QuickJs {
         runtime.set_interrupt_handler(Some(Box::new(move || stopped.load(Ordering::Acquire))));
         let context = Context::full(&runtime).map_err(Error::caused_by)?;
         let rejections = Rc::new(RefCell::new(
-            HashMap::<Persistent<Value<'static>>, String>::new(),
+            HashMap::<Persistent<Value<'static>>, Persistent<Value<'static>>>::new(),
         ));
         let pending = Rc::downgrade(&rejections);
         runtime.set_host_promise_rejection_tracker(Some(Box::new(
@@ -55,11 +54,7 @@ impl QuickJs {
                     if handled {
                         pending.borrow_mut().remove(&promise);
                     } else {
-                        let error = reason
-                            .as_exception()
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| format!("Unhandled promise rejection: {reason:?}"));
-                        pending.borrow_mut().insert(promise, error);
+                        pending.borrow_mut().insert(promise, Persistent::save(&ctx, reason));
                     }
                 }
             },
@@ -84,7 +79,7 @@ impl QuickJs {
 
     fn call(&self, run: impl FnOnce(&Ctx<'_>) -> rquickjs::Result<()>) -> Result<()> {
         self.context.with(|ctx| {
-            run(&ctx).map_err(|error| error!("{}", rquickjs::CaughtError::from_error(&ctx, error)))
+            run(&ctx).map_err(|error| caught(&ctx, error))
         })
     }
 }
@@ -92,10 +87,31 @@ impl QuickJs {
 fn run(ctx: &Ctx<'_>, script: Script, filename: &str) -> Result<()> {
     match script {
         Script::Source(source) => evaluate(ctx, source, filename)
-            .map_err(|error| error!("{}", rquickjs::CaughtError::from_error(ctx, error))),
+            .map_err(|error| caught(ctx, error)),
         Script::Compiled(..) => Err(error!("{filename}: QuickJS cannot load a compiled program")),
         Script::Load(load) => run(ctx, load()?, filename),
     }
+}
+
+/// What an error of a call says: that of the program, if the program threw one.
+fn caught(ctx: &Ctx<'_>, error: rquickjs::Error) -> Error {
+    if matches!(error, rquickjs::Error::Exception) { describe(ctx, ctx.catch(), false) } else { Error::caused_by(error) }
+}
+
+/// Says what nothing caught, as `host.js` does.
+fn describe<'js>(ctx: &Ctx<'js>, value: Value<'js>, rejection: bool) -> Error {
+    let described = ctx
+        .globals()
+        .get("__inkDescribe")
+        .and_then(|describe: Function<'js>| describe.call::<_, String>((value.clone(), rejection)));
+    // A value whose own code fails, or the engine has no memory left.
+    described.map_or_else(
+        |_| {
+            ctx.catch();
+            value.as_exception().map_or_else(|| error!("{value:?}"), |exception| error!("{exception}"))
+        },
+        Error::new,
+    )
 }
 
 /// The value of a script which stack traces call `filename`.
@@ -115,17 +131,16 @@ impl Engine for QuickJs {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(error) => {
-                    let message = error.0.with(|ctx| {
-                        rquickjs::CaughtError::from_error(&ctx, rquickjs::Error::Exception)
-                            .to_string()
-                    });
-                    return Err(Error::new(message));
+                    return Err(error.0.with(|ctx| caught(&ctx, rquickjs::Error::Exception)));
                 }
             }
         }
         let pending = self.runtime.is_job_pending();
-        if !pending && let Some(error) = self.rejections.borrow().values().next() {
-            return Err(Error::new(error.clone()));
+        if !pending && let Some(reason) = self.rejections.borrow().values().next().cloned() {
+            return Err(self.context.with(|ctx| match reason.restore(&ctx) {
+                Ok(reason) => describe(&ctx, reason, true),
+                Err(error) => Error::caused_by(error),
+            }));
         }
         Ok(pending)
     }
@@ -183,8 +198,7 @@ impl Engine for QuickJs {
                 options.filename = Some("app.js".into());
                 options
             })
-            .catch(&ctx)
-            .map_err(|error| error!("{error}"))
+            .map_err(|error| caught(&ctx, error))
         })
     }
 }

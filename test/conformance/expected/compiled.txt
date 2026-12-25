@@ -334,15 +334,8 @@ test/built-ins/RegExp/prototype/exec/u-lastindex-mid-surrogate-sticky.js
 test/built-ins/RegExp/prototype/exec/u-lastindex-mid-surrogate.js
 test/built-ins/RegExp/prototype/exec/v-lastindex-mid-surrogate-indices.js
 
-# The runner has no `print`, and cannot name an error which is not an `Error`
+# The runner has no `print`
 test/built-ins/RegExp/prototype/Symbol.replace/coerce-global.js
-test/language/line-terminators/comment-multi-lf.js
-test/language/line-terminators/comment-multi-ls.js
-test/language/line-terminators/comment-multi-ps.js
-test/language/line-terminators/comment-single-cr.js
-test/language/line-terminators/comment-single-lf.js
-test/language/line-terminators/comment-single-ls.js
-test/language/line-terminators/comment-single-ps.js
 
 # Accessors on, and changes to, an array during a built-in method
 test/built-ins/Array/from/elements-deleted-after.js

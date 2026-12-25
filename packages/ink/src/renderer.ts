@@ -22,7 +22,9 @@ export function render(element: ReactNode) {
     try {
       updateRoot(root, element);
     } catch (error) {
-      const message = error instanceof Error ? `${error.name}: ${error.message}\n${error.stack ?? ""}` : String(error);
+      const stack = error instanceof Error && error.stack || "", summary = String(error);
+      // QuickJS leaves the message out of the stack.
+      const message = stack.startsWith(summary) ? stack : `${summary}\n${stack}`;
       __inkPost({ type: "error", message });
     }
   };
