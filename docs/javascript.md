@@ -28,6 +28,24 @@ These globals are `undefined` in development builds and releases:
 
 [React differences](/architecture) lists what Ink's React runtime does not support. `ink check` and `ink build` fail if your app uses a React export that Ink does not have, and print a warning if a package does.
 
+## Find code that cannot run
+
+`ink check` and `ink build` find the names in the table above, other browser and Node.js globals, Node.js modules such as `fs`, and `eval` and `new Function`. They name the file and the line:
+
+```txt
+error: app/index.tsx:12: Ink has no Buffer
+```
+
+In your app's code, this is an error. In a package, it is a warning, because your app may never reach that code. If you see a warning, test the features that use the package in a release.
+
+To share code with a browser or Node.js, ask for the global first. Ink accepts code that a check protects:
+
+```ts
+const agent = typeof navigator === "undefined" ? "Ink" : navigator.userAgent;
+```
+
+Style sheets do nothing in Ink, so importing one from your app's code is an error.
+
 ## Format dates and numbers
 
 `toLocaleString`, `toLocaleDateString` and `toLocaleTimeString` follow the locale and options that you pass. Without them, they use the device's language, time zone and 12-hour or 24-hour clock:
