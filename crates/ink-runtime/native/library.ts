@@ -234,6 +234,8 @@ export class Library {
     const joined = new Set(spelled(program.names.program.node, new Set(atoms.names.keys()), spelledOut.map(each => each.name)));
     const byPrototype = (builtin: Builtin) => builtin.kind === "new" && names.has("constructor") && protos.has(builtin.proto!) && ofProgram.has("A_constructor");
     const callsAny = ofProgram.has("A_constructor") && !onlyRecognises(program.names, written);
+    // Other code changes with these, such as `Function.prototype`, which is a function only where `Function` is linked.
+    const awaited = new Set([...this.chunks.values()].flatMap(chunk => chunk.conditions.flatMap(condition => condition.needs)));
     /** Constructors that the program can find but never calls. They have a name and a prototype, and no code. */
     let uncalled: Builtin[] = [];
     for (let again = true; again;) {
@@ -241,7 +243,7 @@ export class Library {
       for (const { holder, name } of spelledOut) if (joined.has(name) && !names.has(name) && live(holder)) { read(`A_${name}`, "a name put together as the app runs"); drain(); again = true; }
       for (const builtin of this.builtins) {
         // A constructor also comes in through its prototype's `constructor`.
-        const reachable = !hidden(builtin) && wanted(builtin) || builtin.holder === "" && names.has(builtin.name) && !program.atoms.names.has(builtin.name) || callsAny && byPrototype(builtin);
+        const reachable = !hidden(builtin) && wanted(builtin) || builtin.holder === "" && names.has(builtin.name) && !program.atoms.names.has(builtin.name) || (callsAny || awaited.has(builtin.code)) && byPrototype(builtin);
         if (installed.has(builtin) || !reachable) continue;
         installed.set(builtin, true); takeBuiltin(builtin, `.${builtin.name}`); drain(); again = true;
       }
