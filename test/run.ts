@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { affected, changedFiles, inputHash } from "./changed";
-import { withAllTurns } from "./turns";
+import { limitedTo, processors, shareBuilds, withTurns } from "./turns";
 
 const root = resolve(import.meta.dir, "..");
 const { values, positionals } = parseArgs({
@@ -31,6 +31,7 @@ if (!["quickjs", "compiled"].includes(values.engine!)) throw new Error("Engine m
 if (onlyChanged && (positionals.length > 1 || values.filter || values.serial)) throw new Error("changed chooses the suites itself; omit other suites, --filter and --serial.");
 if (values.base && !onlyChanged) throw new Error("--base requires changed.");
 process.env.INK_ENGINE = values.engine;
+shareBuilds();
 // The suites start hundreds of short Bun processes, which end before the work of JavaScriptCore's last optimiser pays off.
 process.env.BUN_JSC_useFTLJIT = "0";
 if (!onlyChanged) for (const suite of suites) if (![...hostSuites, "android", "android-app", "visual", "conformance", "web-platform", "leave-out"].includes(suite)) throw new Error(`Unknown suite: ${suite}`);
@@ -55,14 +56,14 @@ async function hashSources() {
 }
 const sourceHashes = await hashSources();
 
-// What each suite last passed on in this checkout, for `changed`.
-const passedFile = resolve(root, ".test-output/passed.json");
-const readPassed = async (): Promise<Record<string, string>> => existsSync(passedFile) ? JSON.parse(await readFile(passedFile, "utf8")) : {};
-const passedOn = (suite: string) => `${suite} ${values.engine} ${values.profile} ${Bun.version}`;
+// An empty file for each suite and the files it passed on, for `changed`. The worktrees of a repository share them.
+const passes = resolve(root, git("rev-parse", "--git-common-dir").trim(), "ink-passed-tests");
+const passOf = (suite: string, hashes: Record<string, string>) =>
+  resolve(passes, [suite, values.engine, values.profile, Bun.version, inputHash(suite, hashes)].join("-"));
 if (onlyChanged) {
   const { base, files } = changedFiles(git, root, values.base);
-  const found = affected(files), passed = await readPassed();
-  suites = found.suites.filter(suite => passed[passedOn(suite)] !== inputHash(suite, sourceHashes));
+  const found = affected(files);
+  suites = found.suites.filter(suite => !existsSync(passOf(suite, sourceHashes)));
   const again = found.suites.filter(suite => !suites.includes(suite));
   console.log(`${files.length} files differ from ${base.slice(0, 8)}.`);
   if (again.length) console.log(`Already passed on these files: ${again.join(", ")}`);
@@ -84,13 +85,14 @@ const report = {
 const failures: string[] = [];
 console.log(`Test evidence: ${output}`);
 
-// These take a turn for each piece of work, or mostly wait for a device. The others fill the computer.
+// These take a turn for each piece of work, or mostly wait for a device. The others share out what turns they get.
 const takesTurns = new Set(["prepare", "leave-out-apps", "conformance", "web-platform", "android", "android-app", "visual"]);
-const run = (name: string, argv: string[]) => takesTurns.has(name) ? execute(name, argv) : withAllTurns(() => execute(name, argv));
+const run = (name: string, argv: string[]) => takesTurns.has(name) ? execute(name, argv)
+  : withTurns(4, count => execute(name, argv.map(argument => argument === "--parallel" ? `--parallel=${count}` : argument), limitedTo(count)), processors);
 
-async function execute(name: string, argv: string[]) {
+async function execute(name: string, argv: string[], limits = {}) {
   console.log(`\n${name}`);
-  const child = Bun.spawn(argv, { cwd: root, env: process.env, stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn(argv, { cwd: root, env: { ...process.env, ...limits }, stdout: "pipe", stderr: "pipe" });
   const log = Bun.file(resolve(output, `${name}.log`)).writer();
   async function stream(input: ReadableStream<Uint8Array>, destination: typeof process.stdout) {
     for await (const chunk of input) { log.write(chunk); destination.write(chunk); }
@@ -151,12 +153,12 @@ for (const suite of suites) {
 await writeFile(resolve(output, "result.json"), JSON.stringify({ ...report, failures, completedAt: new Date().toISOString() }, null, 2) + "\n");
 if (!values.filter) {
   // Files may have changed during a long run, and then nothing says which of them a suite read.
-  const hashes = await hashSources(), passed = await readPassed();
+  const hashes = await hashSources();
+  await mkdir(passes, { recursive: true });
   for (const { name, exitCode } of report.commands) {
-    const hash = inputHash(name, sourceHashes);
-    if (exitCode === 0 && suites.includes(name) && hash === inputHash(name, hashes)) passed[passedOn(name)] = hash;
+    const pass = passOf(name, sourceHashes);
+    if (exitCode === 0 && suites.includes(name) && pass === passOf(name, hashes)) await writeFile(pass, "");
   }
-  await writeFile(passedFile, JSON.stringify(passed, null, 2) + "\n");
 }
 console.log(failures.length ? `\nFailed: ${failures.join(", ")}. Evidence: ${output}` : "\nAll selected suites passed.");
 process.exitCode = failures.length ? 1 : 0;

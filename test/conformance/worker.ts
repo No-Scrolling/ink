@@ -9,7 +9,7 @@ import { load, type Test } from "./load";
 
 export interface Work { paths: string[]; id: string; flags: string[]; sharing: number }
 
-const [engine, output, work, runner] = process.argv.slice(2);
+const [engine, cacheFile, work, runner] = process.argv.slice(2);
 // On macOS /usr/bin/cc looks up the real compiler each time, which this does once.
 const xcrun = (...argv: string[]) => Bun.spawnSync(["/usr/bin/xcrun", ...argv]).stdout.toString().trim();
 const cc = process.platform === "darwin" ? [xcrun("--find", "clang"), "-isysroot", xcrun("--show-sdk-path")] : ["/usr/bin/cc"];
@@ -53,11 +53,22 @@ function judge(test: Test, kind: string, text: string): Outcome {
   return kind === "message" && text === expected ? {} : { failure: text };
 }
 
-// Outcomes of earlier runs, keyed by what was run: the runner, the C compiler and its flags,
-// and the script, or for a compiled test the C it compiles to.
+/** What the runner was built from. Checkouts build different bytes from the same sources, because of their paths. */
+async function sourcesOf(runner: string) {
+  if (process.env.INK_TEST_RUNNER) return sha(await readFile(runner));
+  const root = join(import.meta.dir, "../..");
+  // Cargo lists the files, with a backslash before a space in a name.
+  const [, listed] = (await readFile(`${runner}.d`, "utf8")).split(/:\s/, 2);
+  const files = listed.trim().split(/(?<!\\)\s+/).map(file => file.replaceAll("\\ ", " "));
+  const settings = ["Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", ...new Bun.Glob("{Cargo.toml,crates/*/Cargo.toml,test/native/Cargo.toml}").scanSync(root)];
+  const hashes = await Promise.all([...files, ...settings.map(file => join(root, file))].map(async file => sha(await readFile(file))));
+  return sha(...hashes.sort());
+}
+
+// Outcomes of earlier runs in any worktree, keyed by what was run: the sources of the runner, the C compiler
+// and its flags, and the script, or for a compiled test the C it compiles to.
 const cache = new Map<string, Outcome>();
-const cacheFile = join(output, `${engine}.cache`);
-const tools = sha(await readFile(runner), engine === "compiled" ? (await spawn([...cc, "--version"], 10_000)).stdout : "", ...isChecking ? programFlags : []);
+const tools = sha(await sourcesOf(runner), engine === "compiled" ? (await spawn([...cc, "--version"], 10_000)).stdout : "", ...isChecking ? programFlags : []);
 if (existsSync(cacheFile)) for (const line of (await readFile(cacheFile, "utf8")).split("\n")) {
   if (!line) continue;
   const [key, outcome] = JSON.parse(line);

@@ -27,6 +27,9 @@ if (engine !== "quickjs" && engine !== "compiled") throw new Error("Engine must 
 const root = resolve(import.meta.dir, "../..");
 const output = resolve(root, "target/conformance");
 const work = join(output, "work", `${engine}-${process.pid}`);
+// The worktrees of a repository share what earlier runs found.
+const shared = resolve(root, Bun.spawnSync(["git", "rev-parse", "--git-common-dir"], { cwd: root }).stdout.toString().trim(), "ink-conformance");
+const cacheFile = join(shared, `${engine}.cache`);
 // INK_TEST_RUNNER names a runner that is already built, such as another checkout's.
 const runner = process.env.INK_TEST_RUNNER ?? resolve(root, "target/ink-dev/ink-conformance");
 const jobs = Number(values.jobs), every = Number(values.every);
@@ -48,7 +51,7 @@ async function startWorker() {
   let settle: { resolve(value: unknown): void; reject(error: Error): void };
   const answer = () => new Promise<unknown>((resolve, reject) => { settle = { resolve, reject }; });
   const ready = answer();
-  const worker = Bun.spawn([process.execPath, join(import.meta.dir, "worker.ts"), engine, output, work, runner], {
+  const worker = Bun.spawn([process.execPath, join(import.meta.dir, "worker.ts"), engine, cacheFile, work, runner], {
     stdout: "inherit", stderr: "inherit", serialization: "advanced",
     ipc: message => settle.resolve(message),
     onExit: (_, code, signal) => settle.reject(new Error(`A worker ended: ${signal ?? code}`)),
@@ -86,6 +89,9 @@ const cargo = process.env.INK_TEST_RUNNER ? undefined : Bun.spawnSync(["cargo", 
   { cwd: root, stdout: "inherit", stderr: "inherit" });
 if (cargo?.exitCode) throw new Error("Could not build the conformance runner.");
 await mkdir(work, { recursive: true });
+await mkdir(shared, { recursive: true });
+// Every worker reads all of it, and most of what is old is of no use.
+if (existsSync(cacheFile) && Bun.file(cacheFile).size > 64 << 20) await rm(cacheFile);
 
 const paths = (await select(values.filter)).filter((_, index) => index % every === 0);
 const tests = (await pool(paths, load)).filter(test => test !== undefined);
@@ -130,8 +136,8 @@ await pool(pieces, ({ pass, tests, sharing }, index, job) => withTurn(async () =
   const outcomes = await workers[job]({ paths: tests.map(test => test.file), id: String(index), flags: pass.flags, sharing });
   for (const [at, { failure }] of outcomes.entries()) if (failure !== undefined) pass.failures.set(tests[at].path, failure.slice(0, 300));
 }));
-const [{ failures: released }, alone, shared] = passes;
-const failures = new Map([...alone.failures, ...shared.failures]);
+const [{ failures: released }, alone, together] = passes;
+const failures = new Map([...alone.failures, ...together.failures]);
 const differences = sample.filter(({ path }) => released.has(path) !== failures.has(path))
   .map(({ path }) => `${path}\n    quick: ${failures.get(path) ?? "pass"}\n    release: ${released.get(path) ?? "pass"}`);
 for (const worker of processes) worker.kill();

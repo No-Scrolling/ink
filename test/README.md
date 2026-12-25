@@ -18,7 +18,7 @@ bun run test leave-out
 
 The default suites are `unit`, `compiler`, `sdk`, `runtime`, `scene`, `audio` and `packages`. `--profile` selects `ink-dev` (default) or `release`; `--filter` selects a Rust test-name substring or Bun test-name regular expression. A host suite selecting no tests fails. Suites that run an app compile it to machine code with the C flags of a release. `--engine quickjs` runs them on the engine of development builds instead. Device suites are opt-in and require an explicit serial. The [conformance](conformance/README.md), [Web Platform Tests](web-platform/README.md) and `leave-out` suites are also opt-in. Run `bun run test --help` for available options.
 
-`bun run test changed` runs only the suites that the branch can break: those that read a file which differs from where the branch started, committed or not. In a worktree the branch starts at its closest commit in the main checkout or `origin/main`, and in the main checkout at its closest commit in its upstream or `origin/main`. `--base REF` names another. A suite that already passed on the same files in this checkout does not run again. The command includes `leave-out` and `web-platform`, and names `conformance` and the Android suites without running them when they may be affected. [`changed.ts`](changed.ts) lists what each suite reads; add the paths of a new suite or fixture there. A file that the list does not name runs every suite.
+`bun run test changed` runs only the suites that the branch can break: those that read a file which differs from where the branch started, committed or not. In a worktree the branch starts at its closest commit in the main checkout or `origin/main`, and in the main checkout at its closest commit in its upstream or `origin/main`. `--base REF` names another. A suite that already passed on the same files, in any worktree of the repository, does not run again. The command includes `leave-out` and `web-platform`, and names `conformance` and the Android suites without running them when they may be affected. [`changed.ts`](changed.ts) lists what each suite reads; add the paths of a new suite or fixture there. A file that the list does not name runs every suite.
 
 Android suites also work with a headless emulator. Start `emulator -avd Light_Phone_III -writable-system -no-window`, wait for boot, then run the same commands with `--serial`. ADB still supplies input and captures rendered screenshots. The test runners leave emulator startup and shutdown to the caller.
 
@@ -41,7 +41,18 @@ Android suites also work with a headless emulator. Start `emulator -avd Light_Ph
 
 Native fixtures are compiled afresh before their selected suites, as many at a time as there are processors. Rust profiles select native optimisation settings; fixture preparation uses production JavaScript bundling, compiling the web fixture with `INK_SPLIT_WEB=0` and `1`, and the other host fixtures with `0`. Device suites build development APKs, except `android-app`, which builds a release APK unless it is given `--engine quickjs`. The runner continues independent suites and Cargo targets after failures and returns a non-zero status if preparation or a suite fails.
 
-Runs of the tests share the processors, from every checkout on the computer. Each piece of work waits for a turn, of which there are as many as processors, and a suite that fills the computer by itself waits for all of them. A run that has waited for five seconds says so. [`turns.ts`](turns.ts) holds the turns as file locks, which end with their process. Run a new suite's heavy work through `withTurn`, and pass `env: process.env` to the processes it starts. Android suites, benchmarks and direct `bun test` or Cargo runs take no turns.
+Runs of the tests share the processors, from every checkout on the computer. Each piece of work waits for a turn, of which there are as many as processors, and a suite that shares out processors itself waits for four and takes the others that are free. A run that has waited for five seconds says so. [`turns.ts`](turns.ts) holds the turns as file locks, which end with their process. Run a new suite's heavy work through `withTurn`, and pass `env: process.env` to the processes it starts. Android suites take turns for their builds, and wait for the device while another run has it. Benchmarks take no turns.
+
+Direct `bun test`, Cargo and `ink build` commands take no turns either, unless `bun run turn` starts them:
+
+```sh
+bun run turn cargo build --profile ink-dev -p ink-cli
+bun run turn --jobs 2 --minutes 30 bun test/random/components.ts
+```
+
+It runs the command at the root of the repository once `--jobs` turns are free, which is 4 by default, and tells Cargo and Gradle to use no more. It stops the command and what it started after `--minutes`, which is 15 by default. `bun run test` and `test/random/run.ts` take turns themselves, so start them directly.
+
+Install [mbx](https://mr-boxington.jdx.dev) to compile each Rust crate once for all worktrees. `bun run test` and `bun run turn` use it through [`scripts/cache/cargo`](../scripts/cache/cargo), only for what runs on this computer. Android builds do without it, because it would replace the wrapper that makes releases target the Light Phone.
 
 `bun test` runs only the TypeScript suites; use `bun run test` to include Rust and scene integration. Direct Cargo integration runs require prepared fixtures:
 
@@ -52,7 +63,7 @@ cargo test --profile ink-dev -p ink-test --test runtime
 
 Run logs, selected commands, source hashes and tracked changes go into ignored `.test-output/`. Fixture bundles remain in ignored `.ink/` directories; Cargo output remains in ignored `target/`. A dirty-tree hash inventory identifies inputs but is not a recoverable source snapshot: commit the source before making reproducibility claims. Generated evidence is not committed automatically.
 
-Tests remove temporary compiler directories. The Android runner uninstalls its fixture APK and removes its device lock in `finally`. Build caches, fixture bundles and run logs remain ignored for reuse and diagnosis; they are not deleted after each run.
+Tests remove temporary compiler directories. The Android runner uninstalls its fixture APK in `finally`. Build caches, fixture bundles and run logs remain ignored for reuse and diagnosis; they are not deleted after each run.
 
 Each test must protect an observable contract, catch a realistic defect and use independently derived expectations. Suite notes record coverage and limitations. Existing checks were reviewed during migration; see `unit/README.md` and `compiler/README.md`.
 

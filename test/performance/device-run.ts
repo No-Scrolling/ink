@@ -1,9 +1,10 @@
-import { copyFile, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import { decodePng, imageCount, imageSize, prepareImages, sha256, verifyAnyArtwork, verifyArtwork } from "./device-images";
 import { collectProcess, cpuIntervals, energyIntervals, type ProcessSample } from "./device-observations";
+import { lockDevice } from "../turns";
 
 const { values } = parseArgs({ options: {
   phase: { type: "string", default: "run" }, serial: { type: "string" }, output: { type: "string" },
@@ -310,7 +311,6 @@ async function run() {
   const current = await sourceHashes();
   if (JSON.stringify(current) !== JSON.stringify(expectedSources)) throw Error("Device workload sources differ from the saved build or recorded host-runner replay");
   for (const image of built.images) if (await hashFile(resolve(bundle, "images", image.file)) !== image.sha256) throw Error(`Encoded fixture hash differs: ${image.file}`);
-  const lock = resolve(root, ".test-output", `android-${values.serial}.lock`);
   const result: { [key: string]: unknown; errors: string[] } = { version: 1, status: "running", startedAt: new Date().toISOString(), build: built, settings: { samples, durationSeconds, idleSeconds, intervalSeconds }, errors: [],
     ...(replay ? { runnerReplay: replay } : {}),
     boundaries: {
@@ -320,11 +320,11 @@ async function run() {
       memoryCpu: "Real /proc process CPU ticks, /proc/stat and dumpsys meminfo PSS; sample collection and adb input/logging overhead included. Renderer counters are separate from whole-process PSS. No forced GC or claimed leak proof.",
       energy: "Physical whole-device charge/energy counters only when readable. Emulator battery values are never collected or treated as hardware. No app-attributed energy, battery-life prediction or SurfaceView gfxinfo FrameTimeline presentation claim.",
     } };
-  let locked = false, installed = false, reversed = false;
+  let unlock: (() => void) | undefined, installed = false, reversed = false;
   let server: ReturnType<typeof Bun.serve> | undefined;
   const requests: { path: string; method: string; index?: number; receivedHostMs: number; respondedHostMs?: number; bytes?: number; sha256?: string; delayMs?: number; accept: string | null }[] = [];
   try {
-    await mkdir(lock); locked = true;
+    unlock = await lockDevice(values.serial!);
     if ((await adb(["shell", "getprop", "sys.boot_completed"], "boot")).trim() !== "1") throw Error("Device has not completed boot");
     const packages = await adb(["shell", "pm", "list", "packages", packageName], "existing-package");
     if (packages.split(/\r?\n/).includes(`package:${packageName}`)) throw Error(`Refusing to replace existing fixture ${packageName}`);
@@ -512,7 +512,7 @@ async function run() {
       [installed, "uninstall", ["uninstall", packageName]],
       [reversed, "remove-reverse", ["reverse", "--remove", `tcp:${devicePort}`]],
     ] as const) if (needed) try { await adb([...args], name, true); } catch (error) { result.errors.push(`Cleanup ${name}: ${String(error)}`); }
-    if (locked) await rm(lock, { recursive: true, force: true });
+    unlock?.();
     if (result.errors.length) { result.status = "failed"; process.exitCode = 1; }
     await json("requests.json", { version: 1, requests });
     await json("result.json", { ...result, finishedAt: new Date().toISOString(), cleanup: { fixtureUninstalled: installed && !result.errors.some(error => error.startsWith("Cleanup uninstall")), reverseRemoved: reversed && !result.errors.some(error => error.startsWith("Cleanup remove-reverse")), deviceSettingsChanged: false, emulatorStopped: false } });
