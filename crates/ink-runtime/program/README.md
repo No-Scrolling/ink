@@ -73,7 +73,7 @@ Parts are runs of a letter and a length in UTF-16, then a new line and the text.
 
 ## Shared code
 
-For an app with a worker or overlay, `ink-compiler` also links the entries into chunks that they share, and the compiler takes the `program.json` it writes instead of the bundles. Each module is compiled once. An instance evaluates its entry's modules in the order that the entry's own bundle would, which the order of the chunks does not give.
+For an app with a worker or overlay, `ink-compiler` also joins the entries into one script, and the compiler takes the `program.json` it writes instead of the bundles. Each module is compiled once, without what no entry can make happen. An instance evaluates its entry's modules in the order that the entry's own bundle would, which the order of the chunks does not give.
 
 An app which loads a module on demand has no `program.json`, so its bundles are compiled side by side and share only the runtime and built-ins.
 

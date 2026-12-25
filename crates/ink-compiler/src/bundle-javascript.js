@@ -499,15 +499,14 @@ const nativeTools = async file => import(await crates(`ink-runtime/native/${file
 
 // The web APIs as a script, for the bundles which use `networkEntry`. With `whole`, all that `bundle`
 // can name is left in and still a module, to find which names the web runtime reads.
-async function webFactory(bundles, whole) {
+async function webFactory(bundle, whole) {
   const webDirectory = dirname(networkEntry);
   const webGlobals = resolve(webDirectory, "web-globals.ts");
   // A shared web runtime serves two bundles, so only a compiled program leaves parts of it out.
   const { namesRead, runtimeNames } = native ? await nativeTools("members.ts") : {};
-  // Chunks of a release declare the same names, so each is read on its own.
-  const read = native ? new Set(bundles.flatMap(bundle => [...namesRead(bundle)])) : undefined;
+  const read = native ? namesRead(bundle) : undefined;
   const reached = native
-    ? webEntry(ts, bundles.join("\n"), read, await Bun.file(webGlobals).text(), webDirectory)
+    ? webEntry(ts, bundle, read, await Bun.file(webGlobals).text(), webDirectory)
     : undefined;
   const build = async (source, format, minify) => {
     const web = await Bun.build({
@@ -545,33 +544,42 @@ async function webFactory(bundles, whole) {
   return factory;
 }
 
-// Bun finds modules in a different order each time, and the order in a chunk and the short names it gives follow that.
-// A chunk put in `order` whose names are shortened by itself is the same in every build.
-async function settle(path, text, order) {
-  const places = new Map(order.map((module, index) => [`// ${module}`, index]));
-  const [imports] = text.match(/^(?:import [^;]+;\n)*/), [exports] = text.match(/(?:^export \{[^}]*\};\s*)?$(?![^])/m);
-  const lines = text.slice(imports.length, text.length - exports.length).split("\n"), pieces = [{ place: -1, lines: [] }];
-  for (const line of lines) {
-    // Bun leaves comments out, so a call says where each module starts.
-    if (places.has(line)) pieces.push({ place: places.get(line), lines: [`__inkModule(${JSON.stringify(line)});`] });
-    else pieces.at(-1).lines.push(line);
-  }
-  const sorted = list => list.replace(/\{([^}]*)\}/, (_, names) => `{ ${names.split(",").map(name => name.trim()).filter(Boolean).sort().join(", ")} }`);
-  const source = [
-    ...imports.split(/(?<=;\n)/).map(sorted).sort(),
-    ...pieces.sort((a, b) => a.place - b.place).map(piece => piece.lines.join("\n")), sorted(exports),
-  ].join("\n");
-  const file = resolve(output, path);
+// Bun finds modules in a different order each time, and numbers names that several modules use in that order. Names
+// that are shortened once the code is in an order of its own are the same in every build.
+async function shortenNames(text, modules) {
+  const file = resolve(output, "program.js");
+  // Bun leaves comments out, so a call says where each module starts. The export makes this a module, whatever it mentions.
+  const source = text.replace(/^\/\/ (.+)$/gm, (line, module) => modules.has(module) ? `__inkModule(${JSON.stringify(line)});` : line);
   const result = await Bun.build({
-    entrypoints: [file], files: { [file]: source }, target: "browser", format: "esm", external: ["*"],
+    entrypoints: [file], files: { [file]: `${source}\nexport {};\n` }, target: "browser", format: "esm", external: ["*"],
     minify: { whitespace: false, identifiers: true, syntax: false },
   });
-  if (!result.success) throw new AggregateError(result.logs, `Could not shorten the names of ${path}`);
+  check(result);
   return (await result.outputs[0].text()).replace(/^\/\/ .+\n/, "").replace(/^__inkModule\((".+")\);$/gm, (_, head) => JSON.parse(head));
 }
 
-// A release's entries, as chunks they share and the order in which each entry evaluates the modules
-// in them. Bun's own order of the chunks' modules differs from a single bundle's.
+// What `specialise` has to know of the code that Bun made of some modules.
+async function sourcesOf(source, metafile) {
+  const { namesRead, runtimeNames } = await nativeTools("members.ts");
+  const packages = new Map(Object.keys(metafile.inputs).map(path => [path, inspectedPackages.get(resolve(bundleDirectory, path))]));
+  const own = module => /^(?:ink|@ink\/.*|ink-framework(?:-.*)?)$/.test(packages.get(module) ?? "");
+  // Without the paths, no module would show what it needs, and the app would ship without it.
+  if (![...source.matchAll(/^\/\/ (.+)$/gm)].some(([, path]) => packages.has(path))) throw new Error("This version of Bun does not head the code of modules with their paths, which Ink needs");
+  const outside = runtimeNames();
+  if (networkEntry) for (const name of namesRead(await webFactory(source, true), true)) outside.add(name);
+  return {
+    outside, packages, own,
+    modules: new Set(packages.keys()),
+    answers: elements => ({
+      // Ink's own modules never pass on what could be a link.
+      __INK_TEXT_LINKS__: elements.some(({ type = "Text", props, module }) => type === "Text" && (props ? props.has("href") || props.has("url") : !own(module))),
+    }),
+  };
+}
+
+// The code of all entries of a release as one script, without what its own calls show can never happen, and the
+// order in which each entry evaluates the modules in it. Bun's own order of the chunks that the entries share
+// differs from a single bundle's.
 async function link() {
   const entries = Object.entries(JSON.parse(entry));
   const orders = {};
@@ -594,25 +602,20 @@ async function link() {
     orders[name] = order.slice(0, last + 1);
   }
   const linked = await Bun.build({
-    ...buildOptions(), entrypoints: entries.map(([, path]) => path), splitting: true, format: "esm",
-    minify: readable,
+    ...buildOptions(), entrypoints: entries.map(([, path]) => path), splitting: true, format: "esm", minify: readable,
   });
   check(linked);
-  const modules = [];
-  for (const artifact of linked.outputs) {
-    const text = await settle(artifact.path, await artifact.text(), [...new Set(Object.values(orders).flat())]);
-    await Bun.write(resolve(output, artifact.path), text);
-    modules.push(text);
-  }
-  // Chunks are ES modules, whatever the app's package says of its own files.
-  await Bun.write(resolve(output, "package.json"), '{"type":"module"}\n');
-  const web = networkEntry ? await webFactory(modules) : undefined;
+  const { joinModules } = await nativeTools("link.ts"), { specialise } = await nativeTools("specialise.ts");
+  const chunks = resolve(output, "chunks");
+  for (const artifact of linked.outputs) await Bun.write(resolve(chunks, artifact.path), artifact);
+  const source = joinModules(chunks, Object.fromEntries(entries.map(([name, path]) => [name, { file: `${basename(path, extname(path))}.js`, order: orders[name] }])));
+  await rm(chunks, { recursive: true });
+  const sources = await sourcesOf(source, linked.metafile);
+  const text = await shortenNames(specialise(source, sources).text, sources.modules);
+  await Bun.write(resolve(output, "program.js"), text);
+  const web = networkEntry ? await webFactory(text) : undefined;
   if (web) await Bun.write(resolve(output, "web.js"), web);
-  const manifest = { web: web ? "web.js" : undefined, entries: {} };
-  for (const [name, path] of entries) {
-    const file = `${basename(path, extname(path))}.js`;
-    manifest.entries[name] = { file, order: orders[name] };
-  }
+  const manifest = { web: web ? "web.js" : undefined, program: "program.js", entries: orders };
   await Bun.write(resolve(output, "program.json"), JSON.stringify(manifest));
 }
 if (linking) {
@@ -688,27 +691,13 @@ let stamped;
 // A bundle to compile, without what its own calls show can never happen.
 async function specialised() {
   const { specialise } = await nativeTools("specialise.ts");
-  const { namesRead, runtimeNames } = await nativeTools("members.ts");
   const built = await Bun.build({ ...buildOptions(), format: "esm", minify: readable });
   check(built);
-  const packages = new Map(Object.keys(built.metafile.inputs).map(path => [path, inspectedPackages.get(resolve(bundleDirectory, path))]));
-  const own = module => /^(?:ink|@ink\/.*|ink-framework(?:-.*)?)$/.test(packages.get(module) ?? "");
   const source = await built.outputs[0].text();
   stamped = source;
   await reuse(source);
-  // Without the paths, no module would show what it needs, and the app would ship without it.
-  if (![...source.matchAll(/^\/\/ (.+)$/gm)].some(([, path]) => packages.has(path))) throw new Error("This version of Bun does not head the code of modules with their paths, which Ink needs");
-  const outside = runtimeNames();
-  if (networkEntry) for (const name of namesRead(await webFactory([source], true), true)) outside.add(name);
-  const { text, elements, calls, scans, unnamed, statements } = specialise(source, {
-    outside,
-    modules: new Set(packages.keys()),
-    own,
-    answers: elements => ({
-      // Ink's own modules never pass on what could be a link.
-      __INK_TEXT_LINKS__: elements.some(({ type = "Text", props, module }) => type === "Text" && (props ? props.has("href") || props.has("url") : !own(module))),
-    }),
-  });
+  const sources = await sourcesOf(source, built.metafile), { own, packages } = sources;
+  const { text, elements, calls, scans, unnamed, statements } = specialise(source, sources);
   // Bun takes a script which only mentions `module` or `exports` for a CommonJS module, and nothing would run it. An
   // export prevents that, and the format in which Bun adds no code for its sake is the one of modules.
   // What the text still imports is what the first build could not find.
@@ -790,7 +779,7 @@ if (development && result.success) {
 }
 let inlineWeb = "";
 if (!development && networkEntry && result.success) {
-  const factory = await webFactory([await result.outputs.find(item => item.kind !== "sourcemap").text()]);
+  const factory = await webFactory(await result.outputs.find(item => item.kind !== "sourcemap").text());
   if (splitWeb) {
     const path = resolve(dirname(output), "ink-web.js");
     await Bun.write(path, factory);

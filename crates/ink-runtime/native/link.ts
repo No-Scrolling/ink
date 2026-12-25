@@ -1,8 +1,8 @@
 // Joins what a program is made of into one script: its bundles, and the globals that Ink writes in JavaScript.
 //
-// A release whose app, worker and overlay share modules comes from `ink-compiler` as ES modules, with a list
+// A release whose app, worker and overlay share modules comes from `ink-compiler` as one script, with a list
 // for each entry of the modules it evaluates in order. Each of those is a segment of the script, which runs
-// only in the entries that list it.
+// only in the entries that list it. `joinModules` makes that script of the ES modules that Bun writes.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -46,13 +46,21 @@ export interface Script {
   mask: number;
 }
 
-interface Manifest { web?: string; entries: Record<string, { file: string; order: string[] }> }
+/** A release whose entries share a script, and the modules that each entry evaluates in it. */
+interface Manifest { web?: string; program: string; entries: Record<string, string[]> }
 interface Chunk { text: string; names: Resolution; exports: Map<string, string>; imports: Map<string, { file: string; name: string }>; segment?: string }
 
 /** The input is a bundle for each entry, or the manifest of a release whose entries share chunks. Tests link up to 32 entries. */
 export function link(input: string, bundles: (string | undefined)[]): Script {
   const { chunks, provided, orders, entries } = gather(input, bundles);
   return join(new Map([...provided, ...chunks]), orders, entries);
+}
+
+/** Joins the ES modules of a release into one script. The path of each module still heads its code. */
+export function joinModules(directory: string, entries: Record<string, { file: string; order: string[] }>): string {
+  const chunks = new Map<string, Chunk>();
+  for (const { file } of Object.values(entries)) readModule(directory, file, chunks);
+  return join(chunks, new Map(Object.entries(entries).map(([entry, { order }]) => [entry, order])), entryNames).text;
 }
 
 /** The capabilities of a release that the way it formats for a locale needs. Sorting needs none. */
@@ -74,7 +82,8 @@ function gather(input: string, bundles: (string | undefined)[]) {
   if (manifest) {
     const directory = path.dirname(input);
     if (manifest.web) chunks.set(manifest.web, script(fs.readFileSync(path.join(directory, manifest.web), "utf8")));
-    for (const [entry, { file, order }] of Object.entries(manifest.entries)) { readModule(directory, file, chunks); orders.set(entry, order); }
+    chunks.set(manifest.program, script(fs.readFileSync(path.join(directory, manifest.program), "utf8")));
+    for (const [entry, order] of Object.entries(manifest.entries)) orders.set(entry, order);
   } else {
     const several = bundles.filter(Boolean).length > 1;
     entries.forEach((entry, index) => {
