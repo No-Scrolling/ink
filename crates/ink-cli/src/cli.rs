@@ -123,6 +123,25 @@ pub enum InkCommand {
         resources: bool,
     },
 
+    /// Name the functions and lines in the errors and crashes of a release
+    #[command(after_help = "Examples:\n  ink trace\n  ink trace crash.txt\n  adb logcat -d | ink trace -")]
+    Trace {
+        /// File with the log, or - for standard input; defaults to the log of the installed app on a connected device
+        log: Option<PathBuf>,
+
+        /// Select a device by its serial or a unique name
+        #[arg(long, value_name = "DEVICE", conflicts_with = "log")]
+        device: Option<String>,
+
+        /// Symbols that a build kept, or a folder with those of several; defaults to dist/symbols
+        #[arg(long, value_name = "PATH")]
+        symbols: Option<PathBuf>,
+
+        /// Include the functions of Ink's own runtime
+        #[arg(long)]
+        all: bool,
+    },
+
     /// Show resolved application and build information
     Info,
 
@@ -162,5 +181,16 @@ mod tests {
         assert_eq!(cli.directory, None);
         let Some(InkCommand::Create { directory, .. }) = cli.command else { panic!("expected create") };
         assert_eq!(directory, PathBuf::from("my-app"));
+    }
+
+    #[test]
+    fn a_trace_reads_a_log_or_a_device_and_not_both() {
+        let log = |arguments: &[&str]| match Cli::try_parse_from(arguments).ok()?.command {
+            Some(InkCommand::Trace { log, .. }) => Some(log),
+            _ => None,
+        };
+        assert_eq!(log(&["ink", "trace", "-"]), Some(Some(PathBuf::from("-"))));
+        assert_eq!(log(&["ink", "trace", "--device", "phone"]), Some(None));
+        assert_eq!(log(&["ink", "trace", "crash.txt", "--device", "phone"]), None);
     }
 }
