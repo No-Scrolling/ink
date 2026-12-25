@@ -27,6 +27,13 @@ compiled("a program can recognise what something was made by", () => expectSameA
   post(seen.join("\\n"));
 `));
 
+compiled("the prototypes of recognised constructors are whole", () => expectSameAsBun(`${values}
+  const { decodeURI: decode } = { decodeURI };
+  delete decode.length;
+  const prototype = values[2].constructor.prototype;
+  post([values[2].constructor.name, decode.length, typeof prototype, prototype.length, String(prototype(1))].join());
+`));
+
 const calls: Record<string, string> = {
   "at once": `new (values[1].constructor)(3).length + "," + values[5].constructor("12")`,
   "through a variable": `(() => { let made; made = values[1].constructor; const other = made; return new other(3).length; })()`,
