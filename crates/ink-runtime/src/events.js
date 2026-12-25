@@ -117,7 +117,7 @@
               if (typeof listener.callback === "function") listener.callback.call(this, event);
               else listener.callback.handleEvent(event);
             } catch (error) {
-              console.error(error?.stack ?? error);
+              console.error(error);
             }
           }
         }

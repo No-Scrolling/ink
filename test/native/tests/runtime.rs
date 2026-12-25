@@ -556,6 +556,67 @@ fn posted(source: &str) -> serde_json::Value {
 }
 
 #[test]
+fn console_shows_what_values_hold() {
+    let cases = [
+        (r#""text", 1, 2n, null, undefined, true"#, "text 1 2n null undefined true"),
+        (r#"{ a: 1, b: "two", c: [1, "x", [null]], d: {} }"#, r#"{ a: 1, b: "two", c: [1, "x", [null]], d: {} }"#),
+        (r#"new Map([["k", { v: 1 }]]), new Set([1, "s"]), new Map()"#, r#"Map { "k" => { v: 1 } } Set { 1, "s" } Map {}"#),
+        ("new Date(0), /a+/g, Symbol('s'), function named() {}", "1970-01-01T00:00:00.000Z /a+/g Symbol(s) [Function named]"),
+        ("(() => { const loop = { name: 'loop' }; loop.self = loop; return loop; })()", r#"{ name: "loop", self: [Circular] }"#),
+        ("{ get trap() { throw 1; } }", "{ trap: [Getter] }"),
+        ("[[[[[[1]]]]]]", "[[[[[[Array]]]]]]"),
+    ];
+    for (values, expected) in cases {
+        let (_runtime, events) = spawn(source_script(&format!("console.warn({values});")));
+        let entry = message(&events, |value| value["type"] == "log");
+        assert_eq!(entry["level"], "warn");
+        assert_eq!(entry["message"], expected, "{values}");
+    }
+}
+
+#[test]
+fn console_ends_a_long_list() {
+    let (_runtime, events) = spawn(source_script("console.log(Array(100000).fill(1));"));
+    let entry = message(&events, |value| value["type"] == "log");
+    let text = entry["message"].as_str().unwrap();
+    assert!(text.len() < 10_000 && text.contains("..."), "{}", text.len());
+}
+
+#[test]
+fn an_error_in_the_log_has_its_stack_its_properties_and_its_cause() {
+    let (_runtime, events) = spawn(source_script(
+        "class LoadError extends Error { name = 'LoadError'; code = 7; }\nfunction load() { return new LoadError('no file', { cause: new TypeError('disk') }); }\nconsole.error('Failed:', load());",
+    ));
+    let entry = message(&events, |value| value["type"] == "log");
+    let text = entry["message"].as_str().unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines[0], "Failed: LoadError: no file");
+    assert!(lines[1].starts_with("    at "), "{text}");
+    let own = lines.iter().position(|line| *line == "    code: 7").expect(text);
+    assert_eq!(lines[own + 1], "Caused by: TypeError: disk");
+    assert!(lines[own + 2].starts_with("    at "), "{text}");
+    if !compiled_engine() {
+        assert!(lines[1].contains("LoadError") || lines[1].contains("load"), "{text}");
+    }
+}
+
+#[test]
+fn what_nothing_catches_is_told_whatever_it_is() {
+    for (source, expected) in [
+        ("throw 'late';", "Uncaught \"late\""),
+        ("throw Symbol('late');", "Uncaught Symbol(late)"),
+        ("throw { code: 7 };", "Uncaught "),
+        ("Promise.reject('late');", "Unhandled promise rejection: \"late\""),
+        ("Promise.reject(new RangeError('far'));", "RangeError: far"),
+        ("throw undefined;", "Uncaught undefined"),
+    ] {
+        let (_runtime, events) = spawn(source_script(source));
+        let told = first_message_or_error(&events).unwrap_err();
+        assert!(told.contains(expected), "{source}: {told}");
+    }
+}
+
+#[test]
 fn a_posted_value_holds_what_its_json_would() {
     let report = posted(
         r#"

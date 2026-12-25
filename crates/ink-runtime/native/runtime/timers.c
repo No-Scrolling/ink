@@ -71,7 +71,7 @@ static Value performance_origin(Function* f, Value self, u32 argc, const Value* 
 
 static Value console_write(Value level, u32 argc, const Value* argv) {
   Builder b = { 0 };
-  for (u32 i = 0; i < argc; i++) { if (i) build_text(&b, " "); build_str(&b, js_string(argv[i])); }
+  for (u32 i = 0; i < argc; i++) { if (i) build_text(&b, " "); build_shown(&b, argv[i], NULL); }
   const Value message = js_plain();
   js_define(message, A_type, TEXT(log), P_PLAIN);
   js_define(message, A_level, level, P_PLAIN);

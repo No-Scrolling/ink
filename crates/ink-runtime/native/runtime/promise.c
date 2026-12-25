@@ -48,6 +48,7 @@ static void settle(Value promise, u32 state, Value v) {
   if (state == REJECTED && !(p->obj.cell.flags & PROMISE_HANDLED)) {
     if (is_undefined(S->rejected)) S->rejected = js_array(0, NULL);
     array_push(ARR(S->rejected), promise);
+    if (v != S->thrown) note_places(v);
   }
   STATE(p) = state;
   p->result = v;
