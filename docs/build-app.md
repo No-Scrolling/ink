@@ -132,7 +132,7 @@ By default, `ink trace` leaves out the functions of Ink's runtime. To include th
 
 `ink trace` reads the names from the symbols that `ink build` saves in `dist/symbols/<app-name>-<version>/`. Keep this folder for as long as people use the release. Symbols fit only the APK that they were built with. When a log comes from a build whose symbols are missing, `ink trace` prints a warning and leaves the numbers as they are.
 
-To use symbols from another folder, add `--symbols <path>`. Releases made by [GitHub Actions](#release-through-github-actions) do not keep their symbols.
+To use symbols from another folder, such as the unpacked `symbols.zip` of a release made by [GitHub Actions](#release-through-github-actions), add `--symbols <path>`.
 
 ### Log more than a message
 
@@ -173,7 +173,15 @@ Run these commands from the app's GitHub checkout. The password command prompts 
 
 Allow GitHub Actions to create pull requests in the repository's Actions settings. Run **Prepare Release** with a version newer than the current app version. It opens a PR updating `version` and incrementing `version_code` in `ink.toml`.
 
-Merge the PR to release. The workflow checks the version tag is free, installs the pinned Ink release and its build tools, runs the app's `check` script, then builds and verifies the signed APK. It tags the commit only when the build succeeds. The GitHub release contains the APK and `SHA256SUMS`. Versions with a prerelease suffix produce GitHub prereleases.
+Merge the PR to release. The workflow checks the version tag is free, installs the pinned Ink release and its build tools, runs the app's `check` script, then builds and verifies the signed APK. It tags the commit only when the build succeeds. The GitHub release contains the APK, `SHA256SUMS` and `symbols.zip`, which `ink trace` needs to [read a crash report](#read-a-crash-report). Versions with a prerelease suffix produce GitHub prereleases.
+
+`symbols.zip` contains the names of your functions and the paths of your source files, but not the source itself. In a public repository, anyone can download it. If the repository is public but the app's source is not, turn it off:
+
+```sh
+gh variable set INK_PUBLISH_SYMBOLS --body false
+```
+
+The workflow then discards the symbols, so `ink trace` cannot read the logs of those releases.
 
 To try the build first, run **Release** manually with publishing unchecked. Download the `signed-apk` workflow artifact when it completes. This does not create a tag or GitHub release.
 
