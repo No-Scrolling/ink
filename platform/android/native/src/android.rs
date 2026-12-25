@@ -1,5 +1,5 @@
 use std::ffi::{CString, c_char, c_int};
-use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(feature = "benchmark")]
 use std::time::Instant;
 
@@ -47,7 +47,8 @@ const POINTER_HAPTIC: jint = 1 << 3;
 const SCROLL_CHANGED: jint = 1;
 const SCROLL_PENDING: jint = 2;
 const LOG_TAG: &[u8] = b"Ink\0";
-static PANIC_HOOK: Once = Once::new();
+#[cfg(not(feature = "compiled"))]
+static PANIC_HOOK: std::sync::Once = std::sync::Once::new();
 
 fn pointer_result(outcome: PointerOutcome) -> jint {
     (if outcome.changed { POINTER_CHANGED } else { 0 })
@@ -611,6 +612,8 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCreate(
         ink_core::media_previews::open(&std::path::Path::new(&cache).join("ink-media-previews"));
     }
     let cache = pipeline_cache_path(&cache);
+    // A panic in a release only traps, and `ink trace` names where.
+    #[cfg(not(feature = "compiled"))]
     PANIC_HOOK.call_once(|| {
         std::panic::set_hook(Box::new(|panic| {
             android_log(ANDROID_LOG_ERROR, &format!("native panic: {panic}"));
