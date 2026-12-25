@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { bundle } from "./bundler";
 
 const repository = resolve(import.meta.dir, "../..");
 
@@ -79,9 +80,7 @@ async function run(body: string): Promise<unknown> {
 (async () => { ${body} })().then(value => __inkPost({ type: "done", value }), error => __inkPost({ type: "done", value: String(error.stack) }));
 `);
     const app = resolve(root, "app.js");
-    const bundle = Bun.spawn([process.execPath, "--no-env-file", resolve(repository, "crates/ink-compiler/src/bundle-javascript.js"),
-      root, resolve(root, "entry.js"), app, "native"], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    if (await bundle.exited) throw new Error(await new Response(bundle.stderr).text());
+    await bundle(root, resolve(root, "entry.js"), app, "native");
     await writeFile(resolve(root, "run.js"), `${host}\n(0, eval)(await Bun.file(${JSON.stringify(app)}).text());\n`);
     const child = Bun.spawn([process.execPath, resolve(root, "run.js")], { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
     const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
