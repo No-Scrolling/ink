@@ -1,4 +1,11 @@
-use std::{collections::BTreeMap, fs, process::Command};
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Instant,
+};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -65,14 +72,28 @@ impl Profile {
     }
 }
 
-pub(super) fn bundle_profile(project: &Project, profile: Profile) -> Result<Bundle> {
-    bundle_entry(project, profile, None, true)
+/// What is wrong with an app, a message for each problem which starts with its file and line if they are known.
+#[derive(Debug)]
+pub struct Problems(pub Vec<String>);
+
+impl std::fmt::Display for Problems {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0.join("\n"))
+    }
 }
 
-pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Option<&str>, routes: bool) -> Result<Bundle> {
+impl std::error::Error for Problems {}
+
+/// Work on the bundles once they are written, which can go on while the types are checked.
+pub(super) type Finish<'a> = &'a (dyn Fn() -> Result<()> + Sync);
+
+pub(super) fn bundle_profile(project: &Project, profile: Profile, finish: Finish) -> Result<Bundle> {
+    bundle_entry(project, profile, None, true, finish)
+}
+
+pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Option<&str>, routes: bool, finish: Finish) -> Result<Bundle> {
     let development = profile == Profile::Development;
     let entry = project.work_path().join("entry.tsx");
-    let output = project.work_path().join("bundle/app.js");
     let source = format!(
         "import {{ createElement }} from 'react';\nimport {{ render }} from 'ink/renderer';\nimport App from {};\nrender(createElement(App));\n",
         serde_json::to_string(&project.work_path().join("routes.tsx"))?,
@@ -84,121 +105,121 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     write_if_changed(&project.work_path().join("native-lists.js"), include_bytes!("native-lists.js"))?;
     write_if_changed(&project.work_path().join("code-formats.js"), include_bytes!("code-formats.js"))?;
     write_if_changed(&project.work_path().join("shipped.js"), include_bytes!("shipped.js"))?;
+    write_if_changed(&project.work_path().join("missing.js"), include_bytes!("missing.js"))?;
     write_if_changed(&project.work_path().join("native-calls.js"), include_bytes!("native-calls.js"))?;
     write_if_changed(&project.work_path().join("elements.json"), include_bytes!("elements.json"))?;
     write_if_changed(&project.work_path().join("web-usage.js"), include_bytes!("web-usage.js"))?;
-    write_if_changed(&project.work_path().join("file-routes.js"), include_bytes!("file-routes.js"))?;
+    let router = project.work_path().join("file-routes.js");
+    write_if_changed(&router, include_bytes!("file-routes.js"))?;
+    if routes {
+        run("Routes", Command::new("bun").current_dir(project.root()).arg("--no-env-file").arg(&router).arg(project.root()).arg(project.work_path().join("routes.tsx")))?;
+    }
+
     let app = serde_json::json!({ "name": project.config.name, "package": project.config.package, "version": project.config.version }).to_string();
-    run(Command::new("bun")
-        .current_dir(project.root())
-        .env("INK_APP", &app)
-        .arg("--no-env-file")
-        .arg(&builder)
-        .arg(project.root())
-        .arg(&entry)
-        .arg(&output)
-        .arg(profile.name())
-        .arg(if routes { "routes" } else { "component" })
-        .args((project.work_directory == ".ink/web-export").then_some("web-export")))?;
-    let source =
-        fs::read(&output).with_context(|| format!("could not read {}", output.display()))?;
-    let mut uses: Metadata =
-        serde_json::from_slice(&fs::read(output.with_extension("js.metadata.json"))?)?;
-    let worker = if let Some(worker_source) = &project.config.worker_entry {
-        let entry = project.work_path().join("worker-entry.ts");
-        let output = project.work_path().join("bundle/worker.js");
-        let source = format!(
-            "import {};\nimport {{ startWorker }} from '@ink/background/worker';\nstartWorker();\n",
-            serde_json::to_string(worker_source)?,
-        );
-        write_if_changed(&entry, source.as_bytes())?;
-        run(Command::new("bun")
+    let output = |name: &str| project.work_path().join("bundle").join(name);
+    let build = |step: &str, entry: &OsStr, output: &Path, profile: &str| {
+        run(step, Command::new("bun")
             .current_dir(project.root())
             .env("INK_APP", &app)
+            .arg("--no-env-file")
             .arg(&builder)
             .arg(project.root())
-            .arg(&entry)
-            .arg(&output)
-            .arg(profile.name()))?;
-        let worker: Metadata =
-            serde_json::from_slice(&fs::read(output.with_extension("js.metadata.json"))?)?;
-        uses.inputs.extend(worker.inputs);
-        uses.assets.extend(worker.assets);
-        uses.capabilities.extend(worker.capabilities);
-        uses.asked.extend(worker.asked);
-        uses.offered.extend(worker.offered);
-        uses.elements.extend(worker.elements);
-        uses.drawn_formats.extend(worker.drawn_formats);
-        uses.scanned_formats.extend(worker.scanned_formats);
-        uses.icons.extend(worker.icons);
-        uses.warnings.extend(worker.warnings);
-        Some(fs::read(output)?)
-    } else {
-        None
+            .arg(entry)
+            .arg(output)
+            .arg(profile)
+            .args((project.work_directory == ".ink/web-export").then_some("web-export")))
     };
-    let overlay = if let Some(overlay_source) = &project.config.overlay_entry {
-        let entry = project.work_path().join("overlay-entry.ts");
-        let output = project.work_path().join("bundle/overlay.js");
-        let source = format!(
-            "import {};\nimport {{ startOverlays }} from '@ink/overlays/runtime';\nstartOverlays();\n",
-            serde_json::to_string(overlay_source)?,
-        );
-        write_if_changed(&entry, source.as_bytes())?;
-        run(Command::new("bun")
-            .current_dir(project.root())
-            .env("INK_APP", &app)
-            .arg(&builder)
-            .arg(project.root())
-            .arg(&entry)
-            .arg(&output)
-            .arg(if profile == Profile::Native { "native" } else { "release" }))?;
-        let overlay: Metadata =
-            serde_json::from_slice(&fs::read(output.with_extension("js.metadata.json"))?)?;
-        uses.inputs.extend(overlay.inputs);
-        uses.assets.extend(overlay.assets);
-        uses.capabilities.extend(overlay.capabilities);
-        uses.asked.extend(overlay.asked);
-        uses.offered.extend(overlay.offered);
-        uses.elements.extend(overlay.elements);
-        uses.drawn_formats.extend(overlay.drawn_formats);
-        uses.scanned_formats.extend(overlay.scanned_formats);
-        uses.icons.extend(overlay.icons);
-        uses.warnings.extend(overlay.warnings);
-        Some(fs::read(output)?)
-    } else {
-        None
+    let mut entries = vec![("app", entry)];
+    for (name, source, start) in [
+        ("worker", &project.config.worker_entry, "import { startWorker } from '@ink/background/worker';\nstartWorker();\n"),
+        ("overlay", &project.config.overlay_entry, "import { startOverlays } from '@ink/overlays/runtime';\nstartOverlays();\n"),
+    ] {
+        if let Some(source) = source {
+            let entry = project.work_path().join(format!("{name}-entry.ts"));
+            write_if_changed(&entry, format!("import {};\n{start}", serde_json::to_string(source)?).as_bytes())?;
+            entries.push((name, entry));
+        } else {
+            crate::remove_obsolete_output(&output(&format!("{name}.js")))?;
+        }
+    }
+    let bundle = |(name, entry): &(&str, PathBuf)| {
+        let profile = if *name == "overlay" && profile != Profile::Native { Profile::Release } else { profile };
+        build(name, entry.as_os_str(), &output(&format!("{name}.js")), profile.name())
     };
+    let linked = output("program");
     if profile == Profile::Native {
-        let linked = project.work_path().join("bundle/program");
         match fs::remove_dir_all(&linked) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        if worker.is_some() || overlay.is_some() {
-            let entries: serde_json::Map<_, _> = [
-                ("app", Some("entry.tsx")),
-                ("worker", worker.as_ref().map(|_| "worker-entry.ts")),
-                ("overlay", overlay.as_ref().map(|_| "overlay-entry.ts")),
-            ]
-            .into_iter()
-            .filter_map(|(name, file)| {
-                Some((name.into(), project.work_path().join(file?).to_str()?.into()))
-            })
-            .collect();
-            run(Command::new("bun")
-                .current_dir(project.root())
-                .env("INK_APP", &app)
-                .arg("--no-env-file")
-                .arg(&builder)
-                .arg(project.root())
-                .arg(serde_json::Value::Object(entries).to_string())
-                .arg(&linked)
-                .arg("program"))?;
-            let needed: Vec<Capability> =
-                serde_json::from_slice(&fs::read(linked.join("capabilities.json"))?)?;
-            uses.capabilities.extend(needed);
-        }
     }
+    let several = profile == Profile::Native && entries.len() > 1;
+    let paths = serde_json::Value::Object(
+        entries.iter().map(|(name, path)| ((*name).into(), path.to_string_lossy().into())).collect(),
+    )
+    .to_string();
+    let compiler = project
+        .root()
+        .ancestors()
+        .map(|root| root.join("node_modules/typescript/bin/tsc"))
+        .find(|path| path.is_file())
+        .context("TypeScript is not installed; install the application's dependencies first")?;
+
+    // Each step only reads what is written above, apart from a worker of a release that is not compiled, which
+    // shares the web APIs of the app. Problems come out in the order of the steps, however long each one takes.
+    std::thread::scope(|scope| {
+        let types = scope.spawn(|| check_types(project, &compiler));
+        let mut bundles = Vec::new();
+        for entry in &entries[1..] {
+            if profile != Profile::Release {
+                bundles.push(scope.spawn(|| bundle(entry)));
+            }
+        }
+        if several {
+            bundles.push(scope.spawn(|| build("program", OsStr::new(&paths), &linked, "program")));
+        }
+        let mut results = vec![bundle(&entries[0])];
+        if profile == Profile::Release {
+            results.extend(entries[1..].iter().map(bundle));
+        }
+        results.extend(bundles.into_iter().map(|step| step.join().expect("a step of the build panicked")));
+        if results.iter().all(Result::is_ok) {
+            // Entries which load modules on demand cannot share a program, and then their bundles are compiled.
+            if several && !linked.join("program.json").is_file() {
+                results.push(build("program", OsStr::new(&paths), &linked, "bundles"));
+            }
+            if results.iter().all(Result::is_ok) {
+                results.push(finish());
+            }
+        }
+        let bundled = results.len();
+        results.push(types.join().expect("a step of the build panicked"));
+        report(results, bundled)
+    })?;
+
+    let source = fs::read(output("app.js"))?;
+    let read = |name: &str| -> Result<Metadata> {
+        Ok(serde_json::from_slice(&fs::read(output(&format!("{name}.js.metadata.json")))?)?)
+    };
+    let mut uses = read("app")?;
+    for (name, _) in &entries[1..] {
+        let other = read(name)?;
+        uses.inputs.extend(other.inputs);
+        uses.assets.extend(other.assets);
+        uses.capabilities.extend(other.capabilities);
+        uses.asked.extend(other.asked);
+        uses.offered.extend(other.offered);
+        uses.elements.extend(other.elements);
+        uses.drawn_formats.extend(other.drawn_formats);
+        uses.scanned_formats.extend(other.scanned_formats);
+        uses.icons.extend(other.icons);
+        uses.warnings.extend(other.warnings);
+    }
+    if several {
+        uses.capabilities.extend(serde_json::from_slice::<Vec<Capability>>(&fs::read(linked.join("capabilities.json"))?)?);
+    }
+    let bytes = |name: &str| entries.iter().any(|(entry, _)| *entry == name).then(|| fs::read(output(&format!("{name}.js")))).transpose();
+    let (worker, overlay) = (bytes("worker")?, bytes("overlay")?);
     let mut capabilities = crate::Capabilities::default();
     for capability in &project.config.capabilities {
         capabilities.insert(*capability);
@@ -223,17 +244,6 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
         Capability::Overlays | Capability::OverlaysApplication | Capability::OverlaysAccessibilityService)) {
         anyhow::bail!("Overlay support requires an [overlays] entry in ink.toml");
     }
-    let compiler = project
-        .root()
-        .ancestors()
-        .map(|root| root.join("node_modules/typescript/bin/tsc"))
-        .find(|path| path.is_file())
-        .context("TypeScript is not installed; install the application's dependencies first")?;
-    run(Command::new("bun")
-        .current_dir(project.root())
-        .arg(compiler)
-        .args(["--noEmit", "--project", "tsconfig.json"]))?;
-
     // Asked before the dependencies are added, so that each has the feature it is for as its reason.
     let permissions = capabilities.permissions()?;
     capabilities.resolve_dependencies()?;
@@ -300,16 +310,115 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     })
 }
 
-fn run(command: &mut Command) -> Result<()> {
+fn check_types(project: &Project, compiler: &Path) -> Result<()> {
+    let started = Instant::now();
+    let output = Command::new("bun")
+        .current_dir(project.root())
+        .arg(compiler)
+        // TypeScript keeps what it found, and only checks again what a change can affect.
+        .args(["--noEmit", "--pretty", "false", "--project", "tsconfig.json", "--incremental", "--tsBuildInfoFile"])
+        .arg(project.work_path().join("types.tsbuildinfo"))
+        .output()
+        .context("could not run Bun; install Bun and the application's dependencies")?;
+    show_time("types", started);
+    if output.status.success() {
+        return Ok(());
+    }
+    let problems = type_problems(&String::from_utf8_lossy(&output.stdout));
+    if problems.is_empty() {
+        bail!("Type checking failed:\n{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    }
+    Err(Problems(problems).into())
+}
+
+/// The messages of TypeScript, which start with `file(line,column): error TS0000: `, and go on in lines that start with a space.
+fn type_problems(output: &str) -> Vec<String> {
+    let mut problems: Vec<String> = Vec::new();
+    for line in output.lines().filter(|line| !line.is_empty()) {
+        if let Some(problem) = problems.last_mut().filter(|_| line.starts_with(' ')) {
+            problem.push('\n');
+            problem.push_str(line);
+            continue;
+        }
+        let Some((place, rest)) = line.split_once("error TS") else { continue };
+        let (code, message) = rest.split_once(": ").unwrap_or(("", rest));
+        let place = match place.trim_end_matches(": ").rsplit_once('(') {
+            Some((file, position)) => format!("{file}:{}: ", position.split(',').next().unwrap_or_default()),
+            None => String::new(),
+        };
+        // TypeScript would have people add the types of Node.js or of a browser, and then the app stops as it runs.
+        let absent = ["2580", "2584", "2591"].contains(&code)
+            .then(|| message.strip_prefix("Cannot find name '")?.split_once('\'')).flatten();
+        problems.push(match absent {
+            Some(("require", _)) => format!("{place}Use `import` instead of `require`"),
+            Some((name, _)) => format!("{place}Ink has no {name}"),
+            None => format!("{place}{message} (TS{code})"),
+        });
+    }
+    problems
+}
+
+/// All that went wrong. The steps before `bundled` made the bundles, and what they say of a line that names something
+/// which is not there says more than TypeScript does.
+fn report(results: Vec<Result<()>>, bundled: usize) -> Result<()> {
+    let mut problems: Vec<String> = Vec::new();
+    for (step, result) in results.into_iter().enumerate() {
+        let Err(error) = result else { continue };
+        let messages = match error.downcast::<Problems>() {
+            Ok(Problems(messages)) => messages,
+            Err(error) => vec![format!("{error:#}")],
+        };
+        for message in messages {
+            let said = |place: &str| problems.iter().any(|other| other.strip_prefix(place).is_some_and(|rest| rest.starts_with("Cannot find") || rest.starts_with("Ink has no")));
+            let again = step >= bundled
+                && ["Cannot find", "Ink has no"].iter().any(|start| message.find(&format!(": {start}")).is_some_and(|at| said(&message[..at + 2])));
+            if !again && !problems.contains(&message) {
+                problems.push(message);
+            }
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { Err(Problems(problems).into()) }
+}
+
+/// Says how long a step took, for whoever sets `INK_TIME`.
+pub fn show_time(step: &str, started: Instant) {
+    if std::env::var_os("INK_TIME").is_some() {
+        eprintln!("{step}: {} ms", started.elapsed().as_millis());
+    }
+}
+
+/// The status with which `bundle-javascript.js` ends when all its messages are about the app.
+const PROBLEMS: i32 = 3;
+
+fn run(step: &str, command: &mut Command) -> Result<()> {
+    let started = Instant::now();
     let output = command
         .output()
         .context("could not run Bun; install Bun and the application's dependencies")?;
+    show_time(step, started);
+    let messages = String::from_utf8_lossy(&output.stderr);
+    if output.status.code() == Some(PROBLEMS) {
+        return Err(Problems(format!("\n{}", messages.trim_end()).split("\nerror: ").skip(1).map(str::to_owned).collect()).into());
+    }
     if !output.status.success() {
-        bail!(
-            "JavaScript build failed:\n{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        bail!("JavaScript build failed:\n{}{messages}", String::from_utf8_lossy(&output.stdout));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::type_problems;
+
+    #[test]
+    fn messages_of_typescript_say_what_ink_lacks_instead_of_which_types_to_install() {
+        let output = "app/index.tsx(7,9): error TS2580: Cannot find name 'Buffer'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node`.\n\
+app/(tabs)/index.tsx(12,3): error TS2322: Type 'string' is not assignable to type 'number'.\n  The expected type comes from property 'width'\n\
+error TS5083: Cannot read file 'base.json'.\n";
+        assert_eq!(type_problems(output), [
+            "app/index.tsx:7: Ink has no Buffer",
+            "app/(tabs)/index.tsx:12: Type 'string' is not assignable to type 'number'. (TS2322)\n  The expected type comes from property 'width'",
+            "Cannot read file 'base.json'. (TS5083)",
+        ]);
+    }
 }

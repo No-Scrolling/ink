@@ -49,3 +49,9 @@ export async function generateFileRoutes(root, output = resolve(root, ".ink/rout
   const source = imports.join("\n") + `\nimport type { Destination } from "ink";\nconst tree = ${tree};\nexport default function App({ initialDestination }: { initialDestination?: Destination }) { return <FileNavigator tree={tree} initialDestination={initialDestination} />; }\n`;
   if (!await Bun.file(output).exists() || await Bun.file(output).text() !== source) await Bun.write(output, source);
 }
+
+if (import.meta.main) {
+  const [root, output] = process.argv.slice(2);
+  // The status says that the message is for whoever writes the app.
+  await generateFileRoutes(root, output).catch(error => { console.error(`error: ${error.message}`); process.exit(3); });
+}

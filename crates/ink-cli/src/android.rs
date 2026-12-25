@@ -286,8 +286,7 @@ fn compile(project: &Project, profile: Profile) -> Result<()> {
     if profile == Profile::Debug {
         ink_compiler::compile_development(project)?;
     } else {
-        ink_compiler::compile_native(project)?;
-        crate::program::compile(project)?;
+        ink_compiler::compile_native(project, || crate::program::compile(project))?;
         prepare_release_assets(project)?;
     }
     Ok(())

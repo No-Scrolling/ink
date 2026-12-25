@@ -21,6 +21,9 @@ const globals: Record<string, string[]> = {
   events: ["DOMException", "Event", "CustomEvent", "EventTarget", "AbortSignal", "AbortController"],
 };
 
+/** The names of the globals which are not in the runtime's C. */
+export const writtenGlobals = [...Object.values(globals).flat(), "Intl", "globalThis"];
+
 // The members of `Intl`, and the module that has each. Only those that something may look for are linked.
 const intlMembers: Record<string, string> = {
   getCanonicalLocales: "locale",

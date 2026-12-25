@@ -8,18 +8,26 @@ import { webEntry } from "./web-usage.js";
 import { allFormats, codeFormats } from "./code-formats.js";
 import { shippedCode } from "./shipped.js";
 import { callsOf, namesIn } from "./native-calls.js";
+import { absentModule, describe, importLines, mark, missing, nameLines, unmark, webNames } from "./missing.js";
 import elementGroups from "./elements.json";
-const [root, entry, output, profile = "release", routing, target] = Bun.argv.slice(2);
+const [root, entry, output, profile = "release", target] = Bun.argv.slice(2);
+const started = Date.now();
 const development = profile === "development";
 // Links the entries of a release, which already have a bundle each, into what one program compiles.
 // `entry` is then JSON naming each entry's file, and `output` a directory.
-const linking = profile === "program";
+const linking = profile === "program" || profile === "bundles";
 const native = profile === "native" || linking;
 
-if (routing === "routes") {
-  const { generateFileRoutes } = await import("./file-routes.js");
-  await generateFileRoutes(root, resolve(dirname(entry), "routes.tsx"));
+// What is wrong with the app, by file and line where they are known. A build carries on after most of it, to name it all.
+const problems = [];
+const shown = path => path.match(/^.*\/(node_modules\/.*)$/)?.[1] ?? (path.startsWith(root + "/") ? relative(root, path) : path);
+const place = (path, line) => line ? `${shown(path)}:${line}: ` : "";
+/** Ends the build. `javascript.rs` takes this status to mean that every message is for whoever writes the app. */
+function stop(...messages) {
+  for (const message of new Set(messages)) console.error(`error: ${message}`);
+  process.exit(3);
 }
+
 const appMetadata = Bun.file(resolve(dirname(output), "app.js.metadata.json"));
 const sharedWorkerWeb = output.endsWith("/worker.js") && await appMetadata.exists()
   && (await appMetadata.json()).assets.some(asset => asset.name === "ink-web.js");
@@ -70,6 +78,8 @@ const unsupported = new Map();
 const reactExports = async file => new Set(new Bun.Transpiler({ loader: "ts" }).scan(await Bun.file(resolve(frameworkDirectory, file)).text()).exports);
 // Modules which make elements of types that are not written there.
 const makersOfAny = new Set();
+// What modules import that does nothing in Ink.
+const notes = [];
 const assets = new Map();
 const icons = new Map();
 const svgIcons = new Map();
@@ -91,7 +101,7 @@ ts.getParsedCommandLineOfConfigFile(resolve(root, "tsconfig.json"), {}, {
     return contents;
   },
   onUnRecoverableConfigFileDiagnostic(diagnostic) {
-    throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
+    stop(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
   },
 });
 for (let directory = root; ; directory = dirname(directory)) {
@@ -116,7 +126,7 @@ const frameworkEntry = Bun.resolveSync("ink", root);
 if (selectedSdk) {
   const installedEntry = await realpath(frameworkEntry);
   if (installedEntry !== await realpath(resolve(selectedSdk, "packages/ink/src/index.ts"))) {
-    throw new Error("Installed ink differs from the SDK selected in package.json; update Ink file: dependencies and overrides, then run bun install");
+    stop("Installed ink differs from the SDK selected in package.json; update Ink file: dependencies and overrides, then run bun install");
   }
 }
 const frameworkDirectory = dirname(frameworkEntry);
@@ -220,7 +230,30 @@ async function svgReference(path) {
   svgReferences.set(path, reference);
   return reference;
 }
+/** What the package of a module replaces for browsers. */
+async function browserOf(path) {
+  await inspect(path);
+  let directory = dirname(await realpath(path));
+  while (!declarations.has(directory) && dirname(directory) !== directory) directory = dirname(directory);
+  const browser = declarations.get(directory)?.pkg.browser;
+  return typeof browser === "object" && browser ? browser : {};
+}
+const isOwn = path => path.startsWith(root + "/") && !path.includes("/node_modules/");
+function unresolved(path) {
+  if (/^[./]/.test(path)) return `Cannot find ${path}`;
+  const [name] = /^(?:@[^/]+\/)?[^/]+/.exec(path) ?? [path];
+  return `Cannot find ${path}; run \`${name.startsWith("@ink/") ? "ink" : "bun"} add ${name}\` if ${name} is not installed`;
+}
+/** Ends the build if it failed, or if what it found on the way means that the app cannot run. */
+function check(result) {
+  if (result.success && !problems.length) return;
+  stop(...problems, ...result.logs.filter(log => log.level === "error").map(({ message, position }) => {
+    const [, path] = /^Could not resolve: "(.+?)"/.exec(message) ?? [];
+    return `${place(position?.file ?? "", position?.line)}${path ? unresolved(path) : message}`;
+  }));
+}
 function buildOptions(bootstrap = false) { return {
+  throw: false,
   // A worker is what packages call a place with neither Node.js nor a page.
   entrypoints: [entry], target: "browser", conditions: ["worker"], format: development && !bootstrap ? "cjs" : "iife", minify: !development,
   // Bun names this without making it for a package that only asks whether there is a `require`.
@@ -233,7 +266,23 @@ function buildOptions(bootstrap = false) { return {
       return { contents: `export default ${JSON.stringify(await svgReference(path))}`, loader: "js" };
     });
     build.onLoad({ filter: /\.(?:png|jpe?g|gif|webp|mp3|mp4|mov|webm|db)$/i }, async ({ path }) => ({ contents: `export default ${JSON.stringify(await addAsset(path))}`, loader: "js" }));
-    build.onResolve({ filter: /.*/ }, async ({ path, importer }) => {
+    build.onLoad({ filter: /.*/, namespace: "ink-absent" }, ({ path }) => {
+      const [name, thrown] = path.split("?"), value = native && !linking ? mark(name) : "{}";
+      return { contents: `module.exports = ${value};\n${thrown === undefined ? "" : `throw new Error(${JSON.stringify(`Ink has no ${name}`)});`}`, loader: "js" };
+    });
+    build.onLoad({ filter: /.*/, namespace: "ink-nothing" }, () => ({ contents: "", loader: "js" }));
+    build.onResolve({ filter: /.*/ }, async ({ path, importer, kind }) => {
+      if (/\.(?:css|less|s[ac]ss)$/.test(path)) {
+        const lines = importLines(ts, importer, await Bun.file(importer).text(), name => name === path);
+        notes.push({ own: isOwn(importer), path: importer, text: `${place(importer, lines[0])}Ink has no style sheets, so ${path} does nothing; use the properties of Ink's components` });
+        return { path, namespace: "ink-nothing" };
+      }
+      const absent = isBuiltin(path) && !importer.startsWith("/bun-vfs") && absentModule(path);
+      // A package can say that it does without the module in a browser, which Bun reads itself.
+      if (absent && !Object.hasOwn(await browserOf(importer), path)) {
+        // Bun has an empty module for `fs`, and others make `require` throw.
+        return { path: absent.startsWith("fs") || kind === "import-statement" ? absent : `${absent}?`, namespace: "ink-absent" };
+      }
       const aliases = {
         react: resolve(frameworkDirectory, "react-compat.ts"),
         "react-dom": resolve(frameworkDirectory, "react-dom.ts"),
@@ -244,7 +293,16 @@ function buildOptions(bootstrap = false) { return {
       // Bun resolves other packages for the browser, as `resolveSync` does not.
       if (!development && !(path in aliases) && !/^(?:[./]|(?:react|ink|@ink)(?:\/|$))/.test(path)) return;
       const target = aliases[path] ?? path;
-      const found = Bun.resolveSync(target, path in aliases ? frameworkDirectory : /^(?:react|ink)(?:\/|$)/.test(path) ? root : importer ? dirname(importer) : root);
+      let found;
+      try {
+        found = Bun.resolveSync(target, path in aliases ? frameworkDirectory : /^(?:react|ink)(?:\/|$)/.test(path) ? root : importer ? dirname(importer) : root);
+      } catch (error) {
+        // A package may try to load something and do without it, which Bun allows for.
+        if (!importer || !isOwn(importer) && kind !== "import-statement") return;
+        const lines = importLines(ts, importer, await Bun.file(importer).text(), name => name === path);
+        problems.push(`${place(importer, lines[0])}${unresolved(path)}`);
+        return { path, namespace: "ink-nothing" };
+      }
       // Node's modules have no file. Bun supplies its browser versions.
       if (isBuiltin(found)) return;
       const resolved = await realpath(found);
@@ -292,10 +350,10 @@ function htmlDecoder(...args) {
             if (name) reactNames.set(name.text, { from, exports: await reactExports(reactFiles[from]) });
           }
         }
-        const own = path.startsWith(root + "/") && !path.includes("/node_modules/");
+        const own = isOwn(path);
         const refuse = (node, text) => {
           const { line } = source.getLineAndCharacterOfPosition(node.getStart());
-          unsupported.set(path, [...unsupported.get(path) ?? [], { own, text: `${path}:${line + 1}: ${text}` }]);
+          unsupported.set(path, [...unsupported.get(path) ?? [], { own, text: `${place(path, line + 1)}${text}` }]);
         };
         function visit(node) {
           if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && !ts.isPartOfTypeNode(node)) {
@@ -369,7 +427,15 @@ function htmlDecoder(...args) {
           reactCompiler: appSource ? { target: "19" } : false,
           jsx: { runtime: "automatic", development, refresh }, sourcemap: development,
         });
-        if (compiled.fatal || compiled.errors.length) throw new Error(`Oxc could not compile ${path}: ${JSON.stringify(compiled.errors)}`);
+        if (compiled.fatal || compiled.errors.length) {
+          // The app's own text, which `contents` may no longer be, has the lines.
+          const source = await Bun.file(path).text(), { errors } = await oxc.transform(path, source, { jsx: { runtime: "automatic" } });
+          for (const { message, labels, helpMessage } of errors.length ? errors : compiled.errors) {
+            const line = errors.length && labels[0] ? source.slice(0, labels[0].start).split("\n").length : 0;
+            problems.push(`${line ? place(path, line) : `${shown(path)}: `}${message}${helpMessage ? ` ${helpMessage}` : ""}`);
+          }
+          return { contents: "", loader: "js" };
+        }
         compiledModules.set(cacheKey, compiled);
         contents = compiled.code;
         compilerMap = compiled.map;
@@ -515,7 +581,7 @@ async function link() {
     await Bun.write(first, [path, ...entries.map(([, other]) => other)].map(each => `import ${JSON.stringify(resolve(each))};\n`).join(""));
     const single = await Bun.build({ ...buildOptions(), entrypoints: [first], format: "esm", minify: { ...readable, syntax: false } });
     await rm(first);
-    if (!single.success) throw new AggregateError(single.logs, `Could not order the modules of ${name}`);
+    check(single);
     // A module loaded on demand has no place in the order.
     if (Object.values(single.metafile.inputs).some(input => input.imports.some(item => item.kind === "dynamic-import"))) return;
     // Bun heads each module's code with its path.
@@ -531,7 +597,7 @@ async function link() {
     ...buildOptions(), entrypoints: entries.map(([, path]) => path), splitting: true, format: "esm",
     minify: readable,
   });
-  if (!linked.success) throw new AggregateError(linked.logs, "Could not link the entries");
+  check(linked);
   const modules = [];
   for (const artifact of linked.outputs) {
     const text = await settle(artifact.path, await artifact.text(), [...new Set(Object.values(orders).flat())]);
@@ -550,9 +616,11 @@ async function link() {
   await Bun.write(resolve(output, "program.json"), JSON.stringify(manifest));
 }
 if (linking) {
-  await link();
-  // What the entries need for a locale shows only in all of them together, as they are compiled.
   const program = resolve(output, "program.json");
+  if (profile === "program") await link();
+  // Their own bundles may not be there yet, so this runs again for `bundles`.
+  if (profile === "program" && !await Bun.file(program).exists()) process.exit(0);
+  // What the entries need for a locale shows only in all of them together, as they are compiled.
   const { intlCapabilities } = await nativeTools("link.ts");
   const bundles = await Promise.all(["app", "worker", "overlay"].map(async name => {
     const path = resolve(dirname(output), `${name}.js`);
@@ -566,15 +634,68 @@ if (linking) {
 let shippedFormats = {};
 const known = uses => uses.length && uses.every(names => names?.every(name => allFormats.includes(name))) ? [...new Set(uses.flat())].sort() : undefined;
 
+/** Adds to `unsupported` what the text of a program uses of the globals and modules that Ink does not have. */
+async function findMissing(text, isShipped) {
+  const [{ parse }, { asksForGlobal, resolve: resolveNames }, { Library }, { writtenGlobals }] = await Promise.all(["parse.ts", "scope.ts", "library.ts", "link.ts"].map(nativeTools));
+  const names = resolveNames(parse(text, "module"));
+  const imported = new Set(names.program.node.body.filter(({ type }) => type === "ImportDeclaration").flatMap(({ specifiers }) => specifiers.map(({ local }) => local.name)));
+  const known = new Set([...new Library(await crates("ink-runtime/native/runtime")).globals(), ...writtenGlobals]);
+  if (networkEntry) for (const name of webNames) known.add(name);
+  const heads = [...text.matchAll(/^\/\/ (.+)$/gm)].map(({ index, 1: module }) => ({ index, path: resolve(bundleDirectory, module) })).filter(({ path }) => inspectedPackages.has(path));
+  const moduleOf = ({ start }) => heads.findLast(({ index }) => index < start)?.path ?? "";
+  for (const { name, node } of missing({ text, names, known, imported, asksForGlobal, isOwn, moduleOf })) {
+    const path = moduleOf(node);
+    if (!path || !isShipped(node)) continue;
+    const source = await Bun.file(path).text(), own = isOwn(path);
+    const imports = absentModule(name) && importLines(ts, path, source, module => module.replace(/^node:/, "") === name) || [];
+    for (const line of imports.length ? imports : nameLines(ts, path, source, name, text.slice(node.start))) {
+      if (!own && unsupported.get(path)?.some(item => item.text.endsWith(describe(name)))) continue;
+      unsupported.set(path, [...unsupported.get(path) ?? [], { own, text: `${place(path, line)}${describe(name)}` }]);
+    }
+  }
+}
+
+const stampFile = `${output}.stamp.json`;
+const hashOf = async paths => {
+  const hash = new Bun.CryptoHasher("sha256");
+  for (const path of paths) hash.update(path).update(await Bun.file(path).exists() ? await Bun.file(path).bytes() : "");
+  return hash.digest("hex");
+};
+/** All that decides what a release's bundle becomes: its code, the files it was read from, and Ink's own compiler. */
+async function stampOf(source, files) {
+  const tools = await crates("ink-runtime/native");
+  const own = [...new Bun.Glob("**/*").scanSync(tools)].map(path => resolve(tools, path));
+  const scripts = [...new Bun.Glob("*.{js,json}").scanSync(import.meta.dir)].map(name => resolve(import.meta.dir, name));
+  const settings = [Bun.version, root, entry, process.env.INK_APP, publicEnvironment, source];
+  return new Bun.CryptoHasher("sha256").update(JSON.stringify(settings))
+    .update(await hashOf([...own, ...scripts, await crates("ink-protocol/src/props.json"), ...files].sort())).digest("hex");
+}
+/** Ends the build if the last one made the same. Working out what can never happen takes most of the time. */
+async function reuse(source) {
+  const last = await Bun.file(stampFile).json().catch(() => undefined);
+  if (last && last.made === await hashOf([output, `${output}.metadata.json`]) && last.stamp === await stampOf(source, last.files)) process.exit(0);
+  await rm(stampFile, { force: true });
+}
+async function stamp(source) {
+  const files = [...inputs].sort();
+  // A file that changed since may not be what this build read.
+  if (files.some(path => Bun.file(path).lastModified >= started)) return;
+  await Bun.write(stampFile, JSON.stringify({ files, stamp: await stampOf(source, files), made: await hashOf([output, `${output}.metadata.json`]) }));
+}
+
+let stamped;
+
 // A bundle to compile, without what its own calls show can never happen.
 async function specialised() {
   const { specialise } = await nativeTools("specialise.ts");
   const { namesRead, runtimeNames } = await nativeTools("members.ts");
   const built = await Bun.build({ ...buildOptions(), format: "esm", minify: readable });
-  if (!built.success) return built;
+  check(built);
   const packages = new Map(Object.keys(built.metafile.inputs).map(path => [path, inspectedPackages.get(resolve(bundleDirectory, path))]));
   const own = module => /^(?:ink|@ink\/.*|ink-framework(?:-.*)?)$/.test(packages.get(module) ?? "");
   const source = await built.outputs[0].text();
+  stamped = source;
+  await reuse(source);
   // Without the paths, no module would show what it needs, and the app would ship without it.
   if (![...source.matchAll(/^\/\/ (.+)$/gm)].some(([, path]) => packages.has(path))) throw new Error("This version of Bun does not head the code of modules with their paths, which Ink needs");
   const outside = runtimeNames();
@@ -591,10 +712,11 @@ async function specialised() {
   // Bun takes a script which only mentions `module` or `exports` for a CommonJS module, and nothing would run it. An
   // export prevents that, and the format in which Bun adds no code for its sake is the one of modules.
   // What the text still imports is what the first build could not find.
-  const result = await Bun.build({ entrypoints: [entry], files: { [entry]: `${text}\nexport {};\n` }, target: "browser", format: "esm", banner: "(() => {", footer: "})();", minify: true, external: ["*"], define: { require: "undefined" }, sourcemap: "external" });
-  if (!result.success) return result;
+  const result = await Bun.build({ entrypoints: [entry], files: { [entry]: `${unmark(text)}\nexport {};\n` }, target: "browser", format: "esm", banner: "(() => {", footer: "})();", minify: true, external: ["*"], define: { require: "undefined" }, sourcemap: "external" });
+  check(result);
   // This build leaves out more, and only what it ships counts.
   const { code, isShipped } = await shippedCode(result, text);
+  await findMissing(text, isShipped);
   for (const { type, props, module } of elements.filter(isShipped)) {
     const needs = type !== undefined ? capabilitiesOf(type, packages.get(module), props) : makersOfAny.has(resolve(bundleDirectory, module)) ? everyElement : [];
     for (const name of needs) capabilities.add(name);
@@ -614,7 +736,11 @@ async function specialised() {
   return { success: true, outputs: [new Blob([code])], metafile: built.metafile };
 }
 
-const build = () => native ? specialised() : Bun.build(buildOptions());
+const build = async () => {
+  const result = await (native ? specialised() : Bun.build(buildOptions()));
+  check(result);
+  return result;
+};
 let result = await build();
 if (result.success && deferredDecoders.size) {
   const contributions = new Set();
@@ -660,6 +786,7 @@ if (development && result.success) {
     options.entrypoints = [refreshEntry];
   }
   result = await Bun.build(options);
+  check(result);
 }
 let inlineWeb = "";
 if (!development && networkEntry && result.success) {
@@ -673,16 +800,16 @@ if (!development && networkEntry && result.success) {
   }
   for (const name of moduleCapabilities.get(networkEntry) ?? []) capabilities.add(name);
 }
-if (!result.success) { for (const log of result.logs) console.error(log); process.exit(1); }
 const warnings = [];
 {
   const used = new Set(Object.values(result.metafile.outputs).flatMap(({ inputs }) => Object.keys(inputs).filter(path => inputs[path].bytesInOutput).map(path => resolve(bundleDirectory, path))));
-  const missing = [...unsupported].flatMap(([path, items]) => used.has(path) ? items : []);
-  const failures = missing.filter(({ own }) => own);
-  for (const { text } of failures) console.error(`error: ${text}`);
-  if (failures.length) process.exit(1);
+  // An import of nothing leaves no code of its own behind.
+  const refused = [...notes, ...[...unsupported].flatMap(([path, items]) => used.has(path) ? items : [])];
+  const failures = refused.filter(({ own }) => own);
+  const texts = items => [...new Set(items.map(({ text }) => text))].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+  if (failures.length) stop(...texts(failures));
   // A package may ask whether React has something and do without it.
-  warnings.push(...new Set(missing.map(({ text }) => text)));
+  warnings.push(...texts(refused));
 }
 const formats = { Barcode: { asked: false, open: development, names: new Set() }, useCodeScanner: { asked: false, open: development, names: new Set() } };
 if (!development) {
@@ -779,3 +906,4 @@ function collect(node) {
 }
 collect(ts.createSourceFile(output, bundledCode, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
 await Bun.write(`${output}.metadata.json`, JSON.stringify({ devRuntimeHash, refreshCompatibilityHash: development ? new Bun.CryptoHasher("sha256").update(JSON.stringify([...persistentModules].sort())).digest("hex") : undefined, inputs: [...inputs].sort(), capabilities: [...capabilities].sort(), asked: [...asked].sort(), offered: [...offered].sort(), drawnFormats: formatsOf("Barcode", "barcode-generate"), scannedFormats: formatsOf("useCodeScanner", "code-scanner"), elements: [...elements].sort(), assets: [...assets].map(([name,path])=>({name,path})), icons: [...icons.values()], warnings }));
+if (native) await stamp(stamped);
