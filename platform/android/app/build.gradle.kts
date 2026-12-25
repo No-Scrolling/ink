@@ -39,6 +39,10 @@ val inkPresentationTiming = providers.environmentVariable("INK_PRESENTATION_TIMI
 val inkMemoryDiagnostics = providers.environmentVariable("INK_MEMORY_DIAGNOSTICS")
     .map { it == "1" }
     .orElse(false)
+// For builds which nobody downloads. The APK is a little larger.
+val inkQuickPackage = providers.environmentVariable("INK_QUICK_PACKAGE")
+    .map { it == "1" }
+    .orElse(false)
 val inkBenchmarkRevision = providers.environmentVariable("INK_BENCHMARK_REVISION")
     .orElse("unknown")
 val inkCapabilityCatalogueFile = repositoryRoot.file("crates/ink-compiler/capabilities-v1.json").asFile
@@ -392,6 +396,8 @@ android {
     packaging.resources.excludes += setOf("kotlin/*.kotlin_builtins", "kotlin/**/*.kotlin_builtins", "kotlin-tooling-metadata.json")
     // The SDK Ink was built with, which nothing on the phone reads.
     androidResources.additionalParameters += "--no-compile-sdk-metadata"
+    // Already compressed, as the kinds which Android's tools know to store are.
+    androidResources.noCompress += listOf("mov", "flac", "opus")
 
     sourceSets {
         val appNative = rootProject.findProject(":app-native")
@@ -684,6 +690,7 @@ tasks.configureEach {
         "packageRelease" -> android.signingConfigs.findByName("inkRelease")?.let { signing ->
             val zipalign = file(providers.gradleProperty("inkBuildTools").get()).resolve("zipalign")
             inputs.property("zipalign", zipalign.path)
+            inputs.property("inkQuickPackage", inkQuickPackage)
             doLast {
                 val key = KeystoreHelper.getCertificateInfo(
                     signing.storeType, signing.storeFile!!, signing.storePassword!!, signing.keyPassword!!, signing.keyAlias!!,
@@ -699,7 +706,8 @@ tasks.configureEach {
                     // The version of the Android plugin, which nothing on the phone reads.
                     ZipArchive(apk.toPath()).use { it.delete("META-INF/com/android/build/gradle/app-metadata.properties") }
                     // Zopfli finds shorter forms of the same compressed files. Repacking them drops the signature.
-                    project.exec { commandLine(zipalign, "-f", "-z", "4", apk, packed) }
+                    val zopfli = if (inkQuickPackage.get()) emptyList() else listOf("-z")
+                    project.exec { commandLine(listOf(zipalign, "-f") + zopfli + listOf("4", apk, packed)) }
                     SignedApk(packed, options).close()
                     packed.copyTo(apk, overwrite = true)
                 }
