@@ -237,7 +237,13 @@ fn decode_image(
 ) -> Result<image::RgbaImage> {
     // Match AImageDecoder: sampled PNG decode, premultiplied 4-bit bilinear filtering,
     // then the native host's conversion back to straight alpha for Vulkan textures.
-    let mut source = image::open(path)
+    // A release's PNG assets can hold WebP, which Android scales in its decoder instead.
+    let reader = image::ImageReader::open(path)
+        .and_then(image::ImageReader::with_guessed_format)
+        .with_context(|| format!("read preview image {}", path.display()))?;
+    let format = reader.format();
+    let mut source = reader
+        .decode()
         .with_context(|| format!("read preview image {}", path.display()))?
         .into_rgba8();
     let scale_x = target_width.max(1) as f64 / f64::from(source.width());
@@ -255,10 +261,7 @@ fn decode_image(
             *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
         }
     }
-    if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
-    {
+    if format == Some(image::ImageFormat::Png) {
         let sample = (source.width() / width)
             .min(source.height() / height)
             .max(1);
@@ -272,6 +275,8 @@ fn decode_image(
     }
     let mut image = if source.dimensions() == (width, height) {
         source
+    } else if format == Some(image::ImageFormat::WebP) {
+        shrink(&source, width, height)
     } else {
         let inverse_x = 1.0 / (width as f32 / source.width() as f32);
         let inverse_y = 1.0 / (height as f32 / source.height() as f32);
@@ -410,4 +415,72 @@ fn expand_public_fixtures(fixtures: &mut Value) -> Result<()> {
         .entry("audio")
         .or_insert(Value::Object(state));
     Ok(())
+}
+
+/// Shrink as the rescaler of libwebp does: each pixel is the average of what it covers, in 32-bit fractions.
+fn shrink(source: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
+    let fraction = |numerator: u64, denominator: u64| (numerator << 32) / denominator;
+    let scale = |value: u64, by: u64| (value * by + (1 << 31)) >> 32;
+    let (from_width, from_height) = source.dimensions();
+    let (across, down) = (u64::from(width), i64::from(height));
+    let area = fraction(down as u64, u64::from(from_width) * u64::from(from_height));
+    let mut image = image::RgbaImage::new(width, height);
+    let mut totals = vec![[0u64; 4]; width as usize];
+    let mut left = i64::from(from_height);
+    let mut to = 0;
+    for from in 0..from_height {
+        let mut row = vec![[0u64; 4]; width as usize];
+        for channel in 0..4 {
+            let (mut sum, mut need, mut x) = (0, 0i64, 0);
+            for value in &mut row {
+                need += i64::from(from_width);
+                let mut last = 0;
+                while need > 0 {
+                    need -= i64::from(width);
+                    last = u64::from(source.get_pixel(x, from)[channel]);
+                    sum += last;
+                    x += 1;
+                }
+                let over = last * need.unsigned_abs();
+                value[channel] = sum * across - over;
+                sum = scale(over, fraction(1, across));
+            }
+        }
+        left -= down;
+        for (total, value) in totals.iter_mut().zip(&row) {
+            for channel in 0..4 {
+                total[channel] += value[channel];
+            }
+        }
+        if left > 0 {
+            continue;
+        }
+        let over = fraction(1, down as u64) * left.unsigned_abs();
+        for (x, (total, value)) in totals.iter_mut().zip(&row).enumerate() {
+            for channel in 0..4 {
+                let next = (value[channel] * over) >> 32;
+                image.get_pixel_mut(x as u32, to)[channel] = scale(total[channel] - next, area).min(255) as u8;
+                total[channel] = next;
+            }
+        }
+        left += i64::from(from_height);
+        to += 1;
+    }
+    image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shrink;
+
+    #[test]
+    fn a_smaller_webp_averages_the_pixels_that_each_of_its_own_covers() {
+        let grey = |width, height, values: &[u8]| {
+            image::RgbaImage::from_fn(width, height, |x, y| image::Rgba([values[(y * width + x) as usize]; 4]))
+        };
+        // Half of the middle pixel goes to either side.
+        assert_eq!(shrink(&grey(3, 1, &[0, 90, 180]), 2, 1), grey(2, 1, &[30, 150]));
+        assert_eq!(shrink(&grey(1, 3, &[0, 90, 180]), 1, 2), grey(1, 2, &[30, 150]));
+        assert_eq!(shrink(&grey(4, 2, &[0, 100, 40, 60, 100, 200, 60, 40]), 2, 1), grey(2, 1, &[100, 50]));
+    }
 }

@@ -2,40 +2,11 @@ import { beforeAll, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, rm, symlink } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { generateFileRoutes } from "../../crates/ink-compiler/src/file-routes.js";
+import { build, buildCompiler, withApp } from "./helpers";
 
 const repository = resolve(import.meta.dir, "../..");
 
-beforeAll(() => {
-  const { success, stderr } = Bun.spawnSync(["cargo", "build", "--profile", "ink-dev", "-p", "ink-compiler"], { cwd: repository, stderr: "pipe" });
-  if (!success) throw new Error(stderr.toString());
-}, 600_000);
-
-/** An app of some files, with packages of one file each. */
-async function withApp(files: Record<string, string>, run: (root: string) => Promise<void>) {
-  await mkdir(resolve(repository, ".test-output"), { recursive: true });
-  const root = await mkdtemp(resolve(repository, ".test-output/problems-"));
-  try {
-    await mkdir(resolve(root, "node_modules/@types"), { recursive: true });
-    for (const [name, target] of [
-      ["ink", resolve(repository, "packages/ink")],
-      ["react", dirname(Bun.resolveSync("react/package.json", resolve(repository, "packages/ink")))],
-      ["@types/react", dirname(Bun.resolveSync("@types/react/package.json", repository))],
-    ]) await symlink(target, resolve(root, "node_modules", name));
-    await Bun.write(resolve(root, "ink.toml"), 'name = "Problems"\npackage = "dev.ink.problems"\n');
-    await Bun.write(resolve(root, "package.json"), '{"dependencies":{"ink":"file:../../packages/ink"}}');
-    await Bun.write(resolve(root, "tsconfig.json"), JSON.stringify({
-      compilerOptions: { jsx: "react-jsx", module: "ESNext", moduleResolution: "bundler", noEmit: true, skipLibCheck: true, target: "ES2022", types: ["react"] }, include: ["app"],
-    }));
-    for (const [path, text] of Object.entries(files)) await Bun.write(resolve(root, path), text);
-    await run(root);
-  } finally { await rm(root, { recursive: true, force: true }); }
-}
-
-async function build(root: string, command = "native") {
-  const child = Bun.spawn([resolve(repository, "target/ink-dev/ink-compiler"), command, resolve(root, "ink.toml")], { cwd: repository, stdout: "pipe", stderr: "pipe" });
-  const [code, problems] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-  return { code, problems: problems.replace(/^error: /, "").trim().split("\n") };
-}
+beforeAll(buildCompiler, 600_000);
 
 const warnings = async (root: string) => (await Bun.file(resolve(root, ".ink/bundle/ink-bundle-v1.json")).json()).warnings;
 const page = (body: string, before = "") => `import { Text } from "ink";\n${before}\nexport default () => <Text>${body}</Text>;\n`;

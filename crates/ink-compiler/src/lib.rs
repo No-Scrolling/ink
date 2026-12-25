@@ -2,6 +2,7 @@ mod capability;
 mod config;
 mod icon;
 mod icons;
+mod images;
 mod javascript;
 
 pub use icon::generate_image as generate_icon_image;
@@ -221,11 +222,13 @@ fn install_bundle(
             }
         }
     }
-    for asset in &bundle.assets {
-        write_if_changed(
-            &asset_directory.join(&asset.name),
-            &std::fs::read(&asset.path)?,
-        )?;
+    let stored = if development {
+        bundle.assets.iter().map(|asset| asset.path.clone()).collect()
+    } else {
+        images::stored(project, &bundle.assets)?
+    };
+    for (asset, path) in bundle.assets.iter().zip(stored) {
+        write_if_changed(&asset_directory.join(&asset.name), &std::fs::read(path)?)?;
     }
     let capabilities = bundle.capabilities;
     let tool_manager_path = project.android_assets_path().join("ink-tool-manager.json");
