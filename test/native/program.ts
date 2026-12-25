@@ -2,6 +2,7 @@
 // Usage: bun test/native/program.ts <bundle.js> <library> [worker=<bundle.js>]
 import { dirname, resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
+import { compileC } from "./machine-code";
 
 export const libraryExtension = process.platform === "darwin" ? "dylib" : "so";
 
@@ -38,13 +39,11 @@ export async function compileProgram(bundle: string, library: string, options: s
   const root = resolve(import.meta.dir, "../..");
   const source = library.replace(/\.[^.]*$/, ".c");
   await mkdir(dirname(library), { recursive: true });
-  for (const command of [
-    [process.execPath, programCompiler, bundle, source, "app", ...options],
-    ["/usr/bin/cc", ...programFlags, ...releaseFlags, "-w", "-fPIC", "-fno-unwind-tables", "-ffp-contract=off", "-shared", source, "-o", library, "-lm"],
-  ]) {
-    const code = await Bun.spawn(command, { cwd: root, stdout: "inherit", stderr: "inherit" }).exited;
-    if (code) throw new Error(`Could not compile ${bundle}: ${command[0]} exited with ${code}`);
-  }
+  const code = await Bun.spawn([process.execPath, programCompiler, bundle, source, "app", ...options], { cwd: root, stdout: "inherit", stderr: "inherit" }).exited;
+  if (code) throw new Error(`Could not compile ${bundle}: the compiler exited with ${code}`);
+  const flags = [...programFlags, ...releaseFlags, "-w", "-fPIC", "-fno-unwind-tables", "-ffp-contract=off", "-shared"];
+  const errors = await compileC([source], library, flags);
+  if (errors) throw new Error(`Could not compile ${bundle}: ${errors}`);
 }
 
 if (import.meta.main) {
