@@ -203,6 +203,16 @@ compiled("generators and async functions that nothing can go on with give their 
   expect(memory).toBeLessThan(100 << 20);
 }, minute);
 
+// Background work and overlays each start and stop a program in the process of the app.
+compiled("a program that stops gives back the stacks of its async functions and generators", async () => {
+  const memory = await expectPosts(`
+    function* waiting() { yield 1; yield 2; }
+    const kept = Array.from({ length: 100 }, () => { const each = waiting(); each.next(); return each; });
+    (async () => { await null; post("stopped with " + kept.length); await new Promise(() => {}); })();
+  `, "stopped with 100", [], ["0", "200"]);
+  expect(memory).toBeLessThan(200 << 20);
+}, minute);
+
 // Finding the match would do as well.
 compiled("a program can catch that a pattern needs too much memory", () => expectPosts(`
   const text = '"' + "ab\\\\n ".repeat(400000) + '"';
