@@ -301,6 +301,27 @@ try {
   phase = 4;
   await adb(["shell", "am", "force-stop", packageName], "stop-between-connections");
   const restored = await observe(4);
+  /** What `ink trace` makes of the app's log once it has what is expected. */
+  const traced = async (name: string, complete: RegExp) => {
+    const device = ["cargo", "run", "--profile", "ink-dev", "-p", "ink-cli", "--", "-C", resolve(root, ".test-output/android-app", `fixture-${serial}`), "trace", "--device", serial];
+    for (const deadline = Date.now() + 60_000; ; await Bun.sleep(1_000)) {
+      const log = await command(device, `trace-${name}`, 60_000, { ...process.env, ...toolchain, INK_SDK_ROOT: root }).catch(() => "");
+      if (complete.test(log)) return log;
+      if (Date.now() > deadline) throw new Error(`The log never had ${complete}; see ${output}`);
+    }
+  };
+  const breaks = async (next: number, name: string, complete: RegExp) => {
+    phase = next;
+    await adb(["shell", "am", "force-stop", packageName], `stop-before-${name}`);
+    await adb(["shell", "am", "start", "-W", "-S", "-n", `${packageName}/com.vandam.ink.MainActivity`], `launch-${name}`);
+    return traced(name, complete);
+  };
+  const broken = compiled ? {
+    errors: await breaks(5, "errors", /Unhandled promise rejection[^]*at rejectFixture/),
+    memory: await breaks(6, "memory", /out of memory\n.*at /),
+    panic: await breaks(7, "panic", /SIGTRAP[^]*#00.*\n/),
+    segfault: await breaks(8, "segfault", /SIGSEGV[^]*#00.*\n/),
+  } : null;
   const templateRefused = await refused;
   if (compiled) contract("an app which uses every part of Ink builds as a release", () => equal(templateRefused, null));
   // UTS #46 as the URL Standard applies it: nontransitional, hyphens and lengths allowed, bidi and joiners checked.
@@ -440,6 +461,29 @@ try {
   contract("started connections are restored after the process stops", () => {
     deepStrictEqual(restored.restoredConnection, { status: "open", push: true, stopped: "stopped" });
   });
+  if (broken) {
+    const lines = (await Bun.file(resolve(fixture, "errors.ts")).text()).split("\n");
+    const at = (name: string, text: string) => `at ${name} (errors.ts:${lines.findIndex(line => line.includes(text)) + 1})`;
+    /** Each error comes with where it was made and what called that. */
+    const has = (log: string, title: string, ...places: string[]) => {
+      const from = log.indexOf(title), after = log.slice(from).split("\n").slice(1, places.length + 1);
+      ok(from >= 0, title);
+      places.forEach((place, index) => ok(after[index]?.includes(place), `${title}: ${after[index]} is not ${place}`));
+    };
+    const thrown = [at("FixtureError", "super("), at("readFixture", "throw new FixtureError")];
+    contract("ink trace names where the errors of the app, a worker and an overlay come from", () => {
+      has(broken.errors, "FixtureError: broken app", ...thrown, "at brokenEverywhere (app/index.tsx:");
+      has(broken.errors, "Overlay contract.panel stopped: FixtureError: broken overlay", ...thrown, "at Panel (overlays.tsx:");
+      has(broken.errors, "FixtureError: broken worker", ...thrown, "at run (workers.ts:");
+      has(broken.errors, "Unhandled promise rejection: \"late fixture\"", at("rejectFixture", 'throw "late'));
+    });
+    contract("ink trace names what ran out of memory", () => has(broken.memory, "out of memory", at("exhaustMemory", "kept = {")));
+    contract("ink trace names where a panic and a signal stopped the native code of a release", () => {
+      match(broken.panic, /#00 pc .*fixture_panic \(src\/lib\.rs:\d+\)/);
+      match(broken.segfault, /#00 pc .*fixture_segfault \(src\/lib\.rs:\d+\)/);
+      match(broken.segfault, /called by Java_com_vandam_ink_RustPackagingProbe_crash \(src\/lib\.rs:\d+\)/);
+    });
+  }
   console.log(`${passed} pass\n${failures.length} fail`);
   if (failures.length) process.exitCode = 1;
 } catch (error) {

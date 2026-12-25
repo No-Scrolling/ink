@@ -11,9 +11,10 @@ import { cancel, jobs, type JobState } from "@ink/background";
 import { overlays } from "@ink/overlays";
 import { callNative } from "ink/native";
 import { connectionLog, contract } from "../connection";
+import { exhaustMemory, readFixture, rejectFixture } from "../errors";
 import { panel } from "../overlays";
 import { origin, records } from "../records";
-import { echo, fail, later, retry, spin, upgraded, wait } from "../workers";
+import { broken, echo, fail, later, retry, spin, upgraded, wait } from "../workers";
 const decode = (value: unknown) => {
   if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new Error("Expected a stored integer");
   return value;
@@ -136,6 +137,14 @@ async function restoredConnection(details: Record<string, unknown>) {
   details.restoredConnection = { status: restored.status, push: log.includes("push:while away"), stopped: (await contract.get()).status };
 }
 
+async function brokenEverywhere() {
+  try { readFixture("app"); } catch (error) { console.error(error); }
+  await panel.show({ label: "broken" }, { height: 200 }).catch(() => {});
+  await broken.enqueue(null, { key: "broken" });
+  await settled("broken", "failed");
+  void rejectFixture();
+}
+
 async function observe() {
   const phase = Number(await (await fetch(`${origin}/phase`)).text());
   const details: Record<string, unknown> = {};
@@ -157,6 +166,12 @@ async function observe() {
       await exerciseConnection(details);
     } else if (phase === 4) {
       await restoredConnection(details);
+    } else if (phase === 5) {
+      await brokenEverywhere();
+    } else if (phase === 6) {
+      exhaustMemory();
+    } else if (phase === 7 || phase === 8) {
+      await callNative("packaging", phase === 7 ? "panic" : "segfault", {});
     } else if (phase === 2) {
       details.swedish = ["ö", "z", "å", "a"].sort((a, b) => a.localeCompare(b)).join(" ");
       details.later = await records("later").get();

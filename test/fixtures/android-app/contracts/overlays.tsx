@@ -2,12 +2,14 @@ import "@ink/network";
 import { Stack, Text } from "ink";
 import { defineOverlay } from "@ink/overlays";
 import { useEffect } from "react";
+import { readFixture } from "./errors";
 import { origin, records } from "./records";
 
 // A new runtime starts counting again.
 let mounts = 0;
 
 function Panel({ label }: { label: string }) {
+  if (label === "broken") readFixture("overlay");
   useEffect(() => { mounts++; }, []);
   useEffect(() => {
     void (async () => {
