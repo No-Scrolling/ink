@@ -479,6 +479,31 @@ async function webFactory(bundles, whole) {
   return factory;
 }
 
+// Bun finds modules in a different order each time, and the order in a chunk and the short names it gives follow that.
+// A chunk put in `order` whose names are shortened by itself is the same in every build.
+async function settle(path, text, order) {
+  const places = new Map(order.map((module, index) => [`// ${module}`, index]));
+  const [imports] = text.match(/^(?:import [^;]+;\n)*/), [exports] = text.match(/(?:^export \{[^}]*\};\s*)?$(?![^])/m);
+  const lines = text.slice(imports.length, text.length - exports.length).split("\n"), pieces = [{ place: -1, lines: [] }];
+  for (const line of lines) {
+    // Bun leaves comments out, so a call says where each module starts.
+    if (places.has(line)) pieces.push({ place: places.get(line), lines: [`__inkModule(${JSON.stringify(line)});`] });
+    else pieces.at(-1).lines.push(line);
+  }
+  const sorted = list => list.replace(/\{([^}]*)\}/, (_, names) => `{ ${names.split(",").map(name => name.trim()).filter(Boolean).sort().join(", ")} }`);
+  const source = [
+    ...imports.split(/(?<=;\n)/).map(sorted).sort(),
+    ...pieces.sort((a, b) => a.place - b.place).map(piece => piece.lines.join("\n")), sorted(exports),
+  ].join("\n");
+  const file = resolve(output, path);
+  const result = await Bun.build({
+    entrypoints: [file], files: { [file]: source }, target: "browser", format: "esm", external: ["*"],
+    minify: { whitespace: false, identifiers: true, syntax: false },
+  });
+  if (!result.success) throw new AggregateError(result.logs, `Could not shorten the names of ${path}`);
+  return (await result.outputs[0].text()).replace(/^\/\/ .+\n/, "").replace(/^__inkModule\((".+")\);$/gm, (_, head) => JSON.parse(head));
+}
+
 // A release's entries, as chunks they share and the order in which each entry evaluates the modules
 // in them. Bun's own order of the chunks' modules differs from a single bundle's.
 async function link() {
@@ -504,13 +529,14 @@ async function link() {
   }
   const linked = await Bun.build({
     ...buildOptions(), entrypoints: entries.map(([, path]) => path), splitting: true, format: "esm",
-    minify: { whitespace: false, identifiers: true, syntax: true },
+    minify: readable,
   });
   if (!linked.success) throw new AggregateError(linked.logs, "Could not link the entries");
   const modules = [];
   for (const artifact of linked.outputs) {
-    await Bun.write(resolve(output, artifact.path), artifact);
-    modules.push(await artifact.text());
+    const text = await settle(artifact.path, await artifact.text(), [...new Set(Object.values(orders).flat())]);
+    await Bun.write(resolve(output, artifact.path), text);
+    modules.push(text);
   }
   // Chunks are ES modules, whatever the app's package says of its own files.
   await Bun.write(resolve(output, "package.json"), '{"type":"module"}\n');
