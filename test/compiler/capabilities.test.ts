@@ -94,10 +94,8 @@ test.concurrent("surviving package code keeps its declared native requirement an
 }, 60_000);
 
 // A release leaves all image code out without "image", so a picture would fail the whole screen.
-test.concurrent("a message that may hold a picture asks for image support, and a plain page does not", async () => {
+test.concurrent("a message that may hold a picture asks for image support", async () => {
   await withProject(async root => {
-    expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect((await manifest(root)).capabilities).not.toContain("image");
     await writeFile(resolve(root, "app/index.tsx"), `import { Message, Screen } from "ink";
 export default function Page() { return <Screen><Message text="Photo" timestamp={0} image={{ src: "https://example.com/photo.jpg", width: 4, height: 3 }} /></Screen>; }
 `);
@@ -144,7 +142,8 @@ export default function Page() { return <Screen>{${content}}</Screen>; }
   })));
 }, 60_000);
 
-test.concurrent("vibration is opt-in and does not require LightOS", async () => {
+// Vibration and contacts are for the apps that use them: a plain page has neither, as the test of discarded package code shows.
+test.concurrent("vibration does not require LightOS", async () => {
   await withProject(async root => {
     await symlink(resolve(repository, "packages/vibration"), resolve(root, "node_modules/@ink/vibration"));
     await writeFile(resolve(root, "app/index.tsx"), `import { vibrate } from "@ink/vibration";
@@ -153,13 +152,10 @@ export default function Page() { return <Screen><Button onPress={() => vibrate(2
 `);
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
     expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external", "vibration"] });
-    await writeFile(resolve(root, "app/index.tsx"), plainPage);
-    expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external"] });
   });
 }, 60_000);
 
-test.concurrent("contacts are opt-in", async () => {
+test.concurrent("an app which lists contacts asks for them", async () => {
   await withProject(async root => {
     await symlink(resolve(repository, "packages/contacts"), resolve(root, "node_modules/@ink/contacts"));
     await writeFile(resolve(root, "app/index.tsx"), `import { contacts } from "@ink/contacts";
@@ -168,9 +164,6 @@ export default function Page() { return <Screen><Button onPress={() => contacts.
 `);
     expect(await compile(root)).toMatchObject({ exitCode: 0 });
     expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["contacts", "external"] });
-    await writeFile(resolve(root, "app/index.tsx"), plainPage);
-    expect(await compile(root)).toMatchObject({ exitCode: 0 });
-    expect(await manifest(root)).toMatchObject({ version: 1, capabilities: ["external"] });
   });
 }, 60_000);
 

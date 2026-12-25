@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { expectSameAsBun } from "./native-program";
+import { expectPosts, expectSameAsBun } from "./native-program";
 
 const compiled = test.skipIf(process.arch !== "arm64");
 
@@ -20,7 +20,7 @@ compiled("objects can have any number of keys", () => expectSameAsBun(`
 
 // Were each name kept, these would need more memory than a program may have. Were each looked for among all
 // that came before, it would take hours.
-compiled("a program can go through millions of names", () => expectSameAsBun(`
+compiled("a program can go through millions of names", () => expectPosts(`
   let total = 0;
   for (let i = 0; i < 4000000; i++) {
     const made = {};
@@ -28,7 +28,7 @@ compiled("a program can go through millions of names", () => expectSameAsBun(`
     total += made["message-with-a-long-name-" + i];
   }
   post(String(total));
-`), 60_000);
+`, String(4000000 * 3999999 / 2)), 60_000);
 
 // Every way to hold on to a name while others come and go and take the numbers of those that are free.
 compiled("a name stays for as long as anything has it", () => expectSameAsBun(`
