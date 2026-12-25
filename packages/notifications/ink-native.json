@@ -2,7 +2,34 @@
   "version": 1,
   "modules": {
     "*": [
-      "notifications"
+      "notifications",
+      "notifications-schedule",
+      "notifications-exact"
     ]
+  },
+  "calls": {
+    "notifications": {
+      "show": [
+        "notifications"
+      ],
+      "cancel": [
+        "notifications"
+      ],
+      "activate": [
+        "notifications"
+      ],
+      "schedule": [
+        "notifications-schedule",
+        {
+          "exact": {
+            "false": [],
+            "undefined": [],
+            "*": [
+              "notifications-exact"
+            ]
+          }
+        }
+      ]
+    }
   }
 }

@@ -2,8 +2,10 @@ package com.vandam.ink
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.PointF
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.util.Log
 import android.view.Choreographer
 import android.view.MotionEvent
@@ -51,11 +53,16 @@ internal class InkHost(
     // Polls renderer preparation without waiting behind the window's traversal barrier.
     private val preparationHandler = Handler.createAsync(Looper.getMainLooper())
     private var presentedFrames = 0L
-    private val systemGlyphRasterizer by lazy(LazyThreadSafetyMode.NONE) { SystemGlyphRasterizer() }
+    private var glyphRasterizer: SystemGlyphRasterizer? = null
     val view = InkView(context).apply {
         setOnApplyWindowInsetsListener { _, insets ->
-            val bounds = insets.displayCutout?.boundingRects.orEmpty()
-                .flatMap { listOf(it.left, it.top, it.right, it.bottom) }.toIntArray()
+            val cutouts = insets.displayCutout?.boundingRects
+            val bounds = IntArray((cutouts?.size ?: 0) * 4)
+            var next = 0
+            if (cutouts != null) for (cutout in cutouts) {
+                bounds[next++] = cutout.left; bounds[next++] = cutout.top
+                bounds[next++] = cutout.right; bounds[next++] = cutout.bottom
+            }
             if (handle != 0L && InkNative.nativeSetDisplayCutouts(handle, bounds)) {
                 requestFrame()
                 callbacks.changed()
@@ -103,18 +110,21 @@ internal class InkHost(
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (handle == 0L || !surfaceAttached) return
         InkNative.nativeResize(handle, width, height)
+        InkNative.nativeRedraw(handle)
         if (scale > 0f) InkNative.nativeSetViewportScale(handle, scale)
         view.requestFrame()
         callbacks.changed()
     }
 
     override fun surfaceRedrawNeeded(holder: SurfaceHolder) {
+        InkNative.nativeRedraw(handle)
         view.presentNow()
     }
 
     // Present inside the window's draw instead of on a later vsync. A window surface must queue a
     // new buffer for every draw request, or the window manager waits a second for its sync.
     override fun surfaceRedrawNeededAsync(holder: SurfaceHolder, drawingFinished: Runnable) {
+        InkNative.nativeRedraw(handle)
         if (view.presentNow(force = holdDraw) || !holdDraw || handle == 0L) {
             drawingFinished.run()
             if (windowSurface) completeWindowSync()
@@ -129,7 +139,9 @@ internal class InkHost(
     // The window's sync can start waiting after the buffer for its draw was queued. Another frame
     // of the same content on the next vsync completes it instead of the one-second timeout.
     private fun completeWindowSync() {
-        if (handle != 0L && surfaceAttached) view.requestFrame()
+        if (handle == 0L || !surfaceAttached) return
+        InkNative.nativeRedraw(handle)
+        view.requestFrame()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -203,13 +215,13 @@ internal class InkHost(
                 return
             }
 
-            val firstBreak = request.indexOf('\n')
-            val secondBreak = request.indexOf('\n', firstBreak + 1)
+            val firstBreak = TextUtils.indexOf(request, '\n')
+            val secondBreak = TextUtils.indexOf(request, '\n', firstBreak + 1)
             if (firstBreak < 1 || secondBreak <= firstBreak) {
                 Log.e(RESOURCE_LOG_TAG, "Invalid system glyph request")
                 return
             }
-            val requestId = request.take(firstBreak).toLongOrNull()
+            val requestId = request.substring(0, firstBreak).toLongOrNull()
             val size = request.substring(firstBreak + 1, secondBreak).toIntOrNull()
             if (requestId == null || size == null) {
                 Log.e(RESOURCE_LOG_TAG, "Invalid system glyph request")
@@ -219,7 +231,7 @@ internal class InkHost(
             if (!InkNative.nativeInstallSystemGlyph(
                 handle,
                 requestId,
-                systemGlyphRasterizer.rasterise(grapheme, size) ?: IntArray(0),
+                (glyphRasterizer ?: SystemGlyphRasterizer().also { glyphRasterizer = it }).rasterise(grapheme, size) ?: IntArray(0),
             )) return
             glyphs++
         }
@@ -229,7 +241,7 @@ internal class InkHost(
         init { setWillNotDraw(true) }
 
         private val longPresses = mutableMapOf<Int, Runnable>()
-        private val touchStarts = mutableMapOf<Int, Pair<Float, Float>>()
+        private val touchStarts = mutableMapOf<Int, PointF>()
 
         override fun onDetachedFromWindow() {
             cancelLongPresses()
@@ -248,7 +260,7 @@ internal class InkHost(
         private val doubleTapSlop = viewConfiguration.scaledDoubleTapSlop
         private val doubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
         private val fling = SplineFling(resources.displayMetrics.density, ViewConfiguration.getScrollFriction())
-        private val scaleGestureDetector = ScaleGestureDetector(
+        private val scaleGestureDetector = if (!BuildConfig.INK_IMAGE_ENABLED) null else ScaleGestureDetector(
             context,
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
@@ -312,8 +324,7 @@ internal class InkHost(
                 }
             }
         }
-        private val pendingMoves = mutableMapOf<Int, Pair<Float, Float>>()
-        private val hasPendingMove: Boolean get() = pendingMoves.isNotEmpty()
+        private val pendingMoves = mutableMapOf<Int, PointF>()
         private var lastFlingY = 0f
         private var waitingFlingVelocity = 0
         private var capturedGesture = false
@@ -344,12 +355,12 @@ internal class InkHost(
             // the completed window before moving beyond it and requesting more rows.
             val pending = renderPending
             renderPending = false
-            val presentBeforeMove = pending && hasPendingMove && pendingMoves.any { (id, position) ->
-                !InkNative.nativeCanPresentPointerMove(handle, id, position.second)
+            val presentBeforeMove = pending && pendingMoves.isNotEmpty() && pendingMoves.any { (id, position) ->
+                !InkNative.nativeCanPresentPointerMove(handle, id, position.y)
             }
             if (presentBeforeMove) presentFrame()
             var changed = InkNative.nativeAnimateScene(handle) || (pending && !presentBeforeMove)
-            if (hasPendingMove) changed = flushPointerMoves() || changed
+            if (pendingMoves.isNotEmpty()) changed = flushPointerMoves() || changed
             if (pending && waitingFlingVelocity != 0) {
                 when (InkNative.nativeScrollBy(handle, 1f)) {
                     SCROLL_CHANGED -> {
@@ -393,7 +404,7 @@ internal class InkHost(
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> touchActive = false
             }
             val wasPinching = pinchActive
-            scaleGestureDetector.onTouchEvent(event)
+            scaleGestureDetector?.onTouchEvent(event)
             if (event.pointerCount > 1) {
                 resetImageTap()
                 velocityTracker?.recycle()
@@ -416,7 +427,7 @@ internal class InkHost(
                         downY = y
                         imageTapDownX = x
                         imageTapDownY = y
-                        imageTapTarget = if (handle != 0L && surfaceAttached) {
+                        imageTapTarget = if (BuildConfig.INK_IMAGE_ENABLED && handle != 0L && surfaceAttached) {
                             InkNative.nativeImageZoomTarget(handle, x, y)
                         } else {
                             0L
@@ -425,7 +436,7 @@ internal class InkHost(
                         velocityTracker?.recycle()
                         velocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
                     }
-                    touchStarts[id] = x to y
+                    touchStarts[id] = PointF(x, y)
                     val longPress = Runnable {
                         if (handle != 0L && surfaceAttached) {
                             if (processPointerResult(InkNative.nativePointer(handle, POINTER_LONG_PRESS, id, x, y))) requestFrame()
@@ -440,17 +451,17 @@ internal class InkHost(
                     for (pointerIndex in 0 until event.pointerCount) {
                         val pointerId = event.getPointerId(pointerIndex)
                         val start = touchStarts[pointerId] ?: continue
-                        if (movedBeyond(event.getX(pointerIndex), event.getY(pointerIndex), start.first, start.second, touchSlop)) {
-                            longPresses.remove(pointerId)?.let(::removeCallbacks)
+                        if (movedBeyond(event.getX(pointerIndex), event.getY(pointerIndex), start.x, start.y, touchSlop)) {
+                            longPresses.remove(pointerId)?.let { removeCallbacks(it) }
                             resetImageTap()
                         }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                    longPresses.remove(id)?.let(::removeCallbacks)
+                    longPresses.remove(id)?.let { removeCallbacks(it) }
                     touchStarts.remove(id)
                     if (action == MotionEvent.ACTION_UP) {
-                        if (imageTapTarget != 0L) {
+                        if (BuildConfig.INK_IMAGE_ENABLED && imageTapTarget != 0L) {
                             val isSecondTap = previousImageTapTime != 0L &&
                                 previousImageTapTarget == imageTapTarget &&
                                 event.eventTime - previousImageTapTime <= doubleTapTimeout &&
@@ -492,7 +503,7 @@ internal class InkHost(
                     processPointerResult(imageDoubleTap)
                 } else if (action == MotionEvent.ACTION_MOVE) {
                     for (pointerIndex in 0 until event.pointerCount) {
-                        pendingMoves[event.getPointerId(pointerIndex)] = event.getX(pointerIndex) to event.getY(pointerIndex)
+                        pendingMoves[event.getPointerId(pointerIndex)] = PointF(event.getX(pointerIndex), event.getY(pointerIndex))
                     }
                     false
                 } else {
@@ -517,18 +528,19 @@ internal class InkHost(
 
         private fun flushPointerMoves(): Boolean {
             var changed = false
-            val moves = pendingMoves.toList()
+            // Handling a move can clear the pending ones.
+            val moves = LinkedHashMap(pendingMoves)
             pendingMoves.clear()
             for ((id, position) in moves) {
                 changed = processPointerResult(InkNative.nativePointer(
-                    handle, MotionEvent.ACTION_MOVE, id, position.first, position.second,
+                    handle, MotionEvent.ACTION_MOVE, id, position.x, position.y,
                 )) || changed
             }
             return changed
         }
 
         private fun cancelLongPresses() {
-            longPresses.values.forEach(::removeCallbacks)
+            longPresses.values.forEach { removeCallbacks(it) }
             longPresses.clear()
             touchStarts.clear()
         }
@@ -565,7 +577,7 @@ internal class InkHost(
 
         fun requestFrame() {
             if (Looper.myLooper() != Looper.getMainLooper()) {
-                post(::requestFrame)
+                post { requestFrame() }
                 return
             }
             renderPending = true
@@ -612,7 +624,7 @@ internal class InkHost(
         }
 
         private fun canPresentCommit(): Boolean =
-            !touchActive && !pinchActive && !hasPendingMove && fling.isFinished && waitingFlingVelocity == 0 &&
+            !touchActive && !pinchActive && pendingMoves.isEmpty() && fling.isFinished && waitingFlingVelocity == 0 &&
                 !InkNative.nativeHasSceneAnimations(handle)
 
         private fun presentFrame() {
@@ -648,7 +660,7 @@ internal class InkHost(
 
         private fun postFrame() {
             val delay = when {
-                renderPending || hasPendingMove || !fling.isFinished -> 0L
+                renderPending || pendingMoves.isNotEmpty() || !fling.isFinished -> 0L
                 surfaceAttached && handle != 0L -> InkNative.nativeNextSceneFrame(handle)
                 else -> -1L
             }

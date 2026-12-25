@@ -1,15 +1,17 @@
 use ink_core::{ImageAnimation, ImageFit};
+use ink_runtime::Jobs;
 use std::{
     ffi::{CString, c_char, c_int, c_void},
     os::fd::AsRawFd,
     ptr::NonNull,
-    sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}, mpsc::{SyncSender, sync_channel}},
+    sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 
 const IMAGE_DECODER_SUCCESS: c_int = 0;
 const IMAGE_DECODER_FINISHED: c_int = -10;
 const BITMAP_FORMAT_RGBA_8888: c_int = 1;
+const BITMAP_ALPHA_OPAQUE: c_int = 1;
 
 const ASSET_MODE_BUFFER: c_int = 3;
 
@@ -51,6 +53,7 @@ unsafe extern "C" {
     -> *const AImageDecoderHeaderInfo;
     fn AImageDecoderHeaderInfo_getWidth(info: *const AImageDecoderHeaderInfo) -> i32;
     fn AImageDecoderHeaderInfo_getHeight(info: *const AImageDecoderHeaderInfo) -> i32;
+    fn AImageDecoderHeaderInfo_getAlphaFlags(info: *const AImageDecoderHeaderInfo) -> c_int;
     fn AImageDecoder_setAndroidBitmapFormat(decoder: *mut AImageDecoder, format: i32) -> c_int;
     fn AImageDecoder_setTargetSize(decoder: *mut AImageDecoder, width: i32, height: i32) -> c_int;
     fn AImageDecoder_getMinimumStride(decoder: *mut AImageDecoder) -> usize;
@@ -134,6 +137,7 @@ pub(super) fn decode(
     .min(1.0);
     let width = (source_width as f64 * scale).round().max(1.0) as u32;
     let height = (source_height as f64 * scale).round().max(1.0) as u32;
+    let opaque = unsafe { AImageDecoderHeaderInfo_getAlphaFlags(header) } == BITMAP_ALPHA_OPAQUE;
     let format = unsafe {
         AImageDecoder_setAndroidBitmapFormat(decoder.0.as_ptr(), BITMAP_FORMAT_RGBA_8888)
     };
@@ -174,9 +178,9 @@ pub(super) fn decode(
     }
     let animated = unsafe { AImageDecoder_isAnimated(decoder.0.as_ptr()) };
     if !animated {
-        return Ok((width, height, rgba(decoded, stride, width), None));
+        return Ok((width, height, rgba(decoded, stride, width, opaque), None));
     }
-    let pixels = rgba(decoded.clone(), stride, width);
+    let pixels = rgba(decoded.clone(), stride, width, opaque);
     let info = FrameInfo(
         NonNull::new(unsafe { AImageDecoderFrameInfo_create() })
             .ok_or_else(|| "Android returned no frame information".to_owned())?,
@@ -201,7 +205,7 @@ pub(super) fn decode(
     Ok((width, height, pixels, animation))
 }
 
-fn rgba(decoded: Vec<u8>, stride: usize, width: u32) -> Vec<u8> {
+fn rgba(decoded: Vec<u8>, stride: usize, width: u32, opaque: bool) -> Vec<u8> {
     let mut pixels = if stride == width as usize * 4 {
         decoded
     } else {
@@ -211,7 +215,9 @@ fn rgba(decoded: Vec<u8>, stride: usize, width: u32) -> Vec<u8> {
         }
         pixels
     };
-    unpremultiply(&mut pixels);
+    if !opaque {
+        unpremultiply(&mut pixels);
+    }
     pixels
 }
 
@@ -351,28 +357,17 @@ impl Animation {
         }))
     }
 }
-fn animation_jobs() -> &'static SyncSender<Arc<AnimationState>> {
-    static JOBS: OnceLock<SyncSender<Arc<AnimationState>>> = OnceLock::new();
-    JOBS.get_or_init(|| {
-        let (send, receive) = sync_channel::<Arc<AnimationState>>(32);
-        let receive = Arc::new(Mutex::new(receive));
-        for index in 0..2 {
-            let receive = receive.clone();
-            std::thread::Builder::new().name(format!("ink-animation-{index}")).spawn(move || {
-                loop {
-                    let job = receive.lock().unwrap().recv();
-                    let Ok(state) = job else { break; };
-                    if !state.stopped.load(Ordering::Acquire) {
-                        let mut decoder = state.decoder.lock().unwrap();
-                        if let Some(pixels) = decoder.advance() { *state.pixels.lock().unwrap() = Some(pixels); }
-                        state.finished.store(decoder.finished(), Ordering::Release);
-                    }
-                    state.queued.store(false, Ordering::Release);
-                }
-            }).expect("could not start image animation worker");
-        }
-        send
-    })
+fn animation_jobs() -> &'static Jobs<()> {
+    static JOBS: OnceLock<Jobs<()>> = OnceLock::new();
+    JOBS.get_or_init(|| Jobs::new("ink-animation", 2, 32))
+}
+fn advance(state: &AnimationState) {
+    if !state.stopped.load(Ordering::Acquire) {
+        let mut decoder = state.decoder.lock().unwrap();
+        if let Some(pixels) = decoder.advance() { *state.pixels.lock().unwrap() = Some(pixels); }
+        state.finished.store(decoder.finished(), Ordering::Release);
+    }
+    state.queued.store(false, Ordering::Release);
 }
 impl ImageAnimation for Animation {
     fn finished(&self) -> bool {
@@ -381,9 +376,11 @@ impl ImageAnimation for Animation {
     fn advance(&mut self) -> Option<Arc<[u8]>> {
         let pixels = self.0.pixels.lock().unwrap().take();
         if !self.0.finished.load(Ordering::Acquire)
-            && !self.0.queued.swap(true, Ordering::AcqRel)
-            && animation_jobs().try_send(self.0.clone()).is_err() {
-            self.0.queued.store(false, Ordering::Release);
+            && !self.0.queued.swap(true, Ordering::AcqRel) {
+            let state = self.0.clone();
+            if !animation_jobs().send(move |()| advance(&state)) {
+                self.0.queued.store(false, Ordering::Release);
+            }
         }
         pixels
     }

@@ -1,0 +1,5 @@
+{
+  "transitions": [["\"red\"", "{\"green\":\"walking\"}", "{\"green\":\"flashing\"}", "\"yellow\"", "\"red\"", "{\"green\":\"walking\"}", "\"yellow\"", "\"yellow\""], 5],
+  "invoke": [["done", "10"], ["failed", "too big"]],
+  "children": [2, "stopped"]
+}

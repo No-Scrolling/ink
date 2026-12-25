@@ -1,3 +1,4 @@
-import { createContext } from "./react";
+import type { ReactElement, ReactNode } from "react";
 
-export const ScrollToEndContext = /* @__PURE__ */ createContext<(() => void) | undefined>(undefined);
+/** A list installs this, so it can ask its screen to scroll to the end. */
+export const scrolling: { useScreen?: () => { requests: number; provide: (screen: ReactElement) => ReactNode } } = {};

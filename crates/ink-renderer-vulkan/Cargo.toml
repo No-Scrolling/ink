@@ -6,23 +6,32 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-ab_glyph.workspace = true
-anyhow.workspace = true
+ink-error = { path = "../ink-error" }
 bytemuck.workspace = true
 ink-core = { path = "../ink-core", default-features = false }
+ink-protocol = { path = "../ink-protocol" }
 miniz_oxide.workspace = true
-unicode-segmentation.workspace = true
 image = { workspace = true, optional = true }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Android links its Vulkan loader, which saves finding it at run time.
+[target.'cfg(target_os = "android")'.dependencies]
+ash = { version = "0.38.0", default-features = false, features = ["linked", "std", "debug"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 ash = { version = "0.38.0", default-features = false, features = ["loaded", "std", "debug"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 libloading = { version = "0.8.9", optional = true }
+
+[dev-dependencies]
+ink-core = { path = "../ink-core", features = ["image"] }
 
 [build-dependencies]
 naga = { version = "30.0.1", features = ["spv-out", "wgsl-in"] }
 
 [features]
-image = []
+image = ["ink-core/image"]
+text-input = ["ink-core/text-input"]
 offscreen = ["dep:image", "dep:libloading"]
 perf = ["ink-core/perf"]
 presentation-timing = ["perf"]

@@ -2,11 +2,14 @@
 use ink_core::{Engine, ReactTree, TextEdit};
 use ink_data::{Config, DataHost};
 use ink_protocol::{HostKind, Operation, ReactCommit};
-use ink_runtime::{AppRuntime, Event, EventReceiver, NativeHost, NativeSession, Script};
+use ink_runtime::{Entry, AppRuntime, Event, EventReceiver, NativeHost, NativeSession, Program, Script};
+use ink_test::{compile_program, compiled_engine};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
+    env::consts::DLL_EXTENSION,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
@@ -130,6 +133,7 @@ impl NativeSession for ObservedSession {
 }
 
 struct Assets {
+    path: PathBuf,
     source: String,
     icons: Vec<u8>,
 }
@@ -144,7 +148,38 @@ impl Assets {
         Self {
             source: std::fs::read_to_string(path.join("app.js")).expect("prepare journeys app.js"),
             icons: std::fs::read(path.join("ink-icons-v1.bin")).expect("prepare journeys icons"),
+            path,
         }
+    }
+
+    /// The fixture reads its boot settings while it loads, so they are part of the script.
+    fn script(&self, boot: &Value) -> Script {
+        if compiled_engine() {
+            return Script::Compiled(Program::open(self.compile(boot)).expect("compiled journey"), Entry::App);
+        }
+        // Runtime intrinsics are read-only. Redirect only this benchmark's helper captures
+        // to transparent observers; the originals and all production files remain intact.
+        let observed_source = self
+            .source
+            .replace("__inkPrepareDataSearch", "__inkJourneyPrepareDataSearch")
+            .replace("__inkDataSearch", "__inkJourneyDataSearch");
+        Script::Source(format!(
+            "globalThis.__inkJourneyBoot={boot};\n{SEARCH_OBSERVERS}\n{observed_source}"
+        ))
+    }
+
+    // Compiled apps have no native data search to observe.
+    fn compile(&self, boot: &Value) -> PathBuf {
+        let source = format!("globalThis.__inkJourneyBoot={boot};\n{}", self.source);
+        let mut hash = DefaultHasher::new();
+        source.hash(&mut hash);
+        let bundle = self.path.join(format!("boot-{:016x}.js", hash.finish()));
+        let library = bundle.with_extension(DLL_EXTENSION);
+        if !library.exists() {
+            std::fs::write(&bundle, source).unwrap();
+            compile_program(&bundle, &library, &[]);
+        }
+        library
     }
 }
 
@@ -248,18 +283,10 @@ impl App {
             inner: host(directory),
             calls: calls.clone(),
         });
-        // Runtime intrinsics are read-only. Redirect only this benchmark's helper captures
-        // to transparent observers; the originals and all production files remain intact.
-        let observed_source = assets
-            .source
-            .replace("__inkPrepareDataSearch", "__inkJourneyPrepareDataSearch")
-            .replace("__inkDataSearch", "__inkJourneyDataSearch");
-        let source =
-            format!("globalThis.__inkJourneyBoot={boot};\n{SEARCH_OBSERVERS}\n{observed_source}");
         let (runtime, events) = AppRuntime::spawn_script(
-            Script::Source(source),
+            assets.script(&boot),
             || {},
-            None::<fn() -> anyhow::Result<Script>>,
+            None::<fn() -> ink_error::Result<Script>>,
             Some(native as Arc<dyn NativeHost>),
         )
         .unwrap();
@@ -290,11 +317,11 @@ impl App {
         value["type"] = json!("benchmark");
         let payload = value.to_string();
         assert!(payload.len() < MESSAGE_LIMIT);
-        self.runtime().send(payload).unwrap();
+        self.runtime().send(ink_test::parsed(payload)).unwrap();
     }
     fn refresh(&mut self) {
         for event in self.tree.viewport_events(&mut self.engine).unwrap() {
-            self.runtime().send(event.to_string()).unwrap();
+            self.runtime().send(event).unwrap();
         }
     }
     fn receive(&mut self, event: Event) {
@@ -323,7 +350,7 @@ impl App {
                     }
                 }
             }
-            Event::Message(message) => self.messages.push(serde_json::from_str(&message).unwrap()),
+            Event::Message(message) => self.messages.push(ink_test::posted(&message)),
             Event::Ready => {}
             Event::Error(error) => panic!("journey runtime failed: {error}"),
             Event::Stopped => panic!("runtime stopped before the journey completed"),
@@ -333,8 +360,8 @@ impl App {
         for operation in &commit.0 {
             if let Operation::Create { props, .. } | Operation::Update { props, .. } = operation {
                 if let Some(sequence) = props
-                    .get("text")
-                    .and_then(Value::as_str)
+                    .get(ink_protocol::prop!("text"))
+                    .and_then(ink_protocol::Value::as_str)
                     .and_then(|text| text.strip_prefix("Requested "))
                     .and_then(|number| number.parse::<usize>().ok())
                 {
@@ -358,16 +385,16 @@ impl App {
                     props,
                 } => {
                     let mut publication = Publication::default();
-                    publication.update(props, self.serial);
+                    publication.update(&ink_test::object(props), self.serial);
                     self.preparing_commits += usize::from(!publication.complete);
                     self.lists.insert(*id, publication);
                 }
                 Operation::Update { id, props } => {
                     if let Some(list) = self.lists.get_mut(id) {
-                        list.update(props, self.serial);
+                        list.update(&ink_test::object(props), self.serial);
                         self.preparing_commits += usize::from(!list.complete);
                     }
-                    if let Some(value) = props.get("value").and_then(Value::as_str) {
+                    if let Some(value) = props.get(ink_protocol::prop!("value")).and_then(ink_protocol::Value::as_str) {
                         self.input_ack = Some(value.to_owned());
                     }
                 }
@@ -538,7 +565,7 @@ impl App {
         assert_eq!(request.module(), "ink");
         let message = self
             .tree
-            .route_native_message(request.payload().to_owned())
+            .route_native_message(request.event().expect("an event"))
             .unwrap();
         self.runtime().send(message).unwrap();
     }
@@ -559,7 +586,7 @@ impl App {
         );
         let events = self.tree.input_events(&self.engine);
         assert_eq!(events.len(), 1);
-        self.runtime().send(events[0].to_string()).unwrap();
+        self.runtime().send(events[0].clone()).unwrap();
     }
     fn report(&mut self) -> Value {
         self.messages
@@ -742,9 +769,10 @@ fn local_search(assets: &Assets, count: usize, samples: usize, warmup: usize) ->
         // The second search schedules production cache warming. Wait for its native cursor,
         // rather than assuming a duration or calling the warming primitive ourselves.
         app.wait(|app| {
-            app.messages
-                .iter()
-                .any(|message| message["type"] == "local-cache-ready" && message["rows"] == count)
+            compiled_engine()
+                || app.messages.iter().any(|message| {
+                    message["type"] == "local-cache-ready" && message["rows"] == count
+                })
         });
         let used_before = app
             .messages
@@ -763,11 +791,13 @@ fn local_search(assets: &Assets, count: usize, samples: usize, warmup: usize) ->
         let warm_sample = app.sample(start);
         last = app.verify(&zurich, "Local ZÜRICH", before);
         assert!(
-            app.messages
-                .iter()
-                .filter(|message| message["type"] == "local-cache-used")
-                .count()
-                > used_before,
+            compiled_engine()
+                || app
+                    .messages
+                    .iter()
+                    .filter(|message| message["type"] == "local-cache-used")
+                    .count()
+                    > used_before,
             "cache-ready search must exercise the native data-search guard"
         );
         let report = app.report();
@@ -787,7 +817,7 @@ fn local_search(assets: &Assets, count: usize, samples: usize, warmup: usize) ->
         json!({"name":format!("journey-local-search-unprepared-{count}"),"raw_samples":cold,
             "contracts":{"first_search_uncached":true,"joined_fields":["place","artist"],"independent_odd_ids_verified":true,"final_native_scene":true},"boundaries":boundary}),
         json!({"name":format!("journey-local-search-cache-ready-{count}"),"raw_samples":warm,
-            "contracts":{"native_cache_completion_observed":true,"native_cached_guard_observed":true,"unicode_case_fold_verified":true,"final_publication":last},"boundaries":boundary}),
+            "contracts":{"native_cache_completion_observed":!compiled_engine(),"native_cached_guard_observed":!compiled_engine(),"unicode_case_fold_verified":true,"final_publication":last},"boundaries":boundary}),
     ]
 }
 
@@ -1171,9 +1201,11 @@ fn main() {
         persistence_child(&args[0], Path::new(&args[1]));
         return;
     }
+    let prepare = args == ["--prepare"];
+    let args = if prepare { vec!["1".into(), "0".into()] } else { args };
     assert!(
         (2..=3).contains(&args.len()),
-        "usage: ink-journey-performance SAMPLES WARMUP [1000,5000,10000]"
+        "usage: ink-journey-performance SAMPLES WARMUP [1000,5000,10000] | --prepare"
     );
     let samples: usize = args[0].parse().expect("positive sample count");
     let warmup: usize = args[1].parse().expect("warm-up count");
@@ -1189,6 +1221,15 @@ fn main() {
                 .all(|count| [1000, 5000, 10000].contains(count))
     );
     let assets = Assets::load();
+    if compiled_engine() {
+        let boots = [json!({}), json!({"mode":"seed","value":saved_value()}), json!({"mode":"persisted"})];
+        for boot in boots.into_iter().chain(counts.iter().map(|count| json!({"mode":"local","count":count}))) {
+            assets.compile(&boot);
+        }
+        if prepare {
+            return;
+        }
+    }
     let mut workloads = Vec::new();
     for count in counts {
         for command in ["insert", "delete", "reorder", "resize"] {

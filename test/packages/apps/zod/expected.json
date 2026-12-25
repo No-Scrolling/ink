@@ -1,0 +1,8 @@
+{
+  "parse": [1, "member", "2024-03-01T12:00:00.000Z", false],
+  "issues": [["invalid_type", "id"], ["too_small", "name"], ["invalid_format", "email"], ["invalid_type", "joined"]],
+  "message": "Invalid input: expected string, received number",
+  "pipeline": [3, false, "not ok"],
+  "union": [{ "kind": "square", "side": 2 }, false],
+  "jsonSchema": { "a": { "type": "string" } }
+}

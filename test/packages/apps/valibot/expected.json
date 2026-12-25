@@ -1,0 +1,6 @@
+{
+  "parse": { "name": "Ada", "age": 30, "tags": ["b"] },
+  "issues": [["name", "Required"], ["age", "Invalid integer: Received 1.5"], ["tags.1", "Invalid type: Expected (\"a\" | \"b\") but received \"c\""]],
+  "variants": [true, false],
+  "transforms": [7, false, "No x", { "name": ["Invalid type: Expected string but received 1"] }]
+}

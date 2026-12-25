@@ -1,19 +1,15 @@
 package com.vandam.ink
 
 import android.app.Activity
+import android.graphics.Typeface
 import android.view.ViewGroup
 
 internal fun createTextInputAdapter(
     _activity: Activity,
     _container: ViewGroup,
     _onEdit: TextEditHandler,
-    _typeface: () -> android.graphics.Typeface,
+    _typeface: () -> Typeface,
     _onInset: (Int) -> Unit,
-): TextInputAdapter = object : TextInputAdapter {
-    override fun sync(active: Boolean, action: Int, numeric: Boolean) = Unit
-
-    override fun setLightAppearance(light: Boolean) = Unit
-
-    override fun dismiss() = false
-
-}
+    _requestFrame: () -> Unit,
+    _onPixels: EditorPixelsHandler,
+): TextInputAdapter? = null

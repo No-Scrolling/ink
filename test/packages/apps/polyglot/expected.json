@@ -1,0 +1,4 @@
+{
+  "english": ["Hello, Ada", "1 file", "3 files", "Open", "fallback 1"],
+  "russian": ["1 файл", "3 файла", "5 файлов", "11 файлов", "22 файла"]
+}

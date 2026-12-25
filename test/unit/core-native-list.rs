@@ -1,14 +1,19 @@
 use super::*;
+use serde_json::{Value, json};
 
-fn props(items: Vec<Json>) -> Map<String, Json> {
-    json!({"key":"id", "items":items, "gap":12, "template":json!({
+fn value(json: Value) -> Json {
+    ink_protocol::json::parse(&json.to_string()).unwrap()
+}
+
+fn props(items: Vec<Value>) -> Props {
+    value(json!({"key":"id", "items":items, "gap":12, "template":{
         "id":20,"type":"Stack","props":{"gap":0},"children":[
             {"id":21,"type":"Text","props":{"text":{"$value":0,"path":["label"]},"onPress":true},"children":[]}
         ]
-    }).to_string()}).as_object().unwrap().clone()
+    }})).as_object().unwrap().clone().into()
 }
 
-fn fixture() -> (ReactTree, Engine, Vec<Json>) {
+fn fixture() -> (ReactTree, Engine, Vec<Value>) {
     let mut tree = ReactTree::default();
     let mut engine = Engine::new();
     engine.set_viewport(1080, 1240);
@@ -20,7 +25,7 @@ fn fixture() -> (ReactTree, Engine, Vec<Json>) {
             Operation::Create {
                 id: 1,
                 r#type: HostKind::Screen,
-                props: Map::new(),
+                props: Props::new(),
             },
             Operation::Create {
                 id: 2,
@@ -53,12 +58,13 @@ fn sparse_patch_remeasures_only_the_changed_row() {
     tree.apply(
         ReactCommit(vec![Operation::Update {
             id: 2,
-            props: json!({
+            props: value(json!({
                 "key": "id", "gap": 12, "itemChanges": [{"id":"row-0", "label":changed_label}]
-            })
+            }))
             .as_object()
             .unwrap()
-            .clone(),
+            .clone()
+            .into(),
         }]),
         &mut engine,
     )
@@ -90,9 +96,9 @@ fn sparse_patch_remeasures_only_the_changed_row() {
 #[test]
 fn a_batch_can_insert_and_update_the_same_row_before_layout() {
     let (mut tree, mut engine, _) = fixture();
-    let update = |props: Json| Operation::Update {
+    let update = |props: Value| Operation::Update {
         id: 2,
-        props: props.as_object().unwrap().clone(),
+        props: value(props).as_object().unwrap().clone().into(),
     };
     tree.apply(
         ReactCommit(vec![
@@ -147,17 +153,12 @@ fn keyed_updates_preserve_anchor_identity_and_route_row_actions() {
     let old_y = top + metrics.offset(index) - engine.scroll_offset;
     let root = tree.native_lists[&2].rows[&key].root;
     let text = tree.native_lists[&2].rows[&key].nodes[1];
-    let routed: Json = serde_json::from_str(
-        &tree
-            .route_native_message(
-                json!({"type":"event","id":text,"name":"onPress","args":[]}).to_string(),
-            )
-            .unwrap(),
-    )
-    .unwrap();
+    let routed = tree
+        .route_native_message(value(json!({"type":"event","id":text,"name":"onPress","args":[]})))
+        .unwrap();
     assert_eq!(
         routed,
-        json!({"type":"event","id":21,"name":"onPress","args":[key]})
+        value(json!({"type":"event","id":21,"name":"onPress","args":[key]}))
     );
     items.insert(0, json!({"id":"prepended","label":"Prepended"}));
     tree.apply(
@@ -210,10 +211,10 @@ fn keyed_updates_preserve_anchor_identity_and_route_row_actions() {
 fn boundaries_request_once_and_empty_lists_release_rows() {
     let (mut tree, mut engine, items) = fixture();
     let mut properties = props(items.clone());
-    properties.insert("hasOlder".into(), json!(true));
-    properties.insert("onStartReached".into(), json!(true));
-    properties.insert("onEndReached".into(), json!(true));
-    properties.insert("followEnd".into(), json!(true));
+    properties.insert(prop!("hasOlder"), true.into());
+    properties.insert(prop!("onStartReached"), true.into());
+    properties.insert(prop!("onEndReached"), true.into());
+    properties.insert(prop!("followEnd"), true.into());
     tree.apply(
         ReactCommit(vec![Operation::Update {
             id: 2,
@@ -231,10 +232,9 @@ fn boundaries_request_once_and_empty_lists_release_rows() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["name"], "onEndReached");
     assert!(tree.viewport_events(&mut engine).unwrap().is_empty());
-    properties["items"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id":"last","label":"Last"}));
+    let Some(Json::Array(mut added)) = properties.remove(prop!("items")) else { panic!("no items") };
+    added.push(value(json!({"id":"last","label":"Last"})));
+    properties.insert(prop!("items"), Json::Array(added));
     tree.apply(
         ReactCommit(vec![Operation::Update {
             id: 2,
@@ -247,7 +247,7 @@ fn boundaries_request_once_and_empty_lists_release_rows() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["name"], "onEndReached");
     assert!((engine.scroll_offset - engine.scroll_max).abs() < 1.0);
-    properties.insert("items".into(), json!([]));
+    properties.insert(prop!("items"), Json::Array(Vec::new()));
     tree.apply(
         ReactCommit(vec![Operation::Update {
             id: 2,

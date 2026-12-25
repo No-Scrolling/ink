@@ -1,7 +1,7 @@
 use ink_protocol::Operation;
 use ink_runtime::Event;
 use ink_test::{SceneApp, WAIT, command, next_event};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::Instant;
 
 #[path = "support/canvas.rs"]
@@ -53,7 +53,7 @@ fn compiled_list_scrolls_thousands_of_rows_with_bounded_scene_and_no_js_window_e
 fn changed_captured_state_updates_native_rows_and_their_event_closures() {
     let mut app = list();
     app.runtime
-        .send(json!({"type":"test", "command":"prefix", "value":"B"}).to_string())
+        .send(ink_test::parsed(json!({"type":"test", "command":"prefix", "value":"B"})))
         .unwrap();
     app.pump_until(|app| app.labels().iter().any(|label| label == "B: Item 0"));
     let (_, x, y) = app.visible_label("B: Item 0");
@@ -69,7 +69,7 @@ fn replacing_an_item_in_place_updates_its_row_and_press_without_touching_neighbo
     let mut app = list();
     let revision = app.engine.scene().revision;
     app.runtime
-        .send(json!({"type":"test", "command":"rename", "key":"1", "value":"Renamed"}).to_string())
+        .send(ink_test::parsed(json!({"type":"test", "command":"rename", "key":"1", "value":"Renamed"})))
         .unwrap();
     app.pump_until(|app| app.engine.scene().revision > revision);
     let labels = app.labels();
@@ -117,7 +117,7 @@ fn prepending_and_deleting_above_the_viewport_preserve_the_visible_anchor() {
     );
     let revision = app.engine.scene().revision;
     app.runtime
-        .send(json!({"type":"test", "command":"remove", "key":"new"}).to_string())
+        .send(ink_test::parsed(json!({"type":"test", "command":"remove", "key":"new"})))
         .unwrap();
     app.pump_until(|app| app.engine.scene().revision > revision);
     let patch = app.native_list_update.as_ref().unwrap();
@@ -146,7 +146,7 @@ fn shifting_rows_between_list_edges_preserves_the_visible_anchor_in_one_commit()
     };
     let updates: Vec<_> = commit.0.iter()
         .filter_map(|op| match op {
-            Operation::Update { props, .. } if props.contains_key("keyField") => Some(props),
+            Operation::Update { props, .. } if props.contains_key(ink_protocol::prop!("keyField")) => Some(ink_test::object(props)),
             _ => None,
         })
         .collect();
@@ -182,7 +182,7 @@ fn shifting_rows_toward_the_list_head_removes_before_inserting() {
     };
     let splices: Vec<_> = commit.0.iter()
         .filter_map(|op| match op {
-            Operation::Update { props, .. } => props.get("itemSplice").cloned(),
+            Operation::Update { props, .. } => ink_test::object(props).get("itemSplice").cloned(),
             _ => None,
         })
         .collect();
@@ -248,7 +248,7 @@ fn moving_the_visible_anchor_in_one_splice_batch_matches_full_reconciliation() {
         };
         let updates: Vec<_> = commit.0.iter()
             .filter_map(|op| match op {
-                Operation::Update { props, .. } if props.contains_key("keyField") => Some(props),
+                Operation::Update { props, .. } if props.contains_key(ink_protocol::prop!("keyField")) => Some(ink_test::object(props)),
                 _ => None,
             })
             .collect();
@@ -278,6 +278,70 @@ fn moving_the_visible_anchor_in_one_splice_batch_matches_full_reconciliation() {
     let full_y = move_anchor(false);
     let delta_y = move_anchor(true);
     assert!((full_y - delta_y).abs() <= 1.0);
+}
+
+#[test]
+fn rows_that_change_come_and_go_in_one_update_end_in_the_order_of_the_items() {
+    let mut app = list();
+    let mut seed = 7_u32;
+    let mut random = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % below
+    };
+    let mut items: Vec<(String, String)> = (0..40).map(|id| (format!("n{id}"), format!("Row {id}"))).collect();
+    let mut made = items.len();
+    let mut mixed = 0;
+    for step in 0..300 {
+        for _ in 0..random(3) {
+            let at = random(items.len());
+            items[at].1 = format!("Row {at} of step {step}");
+        }
+        for _ in 0..=random(2) {
+            let at = [0, items.len(), random(items.len())][random(3)];
+            let count = random(3) + 1;
+            if random(2) == 0 && items.len() > 30 {
+                items.drain(at.min(items.len() - count)..(at + count).min(items.len()));
+            } else {
+                items.splice(at..at, (made..made + count).map(|id| (format!("n{id}"), format!("Row {id}"))));
+                made += count;
+            }
+        }
+        if random(12) == 0 {
+            let (from, to) = (random(items.len()), random(items.len()));
+            items.swap(from, to);
+        }
+        items.truncate(60);
+        app.runtime.send(ink_test::parsed(json!({"type":"test", "command":"show",
+            "items":items.iter().map(|(id, label)| json!({"id":id, "label":label})).collect::<Vec<_>>()}))).unwrap();
+        let Event::Commit(commit) = next_event(&app.events, Instant::now() + WAIT) else {
+            panic!("expected a native commit for step {step}");
+        };
+        let sent = |field: &str| commit.0.iter().any(|op| match op {
+            Operation::Update { props, .. } => ink_test::object(props).get(field)
+                .is_some_and(|value| value.as_array().is_none_or(|rows| !rows.is_empty())),
+            _ => false,
+        });
+        mixed += usize::from(sent("itemSplice") && sent("itemChanges"));
+        app.tree.apply(commit, &mut app.engine).unwrap();
+
+        let expected: Vec<_> = items.iter().map(|(_, label)| format!("A: {label}")).collect();
+        let shown = |app: &SceneApp| app.labels().into_iter().filter(|label| label.starts_with("A: ")).collect::<Vec<_>>();
+        app.engine.scroll_by(-f32::MAX);
+        app.refresh();
+        let labels = shown(&app);
+        assert!(labels.len() > 5 && expected.starts_with(&labels), "step {step}: {labels:?} at the start of {expected:?}");
+        app.engine.scroll_by(f32::MAX);
+        app.refresh();
+        let labels = shown(&app);
+        assert!(labels.len() > 5 && expected.ends_with(&labels), "step {step}: {labels:?} at the end of {expected:?}");
+        let (visible, x, y) = app.visible_label("A: ");
+        let index = expected.iter().position(|label| *label == visible).unwrap();
+        let (id, label) = &items[index];
+        assert_eq!(app.tap(x, y), json!({"type":"selected", "key":id, "index":index, "prefix":"A", "label":label}));
+    }
+    assert!(mixed > 50, "only {mixed} updates sent insertions or removals together with changed rows");
 }
 
 #[test]
@@ -371,7 +435,7 @@ fn updating_a_held_rows_closure_preserves_its_press_identity() {
     let (_, x, y) = app.visible_label("A: Item 0");
     app.engine.pointer_down(1, x, y);
     app.runtime
-        .send(json!({"type":"test", "command":"prefix", "value":"B"}).to_string())
+        .send(ink_test::parsed(json!({"type":"test", "command":"prefix", "value":"B"})))
         .unwrap();
     app.pump_until(|app| app.labels().contains(&"B: Item 0".into()));
     assert!(app.engine.pointer_up(1, x, y).activated);
@@ -379,7 +443,7 @@ fn updating_a_held_rows_closure_preserves_its_press_identity() {
     app.runtime
         .send(
             app.tree
-                .route_native_message(request.payload().to_owned())
+                .route_native_message(request.event().expect("an event"))
                 .unwrap(),
         )
         .unwrap();
@@ -395,7 +459,7 @@ fn removing_a_held_row_does_not_activate_its_replacement() {
     let (_, x, y) = app.visible_label("A: Item 0");
     app.engine.pointer_down(1, x, y);
     app.runtime
-        .send(json!({"type":"test", "command":"remove", "key":"0"}).to_string())
+        .send(ink_test::parsed(json!({"type":"test", "command":"remove", "key":"0"})))
         .unwrap();
     app.pump_until(|app| !app.labels().contains(&"A: Item 0".into()));
     assert!(!app.engine.pointer_up(1, x, y).activated);
@@ -423,8 +487,8 @@ fn delayed_react_input_commits_cannot_overwrite_newer_native_keystrokes() {
     assert!(edit(&mut app, "first", 5));
     let first = app.tree.input_events(&app.engine);
     assert_eq!(first.len(), 1);
-    assert_eq!(first[0]["args"], json!(["first", 1]));
-    app.runtime.send(first[0].to_string()).unwrap();
+    assert_eq!(ink_test::json_value(&first[0])["args"], json!(["first", 1]));
+    app.runtime.send(first[0].clone()).unwrap();
     let deadline = std::time::Instant::now() + ink_test::WAIT;
     let delayed_commit = loop {
         match ink_test::next_event(&app.events, deadline) {
@@ -435,21 +499,21 @@ fn delayed_react_input_commits_cannot_overwrite_newer_native_keystrokes() {
     };
     assert!(edit(&mut app, "first🙂", 7));
     let second = app.tree.input_events(&app.engine);
-    assert_eq!(second[0]["args"], json!(["first🙂", 2]));
+    assert_eq!(ink_test::json_value(&second[0])["args"], json!(["first🙂", 2]));
     app.tree.apply(delayed_commit, &mut app.engine).unwrap();
     let context: serde_json::Value =
         serde_json::from_str(&app.engine.text_input_context()).unwrap();
     assert_eq!(context["text"], "first🙂");
     assert_eq!(context["cursor"], 7);
-    app.runtime.send(second[0].to_string()).unwrap();
+    app.runtime.send(second[0].clone()).unwrap();
     app.pump_until(|app| {
         app.labels()
             .iter()
             .any(|label| label.contains("Echo: first🙂"))
     });
     let submitted = app.tree.submit_event(&app.engine).unwrap();
-    assert_eq!(submitted["args"], json!(["first🙂"]));
-    app.runtime.send(submitted.to_string()).unwrap();
+    assert_eq!(ink_test::json_value(&submitted)["args"], json!(["first🙂"]));
+    app.runtime.send(submitted).unwrap();
     assert_eq!(
         ink_test::message(&app.events, |value| value["type"] == "submitted")["value"],
         "first🙂"
@@ -480,7 +544,7 @@ fn gestures() -> SceneApp {
 
 fn deliver(app: &mut SceneApp, expected: &str) {
     let request = app.engine.take_native_request().expect("gesture did not dispatch an event");
-    let routed = app.tree.route_native_message(request.payload().to_owned()).unwrap();
+    let routed = app.tree.route_native_message(request.event().expect("an event")).unwrap();
     app.runtime.send(routed).unwrap();
     let label = format!("Log: {expected}");
     app.pump_until(|app| app.labels().contains(&label));
@@ -560,4 +624,106 @@ fn a_second_tap_calls_on_double_tap_instead_of_on_press() {
     std::thread::sleep(std::time::Duration::from_millis(350));
     assert!(!tap(&mut app, (x, y)));
     assert!(app.engine.take_native_request().is_none());
+}
+
+#[test]
+fn text_with_gestures_can_change_thousands_of_times() {
+    let mut app = gestures();
+    for count in 1..=4000 {
+        command(&app.runtime, "count");
+        let label = format!("Count {count}");
+        app.pump_until(|app| app.labels().contains(&label));
+    }
+
+    let (_, x, y) = app.visible_label("Count ");
+    assert!(!tap(&mut app, (x, y)));
+    assert!(tap(&mut app, (x, y)));
+    deliver(&mut app, "tapped 4000");
+    assert!(drag(&mut app, (x, y), (-60.0, 0.0)));
+    deliver(&mut app, "tapped 4000, swiped left 4000");
+    app.engine.pointer_down(1, x, y);
+    assert!(app.engine.pointer_long_press(1, x, y).activated);
+    app.engine.pointer_up(1, x, y);
+    deliver(&mut app, "tapped 4000, swiped left 4000, held 4000");
+}
+
+struct Parts {
+    seed: u32,
+    made: usize,
+}
+
+impl Parts {
+    fn random(&mut self, below: usize) -> usize {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        self.seed as usize % below
+    }
+
+    fn make(&mut self, depth: usize) -> Value {
+        self.made += 1;
+        let kind = if depth == 0 { "stack" } else { ["stack", "text", "extra", "hidden"][self.random(4)] };
+        let mut part = json!({"id":format!("p{}", self.made), "kind":kind, "label":format!("Part {}", self.made), "press":self.random(2) == 0});
+        let children: Vec<_> = if kind == "stack" && depth < 4 { (0..self.random(4) + 1).map(|_| self.make(depth + 1)).collect() } else { Vec::new() };
+        part["children"] = json!(children);
+        for _ in 0..3 { self.change_property(&mut part); }
+        part
+    }
+
+    fn change_property(&mut self, part: &mut Value) {
+        let (name, values) = [
+            ("gap", json!([null, 0, 12, 40])), ("size", json!([null, 20, 28, 45])), ("weight", json!([null, "light", "regular"])),
+            ("align", json!([null, "start", "center", "end"])), ("lines", json!([null, 1, 2])), ("press", json!([true, false])),
+            ("label", json!(["Short", "", "A longer label that needs more than one line of the screen when its text is large"])),
+        ][self.random(7)].clone();
+        let value = values[self.random(values.as_array().unwrap().len())].clone();
+        if value.is_null() { part.as_object_mut().unwrap().remove(name); } else { part[name] = value; }
+    }
+
+    fn change(&mut self, part: &mut Value, depth: usize) {
+        if self.random(3) == 0 { self.change_property(part); }
+        if part["kind"] != "stack" { return; }
+        let children = part["children"].as_array_mut().unwrap();
+        match self.random(8) {
+            0 if depth < 4 => { let at = self.random(children.len() + 1); children.insert(at, self.make(depth + 1)); }
+            1 if !children.is_empty() => { children.remove(self.random(children.len())); }
+            2 if !children.is_empty() => { let (from, to) = (self.random(children.len()), self.random(children.len())); children.swap(from, to); }
+            _ => {}
+        }
+        for child in children { if self.random(2) == 0 { self.change(child, depth + 1); } }
+    }
+}
+
+#[test]
+fn an_updated_screen_is_the_one_that_its_last_state_makes_from_nothing() {
+    let mut app = SceneApp::new("updates");
+    let mut parts = Parts { seed: 11, made: 0 };
+    let mut part = parts.make(0);
+    let mut taps = 0;
+    for step in 1..400 {
+        parts.change(&mut part, 0);
+        app.runtime.send(ink_test::parsed(json!({"type":"test", "command":"show", "part":part, "step":step}))).unwrap();
+        let shown = |app: &mut SceneApp, fresh: usize| {
+            let label = format!("Step {step} fresh {fresh}");
+            app.pump_until(|app| app.labels().contains(&label));
+            let scene = app.engine.scene();
+            let text: Vec<_> = scene.text.iter().filter(|run| !run.text.starts_with("Step ")).cloned().collect();
+            (text, scene.quads.clone(), scene.scroll_max)
+        };
+        let updated = shown(&mut app, step - 1);
+        // What is pressed must know the newest step, whichever elements changed to bring it.
+        let pressed = app.engine.scene().text.iter().filter(|run| run.text == "Short").map(|run| (run.rect.x + 1.0, run.rect.y + run.rect.height / 2.0)).next();
+        if let Some((x, y)) = pressed.filter(|(_, y)| *y < 1100.0) {
+            app.engine.tap(x, y);
+            if let Some(request) = app.engine.take_native_request() {
+                let routed = app.tree.route_native_message(request.event().expect("an event")).unwrap();
+                app.runtime.send(routed).unwrap();
+                assert_eq!(ink_test::message(&app.events, |value| value["type"] == "selected")["step"], step);
+                taps += 1;
+            }
+        }
+        command(&app.runtime, "again");
+        assert_eq!(updated, shown(&mut app, step), "step {step} shows {part}");
+    }
+    assert!(taps > 20, "only {taps} presses reached a part");
 }

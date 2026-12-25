@@ -11,7 +11,9 @@ mod export;
 mod header;
 mod output;
 mod process;
+mod program;
 mod quality;
+mod trace;
 mod watch;
 mod web;
 
@@ -25,7 +27,9 @@ use ink_compiler::Project;
 fn main() {
     output::initialise();
     if let Err(error) = run() {
-        if !error.is::<output::ReportedError>() {
+        if let Some(ink_compiler::Problems(problems)) = error.downcast_ref() {
+            problems.iter().for_each(output::error);
+        } else if !error.is::<output::ReportedError>() {
             output::error(format!("{error:#}"));
         }
         std::process::exit(1);
@@ -173,6 +177,9 @@ fn run() -> Result<()> {
                     return Err(error);
                 }
             };
+            if profile == android::Profile::Release {
+                output::tree_permissions("Permissions", &android::permissions(&project)?, false);
+            }
             let size = fs::metadata(&output_path)?.len();
             let relative = output_path
                 .strip_prefix(project.root())
@@ -193,6 +200,9 @@ fn run() -> Result<()> {
             let device = android::select_device(device.as_deref())?;
             println!("{} · logs · {}\n", project.name(), device.name());
             android::stream_logs(&device, project.package(), resources)
+        }
+        InkCommand::Trace { log, device, symbols, all } => {
+            trace::run(cli.directory.as_deref(), log.as_deref(), device.as_deref(), symbols.as_deref(), all)
         }
         InkCommand::Header { screenshots, out } => {
             let project = load_project(cli.directory.as_deref())?;
@@ -329,6 +339,10 @@ fn show_info(project: &Project) -> Result<()> {
         capabilities
     };
     output::tree_root_field("Capabilities (cached)", capabilities, false);
+    if let Some(app) = &app {
+        let heading = if app.development { "Permissions (cached development build)" } else { "Permissions (cached)" };
+        output::tree_permissions(heading, &android::permissions(project)?, false);
+    }
     let device = device
         .map(|device| {
             let remembered = if remembered.as_deref() == Some(&device.serial) {
@@ -383,7 +397,7 @@ fn file_size(bytes: u64) -> String {
     }
 }
 
-fn load_project(directory: Option<&Path>) -> Result<Project> {
+pub(crate) fn load_project(directory: Option<&Path>) -> Result<Project> {
     Project::load(find_config(directory)?)
 }
 

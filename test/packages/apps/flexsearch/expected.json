@@ -1,0 +1,4 @@
+{
+  "index": [[1, 2], [2], [], false],
+  "document": [{ "field": "title", "result": [1] }, { "field": "body:text", "result": [2] }]
+}

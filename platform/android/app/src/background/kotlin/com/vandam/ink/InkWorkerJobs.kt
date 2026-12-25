@@ -34,7 +34,9 @@ internal object InkWorkerJobs {
     @Synchronized
     fun collect(context: Context) {
         val scheduler = context.getSystemService(JobScheduler::class.java).forNamespace(NAMESPACE)
-        val retained = scheduler.allPendingJobs.mapNotNull { it.extras.getString("workerBundle") }.toSet() + liveBundles.values
+        // Releases pin nothing, and delete what an earlier release pinned.
+        val retained = if (!BuildConfig.DEBUG) emptySet()
+            else scheduler.allPendingJobs.mapNotNull { it.extras.getString("workerBundle") }.toSet() + liveBundles.values
         java.io.File(context.filesDir, "ink-workers").listFiles()?.forEach { file ->
             val digest = file.name.removeSuffix(".js")
             if (file.name.endsWith(".js") && digest.matches(Regex("[a-f0-9]{64}")) && digest !in retained) file.delete()
@@ -99,26 +101,10 @@ internal object InkWorkerJobs {
         val scheduler = context.getSystemService(JobScheduler::class.java).forNamespace(NAMESPACE)
         val existing = scheduler.allPendingJobs
         val matching = existing.filter { it.extras.getString("key") == key }
-        val workerBytes = InkWorker.currentBundle(context)
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(workerBytes)
-            .joinToString("") { "%02x".format(it) }
-        val pinned = java.io.File(context.filesDir, "ink-workers/$digest.js")
-        pinned.parentFile!!.mkdirs()
-        if (!pinned.exists()) {
-            val atomic = android.util.AtomicFile(pinned)
-            val stream = atomic.startWrite()
-            try {
-                stream.write(workerBytes)
-                atomic.finishWrite(stream)
-            } catch (error: Exception) {
-                atomic.failWrite(stream)
-                throw error
-            }
-        }
+        val digest = if (BuildConfig.DEBUG) pin(context) else null
 
         val extras = PersistableBundle().apply {
-            putString("workerBundle", digest)
-
+            if (digest != null) putString("workerBundle", digest)
             putString("key", key)
             putString("task", task)
             putString("input", encodedInput)
@@ -146,6 +132,27 @@ internal object InkWorkerJobs {
         check(scheduler.schedule(build(id(false), false)) == JobScheduler.RESULT_SUCCESS) { "Android rejected the task" }
         InkWorkerState.record(context, extras, "queued")
         collect(context)
+    }
+
+    /** Keeps the development worker a job was queued with, so that a reload does not change it. */
+    private fun pin(context: Context): String {
+        val workerBytes = requireNotNull(InkWorker.currentBundle(context))
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(workerBytes)
+            .joinToString("") { "%02x".format(it) }
+        val pinned = java.io.File(context.filesDir, "ink-workers/$digest.js")
+        pinned.parentFile!!.mkdirs()
+        if (!pinned.exists()) {
+            val atomic = android.util.AtomicFile(pinned)
+            val stream = atomic.startWrite()
+            try {
+                stream.write(workerBytes)
+                atomic.finishWrite(stream)
+            } catch (error: Exception) {
+                atomic.failWrite(stream)
+                throw error
+            }
+        }
+        return digest
     }
 
     @Synchronized

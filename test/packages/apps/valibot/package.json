@@ -1,0 +1,1 @@
+{ "name": "packages-valibot", "private": true, "dependencies": { "ink": "workspace:*" } }

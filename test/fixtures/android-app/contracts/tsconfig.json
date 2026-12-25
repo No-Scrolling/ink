@@ -10,5 +10,5 @@
     "lib": ["ES2022"],
     "types": ["ink/runtime-types", "react"]
   },
-  "include": ["app/**/*.tsx", "app/**/*.ts"]
+  "include": ["app/**/*.tsx", "*.ts", "*.tsx"]
 }

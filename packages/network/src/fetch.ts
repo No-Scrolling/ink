@@ -1,6 +1,8 @@
-import { ReadableStream, type ReadableStreamDefaultReader } from "web-streams-polyfill";
-import { Blob, FormData, multipart, parseFormData, nativeBlob, nativeBlobParts } from "./blob";
-import { URL, URLSearchParams } from "whatwg-url";
+import { ReadableStream, type ReadableStreamDefaultReader } from "./streams/readable";
+import { Blob, blobSource, forms, nativeBlob, nativeBlobParts } from "./blob";
+import type { FormData } from "./form";
+import { Source, sourceOf, streamOf } from "./source";
+import { URL, URLSearchParams } from "./url";
 import { requestHttp } from "./http";
 import { callNative } from "ink/native";
 
@@ -57,84 +59,87 @@ export class Headers implements Iterable<[string, string]> {
 }
 
 type BodyInput = string | ArrayBuffer | ArrayBufferView | URLSearchParams | Blob | FormData | ReadableStream<Uint8Array>;
-function bodyStream(input: BodyInput | null | undefined): ReadableStream<Uint8Array> | null {
+/** A form is sent as the multipart blob which it is when the request or response is made. */
+const encoded = <T>(body: T) => (forms.encode?.(body) ?? body) as Exclude<T, FormData> | Blob;
+function bodySource(input: BodyInput | Source | null | undefined): Source | null {
   if (input == null) return null;
-  if (input instanceof ReadableStream) return input;
-  if (input instanceof FormData) return multipart(input).stream();
-  if (input instanceof Blob) return input.stream();
-  return new Blob([input instanceof URLSearchParams ? String(input) : input]).stream();
+  if (input instanceof Source) return input;
+  if (input instanceof ReadableStream) return sourceOf(input);
+  if (input instanceof Blob) return blobSource(input);
+  // A form has already become a blob.
+  return blobSource(new Blob([input instanceof URLSearchParams ? String(input) : input as Exclude<typeof input, FormData>]));
 }
-class Body {
-  protected data: ReadableStream<Uint8Array> | null;
+const takeBody = Symbol();
+export class Body {
+  /** Defined by `./body-stream`. */
+  declare readonly body: ReadableStream<Uint8Array> | null;
   protected bodySignal?: AbortSignal;
   protected nativeBlob?: Blob;
-  #disturbed = new WeakSet<ReadableStream<Uint8Array>>();
+  #source: Source | null;
+  #stream?: ReadableStream<Uint8Array>;
+  // Reads the stream again. It comes with the stream, so that a release without one has no reader for it.
+  #reread?: () => Source;
+  #used = false;
+  // The bytes are being read, or were moved to another body, without `body`.
+  #held = false;
+  #lock?: ReadableStreamDefaultReader<Uint8Array>;
+  #failure?: { error: unknown };
   protected get contentType(): string { return ""; }
-  constructor(input?: BodyInput | null, signal?: AbortSignal) { this.data = this.track(bodyStream(input)); this.bodySignal = signal; this.nativeBlob = input instanceof Blob ? input : undefined; }
-  protected track(source: ReadableStream<Uint8Array> | null): ReadableStream<Uint8Array> | null {
-    if (!source) return null;
-    const disturbed = this.#disturbed;
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    const stream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        disturbed.add(stream);
-        reader ??= source.getReader();
-        try {
-          const chunk = await reader.read();
-          if (chunk.done) { reader.releaseLock(); controller.close(); }
-          else controller.enqueue(chunk.value);
-        } catch (error) { reader.releaseLock(); controller.error(error); }
-      },
-      cancel(reason) { disturbed.add(stream); return reader ? reader.cancel(reason) : source.cancel(reason); },
-    }, { highWaterMark: 0 });
-    return stream;
+  constructor(input?: BodyInput | Source | null, signal?: AbortSignal) { this.#source = bodySource(input); this.bodySignal = signal; this.nativeBlob = input instanceof Blob ? input : undefined; }
+  protected get hasBody() { return this.#source !== null; }
+  openBody(): ReadableStream<Uint8Array> | null {
+    if (this.#source === null) return null;
+    if (this.#stream) return this.#stream;
+    this.#reread = () => sourceOf(this.#stream!, true);
+    if (!this.#used) return this.#stream = streamOf(this.#source, stream => { if (stream === this.#stream) this.#used = true; });
+    this.#stream = new ReadableStream<Uint8Array>({ start: controller => this.#failure ? controller.error(this.#failure.error) : controller.close() });
+    if (this.#held) this.#lock = this.#stream.getReader();
+    return this.#stream;
   }
-  get body() { return this.data; }
-  get bodyUsed() { return this.data !== null && this.#disturbed.has(this.data); }
+  get bodyUsed() { return this.#used; }
+  #assertUnused() {
+    if (this.#used || this.#stream?.locked) throw new TypeError("HTTP body has already been consumed");
+  }
+  #claim(): Source | null {
+    this.#assertUnused();
+    if (this.#source === null) return null;
+    this.#used = this.#held = true;
+    return this.#stream ? this.#reread!() : this.#source;
+  }
   protected copyBody() {
-    if (this.bodyUsed || this.data?.locked) throw new TypeError("HTTP body has already been consumed");
-    if (!this.data) return null;
-    const [original, copy] = this.data.tee();
-    this.data = this.track(original);
+    this.#assertUnused();
+    if (this.#source === null) return null;
+    const [original, copy] = this.openBody()!.tee();
+    this.#stream = undefined;
+    this.#source = sourceOf(original);
     return copy;
   }
-  protected transferBody() {
-    if (this.bodyUsed || this.data?.locked) throw new TypeError("HTTP body has already been consumed");
-    if (this.data !== null) this.#disturbed.add(this.data);
-  }
-  protected takeBody(): ReadableStream<Uint8Array> | null {
-    this.transferBody();
-    if (!this.data) return null;
-    const reader = this.data.getReader();
-    return new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          const chunk = await reader.read();
-          if (chunk.done) { reader.releaseLock(); controller.close(); }
-          else controller.enqueue(chunk.value);
-        } catch (error) { reader.releaseLock(); controller.error(error); }
-      },
-      async cancel(reason) { try { await reader.cancel(reason); } finally { reader.releaseLock(); } },
-    }, { highWaterMark: 0 });
-  }
+  /** Moves the body out, for a request which carries it onwards. */
+  [takeBody](): Source | null { return this.#claim(); }
+  protected adoptBody(source: Source | null) { this.#source = source; }
   async bytes(): Promise<Uint8Array<ArrayBuffer>> {
     this.bodySignal?.throwIfAborted();
-    this.transferBody();
-    if (!this.data) return new Uint8Array();
-    const reader = this.data.getReader();
+    const source = this.#claim();
+    if (!source) return new Uint8Array();
     const chunks: Uint8Array[] = [];
     let size = 0;
     try {
       for (;;) {
         this.bodySignal?.throwIfAborted();
-        const { value, done } = await reader.read();
+        const { value, done } = await source.read();
         if (done) break;
         size += value.byteLength;
         if (size > 16 * 1024 * 1024) throw new RangeError("Buffered HTTP body exceeds 16 MiB; consume response.body incrementally");
         chunks.push(value);
       }
-    } catch (error) { await reader.cancel(error).catch(() => {}); throw error; }
-    finally { reader.releaseLock(); }
+    } catch (error) {
+      this.#failure = { error };
+      await source.cancel(error).catch(() => {});
+      throw error;
+    } finally {
+      this.#held = false;
+      this.#lock?.releaseLock();
+    }
     const bytes = new Uint8Array(size);
     let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
@@ -144,12 +149,12 @@ class Body {
   async text(): Promise<string> { return new TextDecoder().decode(await this.bytes()); }
   async json(): Promise<unknown> { return JSON.parse(await this.text()); }
   async blob() {
-    if (this.nativeBlob) { this.bodySignal?.throwIfAborted(); this.transferBody(); return this.nativeBlob; }
+    if (this.nativeBlob) { this.bodySignal?.throwIfAborted(); await this[takeBody]()?.cancel(); return this.nativeBlob; }
     return new Blob([await this.bytes()], { type: this.contentType });
   }
-  async formData() { return parseFormData(await this.bytes(), this.contentType); }
+  async formData(): Promise<FormData> { return forms.parse!(await this.bytes(), this.contentType); }
 }
-function setContentType(headers: Headers, body: BodyInput | null | undefined) {
+function setContentType(headers: Headers, body: BodyInput | Source | null | undefined) {
   if (headers.has("content-type")) return;
   if (typeof body === "string") headers.set("content-type", "text/plain;charset=UTF-8");
   else if (body instanceof Blob && body.type) headers.set("content-type", body.type);
@@ -170,12 +175,12 @@ export class Request extends Body {
   readonly credentials: "omit" | "same-origin" | "include";
   constructor(input: string | URL | Request, init: Init = {}) {
     const original = input instanceof Request ? input : undefined;
-    const supplied = init.body ?? original?.body;
-    const body = supplied instanceof FormData ? multipart(supplied) : supplied;
+    const inherited = init.body == null ? original : undefined;
+    const body = encoded(init.body);
     const signal = init.signal ?? original?.signal ?? new AbortController().signal;
     super(body, signal);
-    requestBodies.set(this, body instanceof ReadableStream ? (init.body == null && original ? requestBodies.get(original) : undefined)
-      : body == null ? undefined : body instanceof Blob ? body : new Blob([body instanceof URLSearchParams ? String(body) : body]));
+    requestBodies.set(this, inherited ? requestBodies.get(inherited)
+      : body == null || body instanceof ReadableStream ? undefined : body instanceof Blob ? body : new Blob([body instanceof URLSearchParams ? String(body) : body]));
     const url = new URL(original?.url ?? String(input));
     if (url.username || url.password) throw new TypeError("HTTP URLs cannot contain credentials");
     this.url = url.href;
@@ -183,7 +188,7 @@ export class Request extends Body {
     if (!token.test(method) || ["CONNECT", "TRACE", "TRACK"].includes(method.toUpperCase())) throw new TypeError("Invalid HTTP method");
     if (["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"].includes(method.toUpperCase())) method = method.toUpperCase();
     this.method = method;
-    if ((method === "GET" || method === "HEAD") && this.data !== null) throw new TypeError("GET and HEAD requests cannot have a body");
+    if ((method === "GET" || method === "HEAD") && (this.hasBody || inherited?.hasBody)) throw new TypeError("GET and HEAD requests cannot have a body");
     this.headers = new Headers(init.headers ?? original?.headers);
     setContentType(this.headers, body);
     this.signal = signal;
@@ -191,7 +196,7 @@ export class Request extends Body {
     if (!["follow", "error", "manual"].includes(this.redirect)) throw new TypeError("Invalid redirect mode");
     this.credentials = init.credentials ?? original?.credentials ?? "same-origin";
     if (!["omit", "same-origin", "include"].includes(this.credentials)) throw new TypeError("Invalid credentials mode");
-    if (init.body == null && original) this.data = this.track(original.takeBody());
+    if (inherited) this.adoptBody(inherited[takeBody]());
   }
   protected get contentType() { return this.headers.get("content-type") ?? ""; }
   clone() {
@@ -208,12 +213,13 @@ export class Response extends Body {
   readonly url: string;
   readonly redirected: boolean;
   readonly type = "default";
-  constructor(body?: BodyInput | null, init: ResponseOptions = {}) {
-    body = body instanceof FormData ? multipart(body) : body;
+  constructor(body?: BodyInput | null, init?: ResponseOptions);
+  constructor(body?: BodyInput | Source | null, init: ResponseOptions = {}) {
+    body = encoded(body);
     super(body, init.signal);
     this.status = init.status ?? 200;
     if (!Number.isInteger(this.status) || this.status < 200 || this.status > 599) throw new RangeError("Invalid HTTP response status");
-    if ([204, 205, 304].includes(this.status) && this.data !== null) throw new TypeError("This HTTP status cannot have a body");
+    if ([204, 205, 304].includes(this.status) && this.hasBody) throw new TypeError("This HTTP status cannot have a body");
     this.statusText = init.statusText ?? "";
     if (/[\r\n\u0100-\uffff]/.test(this.statusText)) throw new TypeError("Invalid HTTP status text");
     this.headers = new Headers(init.headers);
@@ -260,7 +266,7 @@ export async function fetch(input: string | URL | Request, init?: Init): Promise
   let method = request.method;
   const headers = new Headers(request.headers);
   const replay = requestBodies.get(request);
-  let body = request.body;
+  let body = request[takeBody]();
   for (let redirects = 0; ; redirects++) {
     request.signal.throwIfAborted();
     if (!["https:", "http:", "file:"].includes(url.protocol)) throw new TypeError("Unsupported network protocol");
@@ -288,7 +294,7 @@ export async function fetch(input: string | URL | Request, init?: Init): Promise
         for (const name of ["content-type", "content-length", "content-encoding", "content-language", "content-location"]) headers.delete(name);
       }
       if (body !== null) {
-        body = replay?.stream() ?? null;
+        body = replay ? blobSource(replay) : null;
         if (body === null) throw new TypeError("Cannot replay a streaming upload after an HTTP redirect");
       }
       url = next;
@@ -296,7 +302,7 @@ export async function fetch(input: string | URL | Request, init?: Init): Promise
     }
     const responseBody = method === "HEAD" || [204, 205, 304].includes(result.status) ? null : result.body;
     if (responseBody === null) await result.body?.cancel();
-    const response = new Response(responseBody, { status: result.status, statusText: result.statusText, headers: responseHeaders, url: result.url, redirected: redirects > 0, signal: request.signal });
+    const response = new Response(responseBody as BodyInput | null, { status: result.status, statusText: result.statusText, headers: responseHeaders, url: result.url, redirected: redirects > 0, signal: request.signal });
     Object.defineProperty(response, "type", { value: "basic" });
     immutableHeaders.add(response.headers);
     return response;

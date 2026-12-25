@@ -1,8 +1,13 @@
-use ink_core::{Engine, ReactIcon, ReactTree};
+use ink_core::{Engine, IconShape, ReactIcon, ReactTree};
 use serde_json::{Value, json};
 
 /// Lays out `tree` (nested [type, props, children] triples under a root) and returns the text
 /// runs' rectangles, so layouts with and without gesture handlers can be compared.
+fn commit(operations: Value) -> ink_protocol::ReactCommit {
+    let value = ink_protocol::json::parse(&operations.to_string()).unwrap();
+    ink_protocol::ReactCommit::from_value(value).unwrap()
+}
+
 fn layout(root: Value) -> (Engine, Vec<(String, [f32; 4])>) {
     let mut engine = Engine::new();
     engine.set_viewport(1080, 1240);
@@ -17,7 +22,7 @@ fn layout(root: Value) -> (Engine, Vec<(String, [f32; 4])>) {
         for child in node[2].as_array().into_iter().flatten() { add(child, id, next, operations); }
     }
     add(&root, 0, &mut next, &mut operations);
-    ReactTree::default().apply(serde_json::from_value(json!(operations)).unwrap(), &mut engine).unwrap();
+    ReactTree::default().apply(commit(json!(operations)), &mut engine).unwrap();
     let runs = engine.scene().text.iter()
         .map(|run| (run.text.to_string(), [run.rect.x, run.rect.y, run.rect.width, run.rect.height]))
         .collect();
@@ -46,7 +51,7 @@ fn a_long_press_on_a_stack_does_not_also_press() {
     engine.pointer_down(1, x, y);
     assert!(engine.pointer_long_press(1, x, y).activated, "a hold in empty space is a long press");
     let request = engine.take_native_request().unwrap();
-    assert!(request.payload().contains("\"onLongPress\""), "{}", request.payload());
+    assert_eq!(request.event().unwrap()["name"].as_str(), Some("onLongPress"));
     engine.pointer_up(1, x, y);
     assert!(engine.take_native_request().is_none(), "a long press does not also press");
 }
@@ -57,21 +62,21 @@ fn a_long_press_in_the_back_swipe_edge_reaches_the_stack() {
     engine.set_viewport(1080, 1240);
     engine.set_viewport_scale(1.0);
     // A navigator that can go back claims the left edge for its back swipe.
-    let back = ReactIcon { name: "arrow_back_ios".into(), filled: false, id: 1, width: 1, height: 1, pixels: vec![255] };
+    let back = ReactIcon { name: "arrow_back_ios".into(), filled: false, shape: IconShape::new(1, &[]).unwrap() };
     let mut tree = ReactTree::with_icons(&ReactIcon::encode(&[back]).unwrap()).unwrap();
-    tree.apply(serde_json::from_value(json!([
+    tree.apply(commit(json!([
         {"op":"create","id":1,"type":"Navigator","props":{"onBack":true}},
         {"op":"insert","id":1,"parent":0},
         {"op":"create","id":2,"type":"Stack","props":{"onLongPress":true}},
         {"op":"insert","id":2,"parent":1},
         {"op":"create","id":3,"type":"Text","props":{"text":"page"}},
         {"op":"insert","id":3,"parent":2},
-    ])).unwrap(), &mut engine).unwrap();
+    ])), &mut engine).unwrap();
     let (x, y) = (10.0, 600.0);
     engine.pointer_down(1, x, y);
     assert!(engine.pointer_long_press(1, x, y).activated, "a hold at the left edge is a long press");
     let request = engine.take_native_request().unwrap();
-    assert!(request.payload().contains("\"onLongPress\""), "{}", request.payload());
+    assert_eq!(request.event().unwrap()["name"].as_str(), Some("onLongPress"));
 }
 
 #[test]
@@ -118,7 +123,7 @@ fn a_stretched_stack_takes_swipes_and_long_presses_across_its_whole_width() {
     engine.pointer_down(1, x, y);
     assert!(engine.pointer_long_press(1, x, y).activated, "a hold in empty space is a long press");
     let request = engine.take_native_request().unwrap();
-    assert!(request.payload().contains("\"onLongPress\""), "{}", request.payload());
+    assert_eq!(request.event().unwrap()["name"].as_str(), Some("onLongPress"));
     engine.pointer_up(1, x, y);
     assert!(engine.take_native_request().is_none(), "a long press does not also press");
 }

@@ -40,7 +40,7 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
 
     override fun warm() {
         executor.execute { runCatching { engine } }
-        offline.resume()
+        if (BuildConfig.INK_IMAGE_ENABLED) offline.resume()
     }
 
     private val streamTransport = lazy { InkFetchStreams(context, engine, executor, handler) }
@@ -62,11 +62,11 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
             sockets.execute(requestId, operation, payload, complete)
             return
         }
-        if (operation.startsWith("images-")) {
+        if (BuildConfig.INK_IMAGE_ENABLED && operation.startsWith("images-")) {
             offline.execute(operation, payload, complete)
             return
         }
-        if (operation != IMAGE_OPERATION) {
+        if (!BuildConfig.INK_IMAGE_ENABLED || operation != IMAGE_OPERATION) {
             complete(protocol("Unknown network operation: $operation"))
             return
         }
@@ -80,11 +80,16 @@ private class InkNetworkAdapter(private val context: Context, cacheName: String?
             return
         }
         lookups.add(requestId)
-        executor.execute {
-            if (!lookups.remove(requestId)) return@execute
+        fun lookup() {
+            if (!lookups.remove(requestId)) return
             val saved = offline.file(url)
             if (saved != null) complete(NativeResult.File(saved.path, deleteAfterRead = false))
             else startRequest(requestId, url, complete)
+        }
+        executor.execute {
+            val pending = offline.pending(url)
+            if (pending == null) lookup()
+            else pending.thenRunAsync({ lookup() }, executor)
         }
     }
 

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Gives a new worktree what Git leaves out of it: the dependencies, and the main checkout's copy of test262.
+# T3 Code runs this through t3.json.
+set -eu
+cd "$(dirname "$0")/.."
+bun install --frozen-lockfile
+
+main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+tests=test/conformance/test262
+# `-c` clones on APFS, which takes no space until a file changes.
+if [ -d "$main/$tests" ] && [ ! -e "$tests" ]; then cp -cR "$main/$tests" "$tests"; fi

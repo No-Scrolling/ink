@@ -1,0 +1,8 @@
+{
+  "pipeline": [4, 16, 36, 64, 100],
+  "chunking": [[["a", "b", "c"], ["d", "e", "f"], ["g"]], [0, 1, 3, 6, 10], 500500],
+  "concurrent": [[30, 1, 10], 5, 3, [1, 2, 2, 3, 3, 3]],
+  "errorsAndRelease": [[1, 2, 6], ["open", "close"], [1, 2, 4, 8, 16]],
+  "transactions": [0, 105, true, "abort"],
+  "txQueue": [3, 3, 1]
+}

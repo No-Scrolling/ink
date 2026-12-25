@@ -1,206 +1,99 @@
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::{Arc, mpsc::TrySendError},
-};
+//! Commits from compiled apps, in the form that `program/README.md` describes.
+//! Limits, accounting and errors match the object walk QuickJS uses.
+use ink_protocol::{Decoder, HostKind, Operation, Props, ReactCommit};
 
-use ink_protocol::{Operation, ReactCommit};
-use rquickjs::{Array, Ctx, Exception, FromJs, Function, Object, Result, TypedArray, Value};
+use crate::{MAX_MESSAGE_BYTES, bridge::Thrown};
 
-use crate::{Event, EventSink, MAX_MESSAGE_BYTES};
+/// A delta can include explicit defaults that the old full props omitted.
+pub(crate) const RESET_ALLOWANCE: usize = br##"{"stroke":"#ffffff","strokeWidth":1}"##.len();
 
-pub(crate) fn install(
-    ctx: &Ctx<'_>,
-    events: EventSink,
-    failed: Rc<RefCell<bool>>,
-) -> Result<()> {
-    ctx.globals().set(
-        "__inkCommit",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, batch: Array<'_>| {
-            ensure_open(&ctx, &failed)?;
-            let (commit, bytes) = read(batch)?;
-            send(&ctx, &events, &failed, commit, bytes)
-        })?,
-    )
-}
-
-fn ensure_open(ctx: &Ctx<'_>, failed: &Rc<RefCell<bool>>) -> Result<()> {
-    if *failed.borrow() {
-        return Err(Exception::throw_message(
-            ctx,
-            "native commit delivery failed; reload the runtime",
-        ));
+pub(crate) fn check_size(bytes: usize) -> Result<(), Thrown> {
+    if bytes > MAX_MESSAGE_BYTES {
+        return Err(Thrown::Range("native message is too large".into()));
     }
     Ok(())
 }
 
-fn send(
-    ctx: &Ctx<'_>,
-    events: &EventSink,
-    failed: &Rc<RefCell<bool>>,
-    commit: ReactCommit,
-    bytes: usize,
-) -> Result<()> {
-    events
-        .try_send_sized(Event::Commit(commit), bytes)
-        .map_err(|error| {
-            *failed.borrow_mut() = true;
-            Exception::throw_message(
-                ctx,
-                match error {
-                    TrySendError::Full(_) => "busy: native event queue is full",
-                    TrySendError::Disconnected(_) => "unavailable: native event queue is closed",
-                },
-            )
-        })
+// Use the old JSON lower bound for message admission to keep large paths compatible.
+pub(crate) fn path_message_bytes(pairs: usize) -> usize {
+    pairs * b"0,0,".len()
 }
 
-fn read(batch: Array<'_>) -> Result<(ReactCommit, usize)> {
-    let ctx = batch.ctx();
-    let mut bytes = batch.len().saturating_mul(32);
-    let mut extra_queue_bytes = 0;
-    check_size(ctx, bytes)?;
-    let mut operations = Vec::with_capacity(batch.len());
-    for item in batch.iter::<Object>() {
-        let item = item?;
-        let op: String = item.get("op")?;
-        operations.push(match op.as_str() {
-            "create" => {
-                let kind: String = item.get("type")?;
-                Operation::Create {
-                    id: item.get::<_, Id>("id")?.0,
-                    r#type: serde_json::from_value(serde_json::Value::String(kind))
-                        .map_err(|error| Exception::throw_type(ctx, &error.to_string()))?,
-                    props: json(ctx, &item, "props", &mut bytes)?,
-                }
-            }
-            "update" => Operation::Update {
-                id: item.get::<_, Id>("id")?.0,
-                props: json(ctx, &item, "props", &mut bytes)?,
+/// Returns the commit and the bytes it occupies in the event queue.
+pub(crate) fn decode(source: &[u8]) -> Result<(ReactCommit, usize), Thrown> {
+    let mut source = Decoder::new(source);
+    let mut operations = Vec::new();
+    let (mut bytes, mut extra_queue_bytes) = (0_usize, 0);
+    while let kind @ 1.. = source.byte().map_err(refused)? {
+        let id = |source: &mut Decoder| source.varint().map(|id| id as usize).map_err(refused);
+        bytes = bytes.saturating_add(32);
+        let operation = match kind {
+            1 => Operation::Create {
+                id: id(&mut source)?,
+                r#type: source.string().map_err(refused).map(|kind| HostKind::from_name(&kind))?
+                    .ok_or_else(|| Thrown::Type("unknown React component".into()))?,
+                props: props(&mut source, &mut bytes, 0)?,
             },
-            "canvaspath" => {
-                let id = item.get::<_, Id>("id")?.0;
-                let create = item.get::<_, Option<bool>>("create")?.unwrap_or(false);
-                let mut style_bytes = 0;
-                let props = json(ctx, &item, "props", &mut style_bytes)?;
-                // A delta can include explicit defaults that the old full props omitted.
-                let reset_allowance = br##"{"stroke":"#ffffff","strokeWidth":1}"##.len();
-                bytes = bytes.saturating_add(style_bytes.saturating_sub(reset_allowance));
-                check_size(ctx, bytes)?;
-                let points = item.get::<_, Option<TypedArray<f32>>>("points")?
-                    .map(|points| path_points(ctx, points, &mut bytes, &mut extra_queue_bytes))
-                    .transpose()?;
+            2 => Operation::Update { id: id(&mut source)?, props: props(&mut source, &mut bytes, 0)? },
+            3 => {
+                let id = id(&mut source)?;
+                let create = source.byte().map_err(refused)? != 0;
+                // One more than their number, or 0 without any.
+                let points = match source.varint().map_err(refused)? {
+                    0 => None,
+                    pairs => {
+                        let points = source.points(pairs - 1).map_err(refused)?;
+                        let message_bytes = path_message_bytes(points.len());
+                        bytes = bytes.saturating_add(message_bytes);
+                        extra_queue_bytes += size_of_val(&*points) - message_bytes;
+                        if !points.iter().flatten().all(|value| value.is_finite()) {
+                            return Err(Thrown::Type("CanvasPath points must be finite numbers".into()));
+                        }
+                        Some(points.into())
+                    }
+                };
                 if create && points.is_none() {
-                    return Err(Exception::throw_type(ctx, "CanvasPath requires points"));
+                    return Err(Thrown::Type("CanvasPath requires points".into()));
                 }
-                Operation::CanvasPath { id, create, points, props }
+                Operation::CanvasPath { id, create, points, props: props(&mut source, &mut bytes, RESET_ALLOWANCE)? }
             }
-            "insert" => Operation::Insert {
-                id: item.get::<_, Id>("id")?.0,
-                parent: item.get::<_, Id>("parent")?.0,
-                before: item.get::<_, Option<Id>>("before")?.map(|id| id.0),
-            },
-            "remove" => Operation::Remove {
-                id: item.get::<_, Id>("id")?.0,
-                parent: item.get::<_, Id>("parent")?.0,
-            },
-            "hidden" => Operation::Hidden {
-                id: item.get::<_, Id>("id")?.0,
-                value: item.get("value")?,
-            },
-            "text" => {
-                let changes: Array = item.get("changes")?;
-                let count = changes.len() / 2;
-                if changes.len() % 2 != 0 {
-                    return Err(Exception::throw_type(ctx, "invalid text batch length"));
+            4 => {
+                let (mut ids, mut values) = (Vec::new(), Vec::new());
+                for _ in 0..source.varint().map_err(refused)? {
+                    ids.push(id(&mut source)?);
+                    let text = source.string().map_err(refused)?;
+                    bytes = bytes.saturating_add(16 + text.len());
+                    values.push(text);
                 }
-                bytes = bytes.saturating_add(count.saturating_mul(16));
-                check_size(ctx, bytes)?;
-                let mut ids = Vec::with_capacity(count);
-                let mut texts = Vec::with_capacity(count);
-                for index in (0..changes.len()).step_by(2) {
-                    ids.push(changes.get::<Id>(index)?.0);
-                    let encoded = changes.get::<rquickjs::String>(index + 1)?.to_cstring()?;
-                    // CString owns this byte range until the compact copy is made.
-                    let data = unsafe {
-                        std::slice::from_raw_parts(encoded.as_ptr().cast::<u8>(), encoded.len())
-                    };
-                    let text = std::str::from_utf8(data)?;
-                    bytes = bytes.saturating_add(text.len());
-                    check_size(ctx, bytes)?;
-                    texts.push(ink_protocol::SmolStr::new(text));
-                }
-                Operation::Text { ids, values: texts }
+                Operation::Text { ids, values }
             }
-            _ => return Err(Exception::throw_type(ctx, "unknown React operation")),
-        });
+            5 => Operation::Insert {
+                id: id(&mut source)?,
+                parent: id(&mut source)?,
+                before: Some(id(&mut source)?).filter(|&before| before != 0),
+            },
+            6 => Operation::Remove { id: id(&mut source)?, parent: id(&mut source)? },
+            7 => Operation::Hidden { id: id(&mut source)?, value: source.byte().map_err(refused)? != 0 },
+            _ => return Err(refused(ink_protocol::DecodeError::Malformed)),
+        };
+        check_size(bytes)?;
+        operations.push(operation);
     }
+    source.finish().map_err(refused)?;
     Ok((ReactCommit(operations), bytes + extra_queue_bytes))
 }
 
-fn path_points<'js>(
-    ctx: &Ctx<'js>,
-    points: TypedArray<'js, f32>,
-    bytes: &mut usize,
-    extra_queue_bytes: &mut usize,
-) -> Result<Arc<[[f32; 2]]>> {
-    let raw = points.as_raw()
-        .ok_or_else(|| Exception::throw_type(ctx, "CanvasPath points buffer is detached"))?;
-    if raw.len() % size_of::<[f32; 2]>() != 0 {
-        return Err(Exception::throw_type(ctx, "CanvasPath points must be x, y pairs"));
-    }
-    // Use the old JSON lower bound for message admission to keep large paths compatible.
-    let pair_count = raw.len() / size_of::<[f32; 2]>();
-    let message_bytes = pair_count * b"0,0,".len();
-    *bytes = bytes.saturating_add(message_bytes);
-    check_size(ctx, *bytes)?;
-    *extra_queue_bytes += raw.len() - message_bytes;
-    // QuickJS cannot run between getting this pointer and copying the view.
-    let data = unsafe { raw.as_ref() };
-    let (coordinates, _) = data.as_chunks::<4>();
-    let pairs: Arc<[[f32; 2]]> = coordinates.as_chunks::<2>().0.iter()
-        .map(|&[x, y]| [f32::from_ne_bytes(x), f32::from_ne_bytes(y)])
-        .collect();
-    if !pairs.iter().flatten().all(|value| value.is_finite()) {
-        return Err(Exception::throw_type(ctx, "CanvasPath points must be finite numbers"));
-    }
-    Ok(pairs)
+/// Adds the length of an operation's properties to `bytes`, but for the first `free`.
+fn props(source: &mut Decoder, bytes: &mut usize, free: usize) -> Result<Props, Thrown> {
+    let start = source.position();
+    let props = source.props().map_err(refused)?;
+    *bytes = bytes.saturating_add((source.position() - start).saturating_sub(free));
+    Ok(props)
 }
 
-fn json<'js, T: serde::de::DeserializeOwned>(
-    ctx: &Ctx<'js>,
-    item: &Object<'js>,
-    key: &str,
-    bytes: &mut usize,
-) -> Result<T> {
-    let value: Value = item.get(key)?;
-    let encoded = ctx.json_stringify(value)?
-        .ok_or_else(|| Exception::throw_type(ctx, "invalid React JSON value"))?
-        .to_cstring()?;
-    *bytes = bytes.saturating_add(encoded.len());
-    check_size(ctx, *bytes)?;
-    serde_json::from_str(&encoded)
-        .map_err(|error| Exception::throw_type(ctx, &error.to_string()))
-}
-
-fn check_size(ctx: &Ctx<'_>, bytes: usize) -> Result<()> {
-    if bytes > MAX_MESSAGE_BYTES {
-        return Err(Exception::throw_range(ctx, "native message is too large"));
-    }
-    Ok(())
-}
-
-struct Id(usize);
-
-impl<'js> FromJs<'js> for Id {
-    fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Self> {
-        let number = value
-            .as_number()
-            .filter(|number| {
-                number.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(number)
-            })
-            .and_then(|number| usize::try_from(number as u64).ok())
-            .ok_or_else(|| Exception::throw_type(ctx, "invalid React identifier"))?;
-        Ok(Self(number))
+pub(crate) fn refused(error: ink_protocol::DecodeError) -> Thrown {
+    match error {
+        ink_protocol::DecodeError::Malformed => Thrown::Type(error.to_string().into()),
+        ink_protocol::DecodeError::TooDeep => Thrown::Range(error.to_string().into()),
     }
 }

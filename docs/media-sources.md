@@ -33,7 +33,7 @@ For `InkMediaPurpose.PLAYBACK`, return playable, decrypted bytes at exactly the 
 
 If the stream supports seeking, pass a `seek` callback as the last `InkMediaStream` argument. The callback moves the input to an absolute byte position in the playable resource and discards any buffered bytes from its previous position. Ink retains the stream across decoder seeks and closes it when releasing the track. Without this callback, Ink reopens the source for each seek. Downloads always close their streams after each transfer.
 
-For a temporary playback failure, throw `InkMediaRetryException(message, retryAfterMillis, maxRetries)` from `open`. Ink retries the load after that delay, up to the specified limit. The default limit is `3`; `0` fails immediately. Other playback I/O failures use Media3’s default retry delays and limits. A custom load error policy supplied to the media source factory overrides this behaviour.
+For a temporary playback failure, throw `InkMediaRetryException(message, retryAfterMillis, maxRetries)` from `open`. Ink retries the load after that delay, up to the specified limit. The default limit is `3`; `0` fails immediately. Ink retries other playback I/O failures up to three times, after delays of 0, 1 and 2 seconds. It doesn't retry a missing file.
 
 For `InkMediaPurpose.DOWNLOAD`, return the bytes to retain on disc. These may remain encrypted. If the requested content identity matches the current resource, resume at the requested position. Otherwise return position `0` and the new identity; Ink truncates the partial file and restarts.
 

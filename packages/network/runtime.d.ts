@@ -1,5 +1,8 @@
-import type * as Streams from "web-streams-polyfill";
-import type * as URLs from "whatwg-url";
+import type * as Readables from "./src/streams/readable";
+import type * as Writables from "./src/streams/writable";
+import type * as Transforms from "./src/streams/transform";
+import type * as Strategies from "./src/streams/strategies";
+import type * as URLs from "./src/url";
 import type * as Bodies from "./src/blob";
 import type * as HTTP from "./src/fetch";
 import type * as Sockets from "./src/websocket";
@@ -35,19 +38,19 @@ declare global {
   const CloseEvent: typeof Sockets.CloseEvent;
   type CloseEvent = Sockets.CloseEvent;
 
-  const ReadableStream: typeof Streams.ReadableStream;
-  type ReadableStream<R = unknown> = Streams.ReadableStream<R>;
-  const WritableStream: typeof Streams.WritableStream;
-  type WritableStream<W = unknown> = Streams.WritableStream<W>;
-  const TransformStream: typeof Streams.TransformStream;
-  type TransformStream<I = unknown, O = unknown> = Streams.TransformStream<I, O>;
-  const ByteLengthQueuingStrategy: typeof Streams.ByteLengthQueuingStrategy;
-  type ByteLengthQueuingStrategy = Streams.ByteLengthQueuingStrategy;
-  const CountQueuingStrategy: typeof Streams.CountQueuingStrategy;
-  type CountQueuingStrategy = Streams.CountQueuingStrategy;
-  type ReadableStreamDefaultReader<R = unknown> = Streams.ReadableStreamDefaultReader<R>;
-  type ReadableStreamDefaultController<R = unknown> = Streams.ReadableStreamDefaultController<R>;
-  type WritableStreamDefaultWriter<W = unknown> = Streams.WritableStreamDefaultWriter<W>;
-  type WritableStreamDefaultController = Streams.WritableStreamDefaultController;
-  type TransformStreamDefaultController<O = unknown> = Streams.TransformStreamDefaultController<O>;
+  const ReadableStream: typeof Readables.ReadableStream;
+  type ReadableStream<R = unknown> = Readables.ReadableStream<R>;
+  const WritableStream: typeof Writables.WritableStream;
+  type WritableStream<W = unknown> = Writables.WritableStream<W>;
+  const TransformStream: typeof Transforms.TransformStream;
+  type TransformStream<I = unknown, O = unknown> = Transforms.TransformStream<I, O>;
+  const ByteLengthQueuingStrategy: typeof Strategies.ByteLengthQueuingStrategy;
+  type ByteLengthQueuingStrategy = Strategies.ByteLengthQueuingStrategy;
+  const CountQueuingStrategy: typeof Strategies.CountQueuingStrategy;
+  type CountQueuingStrategy = Strategies.CountQueuingStrategy;
+  type ReadableStreamDefaultReader<R = unknown> = Readables.ReadableStreamDefaultReader<R>;
+  type ReadableStreamDefaultController<R = unknown> = Readables.ReadableStreamDefaultController<R>;
+  type WritableStreamDefaultWriter<W = unknown> = Writables.WritableStreamDefaultWriter<W>;
+  type WritableStreamDefaultController = Writables.WritableStreamDefaultController;
+  type TransformStreamDefaultController<O = unknown> = Transforms.TransformStreamDefaultController<O>;
 }

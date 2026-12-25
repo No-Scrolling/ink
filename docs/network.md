@@ -7,20 +7,24 @@ Use `@ink/network` for `fetch`, response streams, `Blob`, `File`, `FormData` and
 
 Import it in each module that uses these APIs.
 
-Android uses the system `HttpEngine` for fetch, uploads and remote images.
-WebSockets retain OkHttp because `HttpEngine` has no WebSocket API. Ink includes
-the WebSocket transport when surviving app or dependency code refers to
-`WebSocket`. Access through a dynamic `globalThis` lookup also retains it.
-Apps that only use Ink's HTTP APIs omit OkHttp and Okio. MapLibre retains its
-own transitive OkHttp dependency for maps. Native code or code that supplies its own
-runtime lookups can declare the capability explicitly:
+Android uses the system `HttpEngine` for fetch, uploads and remote images. `HttpEngine`
+has no WebSocket API, so Ink has its own small client. Ink includes it when surviving
+app or dependency code refers to `WebSocket`. Access through a dynamic `globalThis`
+lookup also retains it. Native code or code that supplies its own runtime lookups can
+declare the capability explicitly:
 
 ```toml
 capabilities = ["web-sockets"]
 ```
 
-Downloads, authentication and LightOS push use Android URL connections. Media3
-playback keeps its existing data sources. These transports do not require OkHttp.
+Downloads, authentication and LightOS push use Android URL connections. Audio
+playback uses Android URL connections too. Maps bring their own transport, OkHttp.
+
+### What a release includes
+
+A release build includes a web API when the app or one of its dependencies writes its name, either as code or as a string. Byte streams, piping, `tee`, `ReadableStream.from` and form encoding follow the same rule. A name that appears only after `typeof` still reports `"function"`, but its implementation stays out. Code that assembles a global name at run time, such as `globalThis["Web" + "Socket"]`, cannot reach that API in a release.
+
+Ink parses URLs in Rust, following the [URL Standard](https://url.spec.whatwg.org/), and implements streams itself, following the [Streams Standard](https://streams.spec.whatwg.org/).
 
 `URL` converts internationalised host names to ASCII synchronously using UTS #46.
 Conversion is nontransitional: `ß` remains distinct from `ss`. It checks
@@ -29,12 +33,6 @@ bidirectional text and joiners without enforcing DNS lengths or hyphen placement
 Android and host tools, including CLI exports, use the same Unicode data bundled
 with Ink. Support for newly assigned characters can change when Ink updates that
 data. Invalid punycode labels are rejected, as in Ink's previous URL implementation.
-
-The URL regression fixtures compare 1,014 WPT URL parsing and host setter cases
-against frozen results from the previous `whatwg-url` 14.2.0/tr46 parser. Both
-split and inline web runtimes run the comparison through QuickJS and Ink's native
-IDNA function. See `test/fixtures/runtime/split-web/update-url-cases.ts` for the
-pinned upstream revision and snapshot procedure.
 
 For services that require unencrypted HTTP, opt in explicitly in `ink.toml`:
 
@@ -158,7 +156,9 @@ There is no browser origin sandbox. npm HTTP clients must work without browser o
 
 ## WebSocket connections
 
-`WebSocket` supports WSS, subprotocols, text and binary messages, `binaryType`, and open, message, error and close events. Idle sockets wait for native events without polling.
+`WebSocket` supports WSS, subprotocols, text and binary messages, `binaryType`, and open, message, error and close events. Messages are compressed when the server supports it. Idle sockets wait for native events without polling.
+
+Closing a socket before it opens sends an error event, then a close event with code `1006`, as in browsers.
 
 Unencrypted `ws://` is restricted to loopback hosts (`localhost`, `127.0.0.1`, `::1`) and requires a debug build or the `network-cleartext` capability. Remote sockets require WSS.
 

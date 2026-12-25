@@ -38,10 +38,14 @@ import { useEffect, useState } from "react";
 import { Stack, Text } from "ink";
 import { defineOverlay } from "@ink/overlays";
 
+function currentTime() {
+  return new Date().toLocaleTimeString([], { timeStyle: "short" });
+}
+
 function LockScreen({ battery }: { battery: number }) {
-  const [time, setTime] = useState(() => new Date().toLocaleTimeString([], { timeStyle: "short" }));
+  const [time, setTime] = useState(currentTime);
   useEffect(() => {
-    const timer = setInterval(() => setTime(new Date().toLocaleTimeString([], { timeStyle: "short" })), 1000);
+    const timer = setInterval(() => setTime(currentTime()), 1000);
     return () => clearInterval(timer);
   }, []);
   return (
@@ -191,6 +195,8 @@ Overlays can use local React state, bundled images, Store, secure storage, authe
 `hide()` removes the window. With the accessibility host, the overlay's runtime stays loaded until the service stops, so showing it again only adds the window. With the application host, hiding releases the runtime and stops the service.
 
 Android can stop the process; Ink does not automatically restore a dismissed or terminated overlay. After the phone restarts, Android starts the accessibility service only once the user unlocks the phone for the first time.
+
+A release build compiles the overlay entry to a program of its own, which runs beside the app.
 
 During `ink dev`, the overlay loads the latest compiled overlay code when its runtime starts. To reload it, hide the overlay with the application host, or turn the accessibility service off and on with the accessibility host.
 

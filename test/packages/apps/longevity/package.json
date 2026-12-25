@@ -1,0 +1,1 @@
+{ "name": "packages-longevity", "private": true, "dependencies": { "ink": "workspace:*" } }

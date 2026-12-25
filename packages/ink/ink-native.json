@@ -1,33 +1,8 @@
 {
   "version": 1,
   "modules": {
-    "src/image.ts": [
-      "image",
-      "network"
-    ],
-    "src/input.ts": [
-      "text-input"
-    ],
-    "src/playing.ts": [
-      "image",
-      "network",
-      "ui-playing"
-    ],
     "src/external.ts": [
       "external"
-    ],
-    "src/native-list.ts": [
-      "ui-lists"
-    ],
-    "src/list.ts": [
-      "ui-lists"
-    ],
-    "src/conversation.ts": [
-      "ui-messages",
-      "ui-lists"
-    ],
-    "src/canvas.ts": [
-      "ui-canvas"
     ]
   }
 }

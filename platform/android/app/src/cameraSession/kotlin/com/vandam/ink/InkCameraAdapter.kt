@@ -7,15 +7,6 @@ import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
-import androidx.camera.core.UseCase
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
 import java.io.File
 import org.json.JSONObject
 
@@ -34,14 +25,11 @@ internal fun createCameraAdapter(
 )
 
 internal interface CameraSessionFeature {
-    val useCases: List<UseCase>
-    val capturePreview: View? get() = null
+    val camera: InkCamera
+    /** What the session puts on screen. */
+    val view: View get() = camera.preview
 
     fun image(source: String): NativeResult.Pixels? = null
-
-    fun openCamera(onReady: () -> Unit) = Unit
-
-    fun releaseCamera() = Unit
 
     fun start()
 
@@ -52,11 +40,8 @@ internal interface CameraSessionFeature {
 
 internal interface CameraSessionHost {
     val activity: Activity
-    val preview: PreviewView
     val facing: String
     val flashColour: Int
-
-    fun releaseCamera()
 
     fun rebindCamera()
 
@@ -434,25 +419,10 @@ private class InkCameraAdapter(
         override val activity = this@InkCameraAdapter.activity
         override val facing = recipe.config.optString("facing", "back")
         override val flashColour get() = if (portal?.light == true) Color.WHITE else Color.BLACK
-        override var preview = createPreviewView()
-            private set
         private val previewHost = FrameLayout(activity).apply {
             clipChildren = true
             clipToPadding = true
-            addView(
-                preview,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                ),
-            )
         }
-        private val lifecycleOwner = CameraLifecycleOwner()
-        private val cameraPreview = Preview.Builder().build()
-        private val selector = if (facing == "front") {
-            CameraSelector.DEFAULT_FRONT_CAMERA
-        } else CameraSelector.DEFAULT_BACK_CAMERA
-        private var provider: ProcessCameraProvider? = null
         private var feature: CameraSessionFeature? = null
         private var requestCompleted = false
         private var closed = false
@@ -462,51 +432,31 @@ private class InkCameraAdapter(
             private set
 
         fun open() {
-            cameraPreview.surfaceProvider = preview.surfaceProvider
-            val future = ProcessCameraProvider.getInstance(activity)
-            future.addListener(
-                {
-                    if (closed || session !== this) {
-                        return@addListener
-                    }
-                    val cameraProvider = runCatching { future.get() }.getOrElse { error ->
-                        fail("unavailable", error.message ?: "Camera is unavailable", true)
-                        return@addListener
-                    }
-                    provider = cameraProvider
-                    if (!runCatching {
-                            cameraProvider.hasCamera(selector)
-                        }.getOrDefault(false)
-                    ) {
-                        fail("unavailable", "The requested camera is unavailable", false)
-                        return@addListener
-                    }
-                    val selected = if (recipe.kind == PHOTO) {
-                        createPhotoCaptureFeature(this, photoDirectory)
-                    } else {
-                        createCodeScannerFeature(this, recipe.config)
-                    }
-                    if (selected == null) {
-                        fail("unavailable", "This camera capability is not packaged", false)
-                        return@addListener
-                    }
-                    feature = selected
-                    selected.capturePreview?.let { view ->
-                        previewHost.removeAllViews()
-                        previewHost.addView(view, FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        ))
-                    }
-                    lifecycleOwner.start()
-                    selected.start()
-                    bindCameraAfterLayout {
-                        publish(controller, state(controller, "active"))
-                        completeRequest(NativeResult.Success(""))
-                    }
-                },
-                ContextCompat.getMainExecutor(activity),
-            )
+            val selected = try {
+                if (recipe.kind == PHOTO) {
+                    createPhotoCaptureFeature(this, photoDirectory)
+                } else {
+                    createCodeScannerFeature(this, recipe.config)
+                }
+            } catch (error: IllegalStateException) {
+                fail("unavailable", error.message ?: "Camera is unavailable", false)
+                return
+            }
+            if (selected == null) {
+                fail("unavailable", "This camera capability is not packaged", false)
+                return
+            }
+            feature = selected
+            previewHost.addView(selected.view, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ))
+            selected.start()
+            // The camera waits for its preview's surface, which follows the layout.
+            selected.camera.open {
+                publish(controller, state(controller, "active"))
+                completeRequest(NativeResult.Success(""))
+            }
         }
 
         fun mountPreview(portal: CameraPortal?) {
@@ -531,39 +481,18 @@ private class InkCameraAdapter(
 
         fun execute(operation: String): Boolean = feature?.execute(operation) == true
 
-        override fun releaseCamera() {
-            feature?.releaseCamera()
-            val cameraProvider = provider ?: return
-            val uses = feature?.useCases.orEmpty()
-            cameraProvider.unbind(cameraPreview, *uses.toTypedArray())
+        private fun releaseCamera() {
+            feature?.camera?.release()
         }
 
         override fun rebindCamera() {
             awaitingPreview = true
             releaseCamera()
             reviewing = false
-            if (feature?.capturePreview != null) {
-                feature?.start()
-                updateReview(controller, null)
-                mountPreview(portal?.takeIf { it.controller == controller })
-                bindCameraAfterLayout {}
-                return
-            }
-            (previewHost.parent as? ViewGroup)?.removeView(previewHost)
-            previewHost.removeAllViews()
-            preview = createPreviewView()
-            previewHost.addView(
-                preview,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                ),
-            )
-            cameraPreview.surfaceProvider = preview.surfaceProvider
             feature?.start()
             updateReview(controller, null)
             mountPreview(portal?.takeIf { it.controller == controller })
-            bindCameraAfterLayout {}
+            feature?.camera?.open {}
         }
 
         override fun review(source: String, saving: Boolean) {
@@ -620,8 +549,6 @@ private class InkCameraAdapter(
             }
             closed = true
             feature?.stop()
-            releaseCamera()
-            lifecycleOwner.stop()
             (previewHost.parent as? ViewGroup)?.removeView(previewHost)
             updateReview(controller, null)
             completeRequest(NativeResult.Success(""))
@@ -631,69 +558,6 @@ private class InkCameraAdapter(
             if (session === this) {
                 session = null
             }
-        }
-
-        private fun bindCamera(): Boolean {
-            val cameraProvider = provider ?: return false
-            val useCases = feature?.useCases.orEmpty()
-            return runCatching {
-                cameraProvider.bindToLifecycle(
-                    lifecycleOwner,
-                    selector,
-                    cameraPreview,
-                    *useCases.toTypedArray(),
-                )
-            }.isSuccess
-        }
-
-        private fun bindCameraAfterLayout(onBound: () -> Unit) {
-            val target = feature?.capturePreview ?: preview
-            if (target.isAttachedToWindow && target.isLaidOut && target.width > 0 && target.height > 0) {
-                finishBinding(onBound)
-                return
-            }
-            target.addOnLayoutChangeListener(
-                object : View.OnLayoutChangeListener {
-                    override fun onLayoutChange(
-                        view: View,
-                        left: Int,
-                        top: Int,
-                        right: Int,
-                        bottom: Int,
-                        oldLeft: Int,
-                        oldTop: Int,
-                        oldRight: Int,
-                        oldBottom: Int,
-                    ) {
-                        if (!target.isAttachedToWindow || right <= left || bottom <= top) return
-                        target.removeOnLayoutChangeListener(this)
-                        if (target === (feature?.capturePreview ?: preview)) {
-                            finishBinding(onBound)
-                        }
-                    }
-                },
-            )
-        }
-
-        private fun finishBinding(onBound: () -> Unit) {
-            if (closed || reviewing) {
-                return
-            }
-            val active = feature
-            if (active?.capturePreview != null) {
-                active.openCamera(onBound)
-                return
-            }
-            if (!bindCamera()) {
-                fail("unavailable", "Camera could not be opened", true)
-                return
-            }
-            onBound()
-        }
-
-        private fun createPreviewView() = PreviewView(activity).apply {
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-            scaleType = PreviewView.ScaleType.FILL_CENTER
         }
 
         private fun completeRequest(result: NativeResult) {
@@ -744,29 +608,5 @@ private class InkCameraAdapter(
         private const val REQUEST_CODE = 0xCA
         private val PHOTO_ID =
             Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-    }
-}
-
-private class CameraLifecycleOwner : LifecycleOwner {
-    private val registry = LifecycleRegistry(this)
-
-    override val lifecycle: Lifecycle get() = registry
-
-    fun start() {
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-    }
-
-    fun stop() {
-        if (registry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
-        }
-        if (registry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
-        }
-        if (registry.currentState.isAtLeast(Lifecycle.State.CREATED)) {
-            registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
-        }
     }
 }

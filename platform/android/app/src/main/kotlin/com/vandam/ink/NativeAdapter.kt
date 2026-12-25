@@ -1,5 +1,6 @@
 package com.vandam.ink
 
+import java.nio.charset.StandardCharsets
 import org.json.JSONObject
 
 internal typealias NativeResultHandler = (NativeResult) -> Unit
@@ -10,14 +11,14 @@ private fun resultEnvelope(id: Long) = JSONObject().put("type", "result").put("i
 
 internal fun javascriptResultFits(value: String): Boolean =
     resultEnvelope(9_007_199_254_740_991L).put("value", value).toString()
-        .toByteArray(Charsets.UTF_8).size <= MAX_RESULT_BYTES
+        .toByteArray(StandardCharsets.UTF_8).size <= MAX_RESULT_BYTES
 
 internal fun javascriptResult(id: Long, result: NativeResult): String {
     val response = resultEnvelope(id)
     when (result) {
         is NativeResult.Binary -> response.put("value", result.value)
         is NativeResult.Success -> response.put("value", result.value)
-        is NativeResult.Bytes -> response.put("value", result.value.toString(Charsets.UTF_8))
+        is NativeResult.Bytes -> response.put("value", String(result.value, StandardCharsets.UTF_8))
         is NativeResult.Failure -> response
             .put("kind", result.kind.wireName)
             .put("message", result.message)
@@ -31,7 +32,7 @@ internal fun javascriptResult(id: Long, result: NativeResult): String {
             response.put("kind", "protocol").put("message", "Image results require an image request")
     }
     val message = response.toString()
-    if (message.toByteArray(Charsets.UTF_8).size <= MAX_RESULT_BYTES) return message
+    if (message.toByteArray(StandardCharsets.UTF_8).size <= MAX_RESULT_BYTES) return message
     disposeNativeResult(result)
     return resultEnvelope(id)
         .put("kind", "protocol").put("message", "Native result exceeds the message limit").toString()
@@ -78,21 +79,21 @@ internal interface NativeControllerAdapter : NativeAdapter {
 }
 
 internal sealed interface NativeResult {
-    data class Success(val value: String, val dispose: (() -> Unit)? = null) : NativeResult
+    class Success(val value: String, val dispose: (() -> Unit)? = null) : NativeResult
 
-    data class Binary(val value: String, val bytes: ByteArray) : NativeResult
+    class Binary(val value: String, val bytes: ByteArray) : NativeResult
 
-    data class Bytes(val value: ByteArray) : NativeResult
+    class Bytes(val value: ByteArray) : NativeResult
 
-    data class Pixels(val width: Int, val height: Int, val rgba: ByteArray) : NativeResult
+    class Pixels(val width: Int, val height: Int, val rgba: ByteArray) : NativeResult
 
-    data class File(val path: String, val deleteAfterRead: Boolean = true) : NativeResult
+    class File(val path: String, val deleteAfterRead: Boolean = true) : NativeResult
 
-    data class Asset(val path: String) : NativeResult
+    class Asset(val path: String) : NativeResult
 
     class EncodedImage(val bytes: ByteArray, val size: Int) : NativeResult
 
-    data class Failure(
+    class Failure(
         val kind: NativeErrorKind,
         val message: String,
         val retryable: Boolean,

@@ -12,6 +12,12 @@ test("route matching respects whole segments and decodes each captured parameter
   expect(parameterNames("/notes/[note_id]/[section2]")).toEqual(["note_id", "section2"]);
 });
 
+test("only a bracketed identifier names a parameter", () => {
+  expect(parameterNames("/a-[id]b/[1a]/[]/[a-b]/[[inner]]/[open")).toEqual(["id", "inner"]);
+  expect(matchPath("/[1a]/[id]x", "/value/42")).toBeUndefined();
+  expect(matchPath("/[1a]", "/[1a]")).toEqual({});
+});
+
 test("specificity compares each depth rather than counting all parameters", () => {
   const routes = ["/[root]/about", "/notes/[id]", "/notes/new", "/[root]/[leaf]"];
   expect(routes.sort(comparePaths)).toEqual(["/notes/new", "/notes/[id]", "/[root]/about", "/[root]/[leaf]"]);

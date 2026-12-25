@@ -3,10 +3,13 @@
   "private": true,
   "dependencies": {
     "ink": "workspace:*",
+    "@ink/auth": "workspace:*",
+    "@ink/clipboard": "workspace:*",
+    "@ink/secure-store": "workspace:*",
     "@ink/store": "workspace:*",
     "@ink/network": "workspace:*",
-    "react": "19.2.8",
     "@ink/background": "workspace:*",
-    "@ink/secure-store": "workspace:*"
+    "@ink/overlays": "workspace:*",
+    "react": "19.2.8"
   }
 }

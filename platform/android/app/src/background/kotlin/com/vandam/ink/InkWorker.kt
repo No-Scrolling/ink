@@ -37,7 +37,8 @@ internal class InkWorker(
      * [waitMs] for each message, so a long wait keeps an idle runtime asleep.
      */
     fun serve(waitMs: Long, idle: () -> Unit = {}, receive: (JSONObject) -> Boolean) {
-        val source = this.source ?: if (bundle != null) {
+        // A release has its worker linked into the native library, so it ignores a bundle pinned by an earlier one.
+        val source = if (!BuildConfig.DEBUG) null else this.source ?: if (bundle != null) {
             require(bundle.matches(Regex("[a-f0-9]{64}"))) { "Invalid worker bundle" }
             java.io.File(context.filesDir, "ink-workers/$bundle.js").readBytes()
         } else installedBundle(context)
@@ -47,9 +48,9 @@ internal class InkWorker(
             nativeStop(runtime)
             "Worker is already running or closed"
         }
-        val secureStore by lazy { SecureStoreAdapter(context) }
-        val auth by lazy { AuthAdapter(context) }
-        val connectivity by lazy { ConnectivityAdapter(context) {} }
+        val secureStore by lazy { if (BuildConfig.INK_SECURE_STORE_ENABLED) SecureStoreAdapter(context) else null }
+        val auth by lazy { if (BuildConfig.INK_AUTH_ENABLED) AuthAdapter(context) else null }
+        val connectivity by lazy { if (BuildConfig.INK_CONNECTIVITY_ENABLED) ConnectivityAdapter(context) {} else null }
         var downloads: DownloadsAdapter? = null
         var network: NetworkAdapter? = null
         var toolManager: ToolManagerAdapter? = null
@@ -83,18 +84,18 @@ internal class InkWorker(
                         val module = event.getString("module")
                         val adapter = when (module) {
                             "permissions" -> if (operation == "status" && event.optJSONObject("payload")?.optString("permission") == "notifications") {
-                                notifications ?: createWorkerNotificationsAdapter(context).also { notifications = it }
+                                notifications ?: createWorkerNotificationsAdapter(context).also { notifications = it } ?: disabledNotifications()
                             } else null
-                            "tool-manager" -> toolManager ?: createToolManagerAdapter(context).also { toolManager = it }
-                            "background" -> background ?: createBackgroundAdapter(context).also { background = it }
-                            "notifications" -> notifications ?: createWorkerNotificationsAdapter(context).also { notifications = it }
-                            "location" -> if (operation == "current") location ?: createWorkerLocationAdapter(context).also { location = it } else null
+                            "tool-manager" -> toolManager ?: createToolManagerAdapter(context).also { toolManager = it } ?: disabledToolManager()
+                            "background" -> background ?: createBackgroundAdapter(context).also { background = it } ?: disabledBackground()
+                            "notifications" -> notifications ?: createWorkerNotificationsAdapter(context).also { notifications = it } ?: disabledNotifications()
+                            "location" -> if (operation == "current") location ?: createWorkerLocationAdapter(context).also { location = it } ?: disabledLocation() else null
                             "secure-store" -> secureStore
                             "auth" -> auth
                             "connectivity" -> if (operation == "snapshot") connectivity else null
-                            "downloads" -> downloads ?: createDownloadsAdapter(context) { _, _ -> }.also { downloads = it }
-                            "network" -> network ?: createNetworkAdapter(context, null).also { network = it }
-                            "connections" -> connections ?: createConnectionsAdapter(context, null).also { connections = it }
+                            "downloads" -> downloads ?: createDownloadsAdapter(context) { _, _ -> }.also { downloads = it } ?: disabledDownloads()
+                            "network" -> network ?: createNetworkAdapter(context, null).also { network = it } ?: disabledNetwork()
+                            "connections" -> connections ?: createConnectionsAdapter(context, null).also { connections = it } ?: disabledConnections()
                             else -> null
                         }
                         if (adapter == null || event.has("controller")) {
@@ -119,7 +120,7 @@ internal class InkWorker(
             background?.stop()
             location?.stop()
             network?.stop()
-            auth.close()
+            auth?.close()
             downloads?.stop()
         }
     }
@@ -154,21 +155,23 @@ internal class InkWorker(
     companion object {
         private val handler = Handler(Looper.getMainLooper())
         init { System.loadLibrary("ink_android") }
-        /** The installed worker bundle: bytecode in release builds, source otherwise. */
-        fun installedBundle(context: Context): ByteArray =
-            try { context.assets.open("worker.jsbc") } catch (_: java.io.FileNotFoundException) { context.assets.open("worker.js") }
-                .use { it.readBytes() }
-        /** The worker bundle new work should use: the latest development bundle in debug builds. */
-        fun currentBundle(context: Context): ByteArray {
-            if (!BuildConfig.DEBUG) return installedBundle(context)
+        fun installedBundle(context: Context): ByteArray = context.assets.open("worker.js").use { it.readBytes() }
+        /** The worker bundle new development work should use. A release has none: its worker is compiled in. */
+        fun currentBundle(context: Context): ByteArray? {
+            if (!BuildConfig.DEBUG) return null
             val selected = java.io.File(context.filesDir, "ink-dev/active-worker")
             val generation = selected.takeIf { it.isFile }?.readText()
             val candidate = generation?.takeIf { it.matches(Regex("[0-9]+")) }
                 ?.let { java.io.File(context.filesDir, "ink-dev/$it/worker.js") }
             return candidate?.takeIf { it.isFile }?.readBytes() ?: installedBundle(context)
         }
+        fun isInstalled(context: Context): Boolean =
+            if (BuildConfig.DEBUG) context.assets.list("")?.contains("worker.js") == true
+                || java.io.File(context.filesDir, "ink-dev/active-worker").isFile
+            else nativeHasProgramWorker()
+        @JvmStatic private external fun nativeHasProgramWorker(): Boolean
         @JvmStatic private external fun nativeStart(
-            bundle: ByteArray, assets: android.content.res.AssetManager, storePath: String, filesPath: String,
+            bundle: ByteArray?, assets: android.content.res.AssetManager, storePath: String, filesPath: String,
         ): Long
         @JvmStatic private external fun nativeNext(handle: Long, timeoutMs: Long): String
         @JvmStatic private external fun nativeTakeJavaScriptBytes(handle: Long, id: Long): ByteArray?

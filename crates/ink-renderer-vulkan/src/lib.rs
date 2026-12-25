@@ -1,14 +1,6 @@
-#[cfg(all(target_os = "android", feature = "image"))]
-mod android_image;
-#[cfg(all(target_os = "android", not(feature = "image")))]
-mod android_image {
-    use anyhow::{Result, anyhow};
-
-    pub fn decode(_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-        Err(anyhow!("image decoding is not included in this app"))
-    }
-}
 mod compact;
+#[cfg(feature = "text-input")]
+mod editor;
 mod glyph_atlas;
 #[cfg_attr(target_arch = "wasm32", path = "gpu/web.rs")]
 mod gpu;
@@ -18,6 +10,8 @@ mod system_glyph;
 #[cfg(feature = "perf")]
 pub use compact::{RenderMemoryMetrics, RenderPerfMetrics};
 pub use compact::{RenderOutcome, Renderer};
+#[cfg(feature = "text-input")]
+pub use editor::EditorImage;
 pub use system_glyph::SystemGlyphRequest;
 
 /// Startup timing is opt-in with the existing presentation instrumentation.

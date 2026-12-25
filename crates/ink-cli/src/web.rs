@@ -130,7 +130,7 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
     )?;
     let icon = project
         .android_resources_path()
-        .join("mipmap-xxxhdpi/ic_launcher.png");
+        .join("mipmap-xxhdpi/ic_launcher.png");
     if icon.is_file() {
         fs::copy(&icon, public.join("icon.png"))?;
     }
@@ -173,11 +173,6 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
         process::run_quiet(&mut command, "minifying web/native.js", verbose)?;
     }
     copy_directory(&project.android_assets_path(), &public.join("app"))?;
-    // Static hosts may serve an octet-stream without HTTP compression.
-    let icons = public.join("app/ink-icons-v1.bin");
-    let packed = pack_icons(&fs::read(&icons)?);
-    fs::write(icons.with_extension("rle.deflate"), packed)?;
-    fs::remove_file(icons)?;
     let app = json!({ "name": project.name(), "package": project.package(), "native": native.is_file(), "development": false });
     fs::write(public.join("app/ink-web.json"), serde_json::to_vec(&app)?)?;
     let worker = output_directory.join("src");
@@ -213,23 +208,6 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
         directory.display()
     );
     Ok(())
-}
-
-fn pack_icons(bytes: &[u8]) -> Vec<u8> {
-    // Removing long transparent runs puts repeated mask data within DEFLATE's window.
-    let mut runs = (bytes.len() as u32).to_le_bytes().to_vec();
-    let mut bytes = bytes.iter().copied().peekable();
-    while let Some(byte) = bytes.next() {
-        runs.push(byte);
-        if byte == 0 {
-            let mut following = 0;
-            while following < u8::MAX && bytes.next_if_eq(&0).is_some() {
-                following += 1;
-            }
-            runs.push(following);
-        }
-    }
-    miniz_oxide::deflate::compress_to_vec_zlib(&runs, 9)
 }
 
 // Static assets are served first; only `/__ink/fetch` reaches the Worker.
@@ -356,7 +334,7 @@ fn serve(sdk: &Path, project: &Project, wasm: &Path, port: u16, open: bool) -> R
         .stdin(Stdio::null());
     let icon = project
         .android_resources_path()
-        .join("mipmap-xxxhdpi/ic_launcher.png");
+        .join("mipmap-xxhdpi/ic_launcher.png");
     if icon.is_file() {
         command.arg("--icon").arg(icon);
     }

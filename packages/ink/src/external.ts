@@ -1,13 +1,17 @@
-import { callNative } from "./native";
+import { callNative, postNative } from "./native";
 
-export async function openURL(url: string): Promise<void> {
-  await callNative("external", "open-url", { url }, { timeoutMs: 900_000 });
+// Not async functions: each would be compiled to a state machine only to discard the reply.
+const discard = (): void => {};
+
+export function openURL(url: string): Promise<void> {
+  return callNative("external", "open-url", { url }, { timeoutMs: 900_000 }).then(discard);
 }
 
+/** `openURL` for a pressed link, which has nothing to wait for. */
 export function openLink(url: string): void {
-  void openURL(url).catch(error => console.error("Could not open link", error));
+  postNative("external", "open-url", { url }, 900_000, error => console.error("Could not open link", error));
 }
 
-export async function share(options: { text: string }): Promise<void> {
-  await callNative("external", "share", options, { timeoutMs: 900_000 });
+export function share(options: { text: string }): Promise<void> {
+  return callNative("external", "share", options, { timeoutMs: 900_000 }).then(discard);
 }

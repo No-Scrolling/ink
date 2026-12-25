@@ -201,7 +201,7 @@ private class DownloadStore(private val context: Context) {
     fun schedule() = synchronized(lock) {
         if (worker != null) { lock.notifyAll(); return@synchronized }
         val next = db.rawQuery("SELECT network, MIN(ready_at) FROM downloads WHERE state = 'queued' GROUP BY network", null).use { cursor ->
-            buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getLong(1)) }
+            HashMap<String, Long>().apply { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getLong(1)) }
         }
         val connected = next["connected"]
         val unmeteredAt = next["unmetered"]
@@ -254,7 +254,7 @@ private class DownloadStore(private val context: Context) {
     private fun find(selection: String, argument: String) = query(selection, arrayOf(argument), 1).firstOrNull()
     private fun query(selection: String?, arguments: Array<String>, limit: Int? = null): List<JSONObject> =
         db.query("downloads", columns, selection, arguments, null, null, "rowid", limit?.toString()).use { cursor ->
-            buildList { while (cursor.moveToNext()) add(record(cursor)) }
+            ArrayList<JSONObject>().apply { while (cursor.moveToNext()) add(record(cursor)) }
         }
     private fun record(cursor: Cursor) = JSONObject()
         .put("id", cursor.getString(0)).put("key", cursor.getString(1)).put("url", cursor.getString(2))

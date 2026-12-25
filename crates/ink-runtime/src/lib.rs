@@ -1,15 +1,24 @@
 #[cfg(target_os = "android")]
 pub mod cpu_affinity;
-mod bytecode;
+mod binary;
+mod bridge;
+mod collation;
+mod commit;
+mod compiled;
 mod host;
-mod encoding;
 #[cfg(feature = "network")]
 mod idna;
-mod array;
-mod data_views;
-mod commit;
-mod binary;
+#[cfg(feature = "intl")]
+mod intl;
+#[cfg(feature = "network")]
+mod url;
+mod program;
+mod jobs;
+mod locale;
 mod queue;
+#[cfg(feature = "quickjs")]
+mod quickjs;
+mod script;
 /// Receives runtime events and rearms wake notifications when the queue empties.
 /// Nonblocking consumers must drain to empty or request a drain continuation.
 pub struct EventReceiver {
@@ -40,26 +49,30 @@ impl EventReceiver {
         }
     }
 }
-pub use bytecode::{Script, compile};
 pub use host::{NativeCall, NativeHost, NativeSession, Responder};
+#[cfg(all(target_os = "android", feature = "network"))]
+pub use idna::set_idna;
+#[cfg(all(target_os = "android", feature = "intl"))]
+pub use intl::set_intl;
+pub use jobs::Jobs;
+pub use program::{Entry, Program};
+pub use script::Script;
+pub use ink_protocol::Value;
 
 use std::{
-    cell::RefCell,
-    collections::{BTreeSet, HashMap},
     rc::Rc,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc::{RecvTimeoutError, TrySendError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, anyhow};
-#[cfg(debug_assertions)]
-use rquickjs::CatchResultExt;
-use rquickjs::{Context, Ctx, Exception, Function, Persistent, Runtime, Value};
+use ink_error::{Context as _, Error, Result, error};
+
+use bridge::Bridge;
 
 const CHANNEL_CAPACITY: usize = 256;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -67,26 +80,28 @@ type WebLoader = Box<dyn Fn() -> Result<Script> + Send>;
 
 pub enum Event {
     Ready,
-    Message(String),
+    Message(Value),
     Commit(ink_protocol::ReactCommit),
     Error(String),
     Stopped,
 }
 
 pub(crate) enum Command {
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "quickjs"))]
     EvaluateDevelopment(String),
-    Message(String, Option<Vec<u8>>),
+    /// A value in its binary form, and bytes that go with it.
+    Message(Vec<u8>, Option<Vec<u8>>),
     NativeResult(host::NativeResult),
     LatestMessage(u64),
     Stop,
 }
 
 pub struct AppRuntime {
+    interrupt: compiled::Interrupt,
     commands: queue::Sender<Command>,
     stopped: Arc<AtomicBool>,
     delivery_failed: Arc<Mutex<Option<String>>>,
-    latest_messages: Arc<Mutex<HashMap<u64, queue::Retained<String>>>>,
+    latest_messages: Arc<Mutex<ink_protocol::SmallMap<u64, queue::Retained<Vec<u8>>>>>,
     thread: Option<JoinHandle<()>>,
     binary: binary::Buffers,
     budget: Arc<queue::Budget>,
@@ -113,7 +128,7 @@ impl AppRuntime {
         Self::spawn_script(source.into(), wake, Some(move || load_web().map(Script::from)), None)
     }
 
-    /// Start a runtime from source or bytecode, with an optional loader for the lazy web runtime
+    /// Start a runtime from a script, with an optional loader for the lazy web runtime
     /// and Rust native modules that answer calls before they reach the platform.
     pub fn spawn_script<L: Fn() -> Result<Script> + Send + 'static>(
         script: Script,
@@ -143,9 +158,11 @@ impl AppRuntime {
         let wake = outgoing.wake.clone();
         let stopped = Arc::new(AtomicBool::new(false));
         let cancelled = stopped.clone();
+        let interrupt = compiled::Interrupt::default();
+        let running = interrupt.clone();
         let delivery_failed = Arc::new(Mutex::new(None));
         let failure = delivery_failed.clone();
-        let latest_messages = Arc::new(Mutex::new(HashMap::new()));
+        let latest_messages = Arc::new(Mutex::new(ink_protocol::SmallMap::new()));
         let pending_messages = latest_messages.clone();
         let binary = binary::Buffers::default();
         let binary_runtime = binary.clone();
@@ -164,6 +181,7 @@ impl AppRuntime {
                     load_web,
                     binary_runtime,
                     responder,
+                    running,
                 );
                 pending_messages.lock().unwrap().clear();
                 if let Err(error) = result {
@@ -175,6 +193,7 @@ impl AppRuntime {
             .context("could not start the JavaScript thread")?;
         Ok((
             Self {
+                interrupt,
                 commands,
                 stopped,
                 delivery_failed,
@@ -188,48 +207,45 @@ impl AppRuntime {
         ))
     }
 
-    pub fn send(&self, message: String) -> Result<()> {
-        if message.len() > MAX_MESSAGE_BYTES {
-            return Err(anyhow!("native message exceeds {MAX_MESSAGE_BYTES} bytes"));
-        }
-        if self.stopped.load(Ordering::Acquire) {
-            return Err(anyhow!("JavaScript runtime is closed"));
-        }
+    pub fn send(&self, message: impl Into<Value>) -> Result<()> {
+        let message = self.encode(message.into())?;
         self.enqueue(Command::Message(message, None))
     }
 
-    pub fn send_bytes(&self, message: String, bytes: Vec<u8>) -> Result<()> {
-        anyhow::ensure!(message.len() <= MAX_MESSAGE_BYTES && bytes.len() <= binary::MAX_BYTES, "native binary result is too large");
-        anyhow::ensure!(!self.stopped.load(Ordering::Acquire), "JavaScript runtime is closed");
+    pub fn send_bytes(&self, message: impl Into<Value>, bytes: Vec<u8>) -> Result<()> {
+        ink_error::ensure!(bytes.len() <= binary::MAX_BYTES, "native binary result is too large");
+        let message = self.encode(message.into())?;
         self.enqueue(Command::Message(message, Some(bytes)))
     }
 
     pub fn take_bytes(&self, id: u64) -> Option<Vec<u8>> { self.binary.take(id) }
 
     /// Replace an undelivered message for this key, keeping a single queue entry.
-    pub fn send_latest(&self, key: u64, message: String) -> Result<()> {
-        if message.len() > MAX_MESSAGE_BYTES {
-            return Err(anyhow!("native message exceeds {MAX_MESSAGE_BYTES} bytes"));
-        }
-        if self.stopped.load(Ordering::Acquire) {
-            return Err(anyhow!("JavaScript runtime is closed"));
-        }
-        let mut pending = self.latest_messages.lock().map_err(|_| anyhow!("JavaScript message queue is unavailable"))?;
+    pub fn send_latest(&self, key: u64, message: impl Into<Value>) -> Result<()> {
+        let message = self.encode(message.into())?;
+        let mut pending = self.latest_messages.lock().map_err(|_| error!("JavaScript message queue is unavailable"))?;
         if let Some(previous) = pending.get_mut(&key) {
             let bytes = message.len();
-            return previous.replace(message, bytes).map_err(|_| anyhow!("JavaScript message byte budget is full"));
+            return previous.replace(message, bytes).map_err(|_| error!("JavaScript message byte budget is full"));
         }
         let bytes = message.len();
-        let message = self.budget.retain(message, bytes).map_err(|_| anyhow!("JavaScript message byte budget is full"))?;
+        let message = self.budget.retain(message, bytes).map_err(|_| error!("JavaScript message byte budget is full"))?;
         self.enqueue(Command::LatestMessage(key))?;
         pending.insert(key, message);
         Ok(())
     }
 
+    fn encode(&self, message: Value) -> Result<Vec<u8>> {
+        let message = ink_protocol::encode(&message);
+        ink_error::ensure!(message.len() <= MAX_MESSAGE_BYTES, "native message exceeds {MAX_MESSAGE_BYTES} bytes");
+        ink_error::ensure!(!self.stopped.load(Ordering::Acquire), "JavaScript runtime is closed");
+        Ok(message)
+    }
+
     fn enqueue(&self, command: Command) -> Result<()> {
         let bytes = match &command {
             Command::Message(message, bytes) => message.len() + bytes.as_ref().map_or(0, Vec::len),
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, feature = "quickjs"))]
             Command::EvaluateDevelopment(source) => source.len(),
             _ => 16,
         };
@@ -241,24 +257,25 @@ impl AppRuntime {
                     if let Ok(mut failure) = self.delivery_failed.lock() {
                         *failure = Some(message.into());
                     }
-                    anyhow!(message)
+                    Error::new(message)
                 }
 
-                TrySendError::Disconnected(_) => anyhow!("JavaScript runtime is closed"),
+                TrySendError::Disconnected(_) => error!("JavaScript runtime is closed"),
             })
     }
 
-    /// Queue a source update in a development build; release builds return an error.
+    /// Queue a source update in a development build. Release builds and builds without QuickJS
+    /// return an error.
     pub fn evaluate_development(&self, source: String) -> Result<()> {
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(all(feature = "quickjs", debug_assertions)))]
         {
             let _ = source;
-            Err(anyhow!("development evaluation is unavailable in release runtimes; rebuild the app with precompiled Ink bytecode"))
+            Err(error!("only a development build can evaluate source"))
         }
-        #[cfg(debug_assertions)]
+        #[cfg(all(feature = "quickjs", debug_assertions))]
         {
             if source.len() > 16 * 1024 * 1024 {
-                return Err(anyhow!("development update exceeds 16 MiB"));
+                return Err(error!("development update exceeds 16 MiB"));
             }
             self.enqueue(Command::EvaluateDevelopment(source))
         }
@@ -268,7 +285,9 @@ impl AppRuntime {
     pub fn queue_metrics(&self) -> (usize, usize) { self.budget.metrics() }
 
     pub fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
+        // Compiled programs order their own load of this against the interrupt.
+        self.stopped.store(true, Ordering::SeqCst);
+        self.interrupt.interrupt();
         let _ = self.commands.try_send(Command::Stop, 0);
     }
 }
@@ -283,7 +302,7 @@ impl Drop for AppRuntime {
 }
 
 #[derive(Clone)]
-struct EventSink {
+pub(crate) struct EventSink {
     sender: queue::Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
     wake_pending: Arc<AtomicBool>,
@@ -313,7 +332,7 @@ impl EventSink {
     }
 
     fn try_send(&self, event: Event) -> std::result::Result<(), TrySendError<Event>> {
-        let bytes = match &event { Event::Message(value) | Event::Error(value) => value.len(), _ => 16 };
+        let bytes = match &event { Event::Error(value) => value.len(), _ => 16 };
         self.try_send_sized(event, bytes)
     }
 
@@ -327,9 +346,9 @@ impl EventSink {
 }
 
 #[derive(Default)]
-struct TimerQueue {
-    deadlines: BTreeSet<(Instant, u32)>,
-    by_id: HashMap<u32, Instant>,
+pub(crate) struct TimerQueue {
+    deadlines: ink_protocol::SmallSet<(Instant, u32)>,
+    by_id: ink_protocol::SmallMap<u32, Instant>,
 }
 
 impl TimerQueue {
@@ -343,17 +362,58 @@ impl TimerQueue {
         if let Some(deadline) = self.by_id.remove(&id) { self.deadlines.remove(&(deadline, id)); }
     }
 
-    fn next(&self) -> Option<Instant> { self.deadlines.first().map(|&(deadline, _)| deadline) }
+    fn next(&self) -> Option<Instant> { self.deadlines.iter().next().map(|&(deadline, _)| deadline) }
 
     fn pop_due(&mut self, now: Instant) -> Option<u32> {
-        let &(deadline, id) = self.deadlines.first()?;
+        let &(deadline, id) = self.deadlines.iter().next()?;
         if deadline > now { return None; }
         self.remove(id);
         Some(id)
     }
 }
 
-type Timers = Rc<RefCell<TimerQueue>>;
+/// The JavaScript side of a runtime. Every call happens on the `ink-js` thread.
+pub(crate) trait Engine {
+    /// Run at most `limit` promise jobs and return whether more are pending. Fails once the queue
+    /// is empty if a rejection was never handled.
+    fn run_jobs(&mut self, limit: u32, stopped: &AtomicBool) -> Result<bool>;
+    fn receive(&mut self, message: Vec<u8>, bytes: Option<Vec<u8>>) -> Result<()>;
+    fn resolve(&mut self, result: host::NativeResult) -> Result<()>;
+    fn fire_timer(&mut self, id: u32) -> Result<()>;
+    /// Collect garbage and release memory. Returns whether jobs may be pending.
+    fn collect(&mut self) -> bool;
+    /// Do any housekeeping that is due and return how long until there may be more.
+    fn idle(&mut self) -> Option<Duration> {
+        None
+    }
+    #[cfg(all(debug_assertions, feature = "quickjs"))]
+    fn evaluate_development(&mut self, source: String) -> Result<()>;
+}
+
+fn start(
+    mut script: Script,
+    bridge: Rc<Bridge>,
+    stopped: &Arc<AtomicBool>,
+    load_web: Option<WebLoader>,
+    interrupt: compiled::Interrupt,
+) -> Result<Box<dyn Engine>> {
+    while let Script::Load(load) = script {
+        script = load()?;
+    }
+    if let Script::Compiled(program, entry) = script {
+        return Ok(Box::new(compiled::Compiled::start(program, entry, bridge, stopped, interrupt)?));
+    }
+    #[cfg(feature = "quickjs")]
+    {
+        let engine = quickjs::QuickJs::start(script, bridge, stopped.clone(), load_web)?;
+        Ok(Box::new(engine))
+    }
+    #[cfg(not(feature = "quickjs"))]
+    {
+        let _ = load_web;
+        Err(error!("this runtime was built without QuickJS and only runs compiled apps"))
+    }
+}
 
 fn run(
     source: Script,
@@ -361,165 +421,79 @@ fn run(
     events: EventSink,
     stopped: Arc<AtomicBool>,
     delivery_failed: Arc<Mutex<Option<String>>>,
-    latest_messages: Arc<Mutex<HashMap<u64, queue::Retained<String>>>>,
+    latest_messages: Arc<Mutex<ink_protocol::SmallMap<u64, queue::Retained<Vec<u8>>>>>,
     load_web: Option<WebLoader>,
     binary: binary::Buffers,
     host: Option<(Arc<dyn NativeHost>, Responder)>,
+    interrupt: compiled::Interrupt,
 ) -> Result<()> {
     #[cfg(target_os = "android")]
     let mut work_affinity = cpu_affinity::prefer_performance();
-    let runtime = Runtime::new()?;
-    runtime.set_memory_limit(64 * 1024 * 1024);
-    runtime.set_max_stack_size(if cfg!(target_os = "android") { 512 * 1024 } else { 1024 * 1024 });
-    let interrupted = stopped.clone();
-    runtime.set_interrupt_handler(Some(Box::new(move || interrupted.load(Ordering::Acquire))));
-    let context = Context::full(&runtime)?;
-    let rejections = Rc::new(RefCell::new(
-        HashMap::<Persistent<Value<'static>>, String>::new(),
-    ));
-    let pending = Rc::downgrade(&rejections);
-    runtime.set_host_promise_rejection_tracker(Some(Box::new(
-        move |ctx, promise, reason, handled| {
-            if let Some(pending) = pending.upgrade() {
-                let promise = Persistent::save(&ctx, promise);
-                if handled {
-                    pending.borrow_mut().remove(&promise);
-                } else {
-                    let error = reason
-                        .as_exception()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| format!("Unhandled promise rejection: {reason:?}"));
-                    pending.borrow_mut().insert(promise, error);
-                }
-            }
-        },
-    )));
-    let transport_failed = Rc::new(RefCell::new(false));
-    let timers = Timers::default();
-    let requests = host.map(|(host, responder)| Rc::new(host::Requests::new(host, responder)));
-    install(
-        &context,
-        events.clone(),
-        timers.clone(),
-        transport_failed.clone(),
-        binary,
-        requests.clone(),
-    )?;
-    if let Some(load_web) = load_web {
-        context.with(|ctx| -> rquickjs::Result<()> {
-            ctx.globals().set(
-                "__inkLoadWeb",
-                Function::new(ctx.clone(), move |ctx: Ctx<'_>| {
-                    load_web()
-                        .and_then(|source| bytecode::evaluate(&ctx, source, "ink-web.js"))
-                        .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
-                })?,
-            )
-        })?;
-    }
-    context.with(|ctx| bytecode::evaluate(&ctx, source, "app.js"))?;
+    let requests = host.map(|(host, responder)| host::Requests::new(host, responder));
+    let bridge = Rc::new(Bridge::new(events.clone(), binary, requests));
+    let mut engine = start(source, bridge.clone(), &stopped, load_web, interrupt)?;
     events
         .try_send(Event::Ready)
-        .map_err(|_| anyhow!("native event queue is unavailable"))?;
+        .map_err(|_| error!("native event queue is unavailable"))?;
 
     // Reclaim temporary startup allocations once the initial render has settled.
     let mut startup_collection = Some(Instant::now() + Duration::from_secs(1));
     while !stopped.load(Ordering::Acquire) {
-        if let Some(requests) = &requests { requests.expire(); }
+        if let Some(requests) = &bridge.requests { requests.expire(); }
         if let Ok(mut failure) = delivery_failed.lock()
             && let Some(message) = failure.take()
         {
-            return Err(anyhow!(message));
+            return Err(Error::new(message));
         }
-        if *transport_failed.borrow() {
-            return Err(anyhow!("Native commit queue is full; reload the runtime"));
+        if bridge.commit_failed() {
+            return Err(error!("Native commit queue is full; reload the runtime"));
         }
         // Bound each drain so messages and shutdown cannot be starved by promise chains.
-        for _ in 0..256 {
-            if stopped.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            match runtime.execute_pending_job() {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(error) => {
-                    let message = error.0.with(|ctx| {
-                        rquickjs::CaughtError::from_error(&ctx, rquickjs::Error::Exception)
-                            .to_string()
-                    });
-                    return Err(anyhow!(message));
-                }
-            }
+        let mut pending = engine.run_jobs(256, &stopped)?;
+        if stopped.load(Ordering::Acquire) {
+            return Ok(());
         }
         #[cfg(target_os = "android")]
-        if !runtime.is_job_pending() {
+        if !pending {
             work_affinity = None;
         }
-        if !runtime.is_job_pending()
-            && let Some(error) = rejections.borrow().values().next()
-        {
-            return Err(anyhow!(error.clone()));
+        if bridge.commit_failed() {
+            return Err(error!("Native commit queue is full; reload the runtime"));
         }
-        if *transport_failed.borrow() {
-            return Err(anyhow!("Native commit queue is full; reload the runtime"));
-        }
-        if !runtime.is_job_pending()
-            && startup_collection.is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            runtime.run_gc();
-            #[cfg(target_os = "android")]
-            unsafe {
-                const M_PURGE_ALL: i32 = -104;
-                unsafe extern "C" {
-                    fn mallopt(option: i32, value: i32) -> i32;
-                }
-                mallopt(M_PURGE_ALL, 0);
-            }
+        if !pending && startup_collection.is_some_and(|deadline| Instant::now() >= deadline) {
+            pending = engine.collect();
             startup_collection = None;
         }
-        let wait = if runtime.is_job_pending() {
+        let wait = if pending {
             Some(Duration::ZERO)
         } else {
-            timers
-                .borrow()
-                .next()
-                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-        };
-        let wait = match startup_collection {
-            Some(deadline) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                Some(wait.map_or(remaining, |wait| wait.min(remaining)))
-            }
-            None => wait,
-        };
-        let wait = match requests.as_ref().and_then(|requests| requests.next_deadline()) {
-            Some(deadline) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                Some(wait.map_or(remaining, |wait| wait.min(remaining)))
-            }
-            None => wait,
+            let idle = engine.idle();
+            let deadlines = [
+                bridge.timers.borrow().next(),
+                startup_collection,
+                bridge.requests.as_ref().and_then(|requests| requests.next_deadline()),
+            ];
+            let now = Instant::now();
+            deadlines
+                .into_iter()
+                .flatten()
+                .map(|deadline| deadline.saturating_duration_since(now))
+                .chain(idle)
+                .min()
         };
         let command = match wait {
             Some(wait) => commands.recv_timeout(wait),
             None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         let message = match command {
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, feature = "quickjs"))]
             Ok(Command::EvaluateDevelopment(source)) => {
-                context.with(|ctx| {
-                    ctx.eval_with_options::<(), _>(source, {
-                        let mut options = rquickjs::context::EvalOptions::default();
-                        options.filename = Some("app.js".into());
-                        options
-                    })
-                    .catch(&ctx)
-                    .map_err(|error| anyhow!("{error}"))
-                })?;
+                engine.evaluate_development(source)?;
                 None
             }
             Ok(command @ (Command::Message(..) | Command::NativeResult(..))) => Some(command),
             Ok(Command::LatestMessage(key)) => Some(latest_messages.lock()
-                .map_err(|_| anyhow!("JavaScript message queue is unavailable"))?
+                .map_err(|_| error!("JavaScript message queue is unavailable"))?
                 .remove(&key).context("missing latest JavaScript message")?.take()).map(|message| Command::Message(message, None)),
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => None,
@@ -529,134 +503,23 @@ fn run(
             if work_affinity.is_none() {
                 work_affinity = cpu_affinity::prefer_performance();
             }
-            context
-                .with(|ctx| {
-                    let (message, bytes) = match message {
-                        Command::NativeResult(result) => return result.deliver(&ctx),
-                        Command::Message(message, bytes) => (message, bytes),
-                        _ => unreachable!(),
-                    };
-                    let receive: Function = ctx.globals().get("__inkReceive")?;
-                    let bytes = match bytes {
-                        Some(bytes) => rquickjs::TypedArray::new(ctx.clone(), bytes)?.into_value(),
-                        None => Value::new_undefined(ctx.clone()),
-                    };
-                    receive.call::<_, ()>((message, bytes))
-                })
-                .map_err(|error| {
-                    context
-                        .with(|ctx| anyhow!("{}", rquickjs::CaughtError::from_error(&ctx, error)))
-                })?;
+            match message {
+                Command::NativeResult(result) => engine.resolve(result)?,
+                Command::Message(message, bytes) => engine.receive(message, bytes)?,
+                _ => unreachable!(),
+            }
         }
         if !stopped.load(Ordering::Acquire) {
             let now = Instant::now();
-            let due = timers.borrow_mut().pop_due(now);
+            let due = bridge.timers.borrow_mut().pop_due(now);
             if let Some(id) = due {
                 #[cfg(target_os = "android")]
                 if work_affinity.is_none() {
                     work_affinity = cpu_affinity::prefer_performance();
                 }
-                context
-                    .with(|ctx| {
-                        let fire: Function = ctx.globals().get("__inkFireTimer")?;
-                        fire.call::<_, ()>((id,))
-                    })
-                    .map_err(|error| {
-                        context.with(|ctx| {
-                            anyhow!("{}", rquickjs::CaughtError::from_error(&ctx, error))
-                        })
-                    })?;
+                engine.fire_timer(id)?;
             }
         }
     }
     Ok(())
-}
-
-fn install(
-    context: &Context,
-    events: EventSink,
-    timers: Timers,
-    transport_failed: Rc<RefCell<bool>>,
-    binary: binary::Buffers,
-    requests: Option<Rc<host::Requests>>,
-) -> Result<()> {
-    let start = Instant::now();
-    context
-        .with(|ctx| {
-            encoding::install(&ctx)?;
-            #[cfg(feature = "network")]
-            idna::install(&ctx)?;
-            array::install(&ctx)?;
-            binary::install(&ctx, binary, events.clone())?;
-            bytecode::evaluate_bytecode::<()>(&ctx, include_bytes!(concat!(env!("OUT_DIR"), "/encoding.jsbc")))?;
-            let global = ctx.globals();
-            global.set("__inkIsProxy", Function::new(ctx.clone(), |value: Value<'_>| {
-                unsafe { rquickjs::qjs::JS_IsProxy(value.as_raw()) }
-            })?)?;
-            global.set(
-                "__inkNextId",
-                Function::new(ctx.clone(), |ctx: Ctx<'_>| {
-                    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-                    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-                    if id > 9_007_199_254_740_991 {
-                        return Err(Exception::throw_range(
-                            &ctx,
-                            "native identifier space is exhausted",
-                        ));
-                    }
-                    Ok(id as f64)
-                })?,
-            )?;
-
-            commit::install(&ctx, events.clone(), transport_failed)?;
-            global.set(
-                "__inkPost",
-                Function::new(ctx.clone(), move |ctx: Ctx<'_>, message: String| {
-                    if message.len() > MAX_MESSAGE_BYTES {
-                        return Err(Exception::throw_range(&ctx, "native message is too large"));
-                    }
-                    if let Some(requests) = &requests
-                        && host::intercept(requests, &message)
-                    {
-                        return Ok(());
-                    }
-                    events.try_send(Event::Message(message)).map_err(|error| {
-                        Exception::throw_message(
-                            &ctx,
-                            match error {
-                                TrySendError::Full(_) => "busy: native event queue is full",
-                                TrySendError::Disconnected(_) => {
-                                    "unavailable: native event queue is closed"
-                                }
-                            },
-                        )
-                    })
-                })?,
-            )?;
-            let scheduled = timers.clone();
-            global.set(
-                "__inkSchedule",
-                Function::new(ctx.clone(), move |id: u32, delay: u32| {
-                    scheduled
-                        .borrow_mut()
-                        .insert(id, Instant::now() + Duration::from_millis(delay.into()));
-                })?,
-            )?;
-            global.set(
-                "__inkCancelTimer",
-                Function::new(ctx.clone(), move |id: u32| {
-                    timers.borrow_mut().remove(id);
-                })?,
-            )?;
-            global.set(
-                "__inkNow",
-                Function::new(ctx.clone(), move || start.elapsed().as_secs_f64() * 1000.0)?,
-            )?;
-            bytecode::evaluate_bytecode::<()>(&ctx, include_bytes!(concat!(env!("OUT_DIR"), "/host.jsbc")))?;
-            bytecode::evaluate_bytecode::<()>(&ctx, include_bytes!(concat!(env!("OUT_DIR"), "/events.jsbc")))?;
-            data_views::install(&ctx)
-        })
-        .map_err(|error| {
-            context.with(|ctx| anyhow!("{}", rquickjs::CaughtError::from_error(&ctx, error)))
-        })
 }

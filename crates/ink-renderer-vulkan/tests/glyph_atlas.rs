@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use ink_core::{AssetBytes, Colour, Mask, MaskRun, Rect, Scene, TextAlign, TextRun};
+use ink_core::{
+    AssetBytes, Colour, IconSegment, IconShape, IconStep, Mask, MaskArt, MaskRun, Rect, Scene,
+    TextAlign, TextRun,
+};
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
 
 const WIDTH: u32 = 1080;
@@ -47,10 +50,7 @@ fn page_mask(id: u64, pixels: &Arc<[u8]>) -> MaskRun {
     MaskRun {
         mask: Mask {
             id,
-            width: 2046,
-            height: 2046,
-            pixels: AssetBytes::Owned(pixels.clone()),
-            crop: None,
+            art: MaskArt::Pixels { width: 2046, height: 2046, pixels: AssetBytes::Owned(pixels.clone()) },
         },
         rect,
         clip: rect,
@@ -134,6 +134,25 @@ fn draws_every_visible_mask_when_one_frame_exceeds_the_cap() {
     after.masks.push(page_mask(9, &clear));
     let (_, pixels) = render(&mut renderer, &after);
     assert_eq!(pixel(&pixels, 945, 1045), &[0, 0, 0, 255]);
+}
+
+#[test]
+fn an_icon_keeps_hard_edges_at_every_size() {
+    // The left half of the icon is filled.
+    let segments = [[0, 0], [1, 0], [1, 2], [0, 2]].map(IconSegment::Line).into();
+    let shape = IconShape::new(2, &[IconStep::Path { even_odd: false, value: 255, alpha: 255, segments }]).unwrap();
+    let mask = Mask { id: 1, art: MaskArt::Icon(shape) };
+    let mut icons = scene(1);
+    for (left, side) in [(100, 24), (200, 90), (400, 600)] {
+        let rect = rect(left as f32, 100.0, side as f32, side as f32);
+        icons.masks.push(MaskRun { mask: mask.clone(), rect, clip: rect, colour: Colour::WHITE, scrolling: false });
+    }
+    let (_, pixels) = render(&mut Renderer::offscreen(WIDTH, HEIGHT).unwrap(), &icons);
+    for (left, side) in [(100, 24), (200, 90), (400, 600)] {
+        let middle = left + side / 2;
+        assert_eq!(pixel(&pixels, middle - 1, 110), &[255, 255, 255, 255], "{side} pixels wide");
+        assert_eq!(pixel(&pixels, middle, 110), &[0, 0, 0, 255], "{side} pixels wide");
+    }
 }
 
 #[test]

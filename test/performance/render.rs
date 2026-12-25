@@ -5,6 +5,7 @@ use ink_core::{
 };
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
 use ink_runtime::{AppRuntime, Event, EventReceiver};
+use ink_test::{asset_script, spawn};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -104,6 +105,7 @@ fn main() {
 fn artwork_revisit(samples: usize, warmup: usize) -> Value {
     let mut renderer = Renderer::offscreen(WIDTH, HEIGHT).unwrap();
     let images = (0..48).map(|index| ImageData::Remote(RemoteImage {
+        support: (),
         id: index + 10_000, generation: 1, width: 256, height: 256,
         pixels: [(index * 5) as u8, (index * 5) as u8, (index * 5) as u8, 255].repeat(256 * 256).into(),
     })).collect::<Vec<_>>();
@@ -313,9 +315,8 @@ impl App {
             None => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../fixtures/performance/rows/.ink/android/assets"),
         };
-        let source = std::fs::read_to_string(assets.join("app.js")).expect("prepared app.js");
         let icons = std::fs::read(assets.join("ink-icons-v1.bin")).expect("prepared icons");
-        let (runtime, events) = AppRuntime::spawn(source).unwrap();
+        let (runtime, events) = spawn(asset_script(&assets)());
         let mut engine = Engine::new();
         engine.set_viewport(WIDTH, HEIGHT);
         let mut app = Self { runtime, events, tree: ReactTree::with_icons(&icons).unwrap(), engine };
@@ -338,7 +339,7 @@ impl App {
             })
             .collect::<Vec<_>>();
         app.runtime
-            .send(json!({"type":"benchmark", "command":"populate", "items":items}).to_string())
+            .send(ink_test::parsed(json!({"type":"benchmark", "command":"populate", "items":items})))
             .unwrap();
         app.wait_for(|app, _| {
             app.engine.list_viewports_ready()
@@ -354,14 +355,14 @@ impl App {
         }
         loop {
             for event in self.tree.viewport_events(&mut self.engine).unwrap() {
-                self.runtime.send(event.to_string()).unwrap();
+                self.runtime.send(event).unwrap();
             }
             let message = match self.events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(Event::Commit(commit)) => {
                     self.tree.apply(commit, &mut self.engine).unwrap();
                     None
                 }
-                Ok(Event::Message(message)) => Some(serde_json::from_str::<Value>(&message).unwrap()),
+                Ok(Event::Message(message)) => Some(ink_test::posted(&message)),
                 Ok(Event::Ready) => None,
                 _ => panic!("rows fixture did not settle"),
             };

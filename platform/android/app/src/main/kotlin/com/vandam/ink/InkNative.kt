@@ -7,24 +7,32 @@ internal interface InkJavaScriptHost {
     fun onJavaScriptReady()
 }
 
+// The wrappers of `nativeCall` are inlined here because R8 keeps a call which may load the library.
+@Suppress("NOTHING_TO_INLINE")
 internal object InkNative {
     init {
         System.loadLibrary("ink_android")
     }
+
+    /** The calls which take at most one number and give one back; the numbers are those in `android.rs`. */
+    @JvmStatic
+    external fun nativeCall(handle: Long, method: Int, argument: Long): Long
 
     /** Start preparing Vulkan before an engine exists. The next engine with this cache directory adopts it. */
     @JvmStatic
     external fun nativePrewarm(cacheDirectory: String)
 
     /** Release a prepared renderer that no engine adopted. */
-    @JvmStatic
-    external fun nativeDiscardPrewarm()
+    inline fun nativeDiscardPrewarm() {
+        nativeCall(0, 0, 0)
+    }
 
     @JvmStatic
-    external fun nativeCreate(cacheDirectory: String, mediaPreviews: Boolean): Long
+    external fun nativeCreate(cacheDirectory: String): Long
 
-    @JvmStatic
-    external fun nativeSetViewportScale(handle: Long, scale: Float)
+    inline fun nativeSetViewportScale(handle: Long, scale: Float) {
+        nativeCall(handle, 15, scale.toRawBits().toLong())
+    }
 
     @JvmStatic
     external fun nativeTakeJavaScriptError(handle: Long): String?
@@ -38,11 +46,9 @@ internal object InkNative {
         storePath: String, filesPath: String, host: InkJavaScriptHost, bundle: String,
     ): Boolean
 
-    @JvmStatic
-    external fun nativeDrainJavaScript(handle: Long): Boolean
+    inline fun nativeDrainJavaScript(handle: Long): Boolean = nativeCall(handle, 9, 0) != 0L
 
-    @JvmStatic
-    external fun nativeIsLightAppearance(handle: Long): Boolean
+    inline fun nativeIsLightAppearance(handle: Long): Boolean = nativeCall(handle, 10, 0) != 0L
 
     @JvmStatic
     external fun nativeTakeJavaScriptCalls(handle: Long): Array<String>?
@@ -57,8 +63,9 @@ internal object InkNative {
     external fun nativePlaybackClock(handle: Long, controller: Long, position: Float, duration: Float, playing: Boolean, speed: Float): Boolean
     @JvmStatic
     external fun nativeCaptureState(handle: Long, controller: Long, value: String): Boolean
-    @JvmStatic
-    external fun nativeRemovePlaybackClock(handle: Long, controller: Long)
+    inline fun nativeRemovePlaybackClock(handle: Long, controller: Long) {
+        nativeCall(handle, 16, controller)
+    }
 
     @JvmStatic
     external fun nativeJavaScriptReceive(handle: Long, message: String)
@@ -66,8 +73,7 @@ internal object InkNative {
     @JvmStatic
     external fun nativePrimaryFont(): ByteBuffer
 
-    @JvmStatic
-    external fun nativePrimaryFontIndex(): Int
+    inline fun nativePrimaryFontIndex(): Int = nativeCall(0, 1, 0).toInt()
 
     @JvmStatic
     // 0: failed, 1: attached, 2: renderer preparation pending.
@@ -78,8 +84,7 @@ internal object InkNative {
         height: Int,
     ): Int
 
-    @JvmStatic
-    external fun nativeSetKeyboardInset(handle: Long, height: Int): Boolean
+    inline fun nativeSetKeyboardInset(handle: Long, height: Int): Boolean = nativeCall(handle, 14, height.toLong()) != 0L
 
     @JvmStatic
     external fun nativeSetDisplayCutouts(handle: Long, bounds: IntArray): Boolean
@@ -87,18 +92,17 @@ internal object InkNative {
     @JvmStatic
     external fun nativeResize(handle: Long, width: Int, height: Int)
 
-    @JvmStatic
-    external fun nativeImageWaitRemaining(handle: Long): Long
+    inline fun nativeImageWaitRemaining(handle: Long): Long = nativeCall(handle, 5, 0)
 
-    @JvmStatic
-    external fun nativeHasSceneAnimations(handle: Long): Boolean
+    inline fun nativeHasSceneAnimations(handle: Long): Boolean = nativeCall(handle, 6, 0) != 0L
     /** Milliseconds until the scene changes on its own, zero for every frame, or -1 when idle. */
-    @JvmStatic
-    external fun nativeNextSceneFrame(handle: Long): Long
-    @JvmStatic
-    external fun nativeAnimateScene(handle: Long): Boolean
-    @JvmStatic
-    external fun nativeFrameReady(handle: Long): Boolean
+    inline fun nativeNextSceneFrame(handle: Long): Long = nativeCall(handle, 4, 0)
+    inline fun nativeAnimateScene(handle: Long): Boolean = nativeCall(handle, 7, 0) != 0L
+    /** Queue a buffer for the next frame even if it looks like the one on the screen. */
+    inline fun nativeRedraw(handle: Long) {
+        nativeCall(handle, 22, 0)
+    }
+    inline fun nativeFrameReady(handle: Long): Boolean = nativeCall(handle, 8, 0) != 0L
 
     @JvmStatic
     external fun nativeCanPresentPointerMove(handle: Long, id: Int, y: Float): Boolean
@@ -123,8 +127,9 @@ internal object InkNative {
         y: Float,
     ): Int
 
-    @JvmStatic
-    external fun nativeImagePinchEnd(handle: Long)
+    inline fun nativeImagePinchEnd(handle: Long) {
+        nativeCall(handle, 18, 0)
+    }
 
     @JvmStatic
     external fun nativeImageZoomTarget(handle: Long, x: Float, y: Float): Long
@@ -149,8 +154,7 @@ internal object InkNative {
         pixels: IntArray,
     ): Boolean
 
-    @JvmStatic
-    external fun nativeBack(handle: Long): Boolean
+    inline fun nativeBack(handle: Long): Boolean = nativeCall(handle, 11, 0) != 0L
 
     @JvmStatic
     external fun nativeCameraPortal(handle: Long): String?
@@ -158,22 +162,24 @@ internal object InkNative {
     @JvmStatic
     external fun nativeCompletePixels(handle: Long, requestId: Long, width: Int, height: Int, rgba: ByteArray): Boolean
 
-    @JvmStatic
-    external fun nativeCameraReviewReady(handle: Long): Boolean
+    inline fun nativeCameraReviewReady(handle: Long): Boolean = nativeCall(handle, 3, 0) != 0L
 
     @JvmStatic
     external fun nativeVideoPortal(handle: Long): String?
     @JvmStatic
     external fun nativeMapPortal(handle: Long): String?
 
-    @JvmStatic
-    external fun nativeTextInputState(handle: Long): Int
+    inline fun nativeTextInputState(handle: Long): Int = nativeCall(handle, 17, 0).toInt()
 
     @JvmStatic
     external fun nativeTextInputContext(handle: Long): String
 
     @JvmStatic
     external fun nativeTextInput(handle: Long, action: Int, value: String?): Boolean
+
+    /** Draw these premultiplied pixels over the scene, or nothing for a null buffer. */
+    @JvmStatic
+    external fun nativeTextEditor(handle: Long, x: Int, y: Int, width: Int, height: Int, pixels: ByteBuffer?)
 
     @JvmStatic
     external fun nativeNextRequest(handle: Long): String?
@@ -210,8 +216,7 @@ internal object InkNative {
         retryable: Boolean,
     ): Boolean
 
-    @JvmStatic
-    external fun nativeCompleteAction(handle: Long, requestId: Long): Boolean
+    inline fun nativeCompleteAction(handle: Long, requestId: Long): Boolean = nativeCall(handle, 13, requestId) != 0L
 
     @JvmStatic
     external fun nativeMediaPreviewNeeded(url: String): Boolean
@@ -227,18 +232,13 @@ internal object InkNative {
         config: String,
     ): Boolean
 
-    @JvmStatic
-    external fun nativeAudioDeactivate(handle: Long, controller: Long)
+    inline fun nativeAudioDeactivate(handle: Long, controller: Long) {
+        nativeCall(handle, 19, controller)
+    }
 
-    @JvmStatic
-    external fun nativeAudioSetEnabled(
-        handle: Long,
-        controller: Long,
-        enabled: Boolean,
-    ): Boolean
+    inline fun nativeAudioSetEnabled(handle: Long, controller: Long, enabled: Boolean): Boolean = nativeCall(handle, 20, controller shl 1 or if (enabled) 1L else 0L) != 0L
 
-    @JvmStatic
-    external fun nativeAudioObserve(handle: Long, controller: Long, observed: Boolean): Boolean
+    inline fun nativeAudioObserve(handle: Long, controller: Long, observed: Boolean): Boolean = nativeCall(handle, 21, controller shl 1 or if (observed) 1L else 0L) != 0L
 
     @JvmStatic
     external fun nativeAudioSamples(
@@ -247,10 +247,12 @@ internal object InkNative {
         sampleRate: Int,
     ): Boolean
 
-    @JvmStatic
-    external fun nativeDetachSurface(handle: Long)
+    inline fun nativeDetachSurface(handle: Long) {
+        nativeCall(handle, 12, 0)
+    }
 
-    @JvmStatic
-    external fun nativeDestroy(handle: Long)
+    inline fun nativeDestroy(handle: Long) {
+        nativeCall(handle, 2, 0)
+    }
 
 }

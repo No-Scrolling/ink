@@ -1,0 +1,1 @@
+{ "name": "packages-polyglot", "private": true, "dependencies": { "ink": "workspace:*" } }

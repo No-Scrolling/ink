@@ -1,68 +1,42 @@
 package com.vandam.ink
 
-import androidx.media3.common.C
-import androidx.media3.common.audio.AudioProcessor.AudioFormat
-import androidx.media3.common.audio.AudioProcessor.StreamMetadata
-import androidx.media3.common.audio.AudioProcessor.UnhandledAudioFormatException
-import androidx.media3.common.audio.BaseAudioProcessor
-import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Shortens quiet regions with channel-linked, crossfaded cuts. */
-@UnstableApi
-internal class QuietAudioProcessor(private val onSkipped: (Long, Int) -> Unit) : BaseAudioProcessor() {
-    var enabled = false
+internal class QuietAudioProcessor(
+    private val rate: Int,
+    private val channels: Int,
+    private val onSkipped: (Long, Int) -> Unit,
+) : PcmProcessor() {
     var skippedFrames = 0L
         private set
     private var frames = 0
-    private var channels = 0
-    private var blockFrames = 0
-    private var windowFrames = 0
-    private var cutFrames = 0
-    private var samples = ShortArray(0)
-    private var quiet = BooleanArray(0)
+    // Preserve the same time windows at other decoder sample rates.
+    private val scale = rate / 44100.0
+    private val blockFrames = (4096 * scale).roundToInt()
+    private val windowFrames = (148 * scale).roundToInt().coerceAtLeast(3)
+    private val cutFrames = (102 * scale).roundToInt().coerceIn(1, windowFrames - 2)
+    private val samples = ShortArray(blockFrames * channels)
+    private val quiet = BooleanArray(blockFrames)
 
-    override fun isActive() = enabled && super.isActive()
+    override val held get() = frames
 
-    override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
-            throw UnhandledAudioFormatException(inputAudioFormat)
-        }
-        return inputAudioFormat
-    }
-
-    override fun onFlush(streamMetadata: StreamMetadata) {
-        frames = 0
-        skippedFrames = 0
-        channels = inputAudioFormat.channelCount
-        if (!enabled || channels <= 0) return
-        // Preserve the same time windows at other decoder sample rates.
-        val scale = inputAudioFormat.sampleRate / 44100.0
-        blockFrames = (4096 * scale).roundToInt()
-        windowFrames = (148 * scale).roundToInt().coerceAtLeast(3)
-        cutFrames = (102 * scale).roundToInt().coerceIn(1, windowFrames - 2)
-        samples = ShortArray(blockFrames * channels)
-        quiet = BooleanArray(blockFrames)
-    }
-
-    override fun queueInput(inputBuffer: ByteBuffer) {
+    override fun process(inputBuffer: ByteBuffer): ByteBuffer {
         val count = minOf(inputBuffer.remaining() / (channels * 2), blockFrames - frames)
         for (i in frames * channels until (frames + count) * channels) {
             samples[i] = inputBuffer.short
         }
         frames += count
-        if (frames == blockFrames) outputBlock()
+        return if (frames == blockFrames) outputBlock() else replaceOutput(0).also { it.limit(0) }
     }
 
-    override fun onQueueEndOfStream() {
-        if (frames > 0) outputBlock()
-    }
+    override fun finish(): ByteBuffer = if (frames > 0) outputBlock() else replaceOutput(0).also { it.limit(0) }
 
-    private fun outputBlock() {
+    private fun outputBlock(): ByteBuffer {
         val previousSkipped = skippedFrames
-        val output = replaceOutputBuffer(frames * channels * 2)
+        val output = replaceOutput(frames * channels * 2)
         for (frame in 0 until frames) {
             var peak = 0
             for (channel in 0 until channels) {
@@ -102,16 +76,9 @@ internal class QuietAudioProcessor(private val onSkipped: (Long, Int) -> Unit) :
         }
         for (i in read * channels until frames * channels) output.putShort(samples[i])
         val removed = skippedFrames - previousSkipped
-        if (removed > 0) onSkipped(removed, inputAudioFormat.sampleRate)
+        if (removed > 0) onSkipped(removed, rate)
         frames = 0
         output.flip()
-    }
-
-    override fun onReset() {
-        enabled = false
-        frames = 0
-        skippedFrames = 0
-        samples = ShortArray(0)
-        quiet = BooleanArray(0)
+        return output
     }
 }

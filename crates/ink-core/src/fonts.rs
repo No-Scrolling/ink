@@ -2,16 +2,15 @@ use std::sync::OnceLock;
 #[cfg(all(target_arch = "wasm32", not(feature = "design-fonts")))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
-use unicode_segmentation::UnicodeSegmentation;
+use ink_font::{Font, GlyphId};
 
-use crate::is_emoji_grapheme;
+use crate::{is_emoji_grapheme, unicode};
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 mod android;
 
 /// A weight of the primary font family. Add a variant here, to [`FontWeight::ALL`] and to
-/// [`bundled_font_bytes`] to support another weight.
+/// `bundled_font_bytes` to support another weight.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FontWeight {
     #[default]
@@ -65,10 +64,22 @@ impl TextStyle {
         Self { weight: FontWeight::Regular, tabular_numbers, letter_spacing: 0.0 }
     }
 
+    #[inline]
+    pub fn weight(self) -> FontWeight {
+        if sets!("weight") { self.weight } else { FontWeight::Regular }
+    }
+
+    #[inline]
+    pub fn tabular_numbers(self) -> bool {
+        self.tabular_numbers && (sets!("tabularNumbers") || uses!("row") || uses!("toggle") || uses!("capture")
+            || has!("ui-playing") || has!("video"))
+    }
+
     /// The letter spacing in pixels for text laid out at `size` pixels of ascent-to-descent
     /// height, the scale glyphs are rasterised at.
+    #[inline]
     pub fn letter_spacing_pixels(self, size: f32) -> f32 {
-        if self.letter_spacing == 0.0 { return 0.0; }
+        if !sets!("letterSpacing") || self.letter_spacing == 0.0 { return 0.0; }
         self.letter_spacing * size / primary().height_per_em
     }
 }
@@ -93,9 +104,10 @@ impl std::hash::Hash for TextStyle {
 
 // Public Sans's ascent-to-descent height is 1.175 em. This scale keeps its em close to the
 // requested size and stays fixed so bundled-font layout and captures do not move.
+#[cfg(not(target_os = "android"))]
 const PUBLIC_SANS_RASTER_SCALE: f32 = 7.0 / 6.0;
 
-#[cfg(not(all(target_arch = "wasm32", feature = "external-primary-font")))]
+#[cfg(not(any(target_os = "android", all(target_arch = "wasm32", feature = "external-primary-font"))))]
 fn bundled_font_bytes(weight: FontWeight) -> Option<&'static [u8]> {
     Some(match weight {
         FontWeight::Regular => include_bytes!("../../../assets/fonts/PublicSans-Regular.ttf"),
@@ -114,20 +126,17 @@ fn bundled_font_bytes(weight: FontWeight) -> Option<&'static [u8]> {
 /// Install a Public Sans weight before starting the engine. The regular weight is required;
 /// text in a missing weight uses the regular face.
 #[cfg(all(target_arch = "wasm32", feature = "external-primary-font"))]
-pub fn install_primary_font(weight: FontWeight, bytes: Vec<u8>) -> anyhow::Result<()> {
-    ab_glyph::FontRef::try_from_slice(&bytes)?;
+pub fn install_primary_font(weight: FontWeight, bytes: Vec<u8>) -> ink_error::Result<()> {
+    ink_error::ensure!(Font::parse(&bytes, 0).is_some(), "invalid font");
     let _ = BUNDLED_FONTS[weight.slot()].set(bytes);
     Ok(())
 }
 
-enum PrimarySource {
-    Bundled([OnceLock<FontArc>; PRIMARY_FACES]),
-    #[cfg(target_os = "android")]
-    System(&'static android::SystemFamily),
-}
-
 struct Primary {
-    source: PrimarySource,
+    #[cfg(target_os = "android")]
+    family: android::SystemFamily,
+    #[cfg(not(target_os = "android"))]
+    faces: [OnceLock<Font<'static>>; PRIMARY_FACES],
     raster_scale: f32,
     /// The regular face's ascent-to-descent height in ems.
     height_per_em: f32,
@@ -137,59 +146,56 @@ fn primary() -> &'static Primary {
     static PRIMARY: OnceLock<Primary> = OnceLock::new();
     PRIMARY.get_or_init(|| {
         #[cfg(target_os = "android")]
-        if let Some(family) = system_family() {
-            let (_, regular) = family.face(FontWeight::Regular);
-            let height_per_em = height_per_em(regular);
-            return Primary { source: PrimarySource::System(family), raster_scale: height_per_em, height_per_em };
+        {
+            let family = android::SystemFamily::load();
+            let height_per_em = height_per_em(family.regular());
+            Primary { family, raster_scale: height_per_em, height_per_em }
         }
-        let regular = FontArc::try_from_slice(
-            bundled_font_bytes(FontWeight::Regular).expect("Public Sans Regular must be installed before starting the engine"),
-        ).expect("bundled Public Sans is valid");
-        Primary {
-            source: PrimarySource::Bundled(Default::default()),
-            raster_scale: PUBLIC_SANS_RASTER_SCALE,
-            height_per_em: height_per_em(&regular),
+        #[cfg(not(target_os = "android"))]
+        {
+            let regular = Font::parse(
+                bundled_font_bytes(FontWeight::Regular).expect("Public Sans Regular must be installed before starting the engine"), 0,
+            ).expect("bundled Public Sans is valid");
+            Primary {
+                faces: Default::default(),
+                raster_scale: PUBLIC_SANS_RASTER_SCALE,
+                height_per_em: height_per_em(&regular),
+            }
         }
     })
 }
 
-fn height_per_em(font: &FontArc) -> f32 {
-    font.height_unscaled() / font.units_per_em().unwrap_or(font.height_unscaled())
-}
-
-/// Android's default sans-serif family, when Ink can draw it. Otherwise Ink uses Public Sans.
-#[cfg(target_os = "android")]
-fn system_family() -> Option<&'static android::SystemFamily> {
-    static FAMILY: OnceLock<Option<&'static android::SystemFamily>> = OnceLock::new();
-    *FAMILY.get_or_init(android::SystemFamily::load)
+fn height_per_em(font: &Font) -> f32 {
+    font.height_unscaled() / font.units_per_em()
 }
 
 /// The primary face for `weight` and its font index. A weight the family lacks uses the
 /// nearest face it has.
-pub fn primary_font(weight: FontWeight) -> (usize, &'static FontArc) {
-    match &primary().source {
-        PrimarySource::Bundled(faces) => {
-            let weight = if bundled_font_bytes(weight).is_some() { weight } else { FontWeight::Regular };
-            let font = faces[weight.slot()].get_or_init(|| {
-                let bytes = bundled_font_bytes(weight).expect("Public Sans Regular must be installed before starting the engine");
-                FontArc::try_from_slice(bytes).expect("bundled Public Sans is valid")
-            });
-            (weight.slot(), font)
-        }
-        #[cfg(target_os = "android")]
-        PrimarySource::System(family) => family.face(weight),
+pub fn primary_font(weight: FontWeight) -> (usize, &'static Font<'static>) {
+    #[cfg(target_os = "android")]
+    {
+        primary().family.face(weight)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let weight = if bundled_font_bytes(weight).is_some() { weight } else { FontWeight::Regular };
+        let font = primary().faces[weight.slot()].get_or_init(|| {
+            let bytes = bundled_font_bytes(weight).expect("Public Sans Regular must be installed before starting the engine");
+            Font::parse(bytes, 0).expect("bundled Public Sans is valid")
+        });
+        (weight.slot(), font)
     }
 }
 
 /// The regular primary face's file contents and collection index, for platform text views.
 pub fn primary_font_data() -> (&'static [u8], u32) {
-    match &primary().source {
-        PrimarySource::Bundled(_) => (
-            bundled_font_bytes(FontWeight::Regular).expect("Public Sans Regular must be installed before starting the engine"),
-            0,
-        ),
-        #[cfg(target_os = "android")]
-        PrimarySource::System(family) => family.regular_data(),
+    #[cfg(target_os = "android")]
+    {
+        primary().family.regular_data()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        (bundled_font_bytes(FontWeight::Regular).expect("Public Sans Regular must be installed before starting the engine"), 0)
     }
 }
 
@@ -199,39 +205,41 @@ pub fn primary_raster_scale() -> f32 {
     primary().raster_scale
 }
 
+/// The extended grapheme clusters of the text, as UAX #29 divides it.
 pub fn text_graphemes(text: &str) -> impl Iterator<Item = &str> {
-    enum Graphemes<'a> {
-        Ascii(&'a str),
-        Unicode(unicode_segmentation::Graphemes<'a>),
-    }
-
-    impl<'a> Iterator for Graphemes<'a> {
-        type Item = &'a str;
-
-        fn next(&mut self) -> Option<Self::Item> {
-            match self {
-                Self::Ascii(text) => {
-                    if text.is_empty() { return None; }
-                    // CRLF is the only multi-byte grapheme entirely within ASCII.
-                    let length = if text.starts_with("\r\n") { 2 } else { 1 };
-                    let (grapheme, rest) = text.split_at(length);
-                    *text = rest;
-                    Some(grapheme)
-                }
-                Self::Unicode(text) => text.next(),
-            }
-        }
-    }
-
-    if text.is_ascii() { Graphemes::Ascii(text) } else { Graphemes::Unicode(text.graphemes(true)) }
+    let ascii = text.is_ascii();
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() { return None; }
+        // CRLF is the only multi-byte grapheme entirely within ASCII.
+        let length = if !ascii {
+            unicode::grapheme_length(rest)
+        } else if rest.starts_with("\r\n") {
+            2
+        } else {
+            1
+        };
+        let (grapheme, after) = rest.split_at(length);
+        rest = after;
+        Some(grapheme)
+    })
 }
 
-pub fn font_for_character(character: char, weight: FontWeight) -> (usize, &'static FontArc) {
+/// Each grapheme cluster with the byte offset it starts at.
+pub(crate) fn text_grapheme_indices(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text_graphemes(text).scan(0, |end, grapheme| {
+        let start = *end;
+        *end += grapheme.len();
+        Some((start, grapheme))
+    })
+}
+
+pub fn font_for_character(character: char, weight: FontWeight) -> (usize, &'static Font<'static>) {
     let (index, font, _) = glyph_for_character(character, weight);
     (index, font)
 }
 
-fn glyph_for_character(character: char, weight: FontWeight) -> (usize, &'static FontArc, GlyphId) {
+fn glyph_for_character(character: char, weight: FontWeight) -> (usize, &'static Font<'static>, GlyphId) {
     let (index, primary) = primary_font(weight);
     let glyph = if character.is_ascii() {
         static ASCII: [OnceLock<[GlyphId; 128]>; PRIMARY_FACES] = [const { OnceLock::new() }; PRIMARY_FACES];
@@ -248,9 +256,7 @@ fn glyph_for_character(character: char, weight: FontWeight) -> (usize, &'static 
     }
     #[cfg(target_os = "android")]
     {
-        static FONTS: OnceLock<android::SystemFonts> = OnceLock::new();
-        let fonts = FONTS.get_or_init(|| android::SystemFonts::load(system_family()));
-        if let Some(resolved) = fonts.resolve(character) {
+        if let Some(resolved) = android::fallback(character) {
             return resolved;
         }
     }
@@ -265,7 +271,7 @@ fn glyph_for_character(character: char, weight: FontWeight) -> (usize, &'static 
 }
 
 #[cfg(all(not(target_os = "android"), not(feature = "design-fonts")))]
-static FALLBACK_FONTS: OnceLock<Vec<FontArc>> = OnceLock::new();
+static FALLBACK_FONTS: OnceLock<Vec<Font<'static>>> = OnceLock::new();
 
 #[cfg(all(target_arch = "wasm32", not(feature = "design-fonts")))]
 static FALLBACK_NEEDED: AtomicBool = AtomicBool::new(false);
@@ -281,8 +287,12 @@ pub fn fallback_fonts_needed() -> bool {
 /// Supply fallback fonts at runtime, for hosts that download them separately from the engine
 /// (browsers). Invalidate text layout when installing them after the engine starts.
 #[cfg(all(not(target_os = "android"), not(feature = "design-fonts")))]
-pub fn install_fallback_fonts(fonts: Vec<Vec<u8>>) -> anyhow::Result<()> {
-    let fonts = fonts.into_iter().map(FontArc::try_from_vec).collect::<Result<_, _>>()?;
+pub fn install_fallback_fonts(fonts: Vec<Vec<u8>>) -> ink_error::Result<()> {
+    let fonts = fonts
+        .into_iter()
+        .map(|bytes| Font::parse(bytes.leak(), 0))
+        .collect::<Option<_>>()
+        .ok_or_else(|| ink_error::error!("invalid font"))?;
     let _ = FALLBACK_FONTS.set(fonts);
     #[cfg(target_arch = "wasm32")]
     FALLBACK_NEEDED.store(false, Ordering::Relaxed);
@@ -290,16 +300,16 @@ pub fn install_fallback_fonts(fonts: Vec<Vec<u8>>) -> anyhow::Result<()> {
 }
 
 #[cfg(all(not(target_os = "android"), not(feature = "design-fonts")))]
-fn system_fonts() -> impl Iterator<Item = (usize, &'static FontArc)> {
+fn system_fonts() -> impl Iterator<Item = (usize, &'static Font<'static>)> {
     FALLBACK_FONTS.get().into_iter().flatten().enumerate().map(|(index, font)| (index + PRIMARY_FACES, font))
 }
 
 #[cfg(all(not(target_os = "android"), feature = "design-fonts"))]
-fn system_fonts() -> impl Iterator<Item = (usize, &'static FontArc)> {
-    static FONTS: OnceLock<[FontArc; 2]> = OnceLock::new();
+fn system_fonts() -> impl Iterator<Item = (usize, &'static Font<'static>)> {
+    static FONTS: OnceLock<[Font<'static>; 2]> = OnceLock::new();
     FONTS.get_or_init(|| [
-        FontArc::try_from_slice(include_bytes!("../../../assets/fonts/NotoSansSymbols-Regular-Subsetted.ttf")).expect("bundled Noto Sans Symbols is valid"),
-        FontArc::try_from_slice(include_bytes!("../../../assets/fonts/NotoSansSymbols-Regular-Subsetted2.ttf")).expect("bundled Noto Sans Symbols is valid"),
+        Font::parse(include_bytes!("../../../assets/fonts/NotoSansSymbols-Regular-Subsetted.ttf"), 0).expect("bundled Noto Sans Symbols is valid"),
+        Font::parse(include_bytes!("../../../assets/fonts/NotoSansSymbols-Regular-Subsetted2.ttf"), 0).expect("bundled Noto Sans Symbols is valid"),
     ]).iter().enumerate().map(|(index, font)| (index + PRIMARY_FACES, font))
 }
 
@@ -312,8 +322,7 @@ pub fn tabular_digit_width(size: f32, weight: FontWeight) -> f32 {
     static WIDTHS: [OnceLock<f32>; PRIMARY_FACES] = [const { OnceLock::new() }; PRIMARY_FACES];
     let (index, font) = font_for_character('0', weight);
     size * WIDTHS[index.min(PRIMARY_FACES - 1)].get_or_init(|| {
-        let scaled = font.as_scaled(PxScale::from(1.0));
-        ('0'..='9').map(|digit| scaled.h_advance(scaled.glyph_id(digit))).fold(0.0, f32::max)
+        ('0'..='9').map(|digit| font.h_advance(font.glyph_id(digit), 1.0)).fold(0.0, f32::max)
     })
 }
 
@@ -326,26 +335,13 @@ pub fn visual_styled_text_width(text: &str, size: f32, style: TextStyle) -> f32 
 }
 
 pub(crate) fn has_rtl(text: &str) -> bool {
-    !text.is_ascii() && text.chars().any(|character| matches!(
-        unicode_bidi::bidi_class(character), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
-    ))
+    !text.is_ascii() && text.chars().any(unicode::is_rtl)
 }
 
 pub fn visual_text(text: &str) -> std::borrow::Cow<'_, str> {
     if !has_rtl(text) { return std::borrow::Cow::Borrowed(text); }
-    static SHAPER: OnceLock<arabic_reshaper::ArabicReshaper<'static>> = OnceLock::new();
-    let shaper = SHAPER.get_or_init(|| {
-        let mut shaper = arabic_reshaper::ArabicReshaper::new();
-        shaper.configuration.insert("delete_harakat", false);
-        shaper
-    });
-    let shaped = shaper.reshape(text);
-    let bidi = unicode_bidi::BidiInfo::new(&shaped, None);
-    let mut visual = String::with_capacity(shaped.len());
-    for paragraph in &bidi.paragraphs {
-        visual.push_str(&bidi.reorder_line(paragraph, paragraph.range.clone()));
-    }
-    std::borrow::Cow::Owned(visual)
+    let shaped = crate::arabic::reshape(text);
+    std::borrow::Cow::Owned(crate::bidi::reorder(&shaped))
 }
 
 pub(crate) struct TextWidth {
@@ -353,7 +349,7 @@ pub(crate) struct TextWidth {
     weight: FontWeight,
     spacing: f32,
     tabular_width: Option<f32>,
-    previous: Option<(usize, ab_glyph::GlyphId)>,
+    previous: Option<(usize, GlyphId)>,
     width: f32,
 }
 
@@ -361,9 +357,9 @@ impl TextWidth {
     pub fn new(size: f32, style: TextStyle) -> Self {
         Self {
             size,
-            weight: style.weight,
+            weight: style.weight(),
             spacing: style.letter_spacing_pixels(size),
-            tabular_width: style.tabular_numbers.then(|| tabular_digit_width(size, style.weight)),
+            tabular_width: style.tabular_numbers().then(|| tabular_digit_width(size, style.weight())),
             previous: None,
             width: 0.0,
         }
@@ -400,13 +396,12 @@ impl TextWidth {
             return;
         }
         let (index, font, glyph) = glyph_for_character(character, self.weight);
-        let scaled = font.as_scaled(PxScale::from(self.size));
         if let Some((previous_index, previous_glyph)) = self.previous {
             if previous_index == index {
-                self.width += scaled.kern(previous_glyph, glyph);
+                self.width += font.kern(previous_glyph, glyph, self.size);
             }
         }
-        self.width += scaled.h_advance(glyph);
+        self.width += font.h_advance(glyph, self.size);
         self.previous = Some((index, glyph));
     }
 }

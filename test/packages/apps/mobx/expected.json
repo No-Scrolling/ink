@@ -1,0 +1,5 @@
+{
+  "decorators": [[0, 1, 2, 1], 5, "abcd"],
+  "auto": [["0>2", "2>4"], "reached"],
+  "collections": [2, ["a", "b"], [1, 2]]
+}

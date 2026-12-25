@@ -21,13 +21,13 @@ struct Processors {
 
 impl Processors {
     pub fn activate(&mut self, controller: ControllerId, kind: &str, config: &str) -> bool {
-        let config = serde_json::from_str::<serde_json::Value>(config).unwrap_or_default();
+        let config = ink_protocol::json::parse(config).unwrap_or_default();
         let inner: Box<dyn AudioProcessor> = match kind {
             "level" => Box::new(LevelProcessor::new()),
             "pitch" => {
                 let reference_hz = config
                     .get("referenceHz")
-                    .and_then(serde_json::Value::as_f64)
+                    .and_then(ink_protocol::Value::as_f64)
                     .unwrap_or(440.0);
                 Box::new(PitchProcessor::new(reference_hz))
             }

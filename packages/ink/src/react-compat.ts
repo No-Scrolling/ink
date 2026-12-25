@@ -1,24 +1,29 @@
-import React from "preact/compat";
-import { cloneElement, isValidElement } from "preact";
-import { Activity, useEffect, useLayoutEffect, useSyncExternalStore, useImperativeHandle } from "./visibility";
-import { useRef, useCallback, useLayoutEffect as commitLayoutEffect } from "preact/hooks";
-const compatibleReact = /* @__PURE__ */ Object.assign({}, React, { Activity, cloneElement, isValidElement, useEffect, useLayoutEffect, useSyncExternalStore, useImperativeHandle, useEffectEvent });
-export default compatibleReact;
-export {
-  Children, Component, Fragment, PureComponent, StrictMode, Suspense, SuspenseList,
-  createContext, createElement, createFactory, createPortal, createRef,
-  findDOMNode, flushSync, forwardRef, hydrate, lazy, memo, render,
-  startTransition, unmountComponentAtNode, unstable_batchedUpdates,
-  useCallback, useContext, useDebugValue, useDeferredValue,
-  useId, useInsertionEffect, useMemo, useReducer,
-  useRef, useState, useTransition, version,
-} from "preact/compat";
-export { cloneElement, isValidElement } from "preact";
-export { Activity, useEffect, useLayoutEffect, useSyncExternalStore, useImperativeHandle } from "./visibility";
+/** What `import ... from "react"` resolves to. */
+import { createElement, cloneElement, createRef, isValidElement, Fragment, StrictMode, Profiler } from "./fiber/element";
+import { useState, useReducer, useEffect, useLayoutEffect, useInsertionEffect, useMemo, useCallback, useRef, useDebugValue, flushSync, batched } from "./fiber/core";
+import { createContext, useContext } from "./fiber/context";
+import { Component, PureComponent } from "./fiber/class";
+import { memo, forwardRef } from "./fiber/memo";
+import { Activity } from "./fiber/activity";
+import { Suspense, SuspenseList, lazy, use } from "./fiber/suspense";
+import { useSyncExternalStore, useImperativeHandle, useEffectEvent } from "./fiber/store";
+import { startTransition, useActionState, useDeferredValue, useId, useOptimistic, useTransition } from "./fiber/transitions";
+import { Children } from "./fiber/children";
 
-/** Effect events retain their identity and read the latest committed callback. */
-export function useEffectEvent<T extends (...args: never[]) => unknown>(callback: T): T {
-  const current = useRef(callback);
-  commitLayoutEffect(() => { current.current = callback; });
-  return useCallback(((...args: Parameters<T>) => current.current(...args)) as T, []);
-}
+const version = "19.2.8";
+/** React only remembers results in server components. */
+const cache = (create: (...args: unknown[]) => unknown) => (...args: unknown[]) => create(...args);
+export {
+  Activity, Children, Component, Fragment, Profiler, PureComponent, StrictMode, Suspense, SuspenseList,
+  cache, cloneElement, createContext, createElement, createRef, forwardRef, isValidElement, lazy, memo, startTransition, use,
+  useActionState, useCallback, useContext, useDebugValue, useDeferredValue, useEffect, useEffectEvent, useId, useImperativeHandle,
+  useInsertionEffect, useLayoutEffect, useMemo, useOptimistic, useReducer, useRef, useState, useSyncExternalStore, useTransition, version,
+  flushSync, batched as unstable_batchedUpdates,
+};
+const React = /* @__PURE__ */ Object.assign({}, {
+  Activity, Children, Component, Fragment, Profiler, PureComponent, StrictMode, Suspense, SuspenseList,
+  cache, cloneElement, createContext, createElement, createRef, forwardRef, isValidElement, lazy, memo, startTransition, use,
+  useActionState, useCallback, useContext, useDebugValue, useDeferredValue, useEffect, useEffectEvent, useId, useImperativeHandle,
+  useInsertionEffect, useLayoutEffect, useMemo, useOptimistic, useReducer, useRef, useState, useSyncExternalStore, useTransition, version,
+});
+export default React;

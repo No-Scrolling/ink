@@ -1,0 +1,1 @@
+{ "name": "packages-graphql", "private": true, "dependencies": { "ink": "workspace:*" } }

@@ -1,0 +1,10 @@
+{
+  "links": [
+    ["www.example.com/a?q=1", "http://www.example.com/a?q=1", 4],
+    ["me@example.org", "mailto:me@example.org", 32],
+    ["http://a.co/(b)", "http://a.co/(b)", 51]
+  ],
+  "wide": [["https://example.jp/テスト", "https://example.jp/テスト", 2], ["http://пример.рф", "http://пример.рф", 26]],
+  "none": [false, false, []],
+  "schemas": "git://host/repo.git"
+}

@@ -1,0 +1,1 @@
+{ "name": "packages-curves", "private": true, "dependencies": { "ink": "workspace:*" } }

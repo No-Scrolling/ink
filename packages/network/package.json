@@ -9,16 +9,18 @@
     "./images": "./src/images.ts",
     "./connections": "./src/connections.ts"
   },
-  "dependencies": {
-    "web-streams-polyfill": "4.3.0",
-    "whatwg-url": "14.2.0",
-    "@types/whatwg-url": "13.0.0"
-  },
   "peerDependencies": {
     "ink": "0.1.0-alpha.26",
     "@ink/files": "0.1.0-alpha.26"
   },
   "sideEffects": [
-    "./src/index.ts"
+    "./src/index.ts",
+    "./src/blob-stream.ts",
+    "./src/body-stream.ts",
+    "./src/form.ts",
+    "./src/streams/bytes.ts",
+    "./src/streams/from.ts",
+    "./src/streams/tee.ts",
+    "./src/streams/writable.ts"
   ]
 }

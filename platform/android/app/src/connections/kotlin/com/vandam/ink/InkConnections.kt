@@ -8,17 +8,10 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okio.ByteString
-import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
-import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 internal fun createConnectionsAdapter(context: Context, emit: ((String) -> Unit)?): NativeAdapter =
@@ -28,12 +21,19 @@ internal fun createConnectionsAdapter(context: Context, emit: ((String) -> Unit)
 internal fun restoreConnections(context: Context) = InkConnections.restore(context.applicationContext, foregroundOnly = false)
 
 private class InkConnectionsAdapter(private val context: Context, emit: ((String) -> Unit)?) : NativeAdapter, AutoCloseable {
+    private val views = ConcurrentHashMap<String, String>()
+    private val notice: ((String, String) -> Unit)? = emit?.let { send ->
+        { id, value -> if (id in watched) send(JSONObject().put("type", "connection-notice").put("id", id).put("value", value).toString()) }
+    }
     private val watched = CopyOnWriteArraySet<String>()
     private val listener: ((String, JSONObject) -> Unit)? = emit?.let { send ->
         { id, state -> if (id in watched) send(JSONObject().put("type", "connection-state").put("id", id).put("state", state).toString()) }
     }
 
-    init { listener?.let(InkConnections::subscribe) }
+    init {
+        listener?.let(InkConnections::subscribe)
+        notice?.let { InkConnections.views[it] = views }
+    }
 
     override fun execute(requestId: Long, operation: String, payload: String, complete: NativeResultHandler) {
         try {
@@ -45,6 +45,11 @@ private class InkConnectionsAdapter(private val context: Context, emit: ((String
                 "stop" -> InkConnections.stop(context, id, complete)
                 "reconnect" -> InkConnections.reconnect(context, id, complete)
                 "state" -> InkConnections.state(context, id, complete)
+                "view" -> {
+                    require(notice != null)
+                    if (request.isNull("view")) views.remove(id) else views[id] = request.getString("view")
+                    complete(NativeResult.Success("null"))
+                }
                 "watch" -> {
                     if (listener == null) throw IllegalStateException("Connection state is not observable here")
                     watched.add(id)
@@ -73,6 +78,8 @@ private class InkConnectionsAdapter(private val context: Context, emit: ((String
     override fun cancel(requestId: Long) = Unit
 
     override fun close() {
+        views.clear()
+        notice?.let { InkConnections.views.remove(it) }
         watched.clear()
         listener?.let(InkConnections::unsubscribe)
     }
@@ -82,7 +89,7 @@ private class InkConnectionsAdapter(private val context: Context, emit: ((String
 
 /**
  * Owns one socket per started connection for the whole process. Every field is confined to [handler]'s
- * thread; OkHttp, network and runtime callbacks post onto it and check the attempt [Entry.generation].
+ * thread; socket, network and runtime callbacks post onto it and check the attempt [Entry.generation].
  */
 internal object InkConnections {
     private const val TAG = "InkConnections"
@@ -98,14 +105,8 @@ internal object InkConnections {
     private const val MAX_BACKOFF_MS = 300_000L
 
     private val handler by lazy { Handler(HandlerThread("ink-connections").apply { start() }.looper) }
-    private val client by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .pingInterval(60, TimeUnit.SECONDS)
-            .build()
-    }
     private val listeners = CopyOnWriteArraySet<(String, JSONObject) -> Unit>()
+    val views = ConcurrentHashMap<(String, String) -> Unit, Map<String, String>>()
     private val entries = mutableMapOf<String, Entry>()
     private lateinit var context: Context
     private var restored = false
@@ -134,8 +135,8 @@ internal object InkConnections {
         var error: JSONObject? = null
         var generation = 0
         var awaitingTarget = false
-        var socket: WebSocket? = null
-        var closing: WebSocket? = null
+        var socket: WebSocketClient? = null
+        var closing: WebSocketClient? = null
         var socketNetwork: Network? = null
         var open = false
         var timer: Runnable? = null
@@ -163,7 +164,7 @@ internal object InkConnections {
         if (restored && foregroundOnly) return@post
         val saved = JSONObject(this.context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString("started", "{}") ?: "{}")
         if (!foregroundOnly) restored = true
-        if (!hasWorker()) {
+        if (!InkWorker.isInstalled(context)) {
             Log.w(TAG, "Not restoring connections: the app has no background entry")
             return@post
         }
@@ -188,7 +189,7 @@ internal object InkConnections {
             require(title.isNotBlank() && title.length <= 64 && text.length <= 240) { "Foreground titles need 1–64 characters and text at most 240" }
             JSONObject().put("title", title).put("text", text)
         }
-        if (!hasWorker()) {
+        if (!InkWorker.isInstalled(context)) {
             complete(NativeResult.Failure(NativeErrorKind.UNAVAILABLE,
                 "Connections need a [background] entry in ink.toml that imports the connection definition", false))
             return@post
@@ -259,16 +260,13 @@ internal object InkConnections {
                 complete(NativeResult.Failure(NativeErrorKind.PROTOCOL, "Connection messages are limited to 256 KiB", false))
             socket.queueSize() + bytes.size > MAX_SEND_QUEUE ->
                 complete(NativeResult.Failure(NativeErrorKind.BUSY, "Connection send queue is full", true))
-            !(if (text) socket.send(bytes.toString(Charsets.UTF_8)) else socket.send(bytes.toByteString())) ->
+            !(if (text) socket.send(bytes.toString(Charsets.UTF_8)) else socket.send(bytes)) ->
                 complete(NativeResult.Failure(NativeErrorKind.UNAVAILABLE, "Connection is closing", true))
             else -> complete(NativeResult.Success("null"))
         }
     }
 
     // Lifecycle
-
-    private fun hasWorker() = context.assets.list("")?.any { it == "worker.js" || it == "worker.jsbc" } == true
-        || (BuildConfig.DEBUG && java.io.File(context.filesDir, "ink-dev/active-worker").isFile)
 
     private fun save() {
         val saved = JSONObject()
@@ -456,24 +454,21 @@ internal object InkConnections {
             setStatus(entry, "suspended")
             return
         }
-        val request = try { request(target) } catch (invalid: Exception) {
+        val selected = network
+        val socket = try { open(target, selected, Listener(entry.id, generation)) } catch (invalid: Exception) {
             cancelTimer(entry)
             fail(entry, "connect", invalid.message ?: "Invalid connection target")
             setStatus(entry, "suspended")
             return
         }
-        val selected = network
-        val transport = if (selected == null) client else client.newBuilder()
-            .socketFactory(selected.socketFactory)
-            .dns { host -> selected.getAllByName(host).toList() }
-            .build()
         entry.socketNetwork = selected
         entry.closing?.cancel()
         entry.closing = null
-        entry.socket = transport.newWebSocket(request, Listener(entry.id, generation))
+        entry.socket = socket
+        socket.start()
     }
 
-    private fun request(target: JSONObject): Request {
+    private fun open(target: JSONObject, network: Network?, listener: Listener): WebSocketClient {
         val url = target.getString("url").replaceFirst(Regex("^https://", RegexOption.IGNORE_CASE), "wss://")
         val uri = Uri.parse(url)
         val loopback = uri.host in setOf("localhost", "127.0.0.1", "::1", "[::1]")
@@ -481,7 +476,7 @@ internal object InkConnections {
             "Connections require a wss:// URL"
         }
         require(uri.userInfo == null && uri.fragment == null) { "Connection URLs cannot contain credentials or fragments" }
-        val builder = Request.Builder().url(url)
+        val added = mutableListOf<Pair<String, String>>()
         target.optJSONObject("headers")?.let { headers ->
             for (name in headers.keys()) {
                 val value = headers.getString(name)
@@ -489,13 +484,12 @@ internal object InkConnections {
                 require(!name.lowercase().let { it.startsWith("sec-websocket-") || it in setOf("connection", "upgrade", "host") }) {
                     "Connection header $name is set by Ink"
                 }
-                builder.addHeader(name, value)
+                added.add(name to value)
             }
         }
-        target.optJSONArray("protocols")?.takeIf { it.length() > 0 }?.let { protocols ->
-            builder.header("Sec-WebSocket-Protocol", (0 until protocols.length()).joinToString(", ") { protocols.getString(it) })
-        }
-        return builder.build()
+        val protocols = target.optJSONArray("protocols")?.let { names -> List(names.length(), names::getString) }.orEmpty()
+        val pingMs = target.optLong("pingIntervalMs", 60_000L).coerceIn(1000L, Int.MAX_VALUE.toLong())
+        return WebSocketClient(url, added, protocols, pingMs, network, listener)
     }
 
     private fun retry(entry: Entry) {
@@ -540,7 +534,7 @@ internal object InkConnections {
     private fun closeEvent(code: Int, reason: String, error: JSONObject?) =
         JSONObject().put("type", "close").put("code", code).put("reason", reason).put("error", error ?: JSONObject.NULL)
 
-    private class Listener(private val id: String, private val generation: Int) : WebSocketListener() {
+    private class Listener(private val id: String, private val generation: Int) : WebSocketEvents {
         private fun current(always: () -> Unit = {}, action: (Entry) -> Unit) {
             handler.post {
                 always()
@@ -549,7 +543,7 @@ internal object InkConnections {
             }
         }
 
-        override fun onOpen(webSocket: WebSocket, response: Response) = current { entry ->
+        override fun opened(protocol: String) = current { entry ->
             cancelTimer(entry)
             entry.open = true
             entry.openedAt = System.currentTimeMillis()
@@ -557,11 +551,11 @@ internal object InkConnections {
             entry.error = null
             Log.i(TAG, "Opened $id")
             setStatus(entry, "open")
-            enqueue(entry, JSONObject().put("type", "open").put("protocol", response.header("Sec-WebSocket-Protocol") ?: ""), null)
+            enqueue(entry, JSONObject().put("type", "open").put("protocol", protocol), null)
         }
 
-        override fun onMessage(webSocket: WebSocket, text: String) = message(text.toByteArray(Charsets.UTF_8), true)
-        override fun onMessage(webSocket: WebSocket, bytes: ByteString) = message(bytes.toByteArray(), false)
+        override fun message(text: String) = message(text.toByteArray(Charsets.UTF_8), true)
+        override fun message(bytes: ByteArray) = message(bytes, false)
 
         // Frames wait on the manager thread before the queue check, so reserve their bytes first.
         private val posted = java.util.concurrent.atomic.AtomicInteger()
@@ -582,23 +576,17 @@ internal object InkConnections {
         }
 
         private fun received(entry: Entry, bytes: ByteArray, text: Boolean) {
-            if (bytes.size > MAX_FRAME) {
-                closed(entry, 1009, "", error("network", "A received message exceeded 256 KiB"))
-                return
-            }
             entry.lastMessageAt = System.currentTimeMillis()
             enqueue(entry, JSONObject().put("type", "message").put("text", text), bytes)
             schedulePublish(entry)
         }
 
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(if (code == 1005) 1000 else code, reason) }
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = current { entry ->
+        override fun closed(code: Int, reason: String) = current { entry ->
             closed(entry, code, reason, error("closed", "The server closed the connection", code))
         }
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = current { entry ->
-            val failure = if (response != null) error("handshake", "The server responded with HTTP ${response.code}", response.code)
-                else error("network", t.message ?: "The connection failed")
-            closed(entry, 1006, "", failure)
+        override fun failed(cause: Throwable) = current { entry ->
+            closed(entry, (cause as? WebSocketViolation)?.code ?: 1006, "", if (cause is WebSocketRefused) error("handshake", cause.message!!, cause.status)
+                else error("network", cause.message ?: "The connection failed"))
         }
     }
 
@@ -636,6 +624,7 @@ internal object InkConnections {
             entry.queue.removeFirst()
             batch.add(next)
             val event = JSONObject(next.event.toString())
+            event.put("view", views.values.firstNotNullOfOrNull { it[entry.id] })
             if (next.bytes != null) {
                 event.put("offset", bytes.size()).put("length", length)
                 bytes.write(next.bytes)
@@ -659,14 +648,14 @@ internal object InkConnections {
 
     // Handler runtime
 
-    private class Runtime(val digest: String, val worker: InkWorker) {
+    private class Runtime(val digest: String?, val worker: InkWorker) {
         var ready = false
         @Volatile var closed = false
         fun send(message: String, bytes: ByteArray? = null) = worker.send(message, bytes)
         fun close() { closed = true; worker.close() }
     }
 
-    private fun digest(bytes: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    private fun digest(bytes: ByteArray?) = bytes?.let { java.security.MessageDigest.getInstance("SHA-256").digest(it).joinToString("") { byte -> "%02x".format(byte) } }
 
     private fun ensureRuntime(): Runtime {
         runtime?.let { return it }
@@ -699,6 +688,7 @@ internal object InkConnections {
                     deliver(entry)
                 }
             }
+            "connection-notice" -> views.keys.forEach { notify -> notify(event.getString("id"), event.getString("value")) }
             "connection-target" -> target(event.getString("id"), event.getInt("generation"), event)
             "connection-ack" -> acknowledged(event.getString("id"), event.getLong("batch"))
             "connection-error" -> entries[event.getString("id")]?.let { fail(it, "handler", event.optString("message", "A handler failed")) }

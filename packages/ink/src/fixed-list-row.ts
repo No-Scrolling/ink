@@ -1,5 +1,5 @@
 import { createElement, type ComponentProps, type ReactElement } from "./react";
-import { Button, type StackProps, type TextProps } from "./index";
+import type { Button, StackProps, TextProps } from "./index";
 import type { IconAsset } from "./assets";
 import { listText, nativeListRow, nativeListTemplate } from "./native-list";
 
@@ -54,7 +54,8 @@ export function fixedListRow<Fields>(build: (
       const { text, ...rest } = props;
       return createElement("Text", rest, listText([text]));
     }
-    return createElement(row.type === "Button" ? Button : row.type, props, ...row.children.map(child => render(child, fields)));
+    // The host's own Button, because this one is never a link.
+    return createElement(row.type, props, ...row.children.map(child => render(child, fields)));
   }
   return function<T>(project: (item: T, index: number) => Fields) {
     return nativeListRow((item: T, index: number) => render(root, project(item, index)), (item, index) => {
