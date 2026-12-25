@@ -1,6 +1,7 @@
 import "@ink/network";
 import "./connection";
 import { defineTask } from "@ink/background";
+import { readFixture } from "./errors";
 import { origin, records } from "./records";
 
 const build = import.meta.env.INK_PUBLIC_BUILD ?? "current";
@@ -35,6 +36,15 @@ export const fail = defineTask({
   id: "contract.fail",
   decode: none,
   run: () => ({ status: "failed", reason: "fixture-failure" }),
+});
+
+export const broken = defineTask({
+  id: "contract.broken",
+  decode: none,
+  run() {
+    readFixture("worker");
+    return { status: "success" };
+  },
 });
 
 export const wait = defineTask({
