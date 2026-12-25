@@ -13,6 +13,7 @@ mod output;
 mod process;
 mod program;
 mod quality;
+mod trace;
 mod watch;
 mod web;
 
@@ -199,6 +200,9 @@ fn run() -> Result<()> {
             let device = android::select_device(device.as_deref())?;
             println!("{} · logs · {}\n", project.name(), device.name());
             android::stream_logs(&device, project.package(), resources)
+        }
+        InkCommand::Trace { log, device, symbols, all } => {
+            trace::run(cli.directory.as_deref(), log.as_deref(), device.as_deref(), symbols.as_deref(), all)
         }
         InkCommand::Header { screenshots, out } => {
             let project = load_project(cli.directory.as_deref())?;
@@ -393,7 +397,7 @@ fn file_size(bytes: u64) -> String {
     }
 }
 
-fn load_project(directory: Option<&Path>) -> Result<Project> {
+pub(crate) fn load_project(directory: Option<&Path>) -> Result<Project> {
     Project::load(find_config(directory)?)
 }
 

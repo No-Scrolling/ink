@@ -90,16 +90,63 @@ Development builds from `ink dev` and `ink build --debug` include everything an 
 
 ## Read a crash report
 
-To keep releases small, their native library contains no symbols and no messages for internal errors. Ink saves the symbols of each release in `dist/symbols/<app-name>-<version>/`. Keep this folder for as long as people use the release, because another build does not match its crash reports.
+To keep releases small, an app contains no function names, file names or line numbers. An error in its log ends with numbers instead:
 
-Save the report from the phone, then pass it to `ndk-stack` from the Android NDK. It replaces the addresses with the names of functions and their lines:
-
-```sh
-adb logcat -d -b crash > crash.txt
-$ANDROID_HOME/ndk/<version>/ndk-stack -sym dist/symbols/<app-name>-<version> -dump crash.txt
+```txt
+E Ink     : LoadError: No settings
+E Ink     :     at ink 360D8BC42E9A1D42 0001A2B3 0002C4D5
 ```
 
-A report shows where the library stopped and the function that called it, but not the calls before that. Errors in JavaScript still appear in the log with their message.
+`ink trace` replaces the numbers with the functions that were running, and where in your source they were:
+
+```txt
+E Ink     : LoadError: No settings
+E Ink     :     at readSettings (app/settings.ts:14)
+E Ink     :     at App (app/index.tsx:9)
+```
+
+To read the log of an app on a connected phone, run the command in the app's folder:
+
+```sh
+ink trace
+```
+
+To read a log that you saved or that someone sent you, pass the file, or `-` to read from standard input:
+
+```sh
+ink trace crash.txt
+adb logcat -d | ink trace -
+```
+
+The command understands the following:
+
+- Errors that the app logs with `console`, or that nothing catches. This includes rejected promises, and errors in background tasks and overlays.
+- An app that runs out of memory.
+- Crashes in native code, including your own Rust code. Android records only where the code stopped, so `ink trace` shows that function and usually the one that called it.
+
+A function that ends by calling another, as `return load(path)` does, can be missing from the list.
+
+By default, `ink trace` leaves out the functions of Ink's runtime. To include them, add `--all`.
+
+### Keep the symbols of each release
+
+`ink trace` reads the names from the symbols that `ink build` saves in `dist/symbols/<app-name>-<version>/`. Keep this folder for as long as people use the release. Symbols fit only the APK that they were built with. When a log comes from a build whose symbols are missing, `ink trace` prints a warning and leaves the numbers as they are.
+
+To use symbols from another folder, add `--symbols <path>`. Releases made by [GitHub Actions](#release-through-github-actions) do not keep their symbols.
+
+### Log more than a message
+
+`console` shows what is inside objects, arrays, maps, sets and errors, both in `ink dev` and in a release. Pass the error itself, because its message alone does not say where it happened:
+
+```ts
+try {
+  await sync();
+} catch (error) {
+  console.error("Could not sync", error);
+}
+```
+
+Names stay as you wrote them, so `error.name = this.constructor.name` gives the name of the class.
 
 ## Release through GitHub Actions
 

@@ -54,6 +54,15 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 
 To see why a program contains something, set `INK_WHY` to a function of the runtime, a property such as `.normalize` or a prototype such as `PROTO_REGEXP`. The compiler prints the chain of references that leads to it. Set `INK_TIME=1` for `ink check` or `ink build` to print how long each step took.
 
+## Errors
+
+- Making an error scans the stack for words that follow a call in the library, and keeps up to 32 of them. A release has neither unwind tables nor frame pointers, so some of those words are left over from earlier calls.
+- `error.stack` writes them as `at ink <build ID> <places>`. A place is the address over 4, above 12 bits of how many words into the stack it was.
+- `ink trace` reads them with [`symbols.ts`](../../ink-cli/src/symbols.ts). The symbols of a release hold the call frame information, which shows which of the places are calls that were running.
+- A value that is not an error has nowhere to keep places, so the instance holds those of the last one that was thrown.
+- `ink-compiler` writes `<bundle>.sources.json`, which says which line of the app each part of a bundle comes from. `lower.ts` ends each line of C with `//@` and a place in the program, and `compile.ts` turns that into `#line`. It also gives functions back the names that the bundler numbered or shortened.
+- `runtime/show.c` writes what `console` says of a value. `src/host.js` does the same for development builds. A program that never names `console` is linked without it.
+
 ## Write runtime code
 
 `library.ts` reads the C files as a list of top-level definitions and keeps those that the program reaches. This has some consequences:

@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use ink_compiler::Project;
 
 use crate::{output, process};
@@ -464,6 +464,18 @@ pub fn stream_logs(device: &Device, package: &str, resources: bool) -> Result<()
     logs.wait()
 }
 
+/// What the application and its crashes have logged since the device started, oldest first.
+pub fn saved_log(device: &Device, package: &str) -> Result<Vec<u8>> {
+    let uid = package_uid(device, package)?;
+    let output = adb(device)
+        .args(["logcat", "-d", "-b", "default,crash", &format!("--uid={uid}"), "-v", "threadtime"])
+        .args(["Ink:V", "InkWorker:V", "AndroidRuntime:E", "DEBUG:V", "libc:F", "*:E"])
+        .output()
+        .context("could not read Logcat")?;
+    ensure!(output.status.success(), "could not read Logcat: {}", String::from_utf8_lossy(&output.stderr));
+    Ok(output.stdout)
+}
+
 pub struct LogStream {
     app: Child,
     crash: Child,
@@ -746,6 +758,16 @@ fn android_ndk(framework: &Path, sdk: &Path) -> Result<PathBuf> {
         );
     }
     Ok(ndk)
+}
+
+/// The tool that reads the symbols of a release.
+pub fn symbolizer(framework: &Path) -> Result<PathBuf> {
+    let ndk = android_ndk(framework, &android_sdk()?)?;
+    fs::read_dir(ndk.join("toolchains/llvm/prebuilt"))?
+        .flatten()
+        .map(|host| host.path().join("bin/llvm-symbolizer"))
+        .find(|path| path.is_file())
+        .context("the Android NDK has no llvm-symbolizer")
 }
 
 fn check_tool(program: &str, arguments: &[&str]) -> bool {
