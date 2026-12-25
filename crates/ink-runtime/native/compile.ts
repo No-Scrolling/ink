@@ -6,7 +6,7 @@ import { Library } from "./library.ts";
 import { link } from "./link.ts";
 import { lower } from "./lower.ts";
 import { parse } from "./parse.ts";
-import { resolve } from "./scope.ts";
+import { resolve, type Resolution } from "./scope.ts";
 
 const directory = import.meta.dirname;
 
@@ -16,6 +16,8 @@ export const readLibrary = () => new Library(path.join(directory, "runtime"));
 export function compile(input: string, bundles: (string | undefined)[], name: string, library = readLibrary()): string {
   const { text, places, entries, mask } = link(input, bundles);
   const names = resolve(parse(text, "script"), places);
+  // Bun's names for a script that several entries share take more text than these.
+  if (input.endsWith(".json")) shorten(names);
   library.replaced = new Set([...names.undeclared].filter(([, uses]) => uses.some(use => use.write)).map(([global]) => global));
   const program = lower(names.program.node, names, library, places.length ? entries : undefined);
   const calls = ["create", "start", "receive", "resolve", "fire_timer", "run_jobs", "idle", "collect", "interrupt", "stop"].map(call => `program_${call}`);
@@ -24,6 +26,22 @@ export function compile(input: string, bundles: (string | undefined)[], name: st
 ${c}
 __attribute__((visibility("default"), used)) const InkProgram ink_program_${name} = { INK_PROGRAM_ABI, INK_ENTRIES, ${calls.join(", ")} };
 `;
+}
+
+/** Gives functions and variables short names, which a program keeps as text for `name` and for errors. */
+function shorten({ funcs, bindings }: Resolution) {
+  const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", short = new Map<string, string>();
+  const nameOf = (name: string) => {
+    let made = short.get(name);
+    if (made === undefined) {
+      made = "";
+      for (let left = short.size + 1; left; left = Math.floor((left - 1) / letters.length)) made = letters[(left - 1) % letters.length] + made;
+      short.set(name, made);
+    }
+    return made;
+  };
+  for (const func of funcs) if (func.name && func.binding?.name === func.name) func.name = nameOf(func.name);
+  for (const binding of bindings) if (binding.checked && binding.kind !== "special") binding.name = nameOf(binding.name);
 }
 
 if (import.meta.main) {

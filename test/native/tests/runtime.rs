@@ -480,6 +480,44 @@ fn an_entry_of_a_linked_program_evaluates_what_its_modules_extend() {
 }
 
 #[test]
+fn an_entry_of_a_linked_program_only_has_what_it_did_itself() {
+    if !compiled_engine() {
+        return;
+    }
+    // Each entry leaves something of the shared module unset that the other sets, in functions and as it starts.
+    let program = link_bundles(
+        &[
+            (
+                "shared.ts",
+                "export const settings: { size?: number } = {}; let format: ((value: string) => string) | undefined;
+                export function setFormat(next: typeof format) { format = next; }
+                export const show = (value: string, mark?: string) =>
+                    [format ? format(value) : value, settings.size ?? 'no size', mark ?? 'no mark'].join();",
+            ),
+            ("size.ts", "import { settings } from './shared'; settings.size = 7;"),
+            (
+                "app.ts",
+                "import { setFormat, show } from './shared'; setFormat(value => value.toUpperCase()); __inkPost(show('app'));",
+            ),
+            (
+                "worker.ts",
+                "import './size'; import { show } from './shared'; __inkPost(show('worker', 'marked'));",
+            ),
+            ("overlay.ts", "import { show } from './shared'; __inkPost(show('overlay'));"),
+        ],
+        &[(Entry::App, "app.ts"), (Entry::Worker, "worker.ts"), (Entry::Overlay, "overlay.ts")],
+    );
+    for (entry, expected) in [
+        (Entry::App, "APP,no size,no mark"),
+        (Entry::Worker, "worker,7,marked"),
+        (Entry::Overlay, "overlay,no size,no mark"),
+    ] {
+        let (_runtime, events) = spawn(Script::Compiled(program, entry));
+        assert_eq!(first_message_or_error(&events).unwrap(), Value::from(expected));
+    }
+}
+
+#[test]
 fn unhandled_rejection_is_terminal_but_a_same_turn_handler_is_not() {
     let (runtime, events) = spawn(source_script(
         "Promise.reject(Error('handled')).catch(() => {}); Promise.reject(Error('terminal rejection'));",
