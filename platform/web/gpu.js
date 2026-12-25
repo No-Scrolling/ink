@@ -13,10 +13,14 @@ function maskVariant(source) {
     .replaceAll("textureSample(glyph_atlas, glyph_sampler, ", "mask_sample(");
 }
 
-export async function createGpu(canvas, source, memory) {
+async function requestDevice() {
   const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "low-power" });
   if (!adapter) throw new Error("This browser does not support WebGPU");
-  const device = await adapter.requestDevice();
+  return adapter.requestDevice();
+}
+
+export async function createGpu(canvas, shader, memory) {
+  const [device, source] = await Promise.all([requestDevice(), shader]);
   device.lost.then(info => { if (info.reason !== "destroyed") console.error("WebGPU device lost:", info.message); });
   const format = navigator.gpu.getPreferredCanvasFormat();
   // Draw through an sRGB view, like the Android swapchain, so blending matches the device.

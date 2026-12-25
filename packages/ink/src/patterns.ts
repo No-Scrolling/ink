@@ -11,10 +11,12 @@ export type SettingsChoicesProps<Value extends string> = {
   value: Value;
   onChange: (value: Value) => void;
   disabled?: boolean;
+  /** The space between choices, in units, as with `Screen`'s `gap`. */
+  gap?: number;
 };
 
-export function SettingsChoices<Value extends string>({ options, value, onChange, disabled }: SettingsChoicesProps<Value>) {
-  return createElement(Stack, { gap: 47 }, options.map(option => createElement(Button, {
+export function SettingsChoices<Value extends string>({ options, value, onChange, disabled, gap = 47 }: SettingsChoicesProps<Value>) {
+  return createElement(Stack, { gap }, options.map(option => createElement(Button, {
     key: option.value,
     selected: option.value === value,
     disabled,

@@ -226,6 +226,8 @@ const CONTENT_TOP: f32 = 14.0;
 const CONTENT_BOTTOM: f32 = 20.0;
 const CONTENT_GAP: f32 = 47.0;
 const SCROLL_OVERSCAN: f32 = 2.0;
+/// Scrolling content at most this many screens tall is laid out whole; longer content keeps the overscan window.
+const SHORT_LIST_SCREENS: f32 = 10.0;
 const ACTION_BAR_HEIGHT: f32 = 56.0;
 const HEADER_TITLE_ICON_SIZE: f32 = 24.0;
 const SWIPE_DISTANCE: f32 = 40.0;
@@ -943,6 +945,10 @@ struct ScreenNode {
     centred: bool,
     footer: Option<(String, Option<Action>)>,
     pinned_header: bool,
+    /// The space below a pinned header, in units; Ink's content gap when unset.
+    header_gap: Option<f32>,
+    /// The space between the screen's children, in units; Ink's content gap when unset.
+    gap: Option<f32>,
     pinned_footer: bool,
     wide: bool,
     bottom_inset: bool,
@@ -982,6 +988,8 @@ impl Node {
                 centred,
                 footer: None,
                 pinned_header: false,
+                header_gap: None,
+                gap: None,
                 pinned_footer: false,
                 wide: false,
                 bottom_inset: true,
@@ -1438,6 +1446,8 @@ struct HitRegion {
     haptic: bool,
     /// Kept apart from `haptic`, which a long-press-only node clears for its synthetic tap.
     long_haptic: bool,
+    /// False for a long-press-only node, whose tap does nothing; a mouse cursor ignores it.
+    taps: bool,
     target: PressTarget,
 }
 
@@ -4393,6 +4403,7 @@ impl Engine {
                     for region in &mut self.hit_regions[start..] {
                         region.haptic = *haptic && taps;
                         region.long_haptic = *haptic;
+                        region.taps = taps;
                         region.double_action = gestures.double_action.clone();
                     }
                 }
@@ -4504,6 +4515,8 @@ impl Engine {
                     centred,
                     footer,
                     pinned_header,
+                    header_gap,
+                    gap,
                     pinned_footer,
                     wide,
                     left_action,
@@ -4533,6 +4546,8 @@ impl Engine {
                     *centred,
                     footer.as_ref(),
                     *pinned_header,
+                    *header_gap,
+                    *gap,
                     *pinned_footer,
                     *wide,
                     left_action.as_ref(),
@@ -4796,6 +4811,8 @@ impl Engine {
         centred: bool,
         footer: Option<&(String, Option<Action>)>,
         pinned_header: bool,
+        header_gap: Option<f32>,
+        content_gap: Option<f32>,
         pinned_footer: bool,
         wide: bool,
         left_action: Option<&(Mask, Action)>,
@@ -5012,7 +5029,7 @@ impl Engine {
             };
             let size = self.measure(&children[0], available);
             self.layout(&children[0], Rect { height: size.height, ..available });
-            (&children[1..], header_height + size.height + self.scaled(CONTENT_GAP))
+            (&children[1..], header_height + size.height + self.scaled(header_gap.unwrap_or(CONTENT_GAP)))
         } else {
             (children, header_height)
         };
@@ -5054,7 +5071,7 @@ impl Engine {
         let gap = if media_picker || fills_remaining {
             0.0
         } else {
-            self.scaled(CONTENT_GAP)
+            self.scaled(content_gap.unwrap_or(CONTENT_GAP))
         };
         let (mut sizes, mut content_height) = if fills_remaining {
             (
@@ -5114,9 +5131,15 @@ impl Engine {
         };
         self.scene.scroll_clip = Some(scroll_clip);
         let previous_clip = self.clip;
+        // Short content is laid out whole, so its images load before a fast scroll reaches them.
+        let overscan = if self.scroll_max <= scroll_clip.height * (SHORT_LIST_SCREENS - 1.0) {
+            SHORT_LIST_SCREENS
+        } else {
+            SCROLL_OVERSCAN
+        };
         self.clip = Rect {
-            y: scroll_clip.y - scroll_clip.height * SCROLL_OVERSCAN,
-            height: scroll_clip.height * (1.0 + 2.0 * SCROLL_OVERSCAN),
+            y: scroll_clip.y - scroll_clip.height * overscan,
+            height: scroll_clip.height * (1.0 + 2.0 * overscan),
             ..scroll_clip
         };
         if let Some(visible) = visible_content { self.clip = self.clip.intersection(visible); }
@@ -5189,7 +5212,10 @@ impl Engine {
     fn layout_action_bar(&mut self, items: &[Option<ActionBarItem>], rect: Rect) -> Rect {
         let height = self.scaled(ACTION_BAR_HEIGHT);
         let bar = Rect { y: rect.y + rect.height - height, height, ..rect };
-        let slot_width = bar.width / items.len().max(3) as f32;
+        // A lone labelled action spans the bar, as LightOS's text actions do; otherwise actions take
+        // thirds, centred.
+        let lone_label = matches!(items, [Some(ActionBarItem { label: Some(_), .. })]);
+        let slot_width = bar.width / if lone_label { 1 } else { items.len().max(3) } as f32;
         let offset = (bar.width - slot_width * items.len() as f32) / 2.0;
         for (index, item) in items.iter().enumerate() {
             let Some(item) = item else { continue };
@@ -6145,13 +6171,13 @@ impl Engine {
         let crop_events = crop_events && uses!("image-zoom");
         let visible = rect.intersection(self.clip);
         if visible.width <= 0.0 || visible.height <= 0.0 {
+            // Loaded images start a further window ahead, so a fast scroll finds them decoded.
             let nearby = rect.intersection(Rect {
                 y: self.clip.y - self.clip.height,
                 height: self.clip.height * 3.0,
                 ..self.clip
             });
-            if !matches!(source, ImageSource::Native(module, url) if module == "files" && url.starts_with("ink-media://"))
-                || nearby.width <= 0.0 || nearby.height <= 0.0 {
+            if !matches!(source, ImageSource::Native(..)) || nearby.width <= 0.0 || nearby.height <= 0.0 {
                 return;
             }
         }
@@ -6539,6 +6565,20 @@ impl Engine {
         PressTarget { node, role }
     }
 
+    /// What a mouse over this point would press, for hosts with a cursor: 0 nothing, 1 a control,
+    /// 2 a text field.
+    pub fn cursor_at(&self, x: f32, y: f32) -> u8 {
+        #[cfg(feature = "text-input")]
+        if self.text_input_at(x, y).is_some() {
+            return 2;
+        }
+        match self.hit_region_at(x, y) {
+            Some(HitRegion { action: Action::FocusTextInput { .. }, .. }) => 2,
+            Some(region) if region.taps => 1,
+            _ => 0,
+        }
+    }
+
     fn hit_region_at(&self, x: f32, y: f32) -> Option<&HitRegion> {
         self.hit_regions.iter().rev().find(|region| {
             if region.scrolling && !self.scene.scroll_clip.is_some_and(|clip| clip.contains(x, y)) {
@@ -6574,6 +6614,7 @@ impl Engine {
                 preserve_input: false,
                 haptic: true,
                 long_haptic: true,
+                taps: true,
                 target,
             });
         }

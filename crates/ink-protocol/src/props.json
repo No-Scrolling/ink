@@ -38,6 +38,7 @@
   "hasNext",
   "hasOlder",
   "hasPrevious",
+  "headerGap",
   "height",
   "hidden",
   "hideControls",

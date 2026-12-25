@@ -67,42 +67,46 @@ class SplineFling {
   stop() { this.finished = true; }
 }
 
-async function start() {
+async function start(worker) {
   // Place the screen's frame before downloading the app, so it shows while the app loads.
   let width = WIDTH, height = HEIGHT;
+  // An app's page can mark an element with data-ink-screen, such as a device's screen in a
+  // picture of the device. The canvas then fills that element instead of the window.
+  const screen = document.querySelector("[data-ink-screen]");
   function fit() {
     const ratio = devicePixelRatio;
+    const area = screen ? screen.getBoundingClientRect() : { left: MARGIN, top: MARGIN, width: innerWidth - MARGIN * 2, height: innerHeight - MARGIN * 2 };
     const step = Math.max(1, Math.min(STEPS,
-      Math.floor((innerWidth - MARGIN * 2) * ratio / (WIDTH / STEPS)),
-      Math.floor((innerHeight - MARGIN * 2) * ratio / (HEIGHT / STEPS))));
+      Math.floor(area.width * ratio / (WIDTH / STEPS)),
+      Math.floor(area.height * ratio / (HEIGHT / STEPS))));
     width = WIDTH / STEPS * step;
     height = HEIGHT / STEPS * step;
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
     Object.assign(canvas.style, {
       width: `${width / ratio}px`, height: `${height / ratio}px`,
-      left: `${Math.round((innerWidth * ratio - width) / 2) / ratio}px`,
-      top: `${Math.round((innerHeight * ratio - height) / 2) / ratio}px`,
+      left: `${Math.round(area.left * ratio + (area.width * ratio - width) / 2) / ratio}px`,
+      top: `${Math.round(area.top * ratio + (area.height * ratio - height) / 2) / ratio}px`,
       visibility: "visible",
     });
   }
+  const refits = new Set();
+  const refit = () => {
+    fit();
+    for (const listener of refits) listener();
+  };
   // Safari shows nothing on a WebGPU canvas resized before its context exists until it is
   // resized again, so create the context before fit() sizes it.
   canvas.getContext("webgpu");
   fit();
-  addEventListener("resize", fit);
-  const app = await (await fetch("app/ink-web.json")).json();
-  document.title = app.name;
+  addEventListener("resize", refit);
+  if (screen) new ResizeObserver(refit).observe(screen);
   let memory;
-  const [module, icons, shader, appModules, primaryFonts] = await Promise.all([
+  const [module, gpu, { app, icons, appModules, primaryFonts }] = await Promise.all([
     WebAssembly.compileStreaming(fetch("ink.wasm")),
-    loadIcons(),
-    fetch("shader.wgsl").then(response => response.text()),
-    app.native ? import("./app-native.js").then(module => module.default) : null,
-    // Public Sans weights by CSS weight. Development engines embed them.
-    app.development ? [] : Promise.all([[400, "Regular"], [300, "Light"]].map(async ([weight, name]) => [weight, await loadFont(`PublicSans-${name}.ttf`)])),
+    createGpu(canvas, fetch("shader.wgsl").then(response => response.text()), () => memory),
+    loadAppAssets(),
   ]);
-  const gpu = await createGpu(canvas, shader, () => memory);
   const instance = await WebAssembly.instantiate(module, {
     wasi_snapshot_preview1: wasi(() => memory),
     ink_gpu: gpu.imports,
@@ -134,7 +138,8 @@ async function start() {
   const glyphs = [];
   let loadingFallbackFonts = false;
   let field = null;
-  const worker = new Worker(`worker.js?app=${encodeURIComponent(new URL("app/app.js", location.href))}&web=${encodeURIComponent(new URL("app/ink-assets/ink-web.js", location.href))}`);
+  // Whether the app has committed a scene, a frame of it has been drawn, and the page has been told.
+  let committed = false, presented = false, ready = false;
   const deliver = (source, bytes) => worker.postMessage({ type: "receive", source, bytes }, bytes ? [bytes.buffer] : []);
   const requests = new Map();
   const native = createModules({
@@ -207,7 +212,6 @@ async function start() {
     }
   }
 
-  // The worker cannot deliver a message until this task ends, so the engine starts first.
   if (!withBytes(new Uint8Array(icons), (pointer, length) => call("ink_start", pointer, length, width, height))) return;
   // Read the next frame's pixels before the browser composites the canvas.
   globalThis.ink = {
@@ -235,7 +239,11 @@ async function start() {
         if (!requests.has(request.id)) return;
         const update = withBytes(new Uint8Array(image.pixels.buffer), (pointer, length) =>
           call("ink_complete_image", request.id, image.width, image.height, pointer, length));
-        if (update) requestFrame();
+        if (update) {
+          // Treat the last blocking image like a commit for the first frame.
+          if (!presented && !ink.ink_image_wait()) requestCommitFrame();
+          else requestFrame();
+        }
       } else {
         await native.call(request.module, request.operation, payload, { signal: controller.signal, controller: request.controller });
         if (call("ink_complete_action", request.id)) requestFrame();
@@ -279,10 +287,11 @@ async function start() {
     }
   }
 
-  worker.onmessage = ({ data }) => {
+  function onWorkerMessage(data) {
     switch (data.type) {
       case "commit":
         withBytes(data.batch, (pointer, length) => call("ink_commit", pointer, length));
+        committed = true;
         requestCommitFrame();
         break;
       case "post": {
@@ -300,8 +309,7 @@ async function start() {
       }
       case "error": fail(data.message); break;
     }
-  };
-  worker.onerror = event => fail(event.message);
+  }
   if (app.development) {
     // Compatible rebuilds run in the live app, keeping its state, as `ink dev` does on Android.
     new EventSource("__ink/events").onmessage = ({ data }) => {
@@ -350,13 +358,28 @@ async function start() {
   }
 
   let revealTimer = 0;
+  // The first frame with the app's content tells the page, which can show a loading state until then.
+  function announceReady() {
+    if (ready || !committed) return;
+    ready = true;
+    document.documentElement.dataset.ink = "ready";
+    dispatchEvent(new Event("ink:ready"));
+  }
   function present() {
     if (loadingFallbackFonts) return;
     clearTimeout(revealTimer);
     const wait = ink.ink_image_wait();
     if (wait > 0) revealTimer = setTimeout(requestFrame, wait);
     for (let attempt = 0; attempt < 8; attempt++) {
-      if (call("ink_render") !== 3) return;
+      const outcome = call("ink_render");
+      if (outcome !== 3) {
+        presented ||= committed && outcome === 1;
+        // Content that moved under a still mouse changes what it is over.
+        showCursor();
+        // Only a drawn frame counts: one skipped while the screen's images load would show it blank.
+        if (presented) announceReady();
+        return;
+      }
       for (const { id, grapheme, size } of glyphs.splice(0)) {
         const pixels = rasteriseGlyph(grapheme, size) ?? new Uint8ClampedArray();
         withBytes(new Uint8Array(pixels.buffer), (pointer, length) => call("ink_install_glyph", id, pointer, length));
@@ -438,6 +461,10 @@ async function start() {
     requestFrame();
   }
   canvas.addEventListener("pointerdown", event => {
+    // A touch stops a wheel glide, as it stops a fling.
+    cancelAnimationFrame(wheelFrame);
+    wheelFrame = 0;
+    wheelPending = 0;
     if (event.pointerType === "touch") fingers.set(event.pointerId, position(event));
     if (fingers.size === 2 && !pinch) {
       const ids = [...fingers.keys()];
@@ -468,7 +495,20 @@ async function start() {
     if (pointerResult(call("ink_pointer", 0, 0, x, y))) requestFrame();
     postFrame();
   });
+  // A mouse shows what it is over: a hand over controls, a text cursor over fields.
+  const CURSORS = ["", "pointer", "text"];
+  let hover = null;
+  const showCursor = () => {
+    if (!hover) return;
+    const cursor = CURSORS[ink.ink_cursor(...hover)] ?? "";
+    if (canvas.style.cursor !== cursor) canvas.style.cursor = cursor;
+  };
+  canvas.addEventListener("pointerleave", () => { hover = null; canvas.style.cursor = ""; });
   canvas.addEventListener("pointermove", event => {
+    if (event.pointerType === "mouse") {
+      hover = position(event);
+      showCursor();
+    }
     if (fingers.has(event.pointerId)) fingers.set(event.pointerId, position(event));
     if (pinch && fingers.has(event.pointerId)) {
       if (!pinch.ids.includes(event.pointerId)) return;
@@ -517,18 +557,51 @@ async function start() {
   };
   canvas.addEventListener("pointerup", finish(false));
   canvas.addEventListener("pointercancel", finish(true));
+  // A mouse wheel moves in large steps, so each step glides over a few frames, as pages do in the
+  // browser. Trackpads send small steps every frame and scroll at once.
+  const WHEEL_GLIDE_MS = 80, WHEEL_STEP = HEIGHT / 25;
+  let wheelPending = 0, wheelFrame = 0, wheelTime = 0;
+  function glide(time) {
+    const elapsed = Math.max(1, time - wheelTime);
+    wheelTime = time;
+    let delta = wheelPending * (1 - Math.exp(-elapsed / WHEEL_GLIDE_MS));
+    if (Math.abs(wheelPending - delta) < 0.5) delta = wheelPending;
+    wheelPending -= delta;
+    const result = call("ink_scroll_by", delta);
+    if (result === SCROLL_CHANGED) requestFrame();
+    // At either end the rest of the step has nowhere to go.
+    else if (result !== SCROLL_PENDING) wheelPending = 0;
+    wheelFrame = wheelPending ? requestAnimationFrame(glide) : 0;
+  }
   canvas.addEventListener("wheel", event => {
     event.preventDefault();
     const bounds = canvas.getBoundingClientRect();
     const scale = event.deltaMode === 1 ? 40 * height / HEIGHT : event.deltaMode === 2 ? height : height / bounds.height;
+    const delta = event.deltaY * scale;
     stopFling();
-    if (call("ink_scroll_by", event.deltaY * scale) === SCROLL_CHANGED) requestFrame();
+    // Wheels report lines or pages, or notches of 120 in the legacy wheelDeltaY; trackpads report
+    // pixels. Browsers without wheelDeltaY fall back to the step's size.
+    const notch = event.wheelDeltaY === undefined
+      ? Math.abs(delta) >= WHEEL_STEP * height / HEIGHT
+      : event.wheelDeltaY !== 0 && event.wheelDeltaY % 120 === 0;
+    if (event.deltaMode === 0 && !notch) {
+      cancelAnimationFrame(wheelFrame);
+      wheelFrame = 0;
+      wheelPending = 0;
+      if (call("ink_scroll_by", delta) === SCROLL_CHANGED) requestFrame();
+      return;
+    }
+    wheelPending += delta;
+    if (!wheelFrame) {
+      wheelTime = performance.now();
+      wheelFrame = requestAnimationFrame(glide);
+    }
   }, { passive: false });
   // Typing goes through a hidden field, so the browser's own editing, IME and paste work.
   // Like Android's EditText overlay, the page draws the caret over Ink's text.
   const keyboard = document.querySelector("#keyboard");
   const caret = document.querySelector("#caret");
-  let editing = null, placed = "";
+  let editing = null, placed = "", synced = "";
   const portalSlot = ink.ink_alloc(72);
   let videoPlaced = "", cameraPlaced = "";
   function placePortal(element, { rect: [x, y, w, h], clip: [cx, cy, cw, ch] }) {
@@ -570,8 +643,8 @@ async function start() {
     caret.getAnimations().forEach(animation => { animation.currentTime = 0; });
   }
   // Zoom and moving to another display change the pixel ratio, which also fires resize.
-  // The resize listener added before loading has already refitted the canvas.
-  addEventListener("resize", () => {
+  // refit() has already sized the canvas.
+  refits.add(() => {
     call("ink_set_viewport", width, height);
     placed = "";
     videoPlaced = cameraPlaced = null;
@@ -592,11 +665,19 @@ async function start() {
     call("ink_text_input_context");
     if (!field) return;
     if (field.id === editing) {
+      // The app changed the text, such as clearing a message once it is sent, while nothing was typed
+      // since: the field follows it, so the next key does not bring the old text back.
+      if (field.text !== synced && keyboard.value === synced) {
+        keyboard.value = field.text;
+        keyboard.setSelectionRange(field.cursor, field.cursor);
+      }
       // A tap inside the field moves Ink's cursor; typing continues from there.
-      if (keyboard.value === field.text && keyboard.selectionEnd !== field.cursor) keyboard.setSelectionRange(field.cursor, field.cursor);
+      else if (keyboard.value === field.text && keyboard.selectionEnd !== field.cursor) keyboard.setSelectionRange(field.cursor, field.cursor);
+      synced = field.text;
       return;
     }
     editing = field.id;
+    synced = field.text;
     keyboard.value = field.text;
     keyboard.inputMode = state & 2 ? "numeric" : "text";
     keyboard.focus({ preventScroll: true });
@@ -610,7 +691,7 @@ async function start() {
     call("ink_text_input_context");
     // Single-line fields take pasted line breaks as spaces, and numeric fields drop them.
     const state = ink.ink_text_input_state();
-    if (state >> 2 !== 0 && /[\r\n]/.test(keyboard.value)) {
+    if ((state >> 2 & 3) !== 0 && /[\r\n]/.test(keyboard.value)) {
       const single = text => text.replace(/\r\n?|\n/g, state & 2 ? "" : " ");
       const cursor = single(keyboard.value.slice(0, keyboard.selectionEnd)).length;
       keyboard.value = single(keyboard.value);
@@ -625,8 +706,10 @@ async function start() {
   document.addEventListener("selectionchange", () => { if (document.activeElement === keyboard) update(); });
   keyboard.addEventListener("keydown", event => {
     if (event.isComposing) return;
-    // Fields with the Return action take new lines, as Android's keyboard gives them.
-    if (event.key === "Enter" && ink.ink_text_input_state() >> 2 !== 0) edit(2);
+    // Fields with the Return action take new lines, as Android's keyboard gives them, unless they
+    // submit: then Enter submits and Shift+Enter adds the line, as in desktop chat apps.
+    const state = ink.ink_text_input_state();
+    if (event.key === "Enter" && ((state >> 2 & 3) !== 0 || (state & 16 && !event.shiftKey))) edit(2);
     else if (event.key === "Escape") edit(3);
     else return;
     event.preventDefault();
@@ -644,6 +727,19 @@ async function start() {
     event.preventDefault();
     if (call("ink_back")) requestFrame();
   });
+  return onWorkerMessage;
+}
+
+async function loadAppAssets() {
+  const app = typeof INK_WEB_APP === "undefined" ? await (await fetch("app/ink-web.json")).json() : INK_WEB_APP;
+  document.title = app.name;
+  const [icons, appModules, primaryFonts] = await Promise.all([
+    loadIcons(),
+    app.native ? import("./app-native.js").then(module => module.default) : null,
+    // Public Sans weights by CSS weight. Development engines embed them.
+    app.development ? [] : Promise.all([[400, "Regular"], [300, "Light"], [200, "ExtraLight"]].map(async ([weight, name]) => [weight, await loadFont(`PublicSans-${name}.ttf`)])),
+  ]);
+  return { app, icons, appModules, primaryFonts };
 }
 
 async function loadFont(name) {
@@ -658,4 +754,15 @@ async function loadIcons() {
   return response.arrayBuffer();
 }
 
-start().catch(fail);
+async function launch() {
+  const worker = new Worker(`worker.js?app=${encodeURIComponent(new URL("app/app.js", location.href))}&web=${encodeURIComponent(new URL("app/ink-assets/ink-web.js", location.href))}`);
+  worker.onerror = event => fail(event.message);
+  // Load the app while the engine starts, then deliver any queued messages in order.
+  const started = start(worker).catch(fail);
+  worker.onmessage = async ({ data }) => (await started)?.(data);
+  const onMessage = await started;
+  if (onMessage) worker.onmessage = ({ data }) => onMessage(data);
+  else worker.terminate();
+}
+
+launch().catch(fail);

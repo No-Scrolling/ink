@@ -17,6 +17,13 @@ export function audioModule({ emit, playbackClock, recordings }) {
   // Where Ink's server found each source's redirects end, and a count that ends stale lookups.
   const redirects = new Map();
   let loads = 0;
+  // The page can set the volume, as a device's volume buttons do: dispatch `ink:volume` with a
+  // level from 0 to 1 as its detail.
+  let volume = 1;
+  addEventListener("ink:volume", event => {
+    volume = Math.min(1, Math.max(0, Number(event.detail) || 0));
+    if (audio) audio.volume = volume;
+  });
 
   const item = () => queue[index] ?? null;
   const milliseconds = seconds => Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 1000)) : 0;
@@ -69,6 +76,7 @@ export function audioModule({ emit, playbackClock, recordings }) {
   function element() {
     if (audio) return audio;
     audio = new Audio();
+    audio.volume = volume;
     audio.preload = "auto";
     audio.preservesPitch = true;
     for (const name of ["play", "pause", "playing", "waiting", "seeked", "durationchange", "loadedmetadata", "canplay", "ratechange"]) {
