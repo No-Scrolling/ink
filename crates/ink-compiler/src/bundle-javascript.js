@@ -9,6 +9,7 @@ import { allFormats, codeFormats } from "./code-formats.js";
 import { shippedCode } from "./shipped.js";
 import { callsOf, namesIn } from "./native-calls.js";
 import { absentModule, describe, importLines, mark, missing, nameLines, unmark, webNames } from "./missing.js";
+import { codeAndMap, joinedLines, keptLines, linesOf, originalLines } from "./sources.js";
 import elementGroups from "./elements.json";
 const [root, entry, output, profile = "release", target] = Bun.argv.slice(2);
 const started = Date.now();
@@ -258,7 +259,7 @@ function buildOptions(bootstrap = false) { return {
   entrypoints: [entry], target: "browser", conditions: ["worker"], format: development && !bootstrap ? "cjs" : "iife", minify: !development,
   // Bun names this without making it for a package that only asks whether there is a `require`.
   banner: development || native ? undefined : "var __require;",
-  sourcemap: development ? "external" : "none",
+  sourcemap: development || native ? "external" : "none",
   metafile: true,
   define: { self: "globalThis", "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production"), "import.meta.env": JSON.stringify(publicEnvironment), "import.meta": JSON.stringify({ env: publicEnvironment }), ...Object.fromEntries(Object.entries(publicEnvironment).map(([name, value]) => [`process.env.${name}`, JSON.stringify(value)])), ...process.env.INK_APP && { "globalThis.__INK_APP__": process.env.INK_APP } },
   plugins: [{ name: "ink-resolved-inputs", setup(build) {
@@ -425,7 +426,7 @@ function htmlDecoder(...args) {
         const cacheKey = path + ":" + refresh;
         const compiled = compiledModules.get(cacheKey) ?? await oxc.transform(path, contents, {
           reactCompiler: appSource ? { target: "19" } : false,
-          jsx: { runtime: "automatic", development, refresh }, sourcemap: development,
+          jsx: { runtime: "automatic", development, refresh }, sourcemap: development || native,
         });
         if (compiled.fatal || compiled.errors.length) {
           // The app's own text, which `contents` may no longer be, has the lines.
@@ -439,6 +440,7 @@ function htmlDecoder(...args) {
         compiledModules.set(cacheKey, compiled);
         contents = compiled.code;
         compilerMap = compiled.map;
+        if (native) sourceMaps.set(path, compiled.map);
       }
       if (!development && path === networkEntry) {
         contents = 'import * as native from "ink/native";\nlet web;\nfunction loadWeb() { if (!web) { ' + (splitWeb ? '__inkLoadWeb(); ' : '') + 'web = globalThis.__inkWebFactory(native); delete globalThis.__inkWebFactory; } return web; }\n' + contents.replace('require("./web-globals")[name]', 'loadWeb()[name]');
@@ -552,10 +554,12 @@ async function shortenNames(text, modules) {
   const source = text.replace(/^\/\/ (.+)$/gm, (line, module) => modules.has(module) ? `__inkModule(${JSON.stringify(line)});` : line);
   const result = await Bun.build({
     entrypoints: [file], files: { [file]: `${source}\nexport {};\n` }, target: "browser", format: "esm", external: ["*"],
-    minify: { whitespace: false, identifiers: true, syntax: false },
+    minify: { whitespace: false, identifiers: true, syntax: false }, sourcemap: "external",
   });
   check(result);
-  return (await result.outputs[0].text()).replace(/^\/\/ .+\n/, "").replace(/^__inkModule\((".+")\);$/gm, (_, head) => JSON.parse(head));
+  let [{ code, map }] = (await codeAndMap(result.outputs)).values();
+  if (/^\/\/ .+\n/.test(code)) { code = code.slice(code.indexOf("\n") + 1); map = { ...map, mappings: map.mappings.slice(1) }; }
+  return { map, code: code.replace(/^__inkModule\((".+")\);$/gm, (_, head) => JSON.parse(head)) };
 }
 
 // What `specialise` has to know of the code that Bun made of some modules.
@@ -594,7 +598,7 @@ async function link() {
     if (Object.values(single.metafile.inputs).some(input => input.imports.some(item => item.kind === "dynamic-import"))) return;
     // Bun heads each module's code with its path.
     const inputs = new Map(Object.keys(single.metafile.inputs).map(input => [input, resolve(bundleDirectory, input)]));
-    const paths = [...(await single.outputs[0].text()).matchAll(/^\/\/ (.+)$/gm)].map(match => match[1]).filter(path => inputs.has(path));
+    const paths = [...(await single.outputs.find(item => item.kind !== "sourcemap").text()).matchAll(/^\/\/ (.+)$/gm)].map(match => match[1]).filter(path => inputs.has(path));
     // A module imported as a namespace is headed twice, first where Bun declares the namespace.
     const order = paths.filter((path, index) => paths.lastIndexOf(path) === index);
     const own = await realpath(path), last = order.findIndex(each => inputs.get(each) === own);
@@ -607,12 +611,19 @@ async function link() {
   check(linked);
   const { joinModules } = await nativeTools("link.ts"), { specialise } = await nativeTools("specialise.ts");
   const chunks = resolve(output, "chunks");
-  for (const artifact of linked.outputs) await Bun.write(resolve(chunks, artifact.path), artifact);
-  const source = joinModules(chunks, Object.fromEntries(entries.map(([name, path]) => [name, { file: `${basename(path, extname(path))}.js`, order: orders[name] }])));
+  const originals = new Map();
+  for (const [file, { code, map }] of await codeAndMap(linked.outputs)) {
+    await Bun.write(resolve(chunks, file), code);
+    originals.set(resolve(chunks, file), { code, lines: originalLines(map, path => resolve(bundleDirectory, path), sourceMaps) });
+  }
+  const { text: source, origins } = joinModules(chunks, Object.fromEntries(entries.map(([name, path]) => [name, { file: `${basename(path, extname(path))}.js`, order: orders[name] }])));
   await rm(chunks, { recursive: true });
   const sources = await sourcesOf(source, linked.metafile);
-  const text = await shortenNames(specialise(source, sources).text, sources.modules);
+  const { text: used } = specialise(source, sources), before = keptLines(source, used);
+  const { code: text, map } = await shortenNames(used, sources.modules);
   await Bun.write(resolve(output, "program.js"), text);
+  const originally = joinedLines(source, origins, originals);
+  await Bun.write(resolve(output, "program.js.sources.json"), JSON.stringify(linesOf(text, map, (line, column) => before[line] === undefined ? undefined : originally(before[line], column), root)));
   const web = networkEntry ? await webFactory(text) : undefined;
   if (web) await Bun.write(resolve(output, "web.js"), web);
   const manifest = { web: web ? "web.js" : undefined, program: "program.js", entries: orders };
@@ -633,6 +644,8 @@ if (linking) {
   process.exit(0);
 }
 
+/** Which line of which file each part of the bundle comes from, for the symbols of a release. */
+let lines;
 // The barcode formats that all uses in the shipped code ask for, or `undefined` for one whose uses do not all show that.
 let shippedFormats = {};
 const known = uses => uses.length && uses.every(names => names?.every(name => allFormats.includes(name))) ? [...new Set(uses.flat())].sort() : undefined;
@@ -676,14 +689,14 @@ async function stampOf(source, files) {
 /** Ends the build if the last one made the same. Working out what can never happen takes most of the time. */
 async function reuse(source) {
   const last = await Bun.file(stampFile).json().catch(() => undefined);
-  if (last && last.made === await hashOf([output, `${output}.metadata.json`]) && last.stamp === await stampOf(source, last.files)) process.exit(0);
+  if (last && last.made === await hashOf([output, `${output}.metadata.json`, `${output}.sources.json`]) && last.stamp === await stampOf(source, last.files)) process.exit(0);
   await rm(stampFile, { force: true });
 }
 async function stamp(source) {
   const files = [...inputs].sort();
   // A file that changed since may not be what this build read.
   if (files.some(path => Bun.file(path).lastModified >= started)) return;
-  await Bun.write(stampFile, JSON.stringify({ files, stamp: await stampOf(source, files), made: await hashOf([output, `${output}.metadata.json`]) }));
+  await Bun.write(stampFile, JSON.stringify({ files, stamp: await stampOf(source, files), made: await hashOf([output, `${output}.metadata.json`, `${output}.sources.json`]) }));
 }
 
 let stamped;
@@ -693,7 +706,7 @@ async function specialised() {
   const { specialise } = await nativeTools("specialise.ts");
   const built = await Bun.build({ ...buildOptions(), format: "esm", minify: readable });
   check(built);
-  const source = await built.outputs[0].text();
+  const [{ code: source, map }] = (await codeAndMap(built.outputs)).values();
   stamped = source;
   await reuse(source);
   const sources = await sourcesOf(source, built.metafile), { own, packages } = sources;
@@ -706,6 +719,9 @@ async function specialised() {
   // This build leaves out more, and only what it ships counts.
   const { code, isShipped } = await shippedCode(result, text);
   await findMissing(text, isShipped);
+  const originally = originalLines(map, path => resolve(bundleDirectory, path), sourceMaps), before = keptLines(source, text);
+  const [{ map: last }] = (await codeAndMap(result.outputs)).values();
+  lines = linesOf(code, last, (line, column) => before[line] === undefined ? undefined : originally(before[line], column), root);
   for (const { type, props, module } of elements.filter(isShipped)) {
     const needs = type !== undefined ? capabilitiesOf(type, packages.get(module), props) : makersOfAny.has(resolve(bundleDirectory, module)) ? everyElement : [];
     for (const name of needs) capabilities.add(name);
@@ -846,6 +862,11 @@ if (development) {
   for (const artifact of result.outputs) await Bun.write(artifact.kind === "sourcemap" ? output + ".map" : output, artifact);
 }
 let bundledCode = await Bun.file(output).text();
+if (lines) {
+  // The web runtime comes before the app's own code.
+  for (const place of [...lines.parts, ...lines.names]) place[0] += inlineWeb.length;
+  await Bun.write(`${output}.sources.json`, JSON.stringify(lines));
+}
 if (inlineWeb) {
   bundledCode = inlineWeb + bundledCode;
   await Bun.write(output, bundledCode);

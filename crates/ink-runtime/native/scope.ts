@@ -37,6 +37,8 @@ export interface Func {
   id: number;
   node: Node;
   name: string;
+  /** Where the name is in the text, if it is that of a variable, function or class. */
+  nameAt?: number;
   parent?: Func;
   scope: Scope;
   arrow: boolean;
@@ -201,6 +203,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
 
   function visitFunction(node: Node, scope: Scope, kind: Func["kind"], name = "", hoisted = false, once = false): Func {
     const func = makeFunc(node, scope.func, kind, node.id?.name ?? name);
+    func.nameAt = node.id?.start ?? node.nameAt;
     funcOf.set(node, func);
     func.once = once;
     func.made = hoisted ? scope.start : node.start;
@@ -283,7 +286,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
   const anonymous = (node: Node) => (functionTypes.has(node?.type) || node?.type === "ClassExpression") && !node.id;
   /** An anonymous function takes the name of what it is assigned to. */
   function visitNamed(node: Node, scope: Scope, target: Node) {
-    if (anonymous(node) && target?.type === "Identifier") node.inferred = target.name;
+    if (anonymous(node) && target?.type === "Identifier") { node.inferred = target.name; node.nameAt = target.start; }
     visit(node, scope);
   }
 
@@ -336,6 +339,7 @@ export function resolve(ast: Node, places: { start: number; end: number }[] = []
       }
     }
     const made = visitFunction(note(node, "constructorNode", constructorOf(node, elements)), inner, node.superClass ? "derived" : "constructor", node.id?.name ?? node.inferred ?? "");
+    made.nameAt = node.id?.start ?? node.nameAt;
     made.escapes = true;
     if (fields.length && !node.superClass) {
       useSpecial(node.constructorNode, "this", made.scope);

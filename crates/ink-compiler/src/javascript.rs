@@ -106,6 +106,7 @@ pub(super) fn bundle_entry(project: &Project, profile: Profile, entry_source: Op
     write_if_changed(&project.work_path().join("code-formats.js"), include_bytes!("code-formats.js"))?;
     write_if_changed(&project.work_path().join("shipped.js"), include_bytes!("shipped.js"))?;
     write_if_changed(&project.work_path().join("missing.js"), include_bytes!("missing.js"))?;
+    write_if_changed(&project.work_path().join("sources.js"), include_bytes!("sources.js"))?;
     write_if_changed(&project.work_path().join("native-calls.js"), include_bytes!("native-calls.js"))?;
     write_if_changed(&project.work_path().join("elements.json"), include_bytes!("elements.json"))?;
     write_if_changed(&project.work_path().join("web-usage.js"), include_bytes!("web-usage.js"))?;

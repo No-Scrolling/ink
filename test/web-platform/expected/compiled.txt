@@ -3,10 +3,7 @@ streams/piping/general-addition.any.js | enqueue() must not synchronously call w
 streams/readable-byte-streams/templated.any.js | ReadableStream with byte source (empty) BYOB reader: canceling via the reader should cause the reader to act closed
 streams/readable-streams/async-iterator.any.js | Async iterator instances should have the correct list of properties
 
-# The bundler renames the test's own class
-streams/queuing-strategies.any.js | <strategy>: subclassing should work correctly
-
-# The bundler renames `DOMException`, and the test reads the name of its constructor
+# The web runtime is minified, `DOMException` with it, and the test reads the name of its constructor
 streams/piping/abort.any.js | an aborted signal should cause the writable stream to reject with an AbortError
 
 # Reader and controller classes are not globals
