@@ -71,6 +71,9 @@ static Value js_take_new_target(void) {
 
 static Value class_called(Function* f, Value self, u32 argc, const Value* argv) { js_type_error("Class constructor cannot be invoked without 'new'"); }
 
+// Stands for a constructor that `library.ts` leaves out, because the program only looks at what it is.
+static Value uncalled_construct(Function* f, Value self, u32 argc, const Value* argv) { js_type_error("This app does not contain this constructor"); }
+
 static Value js_create_this(Value new_target) {
   Shape* shape = shape_for(new_target, PROTO_OBJECT);
   return object(object_new(shape, room_for(shape)));
