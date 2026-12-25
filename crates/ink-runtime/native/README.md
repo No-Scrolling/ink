@@ -23,6 +23,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 | [`lower.ts`](lower.ts) | Finds the types of variables, parameters and results, and writes the C of each function |
 | [`library.ts`](library.ts) | Links the parts of the runtime that the program uses |
 | [`spelled.ts`](spelled.ts) | Finds which built-in members a program can name with text that it joins as it runs, such as `date["set" + part]`, so that `library.ts` links those too |
+| [`constructors.ts`](constructors.ts) | Finds whether a program only looks at the constructors that it gets from `constructor`, so that `library.ts` can leave out their code |
 | [`regexp.ts`](regexp.ts) | Compiles each regular expression literal to a program which the app holds as constant data |
 | [`parse.ts`](parse.ts) | Parses JavaScript with [Oxc](https://oxc.rs) |
 | [`emoji.ts`](emoji.ts) | Lists the strings of properties such as `\p{RGI_Emoji}`, from [`emoji.json`](emoji.json) |
@@ -42,6 +43,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 - The program names its functions, object literals and strings by number, and tables in the output say what each one is. A number is one instruction, where an address takes two.
 - Calls that read a property go through a register, `js_read` in [`runtime/ink.h`](runtime/ink.h). They are the commonest calls, and this makes them the same instruction, which compresses well.
 - A built-in member is linked if its name is in the program, or fits text that the program joins. A name that comes from elsewhere, such as from a file, finds only members that something else names.
+- `value.constructor` can give the constructor of any built-in object. A program that only compares it, or reads its `name` or `prototype`, gets one without code. A call to a constructor that such a program finds by a name from elsewhere throws a `TypeError`.
 - `localeCompare` asks the host, which has the device's ICU. A call that can have a locale or options also links [`modules/collator.js`](modules/collator.js), which works out what they mean.
 - `import()` of a module that is not in the bundle gives a promise that rejects.
 - A global from `modules/` is linked if the program names it, or may look for it on the global object. `link.ts` follows `globalThis` through variables. Where it cannot, as when a function takes the object, the program may look for any global that it has as text or as the name of a property.

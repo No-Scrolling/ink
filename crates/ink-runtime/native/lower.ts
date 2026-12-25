@@ -51,7 +51,7 @@ export interface Program {
   /** Whether a function has more parameters than 8 bits count, or captures more than 16 bits do. */
   wide: boolean;
   globals: number;
-  ast: Node;
+  names: Resolution;
 }
 
 /** The strings and symbols of a program, by the C name of their number. */
@@ -1582,7 +1582,7 @@ export function lower(ast: Node, names: Resolution, library: Library, entries?: 
           "static const Small literals[] = {", ...[...literals.values()].map(literal => literal.row), "0 };",
         ].join("\n"),
         code: [...data, ...[...pieces, ...kept].map(text => `${text.head} {\n${text.body}\n}`)].join("\n"),
-        atoms, sites, globals: names.globals, ast,
+        atoms, sites, globals: names.globals, names,
         wide: [...infos.keys()].some(({ node, captures }) => node.params?.length > 255 || captures.length > 65535),
       };
     }

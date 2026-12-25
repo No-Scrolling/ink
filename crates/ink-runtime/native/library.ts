@@ -18,6 +18,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { onlyRecognises } from "./constructors.ts";
 import { T } from "./lower.ts";
 import { spelled } from "./spelled.ts";
 import type { Program } from "./lower.ts";
@@ -230,13 +231,17 @@ export class Library {
     /** A constructor that programs only find through its prototype. */
     const hidden = (builtin: Builtin) => builtin.kind === "new" && builtin.holder !== "";
     const spelledOut = [...this.builtins, ...this.constants].filter(each => each.holder !== "" && !each.name.startsWith("@"));
-    const joined = new Set(spelled(program.ast, new Set(atoms.names.keys()), spelledOut.map(each => each.name)));
+    const joined = new Set(spelled(program.names.program.node, new Set(atoms.names.keys()), spelledOut.map(each => each.name)));
+    const byPrototype = (builtin: Builtin) => builtin.kind === "new" && names.has("constructor") && protos.has(builtin.proto!) && ofProgram.has("A_constructor");
+    const callsAny = ofProgram.has("A_constructor") && !onlyRecognises(program.names, written);
+    /** Constructors that the program can find but never calls. They have a name and a prototype, and no code. */
+    let uncalled: Builtin[] = [];
     for (let again = true; again;) {
       again = false;
       for (const { holder, name } of spelledOut) if (joined.has(name) && !names.has(name) && live(holder)) { read(`A_${name}`, "a name put together as the app runs"); drain(); again = true; }
       for (const builtin of this.builtins) {
         // A constructor also comes in through its prototype's `constructor`.
-        const reachable = !hidden(builtin) && wanted(builtin) || builtin.holder === "" && names.has(builtin.name) && !program.atoms.names.has(builtin.name) || builtin.kind === "new" && names.has("constructor") && protos.has(builtin.proto!) && ofProgram.has("A_constructor");
+        const reachable = !hidden(builtin) && wanted(builtin) || builtin.holder === "" && names.has(builtin.name) && !program.atoms.names.has(builtin.name) || callsAny && byPrototype(builtin);
         if (installed.has(builtin) || !reachable) continue;
         installed.set(builtin, true); takeBuiltin(builtin, `.${builtin.name}`); drain(); again = true;
       }
@@ -246,6 +251,8 @@ export class Library {
         if (!constant.value.startsWith("@") || symbols.has(symbol) || !wanted(constant)) continue;
         read(`SYM_${symbol}`, `.${constant.name}`); drain(); again = true;
       }
+      if (!callsAny) uncalled = this.builtins.filter(builtin => byPrototype(builtin) && !needed.has(builtin));
+      if (uncalled.length && !here("uncalled_construct")) { read("uncalled_construct", ".constructor"); drain(); again = true; }
     }
     if (process.env.INK_WHY) for (const wanted of process.env.INK_WHY.split(",")) {
       const path = [wanted];
@@ -264,7 +271,7 @@ export class Library {
     const named = strings.filter(([text]) => place(text) === 1);
     const keys = ["NO_KEY", ...strings.map(([, name]) => name), ...[...symbols].map(name => `SYM_${name}`), ...[...shared].map(name => `FOR_${name}`), ...privates];
     const functions = new Map<string, Builtin>();
-    for (const builtin of needed) if (!functions.has(builtin.code) || builtin.name.length < functions.get(builtin.code)!.name.length) functions.set(builtin.code, builtin);
+    for (const builtin of [...needed, ...uncalled]) if (!functions.has(builtin.code) || builtin.name.length < functions.get(builtin.code)!.name.length) functions.set(builtin.code, builtin);
     const keyOf = (name: string) => name.startsWith("@") ? `SYM_${name.slice(1)}` : atoms.names.get(name)!;
     const keyFor = (text: string) => {
       if (!atoms.names.has(text)) { strings.push([text, atoms.add(text)]); keys.splice(strings.length, 0, atoms.names.get(text)!); }
@@ -282,7 +289,7 @@ export class Library {
       : /^[A-Z_]+$/.test(holder) && holder !== "JSON" ? `PROTO_${holder}` : constructors.has(holder) ? `HOLDER_STATIC(PROTO_${constructors.get(holder)!.proto})` : `HOLDER_${holder.toUpperCase()}`;
     const kinds = { method: "INSTALL_VALUE", new: "INSTALL_VALUE", get: "INSTALL_GET", set: "INSTALL_SET" };
     for (const builtin of installed.keys()) if (!hidden(builtin)) install(holderOf(builtin.holder), `{ ${keyOf(builtin.name)}, ${kinds[builtin.kind]}, BUILTIN(B_${builtin.code}) }`);
-    for (const builtin of needed) if (builtin.kind === "new" && names.has("constructor") && !this.#find(`${builtin.name}.prototype`, "constructor", "get")) install(`PROTO_${builtin.proto}`, `{ A_constructor, INSTALL_VALUE, BUILTIN(B_${builtin.code}) }`);
+    for (const builtin of [...needed, ...uncalled]) if (builtin.kind === "new" && names.has("constructor") && !this.#find(`${builtin.name}.prototype`, "constructor", "get")) install(`PROTO_${builtin.proto}`, `{ A_constructor, INSTALL_VALUE, BUILTIN(B_${builtin.code}) }`);
     for (const constant of this.constants) if (wanted(constant)) {
       const { value } = constant;
       const line = value === "undefined" ? "INSTALL_CONSTANT, UNDEFINED" : value.startsWith("PROTO_") ? `INSTALL_PROTO, ${value}` : value.startsWith("@") ? `INSTALL_CONSTANT, SYMBOL(SYM_${value.slice(1)})` : value.startsWith('"') ? `INSTALL_TEXT, ${keyFor(JSON.parse(value))}` : `INSTALL_CONSTANT, 0x${bitsOf(Number(value))}ull`;
@@ -320,7 +327,7 @@ export class Library {
         `static const u8 prop_numbers[] = { ${named.map(([text]) => props.indexOf(text) + 1).join(", ") || 0} };`,
       ] : [],
       ...questions, ...prototypes, "static void run_program(void);", program.tables,
-      `static const Builtin builtins[] = {\n${[...functions.values()].map(each => `  { ${each.code}, ${keyFor(calledBy(each))}, ${each.length}, ${each.length}, ${each.kind === "new" ? `F_CONSTRUCTOR | F_BUILTIN | PROTO_${each.proto} << 8` : "F_BUILTIN"} },`).join("\n")}\n};`,
+      `static const Builtin builtins[] = {\n${[...functions.values()].map(each => `  { ${uncalled.includes(each) ? "uncalled_construct" : each.code}, ${keyFor(calledBy(each))}, ${each.length}, ${each.length}, ${each.kind === "new" ? `F_CONSTRUCTOR | F_BUILTIN | PROTO_${each.proto} << 8` : "F_BUILTIN"} },`).join("\n")}\n};`,
       `static const Install installs[] = {\n${[...holders].map(([holder, lines]) => `  { 0, INSTALL_HOLDER, ${holder} },\n${lines.map(line => `  ${line},`).join("\n")}`).join("\n")}\n  { 0, INSTALL_HOLDER, HOLDER_COUNT },\n};`,
       `static const u8 atom_text[] = {\n${strings.map(([text]) => bytesOf(text)).join("\n")}\n};`,
       `static const Small symbol_descriptions[] = { ${descriptions.map(name => `${name}, `).join("")}0 };`,
