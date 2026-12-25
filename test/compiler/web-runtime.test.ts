@@ -77,6 +77,7 @@ async function run(body: string): Promise<unknown> {
     await writeFile(resolve(root, "package.json"), '{"name":"web-runtime","private":true}\n');
     await writeFile(resolve(root, "tsconfig.json"), '{"compilerOptions":{"noEmit":true},"files":["entry.js"]}\n');
     await writeFile(resolve(root, "entry.js"), `import "@ink/network";
+const { base } = globalThis;
 (async () => { ${body} })().then(value => __inkPost({ type: "done", value }), error => __inkPost({ type: "done", value: String(error.stack) }));
 `);
     const app = resolve(root, "app.js");

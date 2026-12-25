@@ -26,7 +26,9 @@ use ink_compiler::Project;
 fn main() {
     output::initialise();
     if let Err(error) = run() {
-        if !error.is::<output::ReportedError>() {
+        if let Some(ink_compiler::Problems(problems)) = error.downcast_ref() {
+            problems.iter().for_each(output::error);
+        } else if !error.is::<output::ReportedError>() {
             output::error(format!("{error:#}"));
         }
         std::process::exit(1);

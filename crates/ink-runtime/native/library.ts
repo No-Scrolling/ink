@@ -137,6 +137,8 @@ export class Library {
   function = (name: string) => this.#find("", name, "method") ?? this.#find("", name, "new");
   constructor_ = (name: string) => this.#find("", name, "new");
   global = (name: string) => this.function(name)?.id;
+  /** The names of the globals, among them objects such as `Math`. */
+  globals = () => [...this.builtins, ...this.constants].map(({ holder, name }) => holder === "" ? name : holder.split(".")[0]);
   member = (holder: string, name: string) => this.#find(holder, name, "method");
   prototypeOf = (name: string) => this.constructor_(name)?.proto;
   constant(holder: string, name: string): number | string | undefined {

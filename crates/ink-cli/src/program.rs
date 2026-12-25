@@ -1,4 +1,4 @@
-use std::{ffi::OsString, fs, process::Command};
+use std::{ffi::OsString, fs, process::Command, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use ink_compiler::Project;
@@ -13,7 +13,7 @@ pub fn compile(project: &Project) -> Result<()> {
         .join("crates/ink-runtime/native/compile.ts");
     let directory = project.work_path().join("program");
     fs::create_dir_all(&directory)?;
-    let assets = project.android_assets_path();
+    let bundles = project.work_path().join("bundle");
     let output = directory.join("app.c");
     // Beside the linked program, so writing it does not make Cargo link it again.
     let next = project.work_path().join("app.next.c");
@@ -25,11 +25,11 @@ pub fn compile(project: &Project) -> Result<()> {
         command.arg(linked).arg(&next).arg("app");
     } else {
         command
-            .arg(assets.join(format!("{}.js", BUNDLES[0])))
+            .arg(bundles.join(format!("{}.js", BUNDLES[0])))
             .arg(&next)
             .arg("app");
         for entry in &BUNDLES[1..] {
-            let bundle = assets.join(format!("{entry}.js"));
+            let bundle = bundles.join(format!("{entry}.js"));
             if bundle.is_file() {
                 let mut argument = OsString::from(format!("{entry}="));
                 argument.push(bundle);
@@ -37,7 +37,9 @@ pub fn compile(project: &Project) -> Result<()> {
             }
         }
     }
+    let started = Instant::now();
     let result = command.output().context("could not run Bun")?;
+    ink_compiler::show_time("native", started);
     ensure!(
         result.status.success(),
         "could not compile the app to native code:\n{}{}",

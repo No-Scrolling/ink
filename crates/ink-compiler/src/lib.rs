@@ -5,6 +5,7 @@ mod icons;
 mod javascript;
 
 pub use icon::generate_image as generate_icon_image;
+pub use javascript::{Problems, show_time};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -135,9 +136,9 @@ impl Project {
     }
 }
 
-/// Compile what a release does, up to machine code.
-pub fn check(project: &Project) -> Result<()> {
-    javascript::bundle_profile(project, Profile::Native)?;
+/// Compile what a release does, up to machine code. `finish` compiles the bundles further.
+pub fn check(project: &Project, finish: impl Fn() -> Result<()> + Sync) -> Result<()> {
+    javascript::bundle_profile(project, Profile::Native, &finish)?;
     Ok(())
 }
 
@@ -164,26 +165,26 @@ pub fn inspect(project: &Project) -> Result<Option<AppInfo>> {
 }
 
 pub fn compile(project: &Project) -> Result<Capabilities> {
-    compile_profile(project, Profile::Release)
+    compile_profile(project, Profile::Release, &|| Ok(()))
 }
 
 pub fn compile_development(project: &Project) -> Result<Capabilities> {
-    compile_profile(project, Profile::Development)
+    compile_profile(project, Profile::Development, &|| Ok(()))
 }
 
-/// Compile release bundles for a build which turns them into machine code.
-pub fn compile_native(project: &Project) -> Result<Capabilities> {
-    compile_profile(project, Profile::Native)
+/// Compile release bundles, for `finish` to turn into machine code.
+pub fn compile_native(project: &Project, finish: impl Fn() -> Result<()> + Sync) -> Result<Capabilities> {
+    compile_profile(project, Profile::Native, &finish)
 }
 
-fn compile_profile(project: &Project, profile: Profile) -> Result<Capabilities> {
-    let bundle = javascript::bundle_profile(project, profile)?;
+fn compile_profile(project: &Project, profile: Profile, finish: javascript::Finish) -> Result<Capabilities> {
+    let bundle = javascript::bundle_profile(project, profile, finish)?;
     install_bundle(project, bundle, profile == Profile::Development)
 }
 
 /// Compile a design entry point, optionally generating file routes.
 pub fn compile_preview(project: &Project, source: &str, routes: bool) -> Result<Capabilities> {
-    let bundle = javascript::bundle_entry(project, Profile::Release, Some(source), routes)?;
+    let bundle = javascript::bundle_entry(project, Profile::Release, Some(source), routes, &|| Ok(()))?;
     install_bundle(project, bundle, false)
 }
 
