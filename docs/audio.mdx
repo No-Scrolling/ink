@@ -89,7 +89,7 @@ Detached playback continues after leaving the screen.
 | [`usage: "speech"`](#choose-a-usage) | Spoken audio. |
 | `cache: true` | Reuses cached HTTP(S) audio. Off by default. |
 | `preloadNext: 1500` | Targets 1,500 ms of buffered audio for the next queued item when the current item is not loading. Off by default; accepts 0–30,000 ms. |
-| `startupBuffer: 300` | Buffers 300 ms before streamed audio starts. Defaults to 1,000 ms; accepts 0–30,000 ms. Smaller values can start sooner but provide less protection against a slow connection. Does not change normal buffering or buffering after an interruption. |
+| `startupBuffer: 300` | Buffers 300 ms before streamed audio starts. Defaults to 1,000 ms; accepts 0–30,000 ms. Smaller values can start sooner but provide less protection against a slow connection. Does not change normal buffering or buffering after an interruption. Android reads a stream in 64 KiB blocks, so playback never starts before the first block arrives. |
 
 Android can stop a detached session. Ink restores its queue, index, speed and progress in a paused state when you reconnect.
 
@@ -156,7 +156,7 @@ Cached audio remains after `stop()` and app restarts, but Android can clear cach
 
 The cache stores only audio fetched during playback and buffering. It does not download complete files in the background. Use [Downloads](/downloads) to save complete files for offline playback. Deleting a saved download does not clear cached stream data.
 
-Cache entries use resource URLs, independently of queue item IDs. Changing a URL, including its signed query string, creates a separate entry. The same rule applies to each segment URL in a [DASH stream](#play-a-dash-stream).
+The cache entries of a [DASH stream](#play-a-dash-stream) use the URL of each segment instead. Changing a URL, including its signed query string, creates a separate entry.
 
 Enable caching only when a URL continues to identify the same audio. Leave it off for live radio and URLs that serve changing content.
 
@@ -170,11 +170,11 @@ For a headset's play/pause button:
 | Two | Next track. |
 | Three | Previous track, or restart the current track after more than 3 seconds of playback. |
 
-Presses must arrive within Android's double-tap timeout of each other, usually 300 ms. A single press waits one timeout; two presses wait one timeout after the second press so Ink can detect a third. Three presses act immediately. Dedicated play, pause, next, previous and stop buttons keep Media3's default behaviour, except that next and previous [start playback](#skip-tracks).
+Presses must arrive within Android's double-tap timeout of each other, usually 300 ms. A single press waits one timeout; two presses wait one timeout after the second press so Ink can detect a third. Three presses act immediately. Dedicated play, pause, stop, fast-forward and rewind buttons act on one press. Next and previous buttons also [start playback](#skip-tracks).
 
 ### Play a DASH stream
 
-To play unprotected DASH (Dynamic Adaptive Streaming over HTTP) audio, use an HTTPS manifest URL as `src`. The URL's path must end in `.mpd`.
+To play unprotected, on-demand DASH (Dynamic Adaptive Streaming over HTTP) audio with a single period, use an HTTPS manifest URL as `src`. The URL's path must end in `.mpd`.
 
 Call `playDash` from an action after `player.state.ready` is true:
 
@@ -192,6 +192,10 @@ async function playDash() {
 ```
 
 Both attached and detached players support DASH.
+
+Ink plays the representation with the highest bitrate among those the device can decode, and keeps it for the whole item. It does not switch to a lower bitrate on a slow connection, so playback can pause to buffer. To support slow connections, offer a manifest without the higher bitrates.
+
+Ink reports an `unsupported` error for a manifest that has more than 100,000 segments.
 
 ### Playback speed
 
@@ -267,6 +271,16 @@ const silence = useAction((enabled: boolean) => player.setSkipSilence(enabled));
 <Toggle label="Smart speed" value={player.state.skipSilence}
   onChange={silence.run} />
 ```
+
+### Battery use
+
+The phone's audio chip can decode MP3 by itself, which leaves the processor mostly idle and saves battery. Ink uses the chip automatically. Ink decodes the audio itself in these cases:
+
+- The format is not MP3.
+- The speed is not `1`, or an [audio effect](#audio-effects) is on.
+- A local track ends with sound, as on an album where one track runs into the next. The chip would leave a short gap there.
+
+Ink cannot check how a streamed track ends, so streamed MP3 tracks may have a gap of up to about 0.1 seconds between them.
 
 ### Sessions
 
@@ -551,6 +565,8 @@ Recording and analysis cannot use the microphone at the same time. Each import i
 ## Providers and offline media
 
 Direct audio files, podcast URLs and [unprotected DASH streams](#play-a-dash-stream) work with this player.
+
+A raw AAC file (`.aac`) downloads completely before it starts to play, because Android reads the whole file to find its duration. To start sooner, use AAC in an MPEG-4 file (`.m4a`).
 
 Music services may require their own SDK or playback engine, especially for protected or offline content.
 

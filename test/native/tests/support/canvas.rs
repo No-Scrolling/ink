@@ -3,8 +3,8 @@ use std::{path::Path, process::Command, time::Instant};
 use ink_core::{Colour, Engine, InvalidCanvasPathStyle, ReactTree};
 use ink_protocol::{Operation, ReactCommit};
 use ink_renderer_vulkan::Renderer;
-use ink_runtime::{AppRuntime, Event, EventReceiver};
-use ink_test::{SceneApp, WAIT, command, fixture_path, next_event};
+use ink_runtime::{Event, EventReceiver};
+use ink_test::{SceneApp, WAIT, command, fixture_path, next_event, source_script, spawn};
 use serde_json::json;
 
 fn next_commit(events: &EventReceiver) -> ReactCommit {
@@ -78,7 +78,7 @@ fn canvas_path_deltas_preserve_style_and_geometry_independently() {
         panic!("stroke update must omit geometry")
     };
     assert_eq!(*updated, id);
-    assert_eq!(json!(props), json!({"stroke":"#00ff00"}));
+    assert_eq!(serde_json::Value::Object(ink_test::object(props)), json!({"stroke":"#00ff00"}));
     apply(&mut app, stroke);
     let green = Colour::rgb(0.0, 1.0, 0.0);
     assert_eq!(app.engine.scene().lines[0].colour, green);
@@ -100,7 +100,7 @@ fn canvas_path_deltas_preserve_style_and_geometry_independently() {
     };
     assert_eq!(*updated, id);
     assert_eq!(points.as_ref(), &[[24.0, 80.0], [120.0, 80.0]]);
-    assert!(props.is_empty());
+    assert_eq!(props.iter().count(), 0);
     apply(&mut app, replacement);
     let moved = &app.engine.scene().lines[0];
     assert_eq!(moved.from, [initial.from[0], initial.from[1] + 48.0]);
@@ -112,7 +112,7 @@ fn canvas_path_deltas_preserve_style_and_geometry_independently() {
     assert_eq!(app.engine.scene().lines[0].width, 1.0);
 
     app.runtime
-        .send(json!({"type":"test", "command":"generate", "value":20_000}).to_string())
+        .send(ink_test::parsed(json!({"type":"test", "command":"generate", "value":20_000})))
         .unwrap();
     app.pump_until(|app| app.engine.scene().lines.len() == 9_999);
     command(&app.runtime, "stroke");
@@ -229,7 +229,7 @@ fn check_path_recovery(
     let repair = commit("repair-width");
     assert!(
         matches!(repair.0.as_slice(), [Operation::CanvasPath { points: None, props, .. }]
-        if json!(props) == json!({"strokeWidth": 12}))
+        if serde_json::Value::Object(ink_test::object(props)) == json!({"strokeWidth": 12}))
     );
     tree.apply(repair, engine).unwrap();
     check(engine, 60.0, 60.0, 12.0, blue);
@@ -284,14 +284,14 @@ fn canvas_path_recovers_from_rejected_web_worker_updates() {
         let batch = batches
             .next()
             .unwrap_or_else(|| panic!("missing {stage} commit"));
-        serde_json::from_str(batch).unwrap()
+        ink_protocol::ReactCommit::from_value(ink_test::parsed(batch)).unwrap()
     });
     assert!(batches.next().is_none());
 }
 
 #[test]
 fn canvas_path_bridge_rejects_invalid_batches_and_copies_only_the_view() {
-    let (_runtime, events) = AppRuntime::spawn(
+    let (_runtime, events) = spawn(source_script(
         r#"
         const path = points => ({op: "canvaspath", id: 7, create: true, props: {}, points});
         const good = new Float32Array([99, 99, 1.25, -2.5, 8, 12, 99, 99]);
@@ -316,10 +316,8 @@ fn canvas_path_bridge_rejects_invalid_batches_and_copies_only_the_view() {
         __inkCommit([path(view), {...path(new Float32Array()), id: 8}]);
         good.fill(0);
         __inkPost("done");
-    "#
-        .into(),
-    )
-    .unwrap();
+    "#,
+    ));
 
     let deadline = Instant::now() + WAIT;
     let mut commits = 0;

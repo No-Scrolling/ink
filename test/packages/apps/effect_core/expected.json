@@ -1,0 +1,13 @@
+{
+  "gen": 5050,
+  "genTryFinally": [{ "success": "done" }, ["body", "finally"]],
+  "typedErrors": ["denied by policy", "missing 7", ["Missing", 3, true, true], "Missing"],
+  "defects": ["boom", { "reasons": ["Die"] }, { "reasons": ["Die"] }, { "reasons": ["Die"] }, "SyntaxError"],
+  "causes": [["Fail", "Die"], true, true, false, "nope", true, [["Error", "nope"], ["TypeError", "broken"]]],
+  "causePretty": "Broken: the disc is full",
+  "promises": [42, "offline", { "reasons": ["Fail"] }, ["Missing", 9]],
+  "callbackAbort": [{ "reasons": ["Interrupt"] }, ["signal aborted", "cleanup"]],
+  "layers": [["Hello, Ada", "no user 2"], ["users built", "greeter built", "ran", "greeter released", "users released"]],
+  "duration": [90000, "1h 1m 1s", "1s 500ms", 90000, true, 1.5],
+  "dateTime": ["2024-02-29T00:30:00.000Z", [2024, 2, 29, 0, 30, 4], "2024-02-01T00:00:00.000Z", "2024-02-29T00:00:00.000Z", 3600000]
+}

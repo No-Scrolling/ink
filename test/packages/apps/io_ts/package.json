@@ -1,0 +1,1 @@
+{ "name": "packages-io-ts", "private": true, "dependencies": { "ink": "workspace:*" } }

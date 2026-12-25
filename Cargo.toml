@@ -6,6 +6,8 @@ members = [
   "crates/ink-compiler",
   "crates/ink-core",
   "crates/ink-data",
+  "crates/ink-error",
+  "crates/ink-font",
   "crates/ink-renderer-vulkan",
   "crates/ink-runtime",
   "crates/ink-protocol",
@@ -26,19 +28,14 @@ bytemuck = { version = "1.24.0", features = ["derive"] }
 clap = { version = "4.5.47", features = ["derive"] }
 image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"] }
 indicatif = "0.18.3"
-jni = "0.22.4"
 miniz_oxide = "0.8.9"
 ndk = "0.9.0"
 owo-colors = { version = "4.2.3", features = ["supports-colors"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.145", features = ["raw_value"] }
 toml = "0.9.8"
-unicode-linebreak = "0.1.5"
-unicode-segmentation = "1.13.1"
-unicode-properties = { version = "0.1.4", default-features = false, features = ["emoji"] }
 
 [patch.crates-io]
-ab_glyph = { path = "vendor/ab_glyph" }
 # QuickJS-ng 0.17.0; remove when a published rquickjs-sys includes it.
 rquickjs-sys = { git = "https://github.com/DelSkayn/rquickjs.git", rev = "7a23f6f02f5396b41283b25a0d72f34d8982778e" }
 
@@ -49,6 +46,20 @@ opt-level = 3
 panic = "abort"
 strip = "symbols"
 
+# The native library of release apps, which people download. Drawing and glyph rasterising keep
+# -O3: it is the hot code whose speed -Os costs most, for about 12 KB.
+# The build keeps the symbols and line numbers in a file of its own, to read crash reports with.
+[profile.ink-release]
+inherits = "release"
+opt-level = "s"
+strip = "none"
+debug = "line-tables-only"
+
+[profile.ink-release.package]
+ab_glyph_rasterizer.opt-level = 3
+ink-font.opt-level = 3
+ink-renderer-vulkan.opt-level = 3
+
 [profile.ink-dev]
 inherits = "dev"
 debug = 1
@@ -57,6 +68,3 @@ opt-level = 2
 [profile.ink-web-release]
 inherits = "release"
 opt-level = "z"
-
-[profile.release.package.jni]
-opt-level = "s"

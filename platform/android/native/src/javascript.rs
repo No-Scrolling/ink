@@ -1,28 +1,13 @@
-use anyhow::{Result, bail};
+use ink_error::{Error, Result, bail};
 use std::time::{Duration, Instant};
 #[cfg(feature = "audio")]
 use ink_core::StateValue;
 use ink_core::{Engine, InvalidCanvasPathStyle, ReactCommit, ReactTree, TextEdit};
 use ink_runtime::{AppRuntime, Event, Script};
-use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString};
-use jni::sys::{jboolean, jlong};
-use jni::EnvUnowned;
-use serde::Deserialize;
-use serde_json::value::RawValue;
-#[cfg(any(feature = "audio", feature = "memory-diagnostics"))]
-use serde_json::Value;
+use crate::java::{Env, JByteArray, JClass, JObject, JObjectArray, JString, jboolean, jlong};
+use ink_protocol::{Value, json};
 
-use super::{ANDROID_LOG_ERROR, ANDROID_LOG_INFO, android_log, engine};
-
-jni::bind_java_type! {
-    InkActivity => com.vandam.ink.InkJavaScriptHost,
-    methods {
-        fn on_javascript_ready {
-            sig = (),
-            name = "onJavaScriptReady",
-        },
-    },
-}
+use super::{ANDROID_LOG_ERROR, ANDROID_LOG_INFO, android_log, engine, locked};
 
 pub(super) struct ScriptRuntime {
     runtime: AppRuntime,
@@ -33,37 +18,33 @@ pub(super) struct ScriptRuntime {
     first_commit_applied: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct JavaScriptMessage<'a> {
-    r#type: String,
-    colour_scheme: Option<String>,
-    level: Option<String>,
-    message: Option<String>,
-    #[serde(borrow)]
-    payload: Option<&'a RawValue>,
-}
-
-/// A call for the platform: its envelope without the payload, and the payload's JSON text.
+/// A call for the platform: its envelope without the payload, and the payload as adapters read it,
+/// which is text itself or the JSON of anything else.
 struct PlatformCall {
     envelope: String,
     payload: String,
 }
 
 impl PlatformCall {
-    // The payload is cut out of the message text, so the platform reads it once.
-    fn new(message: &str, payload: Option<&RawValue>) -> Self {
-        let Some(payload) = payload else {
-            return Self { envelope: message.to_owned(), payload: "null".to_owned() };
+    fn new(mut message: Value) -> Self {
+        let payload = match &mut message {
+            Value::Object(fields) => fields.get_mut("payload").map(std::mem::take),
+            _ => None,
         };
-        let text = payload.get();
-        let start = text.as_ptr() as usize - message.as_ptr() as usize;
-        let end = start + text.len();
-        Self {
-            envelope: format!("{}null{}", &message[..start], &message[end..]),
-            payload: text.to_owned(),
-        }
+        let payload = match payload {
+            Some(Value::String(text)) => text.to_string(),
+            Some(value) => json::write(&value),
+            None => "null".to_owned(),
+        };
+        Self { envelope: json::write(&message), payload }
     }
+}
+
+/// A message from Kotlin, which writes JSON.
+pub(super) fn parse(message: &str) -> Option<Value> {
+    json::parse(message)
+        .map_err(|error| android_log(ANDROID_LOG_ERROR, &format!("could not read a native message: {error}")))
+        .ok()
 }
 
 impl ScriptRuntime {
@@ -72,28 +53,25 @@ impl ScriptRuntime {
         let mut value = self.tree.memory_diagnostics();
         let (bytes, high_water) = self.runtime.queue_metrics();
         if let Some(fields) = value.as_object_mut() {
-            fields.insert("queuePayloadBytes".into(), Value::from(bytes));
-            fields.insert("queuePayloadHighWaterBytes".into(), Value::from(high_water));
+            fields.insert("queuePayloadBytes", Value::from(bytes));
+            fields.insert("queuePayloadHighWaterBytes", Value::from(high_water));
         }
         value
     }
 
     #[cfg(feature = "audio")]
     pub(super) fn notify_controller(&self, id: u64, value: Value) -> Result<()> {
-        self.send(
-            serde_json::json!({ "type": "controller", "id": id, "value": value })
-                .to_string(),
-        )
+        self.send(Value::object([("type", "controller".into()), ("id", id.into()), ("value", value)]))
     }
 
-    pub(super) fn send(&self, message: String) -> Result<()> {
+    pub(super) fn send(&self, message: Value) -> Result<()> {
         self.runtime.send(self.tree.route_native_message(message)?)
     }
 
     pub(super) fn notify_inputs(&mut self, engine: &mut Engine) -> Result<()> {
         if cfg!(feature = "text-input") {
             for event in self.tree.input_events(engine) {
-                self.send(event.to_string())?;
+                self.send(event)?;
             }
         }
         self.notify_viewports(engine)
@@ -107,9 +85,9 @@ impl ScriptRuntime {
         for event in self.tree.viewport_events(engine)? {
             if event["name"] == "onWindow" {
                 let id = event["id"].as_u64().expect("viewport event has a list ID");
-                self.runtime.send_latest(id, event.to_string())?;
+                self.runtime.send_latest(id, event)?;
             } else {
-                self.runtime.send(event.to_string())?;
+                self.runtime.send(event)?;
             }
         }
         Ok(())
@@ -128,7 +106,7 @@ impl ScriptRuntime {
         };
         self.notify_inputs(engine)?;
         if let Some(event) = submit {
-            self.send(event.to_string())?;
+            self.send(event)?;
         }
         Ok(changed)
     }
@@ -167,7 +145,7 @@ impl ScriptRuntime {
             match event {
                 Event::Ready => android_log(ANDROID_LOG_INFO, "JavaScript app ready"),
                 Event::Stopped => {}
-                Event::Error(message) => bail!(message),
+                Event::Error(message) => return Err(Error::new(message)),
                 Event::Commit(commit) => {
                     #[cfg(feature = "bridge-timing")]
                     {
@@ -185,32 +163,23 @@ impl ScriptRuntime {
                         Err(error) => return Err(error),
                     }
                 }
-                Event::Message(message) => {
-                    let decoded: JavaScriptMessage = serde_json::from_str(&message)?;
-                    match decoded.r#type.as_str() {
-                        "call" | "cancel" => self.calls.push(PlatformCall::new(&message, decoded.payload)),
-                        "appearance" => {
-                            let light = match decoded.colour_scheme.as_deref() {
-                                Some("light") => true,
-                                Some("dark") => false,
-                                _ => bail!("invalid colour scheme"),
-                            };
-                            changed |= engine.set_colour_scheme(light);
-                        }
-                        "log" => android_log(
-                            if decoded.level.as_deref() == Some("error") {
-                                ANDROID_LOG_ERROR
-                            } else {
-                                ANDROID_LOG_INFO
-                            },
-                            decoded.message.as_deref().unwrap_or(""),
-                        ),
-                        "error" => {
-                            bail!("{}", decoded.message.as_deref().unwrap_or("React failed"))
-                        }
-                        _ => bail!("unknown JavaScript message"),
+                Event::Message(message) => match message["type"].as_str() {
+                    Some("call" | "cancel") => self.calls.push(PlatformCall::new(message)),
+                    Some("appearance") => {
+                        let light = match message["colourScheme"].as_str() {
+                            Some("light") => true,
+                            Some("dark") => false,
+                            _ => bail!("invalid colour scheme"),
+                        };
+                        changed |= engine.set_colour_scheme(light);
                     }
-                }
+                    Some("log") => android_log(
+                        if message["level"].as_str() == Some("error") { ANDROID_LOG_ERROR } else { ANDROID_LOG_INFO },
+                        message["message"].as_str().unwrap_or(""),
+                    ),
+                    Some("error") => bail!("{}", message["message"].as_str().unwrap_or("React failed")),
+                    _ => bail!("unknown JavaScript message"),
+                },
             }
             if index == 63 || started.elapsed() >= Duration::from_millis(4) {
                 self.runtime.request_drain();
@@ -228,20 +197,27 @@ pub(super) fn state_json(value: StateValue) -> Value {
         StateValue::Null => Value::Null,
         StateValue::Number(value) => Value::from(value),
         StateValue::Bool(value) => Value::Bool(value),
-        StateValue::String(value) => Value::String(value),
+        StateValue::String(value) => value.into(),
         StateValue::List(values) => Value::Array(values.into_iter().map(state_json).collect()),
         StateValue::Object(values) => Value::Object(
-            values
-                .into_iter()
-                .map(|(key, value)| (key, state_json(value)))
-                .collect(),
+            values.into_iter().map(|(key, value)| (key, state_json(value))).collect(),
         ),
     }
 }
 
+fn javascript_ready(host: &crate::java::Global) -> Result<(), String> {
+    host.vm().attach(|env| env.call_void(host.object(), c"onJavaScriptReady", c"()V", &[]))
+}
+
+#[cfg(feature = "compiled")]
+unsafe extern "C" {
+    /// The app's bundles, which the app crate's build script links into this library.
+    static ink_program_app: ink_runtime::Program;
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     source: JString<'_>,
@@ -252,37 +228,46 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
     activity: JObject<'_>,
     bundle: JString<'_>,
 ) -> jboolean {
-    let bundle = env.with_env(|env| bundle.try_to_string(env)).resolve::<jni::errors::LogErrorAndDefault>();
-    let result = env
-        .with_env(|env| -> jni::errors::Result<_> {
-            let assets = super::assets::BundleAssets::new(env, &assets)?;
-            #[cfg(any(feature = "store", feature = "crypto"))]
-            let host = Some(super::data::host(env, &assets, store_path.try_to_string(env)?, files_path.try_to_string(env)?)?);
-            #[cfg(not(any(feature = "store", feature = "crypto")))]
-            let host = { let _ = (store_path, files_path); None };
-            Ok(Some((
-                (!source.is_null()).then(|| source.try_to_string(env)).transpose()?,
-                (!icons.is_null()).then(|| env.convert_byte_array(&icons)).transpose()?,
-                assets,
-                host,
-                env.get_java_vm()?,
-                env.new_global_ref(env.cast_local::<InkActivity>(activity)?)?,
-            )))
-        })
-        .resolve::<jni::errors::LogErrorAndDefault>();
-    let Some((source, icons, assets, host, vm, activity)) = result else {
+    #[cfg(feature = "network")]
+    super::idna::install(env);
+    #[cfg(feature = "intl")]
+    super::intl::install(env);
+    let bundle = env.string(bundle);
+    let result = (|| {
+        let assets = super::assets::BundleAssets::new(env, assets)?;
+        #[cfg(any(feature = "store", feature = "crypto"))]
+        let host = Some(super::data::host(env, &assets, env.read_string(store_path)?, env.read_string(files_path)?)?);
+        #[cfg(not(any(feature = "store", feature = "crypto")))]
+        let host = { let _ = (store_path, files_path); None };
+        let source = if source.is_null() { None } else { Some(env.read_string(source)?) };
+        let icons = if icons.is_null() { None } else { Some(env.read_bytes(icons)?) };
+        Some((source, icons, assets, host, env.global(activity)?))
+    })();
+    let Some((source, icons, assets, host, activity)) = result else {
+        super::android_log(ANDROID_LOG_ERROR, "could not read the app's Java objects");
         return false as jboolean;
     };
     let icon_assets = assets.clone();
     let activity = std::sync::Arc::new(activity);
     #[cfg(feature = "audio")]
-    let (audio_vm, audio_activity) = (vm.clone(), activity.clone());
-    let script = match source {
-        Some(source) => Script::Source(source),
-        None => {
-            let assets = assets.clone();
-            Script::Load(Box::new(move || assets.script(&bundle)))
-        }
+    let audio_activity = activity.clone();
+    #[cfg(feature = "compiled")]
+    let (script, load_web) = {
+        // The programs are linked into this library, so there is no bundle to read.
+        let _ = (source, &bundle, assets);
+        let entry = if bundle == "overlay" { ink_runtime::Entry::Overlay } else { ink_runtime::Entry::App };
+        (Script::Compiled(unsafe { &ink_program_app }, entry), None::<fn() -> Result<Script>>)
+    };
+    #[cfg(not(feature = "compiled"))]
+    let (script, load_web) = {
+        let script = match source {
+            Some(source) => Script::Source(source),
+            None => {
+                let assets = assets.clone();
+                Script::Load(Box::new(move || assets.script(&bundle)))
+            }
+        };
+        (script, Some(move || assets.script("ink-assets/ink-web")))
     };
     let runtime = AppRuntime::spawn_script(
         script,
@@ -293,11 +278,11 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
                 ANDROID_LOG_INFO,
                 &format!("ReactReady ns={}", super::benchmark_time_ns()),
             );
-            if let Err(error) = vm.attach_current_thread(|env| activity.on_javascript_ready(env)) {
+            if let Err(error) = javascript_ready(&activity) {
                 android_log(ANDROID_LOG_ERROR, &error.to_string());
             }
         },
-        Some(move || assets.script("ink-assets/ink-web")),
+        load_web,
         host,
     );
     match runtime {
@@ -316,7 +301,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
             let Some(engine) = engine(handle) else {
                 return false as jboolean;
             };
-            let mut engine = engine.lock_arc();
+            let mut engine = locked(engine);
             engine.javascript_error = None;
             engine.engine.reset_session();
             engine.sent_camera_portal = None;
@@ -326,7 +311,7 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
             {
                 engine.audio.reset();
                 engine.audio.set_waker(move || {
-                    let _ = audio_vm.attach_current_thread(|env| audio_activity.on_javascript_ready(env));
+                    let _ = javascript_ready(&audio_activity);
                 });
             }
             engine.script = Some(ScriptRuntime {
@@ -350,47 +335,13 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeStartJavaScript(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeDrainJavaScript(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-) -> jboolean {
-    let Some(engine) = engine(handle) else {
-        return false as jboolean;
-    };
-    let mut engine = engine.lock_arc();
-    #[cfg(feature = "audio")]
-    let audio_changed = engine.publish_audio();
-    #[cfg(not(feature = "audio"))]
-    let audio_changed = false;
-    let Some(mut script) = engine.script.take() else {
-        return false as jboolean;
-    };
-    let _affinity = ink_runtime::cpu_affinity::prefer_performance();
-    match script.drain(&mut engine.engine) {
-        Ok(changed) => {
-            engine.script = Some(script);
-            (changed || audio_changed) as jboolean
-        }
-        Err(error) => {
-            android_log(
-                ANDROID_LOG_ERROR,
-                &format!("JavaScript app failed: {error:#}"),
-            );
-            engine.javascript_error = Some(format!("{error:#}"));
-            false as jboolean
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptCalls<'local>(
-    mut env: EnvUnowned<'local>,
+    env: Env<'local>,
     _class: JClass<'local>,
     handle: jlong,
-) -> JObjectArray<'local, JString<'local>> {
+) -> JObjectArray<'local> {
     let calls = engine(handle)
-        .map(|engine| engine.lock_arc())
+        .map(locked)
         .and_then(|mut engine| {
             engine
                 .script
@@ -402,30 +353,20 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptCalls<'
         return JObjectArray::default();
     }
     // Envelopes and payloads alternate.
-    env.with_env(|env| -> jni::errors::Result<_> {
-        let array = JObjectArray::<JString>::new(env, calls.len() * 2, JString::default())?;
-        for (index, text) in calls.iter().flat_map(|call| [&call.envelope, &call.payload]).enumerate() {
-            let element = env.new_string(text)?;
-            array.set_element(env, index, &element)?;
-            env.delete_local_ref(element);
-        }
-        Ok(array)
-    })
-    .resolve::<jni::errors::LogErrorAndDefault>()
+    let texts: Vec<&str> = calls.iter().flat_map(|call| [call.envelope.as_str(), &call.payload]).collect();
+    env.string_array(&texts)
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceive(
-    mut env: EnvUnowned<'_>,
+    env: Env<'_>,
     _class: JClass<'_>,
     handle: jlong,
     message: JString<'_>,
 ) {
-    let message = env
-        .with_env(|env| message.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let Some(message) = parse(&env.string(message)) else { return };
     if let Some(engine) = engine(handle)
-        && let engine = engine.lock_arc()
+        && let engine = locked(engine)
         && let Some(script) = &engine.script
         && let Err(error) = script.send(message)
     {
@@ -434,86 +375,88 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceive(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeIsLightAppearance(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-    handle: jlong,
-) -> jboolean {
-    engine(handle)
-        .map(|engine| engine.lock_arc().engine.scene().light)
-        .unwrap_or(false) as jboolean
-}
-
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptError<'local>(
-    mut env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong,
+    env: Env<'local>, _class: JClass<'local>, handle: jlong,
 ) -> JString<'local> {
-    let Some(error) = engine(handle).map(|engine| engine.lock_arc())
+    let Some(error) = engine(handle).map(locked)
         .and_then(|mut engine| engine.javascript_error.take())
     else {
         return JString::default();
     };
-    env.with_env(|env| env.new_string(error)).resolve::<jni::errors::LogErrorAndDefault>()
+    env.new_string(error)
 }
 
 #[cfg(debug_assertions)]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRefreshJavaScript(
-    mut env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong, source: JString<'_>,
+    env: Env<'_>, _class: JClass<'_>, handle: jlong, source: JString<'_>,
 ) -> jboolean {
-    let source = env.with_env(|env| source.try_to_string(env))
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let source = env.string(source);
     let Some(engine) = engine(handle) else { return false as jboolean; };
-    let engine = engine.lock_arc();
+    let engine = locked(engine);
     engine.script.as_ref().is_some_and(|script| script.runtime.evaluate_development(source).is_ok()) as jboolean
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeTakeJavaScriptBytes<'local>(
-    mut env: EnvUnowned<'local>, _class: JClass<'local>, handle: jlong, id: jlong,
+    env: Env<'local>, _class: JClass<'local>, handle: jlong, id: jlong,
 ) -> JByteArray<'local> {
-    let bytes = engine(handle).map(|engine| engine.lock_arc()).and_then(|engine| engine.script.as_ref().and_then(|script| script.runtime.take_bytes(id as u64)));
+    let bytes = engine(handle).map(locked).and_then(|engine| engine.script.as_ref().and_then(|script| script.runtime.take_bytes(id as u64)));
     match bytes {
-        Some(bytes) => env.with_env(|env| env.byte_array_from_slice(&bytes)).resolve::<jni::errors::LogErrorAndDefault>(),
+        Some(bytes) => env.byte_array(&bytes),
         None => JByteArray::default(),
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeJavaScriptReceiveBytes(
-    mut env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong, message: JString<'_>, bytes: JByteArray<'_>,
+    env: Env<'_>, _class: JClass<'_>, handle: jlong, message: JString<'_>, bytes: JByteArray<'_>,
 ) -> jboolean {
-    let (message, bytes) = env.with_env(|env| -> jni::errors::Result<_> {
-        Ok((message.try_to_string(env)?, env.convert_byte_array(&bytes)?))
-    }).resolve::<jni::errors::LogErrorAndDefault>();
-    (engine(handle).map(|engine| engine.lock_arc()).is_some_and(|engine| engine.script.as_ref().is_some_and(|script| script.runtime.send_bytes(message, bytes).is_ok()))) as jboolean
+    let (Some(message), bytes) = (parse(&env.string(message)), env.bytes(bytes)) else { return false as jboolean };
+    (engine(handle).map(locked).is_some_and(|engine| engine.script.as_ref().is_some_and(|script| script.runtime.send_bytes(message, bytes).is_ok()))) as jboolean
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCaptureState(
-    mut env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong, controller: jlong, value: JString<'_>,
+    env: Env<'_>, _class: JClass<'_>, handle: jlong, controller: jlong, value: JString<'_>,
 ) -> jboolean {
-    let value = env.with_env(|env| value.try_to_string(env)).resolve::<jni::errors::LogErrorAndDefault>();
-    engine(handle).map(|engine| engine.lock_arc()).is_some_and(|mut engine| {
+    // Only an app which captures audio has readings to show.
+    if !cfg!(feature = "audio-capture") { return false as jboolean; }
+    let value = env.string(value);
+    engine(handle).map(locked).is_some_and(|mut engine| {
         if value.is_empty() { engine.engine.remove_capture_state(controller as u64); return false; }
-        serde_json::from_str(&value).ok().is_some_and(|value| engine.engine.update_capture_state(controller as u64, &value))
+        // Only native modules and the app's own Kotlin publish state, and their builds read fractions.
+        cfg!(feature = "json-numbers")
+            && parse(&value).is_some_and(|value| engine.engine.update_capture_state(controller as u64, &value))
     }) as jboolean
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_vandam_ink_InkNative_nativePlaybackClock(
-    _env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong, controller: jlong,
+    _env: Env<'_>, _class: JClass<'_>, handle: jlong, controller: jlong,
     position: f32, duration: f32, playing: jboolean, speed: f32,
 ) -> jboolean {
-    engine(handle).map(|engine| engine.lock_arc()).is_some_and(|mut engine|
+    engine(handle).map(locked).is_some_and(|mut engine|
         engine.engine.update_playback_clock(controller as u64, position, duration, playing, speed)) as jboolean
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_vandam_ink_InkNative_nativeRemovePlaybackClock(
-    _env: EnvUnowned<'_>, _class: JClass<'_>, handle: jlong, controller: jlong,
-) {
-    if let Some(mut engine) = engine(handle).map(|engine| engine.lock_arc()) {
-        engine.engine.remove_playback_clock(controller as u64);
+/// Handle what the script has sent, and whether that changed the screen.
+pub(super) fn drain(engine: &mut super::AndroidEngine) -> bool {
+    #[cfg(feature = "audio")]
+    let audio_changed = engine.publish_audio();
+    #[cfg(not(feature = "audio"))]
+    let audio_changed = false;
+    let Some(mut script) = engine.script.take() else { return false; };
+    let _affinity = ink_runtime::cpu_affinity::prefer_performance();
+    match script.drain(&mut engine.engine) {
+        Ok(changed) => {
+            engine.script = Some(script);
+            changed || audio_changed
+        }
+        Err(error) => {
+            android_log(ANDROID_LOG_ERROR, &format!("JavaScript app failed: {error:#}"));
+            engine.javascript_error = Some(format!("{error:#}"));
+            false
+        }
     }
 }

@@ -8,11 +8,53 @@
       "file-images"
     ],
     "src/media.ts": [
-      "media-library"
+      "media-library",
+      "media-images",
+      "media-videos"
     ],
     "src/library.ts": [
       "media-library",
-      "media-library-manage"
+      "media-library-manage",
+      "media-images",
+      "media-videos"
     ]
+  },
+  "calls": {
+    "files": {
+      "media-list": [
+        {
+          "kind": {
+            "image": [
+              "media-images"
+            ],
+            "video": [
+              "media-videos"
+            ],
+            "*": [
+              "media-images",
+              "media-videos"
+            ]
+          }
+        }
+      ],
+      "media-counts": [
+        "media-images",
+        "media-videos"
+      ],
+      "media-previews": [
+        "media-images",
+        "media-videos"
+      ],
+      "media-delete": [
+        "media-library-manage",
+        "media-images",
+        "media-videos"
+      ],
+      "media-rotate": [
+        "media-library-manage",
+        "media-images"
+      ],
+      "*": []
+    }
   }
 }

@@ -2,17 +2,79 @@ import "@ink/network";
 import { Screen, Text } from "ink";
 import { useEffect } from "react";
 import { createStore } from "@ink/store";
+import { createOAuthClient } from "@ink/auth";
+import { clipboard } from "@ink/clipboard";
+import { connectivity } from "@ink/network/connectivity";
 import { downloads } from "@ink/network/downloads";
-import { callNative } from "ink/native";
 import { secureStore } from "@ink/secure-store";
-import { connectionLog, contract } from "./connection";
-
-const origin = "http://127.0.0.1:18765";
+import { cancel, jobs, type JobState } from "@ink/background";
+import { overlays } from "@ink/overlays";
+import { callNative } from "ink/native";
+import { connectionLog, contract } from "../connection";
+import { exhaustMemory, readFixture, rejectFixture } from "../errors";
+import { panel } from "../overlays";
+import { origin, records } from "../records";
+import { broken, echo, fail, later, retry, spin, upgraded, wait } from "../workers";
 const decode = (value: unknown) => {
   if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new Error("Expected a stored integer");
   return value;
 };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+async function until<T>(what: string, read: () => Promise<T | undefined>): Promise<T> {
+  // Android starts delayed jobs at least 30 seconds apart, across all apps, so a retry can take longer than it asked.
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const value = await read();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise<void>(resolve => setTimeout(resolve, 100));
+  }
+}
+const settled = (key: string, status: JobState["status"]) => until(`${key} to be ${status}`, async () =>
+  (await jobs.get()).find(job => job.key === key && job.status === status));
+const recorded = (name: string, count: number) => until(`${count} records in ${name}`, async () => {
+  const list = await records(name).get();
+  return list.length >= count ? list : undefined;
+});
+
+async function overlayContracts(details: Record<string, unknown>) {
+  await panel.show({ label: "first" }, { height: 200 });
+  await recorded("overlay", 1);
+  details.visible = await overlays.getState();
+  await panel.update({ label: "second" });
+  await recorded("overlay", 2);
+  // The app, its worker and the overlay run at once.
+  await echo.enqueue("beside overlay", { key: "beside-overlay" });
+  await settled("beside-overlay", "succeeded");
+  await panel.hide();
+  details.hidden = await overlays.getState();
+  await panel.show({ label: "reopened" }, { height: 200 });
+  details.overlay = await recorded("overlay", 3);
+  await panel.hide();
+}
+
+async function workerContracts(details: Record<string, unknown>) {
+  await echo.enqueue("café", { key: "echo" });
+  await settled("echo", "succeeded");
+  await retry.enqueue(null, { key: "retry" });
+  await settled("retry", "succeeded");
+  details.attempts = (await records("retry").get()).length;
+  await fail.enqueue(null, { key: "fail" });
+  details.failed = (await settled("fail", "failed")).reason;
+  for (const [name, task] of [["wait", wait], ["spin", spin]] as const) {
+    await task.enqueue(null, { key: name });
+    await recorded(name, 1);
+    await cancel(name);
+    await settled(name, "cancelled");
+    // Only one worker runs at a time, so this waits for the cancelled one to let go.
+    await echo.enqueue(`after ${name}`, { key: `after-${name}` });
+    await settled(`after-${name}`, "succeeded");
+  }
+  details.echoes = await records("echo").get();
+  await later.enqueue(null, { key: "later" });
+  await settled("later", "retrying");
+}
 
 /** Waits until the background handlers have recorded `entry` in the shared store. */
 function logged(entry: string, timeoutMs = 20_000): Promise<string[]> {
@@ -75,21 +137,85 @@ async function restoredConnection(details: Record<string, unknown>) {
   details.restoredConnection = { status: restored.status, push: log.includes("push:while away"), stopped: (await contract.get()).status };
 }
 
+async function brokenEverywhere() {
+  try { readFixture("app"); } catch (error) { console.error(error); }
+  await panel.show({ label: "broken" }, { height: 200 }).catch(() => {});
+  await broken.enqueue(null, { key: "broken" });
+  await settled("broken", "failed");
+  void rejectFixture();
+}
+
 async function observe() {
   const phase = Number(await (await fetch(`${origin}/phase`)).text());
   const details: Record<string, unknown> = {};
   try {
+    // Phase 0 is an earlier build, which leaves a job for the next one.
+    if (phase === 0) {
+      await upgraded.enqueue(null, { key: "upgraded" });
+      await settled("upgraded", "retrying");
+      console.log("INK_CONTRACT_RESULT " + JSON.stringify({ version: 1, phase, details }));
+      return;
+    }
     let migrations = 0;
     const current = createStore({ key: "counter", version: 2, initial: 0, decode, migrate: value => {
       migrations++;
       return decode(value) + 1;
     } });
-    if (phase === 2) {
-      details.persisted = await current.get();
-      details.migrations = migrations;
+    // Connections keep a foreground service, which Android does not kill, so they run after the worker contracts.
+    if (phase === 3) {
+      await exerciseConnection(details);
+    } else if (phase === 4) {
       await restoredConnection(details);
+    } else if (phase === 5) {
+      await brokenEverywhere();
+    } else if (phase === 6) {
+      exhaustMemory();
+    } else if (phase === 7 || phase === 8) {
+      await callNative("packaging", phase === 7 ? "panic" : "segfault", {});
+    } else if (phase === 2) {
+      details.swedish = ["ö", "z", "å", "a"].sort((a, b) => a.localeCompare(b)).join(" ");
+      details.later = await records("later").get();
+      details.upgraded = await records("upgraded").get();
+      details.persisted = await current.get();
+      details.secret = await secureStore.get("contract.secret");
+      details.migrations = migrations;
     } else {
       details.rustPackaging = await callNative("packaging", "probe", {});
+      details.nativePayloads = await Promise.all(["", 'a "quoted"\nline', { text: "é 😀" }, null]
+        .map(payload => callNative("packaging", "echo", payload)));
+      details.hosts = ["MÜNCHEN.de", "faß.de", "ẞ.de", "ｌｏｏｋｏｕｔ。net", "-x.ß", `${"a".repeat(64)}.ß`, "a..ß.",
+        "a\u200Db.de", "0a.\u05D0", "xn--a.de"].map(host => {
+        try { return new URL(`https://${host}/`).hostname; }
+        catch (error) { if (error instanceof TypeError) return null; throw error; }
+      });
+      const sorted = (names: string[], locale?: string) => names.sort((a, b) => a.localeCompare(b, locale)).join(" ");
+      const ascii = Array.from({ length: 95 }, (_, index) => String.fromCharCode(index + 32));
+      const time = new Date("2026-05-01T13:05:09Z");
+      details.formatted = [
+        time.toLocaleDateString("en-GB", { dateStyle: "long", timeZone: "UTC" }),
+        time.toLocaleTimeString("en-GB", { timeStyle: "short", timeZone: "America/New_York" }),
+        (-1234.5).toLocaleString("en-GB", { style: "currency", currency: "GBP" }),
+        new Intl.RelativeTimeFormat("de", { numeric: "auto" }).format(1, "day"),
+        time.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
+        new Intl.DateTimeFormat("th-u-ca-buddhist", { year: "numeric", timeZone: "UTC" }).formatToParts(time).find(part => part.type === "year")?.value,
+        Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ];
+      const clock = (locale?: string, options?: Intl.DateTimeFormatOptions) =>
+        time.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit", timeZone: "UTC", ...options });
+      const clocks: unknown[] = [];
+      for (const setting of ["24", "12", "unset"]) {
+        await fetch(`${origin}/clock/${setting}`);
+        const { locale, hourCycle } = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions();
+        clocks.push([clock(), clock("en-US"), clock("en-GB"), clock(undefined, { hour12: true }), clock(undefined, { hourCycle: "h23" }), locale, hourCycle]);
+      }
+      details.clocks = clocks;
+      details.sorted = {
+        names: sorted(["Zoe", "élan", "zoe", "Édith", "Adam", "Öst", "Edith", "adam"]),
+        swedish: sorted(["zebra", "ängel", "orm", "åska", "öl"], "sv"),
+        taiwan: sorted(["丁", "一", "丙"], "zh-TW"),
+        // Ink compares ASCII itself, and what an accent follows with ICU.
+        differences: ascii.flatMap(a => ascii.filter(b => a.localeCompare(b) !== `${a}é`.localeCompare(`${b}é`)).map(b => a + b)),
+      };
       const old = createStore({ key: "counter", version: 1, initial: 0, decode });
       await old.set(41);
       details.migrated = await current.get();
@@ -202,6 +328,14 @@ async function observe() {
       for (let start = 0; start < bulk.length; start += 50) await Promise.all(bulk.slice(start, start + 50).map(item => downloads.remove(item.id)));
       details.bulkDownloads = { count: new Set(bulk.map(item => item.id)).size, conflict, removed: await downloads.get(bulk[0].id).then(() => "found", message) };
 
+      await secureStore.set("contract.secret", "café");
+      await clipboard.writeText('a "quoted"\nline');
+      details.clipboard = await clipboard.readText();
+      details.connection = (await connectivity.get()).status;
+      const account = createOAuthClient({ id: "contract", clientId: "fixture", tokenEndpoint: "https://example.invalid/token" });
+      await account.signOut();
+      details.account = account.getSnapshot();
+
       details.socket = await new Promise((resolve, reject) => {
         const socket = new WebSocket(`${origin.replace("http:", "ws:")}/socket`, "ink-contract");
         socket.binaryType = "arraybuffer";
@@ -215,7 +349,8 @@ async function observe() {
         socket.onerror = () => { clearTimeout(timer); reject(new Error("WebSocket failed")); };
         socket.onclose = event => { clearTimeout(timer); resolve({ protocol: socket.protocol, messages, code: event.code, reason: event.reason, clean: event.wasClean }); };
       });
-      await exerciseConnection(details);
+      await overlayContracts(details);
+      await workerContracts(details);
     }
     console.log("INK_CONTRACT_RESULT " + JSON.stringify({ version: 1, phase, details }));
   } catch (error) {

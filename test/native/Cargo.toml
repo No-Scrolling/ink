@@ -10,14 +10,24 @@ ink-runtime = { path = "../../crates/ink-runtime" }
 ink-core = { path = "../../crates/ink-core", features = ["perf"] }
 ink-protocol = { path = "../../crates/ink-protocol" }
 serde_json.workspace = true
-anyhow.workspace = true
+ink-error = { path = "../../crates/ink-error" }
 ink-data = { path = "../../crates/ink-data", features = ["store", "crypto"] }
 rusqlite = { version = "0.37.0", features = ["bundled"] }
 ink-audio = { path = "../../crates/ink-audio" }
 ink-renderer-vulkan = { path = "../../crates/ink-renderer-vulkan", features = ["offscreen", "perf"] }
 image.workspace = true
 miniz_oxide.workspace = true
-ab_glyph.workspace = true
+
+[features]
+leave-out = ["ink-core/leave-out"]
+
+[[test]]
+name = "leave_out"
+required-features = ["leave-out"]
+
+[[bin]]
+name = "ink-conformance"
+path = "../conformance/runner.rs"
 
 [[bin]]
 name = "ink-performance"
@@ -34,3 +44,7 @@ path = "../performance/automatic.rs"
 [[bin]]
 name = "ink-journey-performance"
 path = "../performance/journeys.rs"
+
+[[bin]]
+name = "ink-web-platform"
+path = "../web-platform/runner.rs"

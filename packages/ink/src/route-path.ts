@@ -3,8 +3,21 @@ export type PathParams<Path extends string> =
     ? { [Key in Name | keyof PathParams<Rest>]: string }
     : Record<never, never>;
 
+// Scanned by hand: a regular expression would add the engine to every compiled app.
+function isName(text: string) {
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    const letter = code === 95 || (code | 32) >= 97 && (code | 32) <= 122;
+    if (!letter && (index === 0 || code < 48 || code > 57)) return false;
+  }
+  return text !== "";
+}
+
 export function parameterNames(path: string): string[] {
-  return [...path.matchAll(/\[([A-Za-z_][A-Za-z0-9_]*)\]/g)].map(match => match[1]);
+  return path.split("[").slice(1).flatMap(part => {
+    const name = part.slice(0, part.indexOf("]"));
+    return part.includes("]") && isName(name) ? [name] : [];
+  });
 }
 
 export function matchPath(pattern: string, path: string): Record<string, string> | undefined {
@@ -13,8 +26,9 @@ export function matchPath(pattern: string, path: string): Record<string, string>
   if (expected.length !== actual.length) return;
   const params: Record<string, string> = {};
   for (let index = 0; index < expected.length; index++) {
-    const name = /^\[([A-Za-z_][A-Za-z0-9_]*)\]$/.exec(expected[index])?.[1];
-    if (name) {
+    const segment = expected[index];
+    const name = segment.startsWith("[") && segment.endsWith("]") ? segment.slice(1, -1) : "";
+    if (isName(name)) {
       if (!actual[index]) return;
       try {
         Object.defineProperty(params, name, {
@@ -34,5 +48,7 @@ export function comparePaths(left: string, right: string): number {
     const difference = Number(a[index].startsWith("[")) - Number(b[index].startsWith("["));
     if (difference) return difference;
   }
-  return left.localeCompare(right);
+  // Routes which can match the same path differ only in ASCII parameter names. Code units
+  // give those one order, where localeCompare's depends on the locale.
+  return left < right ? -1 : left > right ? 1 : 0;
 }

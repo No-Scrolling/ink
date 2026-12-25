@@ -1,10 +1,9 @@
 //! Read-only query workers, shared by embedded and platform SQLite backends.
-use crate::{Cancellation, DatabaseBackend, DatabaseConnection, Failure};
-use ink_runtime::{NativeCall, Responder};
+use crate::{Cancellation, Connection, DatabaseBackend, Failure};
+use ink_protocol::SmallMap;
+use ink_runtime::{Jobs, NativeCall, Responder};
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, mpsc},
-    thread,
+    sync::{Arc, Mutex},
     time::Instant,
 };
 
@@ -17,8 +16,8 @@ struct Job {
 pub(crate) struct Sqlite {
     backend: Arc<dyn DatabaseBackend>,
     responder: Responder,
-    jobs: Option<mpsc::Sender<Job>>,
-    pending: Arc<Mutex<HashMap<u64, Cancellation>>>,
+    jobs: Option<Jobs<Connection>>,
+    pending: Arc<Mutex<SmallMap<u64, Cancellation>>>,
 }
 impl Sqlite {
     pub(crate) fn new(backend: Arc<dyn DatabaseBackend>, responder: Responder) -> Self {
@@ -42,32 +41,14 @@ impl Sqlite {
             .unwrap()
             .insert(call.id, cancellation.clone());
         let deadline = Instant::now() + call.timeout;
-        let jobs = self.jobs.get_or_insert_with(|| {
-            let (sender, receiver) = mpsc::channel();
-            let worker = Worker {
-                backend: self.backend.clone(),
-                responder: self.responder.clone(),
-                pending: self.pending.clone(),
-            };
-            thread::Builder::new()
-                .name("ink-sqlite".into())
-                .spawn(move || worker.run(receiver))
-                .expect("start SQLite thread");
-            sender
-        });
-        let id = call.id;
-        if jobs
-            .send(Job {
-                call,
-                cancellation,
-                deadline,
-            })
-            .is_err()
-        {
-            self.pending.lock().unwrap().remove(&id);
-            self.responder
-                .reject(id, "unavailable", "Database adapter is stopped", false);
-        }
+        let jobs = self.jobs.get_or_insert_with(|| Jobs::new("ink-sqlite", 1, usize::MAX));
+        let worker = Worker {
+            backend: self.backend.clone(),
+            responder: self.responder.clone(),
+            pending: self.pending.clone(),
+        };
+        let job = Job { call, cancellation, deadline };
+        jobs.send(move |connection| worker.run(connection, job));
     }
     pub(crate) fn cancel(&mut self, id: u64) -> bool {
         let cancellation = self.pending.lock().unwrap().get(&id).cloned();
@@ -90,54 +71,51 @@ impl Drop for Sqlite {
 struct Worker {
     backend: Arc<dyn DatabaseBackend>,
     responder: Responder,
-    pending: Arc<Mutex<HashMap<u64, Cancellation>>>,
+    pending: Arc<Mutex<SmallMap<u64, Cancellation>>>,
 }
 impl Worker {
-    fn run(self, jobs: mpsc::Receiver<Job>) {
-        let mut connection: Option<Box<dyn DatabaseConnection>> = None;
-        for job in jobs {
-            let id = job.call.id;
-            let result = if job.cancellation.is_cancelled() {
-                None
-            } else if Instant::now() >= job.deadline {
-                Some(Err(Failure(
-                    "timeout",
-                    "Native request timed out".into(),
-                    true,
-                )))
-            } else {
-                Some(match &mut connection {
-                    Some(connection) => {
-                        connection.execute(&job.call, &job.cancellation, job.deadline)
-                    }
-                    None => match self.backend.connect(false) {
-                        Ok(opened) => connection.insert(opened).execute(
-                            &job.call,
-                            &job.cancellation,
-                            job.deadline,
-                        ),
-                        Err(error) => Err(error),
-                    },
-                })
-            };
-            self.pending.lock().unwrap().remove(&id);
-            let opened = match result {
-                Some(Ok(value)) if !job.cancellation.is_cancelled() => {
-                    let delivered = self.responder.resolve(id, &value);
-                    (job.call.operation == "open" && !delivered).then_some(value)
+    fn run(self, connection: &mut Connection, job: Job) {
+        let id = job.call.id;
+        let result = if job.cancellation.is_cancelled() {
+            None
+        } else if Instant::now() >= job.deadline {
+            Some(Err(Failure(
+                "timeout",
+                "Native request timed out".into(),
+                true,
+            )))
+        } else {
+            Some(match connection {
+                Some(connection) => {
+                    connection.execute(&job.call, &job.cancellation, job.deadline)
                 }
-                Some(Ok(value)) => (job.call.operation == "open").then_some(value),
-                Some(Err(error)) if !job.cancellation.is_cancelled() => {
-                    error.send(&self.responder, id);
-                    None
-                }
-                _ => None,
-            };
-            if let Some(id) = opened
-                && let Some(connection) = &mut connection
-            {
-                connection.discard(&id);
+                None => match self.backend.connect(false) {
+                    Ok(opened) => connection.insert(opened).execute(
+                        &job.call,
+                        &job.cancellation,
+                        job.deadline,
+                    ),
+                    Err(error) => Err(error),
+                },
+            })
+        };
+        self.pending.lock().unwrap().remove(&id);
+        let opened = match result {
+            Some(Ok(value)) if !job.cancellation.is_cancelled() => {
+                let delivered = self.responder.resolve(id, &value);
+                (job.call.operation == "open" && !delivered).then_some(value)
             }
+            Some(Ok(value)) => (job.call.operation == "open").then_some(value),
+            Some(Err(error)) if !job.cancellation.is_cancelled() => {
+                error.send(&self.responder, id);
+                None
+            }
+            _ => None,
+        };
+        if let Some(id) = opened
+            && let Some(connection) = connection
+        {
+            connection.discard(&id);
         }
     }
 }
@@ -148,9 +126,8 @@ pub(crate) mod embedded {
         AssetOpener, Cancellation, DatabaseConnection, Failure, MAX_SAFE_INTEGER, string,
         utf16_length,
     };
-    use ink_runtime::NativeCall;
+    use ink_runtime::{NativeCall, Value};
     use rusqlite::{Connection, OpenFlags, types::ValueRef};
-    use serde_json::Value;
     use std::{
         collections::HashMap,
         fmt::Write as _,
@@ -263,16 +240,11 @@ pub(crate) mod embedded {
             let index = index + 1;
             match value {
                 Value::Null => statement.raw_bind_parameter(index, rusqlite::types::Null),
-                Value::String(text) => statement.raw_bind_parameter(index, text),
-                Value::Number(number) => match number.as_i64() {
+                Value::String(text) => statement.raw_bind_parameter(index, text.as_str()),
+                &Value::Number(number) => match value.as_i64() {
                     Some(integer) => statement.raw_bind_parameter(index, integer),
-                    None => {
-                        let real = number
-                            .as_f64()
-                            .filter(|real| real.is_finite())
-                            .ok_or_else(|| Failure::unexpected("SQL numbers must be finite"))?;
-                        statement.raw_bind_parameter(index, real)
-                    }
+                    None if number.is_finite() => statement.raw_bind_parameter(index, number),
+                    None => return Err(Failure::unexpected("SQL numbers must be finite")),
                 },
                 _ => return Err(Failure::unexpected("Invalid SQL parameter")),
             }

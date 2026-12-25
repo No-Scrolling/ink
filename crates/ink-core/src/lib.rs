@@ -1,22 +1,127 @@
+// Without images the compiler proves the code that handles them unreachable.
+#![cfg_attr(not(feature = "image"), allow(unreachable_code, unused_variables, unused_mut))]
 use std::time::{Duration, Instant};
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::VecDeque,
     fmt,
     hash::{Hash, Hasher},
     sync::Arc,
 };
 
-use ab_glyph::{Font, PxScale, ScaleFont};
-use unicode_linebreak::linebreaks;
-use unicode_properties::emoji::{
-    EmojiStatus, UnicodeEmoji, is_emoji_presentation_selector, is_regional_indicator,
-    is_text_presentation_selector, is_zwj,
-};
-use unicode_segmentation::UnicodeSegmentation;
 
 pub use ink_protocol::SmolStr;
+use ink_protocol::Prop;
 
+/// Whether the app can name an element or property of a group in `ink-compiler/src/elements.json`.
+macro_rules! uses {
+    ($group:literal) => {
+        !cfg!(ink_without = $group) && !crate::leave_out::has($group)
+    };
+}
+
+/// Whether the app can give an element a property of this name.
+macro_rules! sets {
+    ($name:literal) => {
+        !cfg!(ink_without_prop = $name) && !crate::leave_out::has(concat!(".", $name))
+    };
+}
+
+/// Whether the app has a capability that is a feature of this crate, for what that sets without a property.
+macro_rules! has {
+    ($feature:literal) => {
+        cfg!(feature = $feature) && !crate::leave_out::has(concat!("+", $feature))
+    };
+}
+
+/// The property of a name in `ink-protocol/src/props.json`, which no element has if the app cannot set it.
+macro_rules! prop {
+    ($name:literal) => {
+        if sets!($name) { const { Prop::known($name) } } else { Prop::NEVER }
+    };
+}
+
+/// The type of a value that what only a group leads to must hold. An app that cannot name anything of the group has no
+/// such value, so the compiler drops the code which handles what holds one.
+macro_rules! support {
+    ($group:literal) => {
+        <() as crate::Support<{ !cfg!(ink_without = $group) }>>::Value
+    };
+}
+
+/// The value that `support!` is the type of, if the app has it.
+macro_rules! supported {
+    ($group:literal) => {
+        if uses!($group) { <() as crate::Support<{ !cfg!(ink_without = $group) }>>::VALUE } else { None }
+    };
+}
+
+pub trait Support<const USED: bool> {
+    type Value;
+    const VALUE: Option<Self::Value>;
+}
+
+fn included<S>(support: Option<S>) -> ink_error::Result<S> {
+    ink_error::Context::context(support, "native component is not included in this build")
+}
+
+impl Support<true> for () {
+    type Value = ();
+    const VALUE: Option<()> = Some(());
+}
+
+impl Support<false> for () {
+    type Value = std::convert::Infallible;
+    const VALUE: Option<Self::Value> = None;
+}
+
+/// What a test leaves out while it runs, as a release does for good, to compare the two.
+#[cfg(feature = "leave-out")]
+pub mod leave_out {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static NAMES: RefCell<std::collections::HashSet<String>> = RefCell::default();
+    }
+
+    /// Takes the names that `ink-capabilities-v1.json` lists as `without`, and behind a plus the capabilities it lacks.
+    pub fn set(names: impl IntoIterator<Item = String>) {
+        NAMES.with(|left_out| *left_out.borrow_mut() = names.into_iter().collect());
+    }
+
+    pub(crate) fn has(name: &str) -> bool {
+        NAMES.with(|left_out| left_out.borrow().contains(name))
+    }
+}
+
+#[cfg(not(feature = "leave-out"))]
+mod leave_out {
+    #[inline(always)]
+    pub(crate) const fn has(_name: &str) -> bool {
+        false
+    }
+}
+
+/// Whether the app can set anything that a long press does.
+#[inline(always)]
+fn long_presses() -> bool {
+    sets!("onLongPress") || sets!("onNextLongPress") || sets!("onPreviousLongPress")
+}
+
+#[inline(always)]
+fn horizontal_stacks() -> bool {
+    sets!("axis") || uses!("row") || has!("ui-messages")
+}
+
+/// Whether the app can draw a path, which is all that a scene has lines for.
+#[inline(always)]
+pub fn draws_lines() -> bool {
+    uses!("canvas-path")
+}
+
+mod arabic;
+mod bidi;
 mod fonts;
+mod unicode;
 #[cfg(feature = "ui-canvas")]
 mod canvas;
 mod capture;
@@ -27,9 +132,11 @@ pub use fonts::fallback_fonts_needed;
 pub use fonts::install_primary_font;
 #[cfg(all(not(target_os = "android"), not(feature = "design-fonts")))]
 pub use fonts::install_fallback_fonts;
+pub use ink_font::{Font, GlyphId};
 pub use fonts::{FontWeight, TextStyle, font_for_character, primary_font, primary_font_data, primary_raster_scale, tabular_digit_width, text_graphemes, text_width, styled_text_width, visual_text, visual_styled_text_width};
 
 mod icon_assets;
+mod icon_shape;
 #[cfg(feature = "ui-lists")]
 mod list;
 mod masks;
@@ -40,6 +147,7 @@ mod react;
 mod reuse;
 
 pub use icon_assets::ReactIcon;
+pub use icon_shape::{IconSegment, IconShape, IconStep};
 pub use react::{InvalidCanvasPathStyle, ReactCommit, ReactTree};
 
 #[cfg(all(feature = "perf", target_os = "android"))]
@@ -167,7 +275,7 @@ const IMAGE_MAX_SCALE: f32 = 4.0;
 const LP3_REFERENCE_WIDTH: f32 = 1080.0;
 const LP3_REFERENCE_SCALE: f32 = 2.55;
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StateId(usize);
 
 impl StateId {
@@ -213,31 +321,14 @@ impl fmt::Display for StateValue {
     }
 }
 
+/// What a control tells the app when it is used.
 #[derive(Clone, Debug, PartialEq)]
-pub struct NativeOperation {
-    module: String,
-    operation: String,
-    payload: String,
-    timeout_ms: u64,
-    // Event arguments can change while the same control is held.
-    event_target: Option<(usize, &'static str)>,
-}
-
-impl NativeOperation {
-    pub fn new(
-        module: impl Into<String>,
-        operation: impl Into<String>,
-        payload: impl Into<String>,
-        timeout_ms: u64,
-    ) -> Self {
-        Self {
-            module: module.into(),
-            operation: operation.into(),
-            payload: payload.into(),
-            timeout_ms,
-            event_target: None,
-        }
-    }
+pub struct Event {
+    id: usize,
+    name: Prop,
+    args: Vec<ink_protocol::Value>,
+    /// The control that sends it, which can be a part of the element. Arguments can change while it is held.
+    source: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,7 +404,9 @@ pub enum NativeRequestKind {
 pub struct NativeRequest {
     id: u64,
     kind: NativeRequestKind,
-    operation: Option<NativeOperation>,
+    /// The kind of image to load, which names the module that does it.
+    module: String,
+    event: Option<Arc<Event>>,
     payload: String,
     controller: Option<ControllerId>,
 }
@@ -328,19 +421,24 @@ impl NativeRequest {
     }
 
     pub fn module(&self) -> &str {
-        self.operation
-            .as_ref()
-            .map_or("", |operation| &operation.module)
+        if self.event.is_some() { "ink" } else { &self.module }
     }
 
     pub fn operation(&self) -> &str {
-        self.operation
-            .as_ref()
-            .map_or("", |operation| &operation.operation)
+        match self.kind {
+            NativeRequestKind::Action => "event",
+            NativeRequestKind::Cancel => "",
+            NativeRequestKind::Image => "image",
+        }
     }
 
     pub fn payload(&self) -> &str {
         &self.payload
+    }
+
+    /// The message of an `ink` `event` request.
+    pub fn event(&self) -> Option<ink_protocol::Value> {
+        self.event.as_ref().map(|event| react::event_value(event.id, event.name, event.args.clone()))
     }
 
     pub const fn controller(&self) -> Option<ControllerId> {
@@ -348,9 +446,7 @@ impl NativeRequest {
     }
 
     pub fn timeout_ms(&self) -> u64 {
-        self.operation
-            .as_ref()
-            .map_or(0, |operation| operation.timeout_ms)
+        if self.kind == NativeRequestKind::Image { 20_000 } else { 0 }
     }
 }
 
@@ -376,9 +472,7 @@ pub enum Action {
     ClearInput {
         state: StateId,
     },
-    Native {
-        operation: Arc<NativeOperation>,
-    },
+    Event(Arc<Event>),
     FocusTextInput {
         state: StateId,
         action: TextInputAction,
@@ -390,7 +484,7 @@ impl Action {
     fn changes_layout(&self) -> bool {
         match self {
             Self::ClearInput { .. } | Self::FocusTextInput { .. } => true,
-            Self::Native { .. } | Self::Back | Self::Seek { .. } | Self::CanvasRange { .. } => false,
+            Self::Event(_) | Self::Back | Self::Seek { .. } | Self::CanvasRange { .. } => false,
         }
     }
 }
@@ -439,45 +533,43 @@ pub enum Tone {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mask {
     pub id: u64,
-    pub width: u16,
-    pub height: u16,
-    pub pixels: AssetBytes,
-    /// The stored alpha rectangle, relative to the full raster dimensions above.
-    pub crop: Option<MaskCrop>,
+    pub art: MaskArt,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MaskCrop {
-    pub left: u16,
-    pub top: u16,
-    pub width: u16,
-    pub height: u16,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MaskArt {
+    Pixels { width: u16, height: u16, pixels: AssetBytes },
+    /// Drawn at the size it has on screen.
+    Icon(IconShape),
 }
 
 impl Mask {
     pub const fn new(id: u64, width: u16, height: u16, pixels: &'static [u8]) -> Self {
-        Self {
-            id,
-            width,
-            height,
-            pixels: AssetBytes::Static(pixels),
-            crop: None,
-        }
+        Self { id, art: MaskArt::Pixels { width, height, pixels: AssetBytes::Static(pixels) } }
     }
 
     fn owned(id: u64, width: u16, height: u16, pixels: Vec<u8>) -> Self {
-        Self {
-            id,
-            width,
-            height,
-            pixels: AssetBytes::Owned(pixels.into()),
-            crop: None,
-        }
+        Self { id, art: MaskArt::Pixels { width, height, pixels: AssetBytes::Owned(pixels.into()) } }
     }
+}
+
+/// Uninhabited in apps that show no images, which tells the compiler that no image node or
+/// picture can exist, so that it drops the code which handles them.
+#[cfg(feature = "image")]
+pub type ImageSupport = ();
+#[cfg(not(feature = "image"))]
+pub type ImageSupport = std::convert::Infallible;
+
+/// The only picture that Ink itself has is the one for an avatar without a photo.
+pub type AvatarSupport = support!("avatar");
+
+fn image_support() -> ink_error::Result<ImageSupport> {
+    included(<() as Support<{ cfg!(feature = "image") }>>::VALUE)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageAsset {
+    pub support: AvatarSupport,
     pub id: u64,
     pub width: u32,
     pub height: u32,
@@ -488,6 +580,7 @@ pub struct ImageAsset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageAssetEncoding {
     RgbaZlib,
+    #[cfg(not(target_os = "android"))]
     Jpeg,
 }
 
@@ -514,6 +607,7 @@ pub trait ImageAnimation: Send {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemoteImage {
+    pub support: ImageSupport,
     pub id: u64,
     pub generation: u64,
     pub width: u32,
@@ -630,8 +724,9 @@ pub enum ImageSource {
 }
 
 impl ImageAsset {
-    pub const fn new(id: u64, width: u32, height: u32, compressed_pixels: &'static [u8]) -> Self {
+    pub const fn new(support: AvatarSupport, id: u64, width: u32, height: u32, compressed_pixels: &'static [u8]) -> Self {
         Self {
+            support,
             id,
             width,
             height,
@@ -654,10 +749,18 @@ pub enum CameraPreviewKind {
     Scanner,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Node {
     identity: NodeIdentity,
-    kind: NodeKind,
+    /// Shared, so that keeping a subtree to compare with the next layout copies nothing.
+    kind: std::sync::Arc<NodeKind>,
+}
+
+impl PartialEq for Node {
+    fn eq(&self, other: &Self) -> bool {
+        // What an update left alone is the very same content.
+        self.identity == other.identity && (std::sync::Arc::ptr_eq(&self.kind, &other.kind) || self.kind == other.kind)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -679,19 +782,19 @@ enum ProgressStyle {
     Space,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 enum NodeKind {
     #[cfg(feature = "ui-canvas")]
     Canvas { width: f32, height: f32, drawings: Vec<canvas::Drawing> },
     #[cfg(feature = "ui-lists")]
     MediaGridRow { children: Vec<Node> },
     #[cfg(feature = "ui-lists")]
-    MediaCell { source: ImageSource, selected: bool, dimmed: bool, video: bool, check: Mask, play: Mask, action: Option<Action>, long_action: Option<Action> },
+    MediaCell { support: ImageSupport, source: ImageSource, selected: bool, dimmed: bool, video: bool, check: Mask, play: Mask, action: Option<Action>, long_action: Option<Action> },
     #[cfg(feature = "ui-messages")]
     Message { children: Vec<Node>, outgoing: bool },
     #[cfg(feature = "ui-messages")]
     MessageQuote { children: Vec<Node> },
-    LinkPreview { children: Vec<Node> },
+    LinkPreview { support: support!("link-preview"), children: Vec<Node> },
     #[cfg(feature = "ui-messages")]
     ConversationComposer { children: Vec<Node> },
     #[cfg(any(feature = "ui-playing", feature = "video"))]
@@ -701,12 +804,13 @@ enum NodeKind {
     PlayingTransport { children: Vec<Node>, loading: bool },
     #[cfg(feature = "ui-playing")]
     PlayingLabel { text: String, size: f32 },
-    RowTitle { children: Vec<Node>, text: String, size: f32, max_lines: Option<u32> },
+    RowTitle { support: support!("row"), children: Vec<Node>, text: String, size: f32, max_lines: Option<u32> },
     #[cfg(any(feature = "ui-playing", feature = "video"))]
     PlayingProgress { position: f32, duration: f32, playing: bool, seek: bool, style: ProgressStyle, clock: Option<u64>, speed: f32 },
-    PitchIndicator { cents: Option<f32> },
-    CaptureReadout { controller: u64, kind: CaptureKind },
+    PitchIndicator { support: support!("pitch"), cents: Option<f32> },
+    CaptureReadout { support: support!("capture"), controller: u64, kind: CaptureKind },
     Row {
+        support: support!("row"),
         children: Vec<Node>,
         has_image: bool,
         selected: bool,
@@ -763,6 +867,7 @@ enum NodeKind {
         long_action: Option<Action>,
     },
     Field {
+        support: support!("field"),
         label: String,
         value: String,
         action: Option<Action>,
@@ -775,6 +880,7 @@ enum NodeKind {
         bounds: Option<Rect>,
     },
     Image {
+        support: ImageSupport,
         press: Option<Action>,
         /// A play triangle over a video poster, matching the native paused-video icon.
         play_icon: bool,
@@ -813,6 +919,7 @@ enum NodeKind {
         controller: ControllerId,
     },
     Toggle {
+        support: support!("toggle"),
         label: String,
         subtitle: Option<String>,
         value: bool,
@@ -821,12 +928,13 @@ enum NodeKind {
         on: Mask,
     },
     Tabs {
+        support: support!("tabs"),
         value: usize,
         tabs: Vec<Tab>,
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct ScreenNode {
     children: Vec<Node>,
     overlay: Vec<Node>,
@@ -858,6 +966,11 @@ pub(crate) struct ActionBarItem {
 }
 
 impl Node {
+    /// The content of a node which is still being built.
+    fn kind_mut(&mut self) -> &mut NodeKind {
+        std::sync::Arc::get_mut(&mut self.kind).expect("a node is built before it is shared")
+    }
+
     pub fn screen(children: Vec<Self>, title: Option<String>, centred: bool) -> Self {
         Self {
             identity: NodeIdentity(0),
@@ -880,7 +993,7 @@ impl Node {
                 immersive: false,
                 title_action: None,
                 overlay_bars: false,
-            })),
+            })).into(),
         }
     }
 
@@ -899,7 +1012,7 @@ impl Node {
                 gap,
                 align,
                 justify,
-            },
+            }.into(),
         }
     }
 
@@ -923,7 +1036,7 @@ impl Node {
                 strikethrough: false,
                 line_height: None,
                 scroll: false,
-            },
+            }.into(),
         }
     }
 
@@ -949,7 +1062,7 @@ impl Node {
                 prefix,
                 suffix,
                 clear,
-            },
+            }.into(),
         }
     }
 
@@ -967,30 +1080,32 @@ impl Node {
                 underline,
                 action,
                 long_action: None,
-            },
+            }.into(),
         }
     }
 
-    pub fn field(label: impl Into<String>, value: String, action: Option<Action>) -> Self {
+    fn field(support: support!("field"), label: impl Into<String>, value: String, action: Option<Action>) -> Self {
         Self {
             identity: NodeIdentity(0),
             kind: NodeKind::Field {
+                support,
                 label: label.into(),
                 value,
                 action,
                 disabled: false,
-            },
+            }.into(),
         }
     }
 
-    pub const fn icon(mask: Mask, size: f32, tone: Tone) -> Self {
+    pub fn icon(mask: Mask, size: f32, tone: Tone) -> Self {
         Self {
             identity: NodeIdentity(0),
-            kind: NodeKind::Icon { mask, size, tone, bounds: None },
+            kind: NodeKind::Icon { mask, size, tone, bounds: None }.into(),
         }
     }
 
-    pub fn image(
+    fn image(
+        support: ImageSupport,
         source: ImageSource,
         fallback: Option<ImageAsset>,
         bleed: bool,
@@ -1002,6 +1117,7 @@ impl Node {
         Self {
             identity: NodeIdentity(0),
             kind: NodeKind::Image {
+                support,
                 press: None,
                 play_icon: false,
                 video: None,
@@ -1024,35 +1140,35 @@ impl Node {
                 width,
                 height,
                 fit,
-            },
+            }.into(),
         }
     }
 
     #[cfg(feature = "camera")]
-    pub const fn camera_preview(controller: ControllerId, kind: CameraPreviewKind) -> Self {
+    pub fn camera_preview(controller: ControllerId, kind: CameraPreviewKind) -> Self {
         Self {
             identity: NodeIdentity(0),
-            kind: NodeKind::CameraPreview { controller, kind },
+            kind: NodeKind::CameraPreview { controller, kind }.into(),
         }
     }
 
     #[cfg(feature = "maps")]
-    pub const fn map_view(controller: ControllerId) -> Self {
+    pub fn map_view(controller: ControllerId) -> Self {
         Self {
             identity: NodeIdentity(0),
-            kind: NodeKind::MapView { controller },
+            kind: NodeKind::MapView { controller }.into(),
         }
     }
 
-    pub fn tabs_with_value(value: usize, tabs: Vec<Tab>) -> Self {
+    fn tabs_with_value(support: support!("tabs"), value: usize, tabs: Vec<Tab>) -> Self {
         Self {
             identity: NodeIdentity(0),
-            kind: NodeKind::Tabs { value, tabs },
+            kind: NodeKind::Tabs { support, value, tabs }.into(),
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Tab {
     icon: Mask,
     action: Action,
@@ -1334,8 +1450,7 @@ struct PressTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PressRole {
     CanvasRange,
-    Event(&'static str),
-    Native,
+    Event(Prop),
     Seek,
     Focus,
     Clear,
@@ -1434,6 +1549,7 @@ pub(crate) struct Gestures {
 
 #[derive(Clone, Copy, Debug)]
 struct SwipeRegion {
+    _support: support!("gestures"),
     node: NodeIdentity,
     rect: Rect,
     directions: SwipeDirections,
@@ -1517,6 +1633,7 @@ enum Pointer {
 
 #[derive(Clone, Copy, Debug)]
 struct ImageZoomState {
+    _support: support!("image-zoom"),
     viewport: Rect,
     content: Rect,
     scrolling: bool,
@@ -1546,6 +1663,7 @@ enum RequestOwner {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 struct RemoteImageKey {
+    support: ImageSupport,
     looping: bool,
     module: String,
     url: String,
@@ -1602,6 +1720,16 @@ struct Marquee {
     visible: bool,
 }
 
+impl Marquee {
+    /// Seconds that the text rests at its start before every round.
+    const REST: f32 = 1.25;
+
+    /// Seconds since this round began.
+    fn elapsed(&self) -> f32 {
+        self.started.elapsed().as_secs_f32() % (Self::REST + self.distance / self.speed)
+    }
+}
+
 fn playback_time(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
@@ -1649,7 +1777,7 @@ impl PlaybackProgress {
             && (self.looping || self.current() < self.duration)
     }
 
-    /// Time until the bar's shaded edge, the elapsed label or the loop point next changes.
+    /// Time until the bar's last whole pixel, the elapsed label or the loop point next changes.
     fn next_change(&self, left: f32) -> Duration {
         let current = self.current();
         let mut media = self.duration - current;
@@ -1658,17 +1786,13 @@ impl PlaybackProgress {
         }
         if self.width > 0.0 {
             let right = left + self.width * (current / self.duration).clamp(0.0, 1.0);
-            let next = ((right * PROGRESS_EDGE_STEPS).floor() + 1.0) / PROGRESS_EDGE_STEPS;
-            media = media.min((next - right) * self.duration / self.width);
+            media = media.min((right.floor() + 1.0 - right) * self.duration / self.width);
         }
         // Land just past the boundary so the frame sees the change.
         Duration::from_secs_f32(media.max(0.0) / self.speed) + Duration::from_millis(1)
     }
 }
 
-/// Shading steps for the progress bar's partially covered pixel.
-#[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
-const PROGRESS_EDGE_STEPS: f32 = 4.0;
 /// Clock corrections larger than this, in seconds, are seeks that should draw at once.
 #[cfg(any(feature = "ui-playing", feature = "video"))]
 const PLAYBACK_CLOCK_JUMP: f32 = 0.25;
@@ -1676,11 +1800,11 @@ const PLAYBACK_CLOCK_JUMP: f32 = 0.25;
 pub struct Engine {
     root: Node,
     reuse: reuse::Reuse,
-    marquees: HashMap<NodeIdentity, Marquee>,
+    marquees: ink_protocol::SmallMap<NodeIdentity, Marquee>,
     #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
-    playback_progress: HashMap<NodeIdentity, PlaybackProgress>,
+    playback_progress: ink_protocol::SmallMap<NodeIdentity, PlaybackProgress>,
     #[cfg(any(feature = "ui-playing", feature = "video"))]
-    playback_clocks: HashMap<u64, PlaybackClock>,
+    playback_clocks: ink_protocol::SmallMap<u64, PlaybackClock>,
     capture_readings: capture::CaptureReadings,
     state: Vec<StateValue>,
     viewport: Viewport,
@@ -1690,22 +1814,22 @@ pub struct Engine {
     #[cfg(feature = "text-input")]
     native_editor_lines: Option<(StateId, String, usize)>,
     scene: Scene,
-    fixed_text_runs: rustc_hash::FxHashMap<NodeIdentity, FixedTextRun>,
+    fixed_text_runs: ink_protocol::hash_map::FxHashMap<NodeIdentity, FixedTextRun>,
     #[cfg(feature = "ui-lists")]
-    react_list_positions: HashMap<usize, f32>,
+    react_list_positions: ink_protocol::SmallMap<usize, f32>,
     #[cfg(feature = "ui-lists")]
-    list_metrics: HashMap<usize, list::ListMetrics>,
+    list_metrics: ink_protocol::SmallMap<usize, list::ListMetrics>,
     hit_regions: Vec<HitRegion>,
     #[cfg(feature = "text-input")]
     text_inputs: Vec<TextInputLayout>,
     #[cfg(feature = "text-input")]
-    text_input_scroll_offsets: HashMap<StateId, f32>,
+    text_input_scroll_offsets: ink_protocol::SmallMap<StateId, f32>,
     clip: Rect,
     scrolling: bool,
     scroll_origin: f32,
     scroll_offset: f32,
     scroll_max: f32,
-    pointers: HashMap<i32, Pointer>,
+    pointers: ink_protocol::SmallMap<i32, Pointer>,
     gesture_owner: Option<i32>,
     layout_owner: NodeIdentity,
     focused_input: Option<StateId>,
@@ -1713,41 +1837,41 @@ pub struct Engine {
     focused_input_cursor: usize,
     auto_focus_node: Option<NodeIdentity>,
     queued_requests: VecDeque<QueuedRequest>,
-    in_flight_requests: HashMap<u64, PendingRequest>,
-    remote_images: HashMap<RemoteImageKey, RemoteImageState>,
+    in_flight_requests: ink_protocol::SmallMap<u64, PendingRequest>,
+    remote_images: ink_protocol::SmallMap<RemoteImageKey, RemoteImageState>,
     #[cfg(feature = "ui-lists")]
-    media_previews: HashMap<String, RemoteImage>,
+    media_previews: ink_protocol::SmallMap<String, RemoteImage>,
     swipe_regions: Vec<SwipeRegion>,
     /// The last tap on a region that accepts double taps: its target, time and position.
     last_tap: Option<(PressTarget, Instant, f32, f32)>,
-    play_masks: HashMap<u16, Mask>,
+    play_masks: ink_protocol::SmallMap<u16, Mask>,
     #[cfg(any(feature = "ui-playing", feature = "video"))]
     scrub: Option<Scrub>,
     auto_scroll_bar: bool,
     scroll_activity: Option<Instant>,
-    image_animations: HashMap<RemoteImageKey, Box<dyn ImageAnimation>>,
+    image_animations: ink_protocol::SmallMap<RemoteImageKey, Box<dyn ImageAnimation>>,
     pending_images: Vec<PendingImage>,
-    preloaded_images: BTreeSet<RemoteImageKey>,
-    retained_images: HashMap<NodeIdentity, ImageData>,
-    visible_retained_images: BTreeSet<NodeIdentity>,
-    visible_images: BTreeSet<RemoteImageKey>,
-    blocking_images: BTreeSet<RemoteImageKey>,
-    image_screens: HashMap<NodeIdentity, Option<Instant>>,
+    preloaded_images: ink_protocol::SmallSet<RemoteImageKey>,
+    retained_images: ink_protocol::SmallMap<NodeIdentity, ImageData>,
+    visible_retained_images: ink_protocol::SmallSet<NodeIdentity>,
+    visible_images: ink_protocol::SmallSet<RemoteImageKey>,
+    blocking_images: ink_protocol::SmallSet<RemoteImageKey>,
+    image_screens: ink_protocol::SmallMap<NodeIdentity, Option<Instant>>,
     /// The last retained image each screen waited for, so a slow one is waited for only once.
-    screen_retained_waits: HashMap<NodeIdentity, RemoteImageKey>,
-    visible_image_screens: BTreeSet<NodeIdentity>,
-    image_zooms: HashMap<NodeIdentity, ImageZoomState>,
+    screen_retained_waits: ink_protocol::SmallMap<NodeIdentity, RemoteImageKey>,
+    visible_image_screens: ink_protocol::SmallSet<NodeIdentity>,
+    image_zooms: ink_protocol::SmallMap<NodeIdentity, ImageZoomState>,
     #[cfg(feature = "ui-canvas")]
-    canvas_ranges: HashMap<NodeIdentity, canvas::RangeState>,
-    visible_zoom_images: BTreeSet<NodeIdentity>,
+    canvas_ranges: ink_protocol::SmallMap<NodeIdentity, canvas::RangeState>,
+    visible_zoom_images: ink_protocol::SmallSet<NodeIdentity>,
     image_pinch: Option<ImagePinch>,
     last_native_request: Option<NativeRequest>,
     next_request_id: u64,
     next_image_generation: u64,
     back_icon: Option<Mask>,
-    navigation_handler: Option<(Mask, NativeOperation)>,
-    font: &'static ab_glyph::FontArc,
-    wrapped_text: HashMap<TextWrapKey, (WrappedLines, bool), ahash::RandomState>,
+    navigation_handler: Option<(Mask, Arc<Event>)>,
+    font: &'static ink_font::Font<'static>,
+    wrapped_text: ink_protocol::hash_map::HashMap<TextWrapKey, (WrappedLines, bool), ahash::RandomState>,
     #[cfg(feature = "perf")]
     perf: CorePerfMetrics,
     #[cfg(feature = "perf")]
@@ -1801,22 +1925,22 @@ impl Engine {
             #[cfg(feature = "text-input")]
             native_editor_lines: None,
             scene: Scene::default(),
-            fixed_text_runs: rustc_hash::FxHashMap::default(),
+            fixed_text_runs: ink_protocol::hash_map::FxHashMap::default(),
             #[cfg(feature = "ui-lists")]
-            react_list_positions: HashMap::new(),
+            react_list_positions: Default::default(),
             #[cfg(feature = "ui-lists")]
-            list_metrics: HashMap::new(),
+            list_metrics: Default::default(),
             hit_regions: Vec::new(),
             #[cfg(feature = "text-input")]
             text_inputs: Vec::new(),
             #[cfg(feature = "text-input")]
-            text_input_scroll_offsets: HashMap::new(),
+            text_input_scroll_offsets: Default::default(),
             clip: Rect::default(),
             scrolling: false,
             scroll_origin: 0.0,
             scroll_offset: 0.0,
             scroll_max: 0.0,
-            pointers: HashMap::new(),
+            pointers: Default::default(),
             gesture_owner: None,
             layout_owner: NodeIdentity(0),
             focused_input: None,
@@ -1824,37 +1948,37 @@ impl Engine {
             focused_input_cursor: 0,
             auto_focus_node: None,
             queued_requests: VecDeque::new(),
-            in_flight_requests: HashMap::new(),
-            remote_images: HashMap::new(),
+            in_flight_requests: Default::default(),
+            remote_images: Default::default(),
             #[cfg(feature = "ui-lists")]
-            media_previews: HashMap::new(),
+            media_previews: Default::default(),
             swipe_regions: Vec::new(),
             last_tap: None,
-            play_masks: HashMap::new(),
+            play_masks: Default::default(),
             #[cfg(any(feature = "ui-playing", feature = "video"))]
             scrub: None,
             auto_scroll_bar: false,
             scroll_activity: None,
-            image_animations: HashMap::new(),
+            image_animations: Default::default(),
             pending_images: Vec::new(),
-            preloaded_images: BTreeSet::new(),
-            retained_images: HashMap::new(),
-            visible_retained_images: BTreeSet::new(),
-            visible_images: BTreeSet::new(),
-            blocking_images: BTreeSet::new(),
-            image_screens: HashMap::new(),
-            screen_retained_waits: HashMap::new(),
-            visible_image_screens: BTreeSet::new(),
-            marquees: HashMap::new(),
+            preloaded_images: Default::default(),
+            retained_images: Default::default(),
+            visible_retained_images: Default::default(),
+            visible_images: Default::default(),
+            blocking_images: Default::default(),
+            image_screens: Default::default(),
+            screen_retained_waits: Default::default(),
+            visible_image_screens: Default::default(),
+            marquees: Default::default(),
             #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
-            playback_progress: HashMap::new(),
+            playback_progress: Default::default(),
             #[cfg(any(feature = "ui-playing", feature = "video"))]
-            playback_clocks: HashMap::new(),
+            playback_clocks: Default::default(),
             capture_readings: capture::CaptureReadings::default(),
-            image_zooms: HashMap::new(),
+            image_zooms: Default::default(),
     #[cfg(feature = "ui-canvas")]
-    canvas_ranges: HashMap::new(),
-            visible_zoom_images: BTreeSet::new(),
+    canvas_ranges: Default::default(),
+            visible_zoom_images: Default::default(),
             image_pinch: None,
             last_native_request: None,
             next_request_id: 1,
@@ -1862,7 +1986,7 @@ impl Engine {
             back_icon: None,
             navigation_handler: None,
             font: primary_font(FontWeight::Regular).1,
-            wrapped_text: HashMap::default(),
+            wrapped_text: Default::default(),
             #[cfg(feature = "perf")]
             perf: CorePerfMetrics::default(),
             #[cfg(feature = "perf")]
@@ -1959,7 +2083,7 @@ impl Engine {
         let id = image_id(&key);
         let generation = self.next_image_generation;
         self.next_image_generation = self.next_image_generation.wrapping_add(1).max(1);
-        let image = RemoteImage { id, generation, width, height, pixels: pixels.into() };
+        let image = RemoteImage { support: key.support, id, generation, width, height, pixels: pixels.into() };
         self.remote_images.insert(
             key.clone(),
             RemoteImageState::Ready {
@@ -2029,13 +2153,13 @@ impl Engine {
         matches!(pending.owner, RequestOwner::Action)
     }
 
-    fn queue_native_action(&mut self, operation: NativeOperation) -> bool {
-        let payload = operation.payload.clone();
+    fn queue_event(&mut self, event: Arc<Event>) -> bool {
         let request = NativeRequest {
             id: self.next_request_id(),
             kind: NativeRequestKind::Action,
-            operation: Some(operation),
-            payload,
+            module: String::new(),
+            event: Some(event),
+            payload: String::new(),
             controller: None,
         };
         self.queued_requests
@@ -2065,7 +2189,8 @@ impl Engine {
                 .push_back(QueuedRequest::Cancel(NativeRequest {
                     id: request_id,
                     kind: NativeRequestKind::Cancel,
-                    operation: None,
+                    module: String::new(),
+                    event: None,
                     payload: String::new(),
                     controller: None,
                 }));
@@ -2077,35 +2202,23 @@ impl Engine {
             return;
         }
         let request_id = self.next_request_id();
+        use ink_protocol::{Value, json};
         let payload = if key.module == "network" {
-            format!(
-                "{{\"url\":{},\"headers\":{{}}}}",
-                serde_json::to_string(&key.url).expect("a Rust string is valid JSON"),
-            )
+            json::write(&Value::object([("url", key.url.as_str().into()), ("headers", Value::object([]))]))
         } else if key.module == "barcode" {
-            let source: serde_json::Value =
-                serde_json::from_slice(key.url.as_bytes()).unwrap_or_default();
-            let size = source["size"].as_f64().unwrap_or_default();
-            serde_json::json!({
-                "source": key.url,
-                "pixelSize": (size * f64::from(self.viewport.scale)).round() as u32,
-            })
-            .to_string()
+            let size = json::parse(&key.url).unwrap_or_default()["size"].as_f64().unwrap_or_default();
+            json::write(&Value::object([
+                ("source", key.url.as_str().into()),
+                ("pixelSize", ((size * f64::from(self.viewport.scale)).round() as u32).into()),
+            ]))
         } else {
-            format!(
-                "{{\"source\":{}}}",
-                serde_json::to_string(&key.url).expect("a Rust string is valid JSON"),
-            )
+            json::write(&Value::object([("source", key.url.as_str().into())]))
         };
         let request = NativeRequest {
             id: request_id,
             kind: NativeRequestKind::Image,
-            operation: Some(NativeOperation::new(
-                key.module.clone(),
-                "image",
-                "",
-                20_000,
-            )),
+            module: key.module.clone(),
+            event: None,
             payload,
             controller: None,
         };
@@ -2256,7 +2369,7 @@ impl Engine {
         for image in crops { self.emit_image_crop(image); }
         let action = self.hit_region_at(x, y)
             .map(|region| (match region.action.clone() {
-                Action::Seek { id, left, width, duration } => react::event(id, "onSeek", vec![serde_json::json!(((x - left) / width).clamp(0.0, 1.0) * duration)]),
+                Action::Seek { id, left, width, duration } => react::event(id, prop!("onSeek"), vec![f64::from(((x - left) / width).clamp(0.0, 1.0) * duration).into()]),
                 action => action,
             }, region.preserve_input));
         let preserve_input = action.as_ref().is_some_and(|(_, preserve)| *preserve);
@@ -2540,7 +2653,7 @@ impl Engine {
                 };
                 if offset.abs() > self.scaled(SWIPE_DISTANCE) && allowed {
                     // Swipes page or dismiss; like LightOS, they never vibrate.
-                    let activated = self.apply(react::event(region.node.0, "onSwipe", vec![direction.into()]));
+                    let activated = self.apply(react::event(region.node.0, prop!("onSwipe"), vec![direction.into()]));
                     PointerOutcome { activated, ..PointerOutcome::default().captured() }
                 } else {
                     PointerOutcome::default().captured()
@@ -2569,7 +2682,7 @@ impl Engine {
         };
         let region = self.hit_region_at(x, y).filter(|region| region.target == *target).cloned();
         let Some(region) = region else { return PointerOutcome::default(); };
-        let Some(action) = region.long_action else { return PointerOutcome::default(); };
+        let Some(action) = region.long_action.filter(|_| long_presses()) else { return PointerOutcome::default(); };
         self.pointers.clear();
         self.gesture_owner = Some(id);
         #[cfg(feature = "ui-canvas")]
@@ -2612,6 +2725,7 @@ impl Engine {
 
     /// Handles a tap on a region with a double-tap action. Returns `None` for ordinary taps.
     fn double_tap(&mut self, x: f32, y: f32) -> Option<PointerOutcome> {
+        if !uses!("gestures") { return None; }
         let region = self.hit_region_at(x, y)?;
         let Some(double_action) = region.double_action.clone() else {
             self.last_tap = None;
@@ -2674,6 +2788,7 @@ impl Engine {
     }
 
     pub fn image_pinch_update(&mut self, scale_factor: f32, x: f32, y: f32) -> bool {
+        if !cfg!(feature = "image") || !uses!("image-zoom") { return false; }
         if !scale_factor.is_finite() || scale_factor <= 0.0 {
             return false;
         }
@@ -2708,6 +2823,7 @@ impl Engine {
     }
 
     pub fn image_pinch_end(&mut self) {
+        if !cfg!(feature = "image") || !uses!("image-zoom") { return; }
         if let Some(pinch) = self.image_pinch { self.emit_image_crop(pinch.image); }
         self.image_pinch = None;
     }
@@ -2753,6 +2869,7 @@ impl Engine {
     }
 
     fn zoomable_image_at(&self, x: f32, y: f32) -> Option<NodeIdentity> {
+        if !cfg!(feature = "image") || !uses!("image-zoom") { return None; }
         self.scene.images.iter().rev().find_map(|run| {
             let identity = NodeIdentity(run.zoom_id?);
             if !run.clip.contains(x, y)
@@ -2804,15 +2921,17 @@ impl Engine {
     }
 
     fn emit_image_crop(&mut self, image: NodeIdentity) {
+        if !cfg!(feature = "image") || !uses!("image-zoom") { return; }
         let Some(zoom) = self.image_zooms.get(&image).copied().filter(|zoom| zoom.crop_events) else { return; };
         let transform = zoom.transform;
         let x = (((zoom.viewport.x + zoom.viewport.width / 2.0 - transform.translation_x) / transform.scale - zoom.content.x) / zoom.content.width).clamp(0.0, 1.0);
         let y = (((zoom.viewport.y + zoom.viewport.height / 2.0 - transform.translation_y) / transform.scale - zoom.content.y) / zoom.content.height).clamp(0.0, 1.0);
-        self.apply(react::event(image.0, "onCropChange", vec![serde_json::json!({ "zoom": transform.scale, "x": x, "y": y })]));
+        self.apply(react::event(image.0, prop!("onCropChange"), vec![ink_protocol::Value::object([("zoom", f64::from(transform.scale).into()), ("x", f64::from(x).into()), ("y", f64::from(y).into())])]));
     }
 
     #[cfg(feature = "text-input")]
     fn text_input_at(&self, x: f32, y: f32) -> Option<TextInputLayout> {
+        if !cfg!(feature = "text-input") { return None; }
         self.text_inputs.iter().rev().copied().find(|input| {
             if input.scrolling
                 && !self
@@ -3098,7 +3217,7 @@ impl Engine {
 
     #[cfg(feature = "text-input")]
     fn text_input_numeric_for(&self, state: StateId) -> Option<bool> {
-        match &self.text_input_node(state)?.kind {
+        match &*self.text_input_node(state)?.kind {
             #[cfg(feature = "text-input")]
             NodeKind::TextInput { numeric, .. } => Some(*numeric),
             _ => None,
@@ -3108,7 +3227,7 @@ impl Engine {
     #[cfg(feature = "text-input")]
     fn text_input_node(&self, state: StateId) -> Option<&Node> {
         fn find(node: &Node, target: StateId) -> Option<&Node> {
-            match &node.kind {
+            match &*node.kind {
                 #[cfg(feature = "text-input")]
                 NodeKind::TextInput { state, .. } if *state == target => Some(node),
                 #[cfg(feature = "ui-messages")]
@@ -3164,21 +3283,25 @@ impl Engine {
 
     pub fn has_scene_animations(&self) -> bool {
         if self.scene.scroll_bar_alpha > 0.0 && self.auto_scroll_bar { return true; }
-        if self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return true; }
+        if uses!("marquee") && self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return true; }
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
         if self.playback_progress.values().any(PlaybackProgress::animating) { return true; }
         self.image_animations.keys().any(|key| visible_image(&self.scene, image_id(key)))
     }
 
-    /// How long until the scene changes on its own: zero for continuous animations, or the next
-    /// visible step of slow playback progress.
+    /// How long until the scene changes on its own: zero for continuous animations, or the end
+    /// of a marquee's rest or the next visible step of slow playback progress.
     pub fn next_scene_frame(&self) -> Option<Duration> {
         let scroll_bar = (self.auto_scroll_bar && self.scene.scroll_bar_alpha > 0.0).then(|| {
             let elapsed = self.scroll_activity.map_or(Duration::MAX, |activity| activity.elapsed());
             Duration::from_secs_f32(SCROLL_BAR_HOLD).saturating_sub(elapsed)
         });
         if scroll_bar == Some(Duration::ZERO) { return scroll_bar; }
-        if self.marquees.values().any(|marquee| self.marquee_on_screen(marquee)) { return Some(Duration::ZERO); }
+        let marquee = self.marquees.values().filter(|marquee| uses!("marquee") && self.marquee_on_screen(marquee))
+            .map(|marquee| Duration::from_secs_f32((Marquee::REST - marquee.elapsed()).max(0.0)))
+            .min();
+        if marquee == Some(Duration::ZERO) { return marquee; }
+        let waiting = scroll_bar.into_iter().chain(marquee);
         if self.image_animations.keys().any(|key| visible_image(&self.scene, image_id(key)))
         {
             return Some(Duration::ZERO);
@@ -3186,10 +3309,10 @@ impl Engine {
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
         return self.playback_progress.values().filter(|progress| progress.animating())
             .map(|progress| progress.next_change(self.scene.quads[progress.quad].rect.x))
-            .chain(scroll_bar)
+            .chain(waiting)
             .min();
         #[cfg(not(any(feature = "ui-playing", feature = "video", feature = "ui-canvas")))]
-        scroll_bar
+        waiting.min()
     }
 
     #[cfg(any(feature = "ui-playing", feature = "video"))]
@@ -3267,11 +3390,9 @@ impl Engine {
             }
             !animation.finished()
         });
-        for marquee in self.marquees.values() {
+        for marquee in self.marquees.values().filter(|_| uses!("marquee")) {
             if !marquee.visible || !marquee_on_screen(&self.scene, marquee) { continue; }
-            let cycle = 1.25 + marquee.distance / marquee.speed;
-            let elapsed = marquee.started.elapsed().as_secs_f32() % cycle;
-            let offset = (elapsed - 1.25).max(0.0) * marquee.speed;
+            let offset = (marquee.elapsed() - Marquee::REST).max(0.0) * marquee.speed;
             for copy in 0..2 {
                 let run = &mut self.scene.text[marquee.run + copy];
                 let x = marquee.x - offset + copy as f32 * marquee.distance;
@@ -3294,17 +3415,10 @@ impl Engine {
                 progress.width * (current / progress.duration).clamp(0.0, 1.0)
             } else { 0.0 };
             let quad = &mut self.scene.quads[progress.quad];
-            let right = quad.rect.x + width;
-            let solid_width = (right.floor() - quad.rect.x).max(0.0);
-            changed |= quad.rect.width != solid_width;
-            quad.rect.width = solid_width;
-            // Shade the partially covered pixel so slow progress doesn't jump pixel by pixel.
-            // Quarter steps look the same while letting idle frames wait for the next step.
-            let edge = &mut self.scene.quads[progress.quad + 1];
-            let alpha = ((right.fract() * PROGRESS_EDGE_STEPS).floor() / PROGRESS_EDGE_STEPS).min(width);
-            changed |= edge.rect.x != right.floor() || edge.colour.alpha != alpha;
-            edge.rect.x = right.floor();
-            edge.colour.alpha = alpha;
+            // Whole pixels, as each shade of a partly covered one would take a frame of its own.
+            let whole = ((quad.rect.x + width).floor() - quad.rect.x).max(0.0);
+            changed |= quad.rect.width != whole;
+            quad.rect.width = whole;
         }
         if changed { self.scene.revision = self.scene.revision.wrapping_add(1); }
         changed || images_changed
@@ -3371,7 +3485,7 @@ impl Engine {
                 self.focus_text_input_at_end(state, action);
                 true
             }
-            Action::Native { operation } => self.queue_native_action(Arc::unwrap_or_clone(operation)),
+            Action::Event(event) => self.queue_event(event),
             Action::Back => self.pop_route(),
         }
     }
@@ -3379,8 +3493,8 @@ impl Engine {
     fn pop_route(&mut self) -> bool {
         #[cfg(feature = "ui-canvas")]
         self.snapshot_canvas_ranges();
-        if let Some((_, operation)) = &self.navigation_handler {
-            return self.queue_native_action(operation.clone());
+        if let Some((_, event)) = &self.navigation_handler {
+            return self.queue_event(event.clone());
         }
         false
     }
@@ -3634,7 +3748,8 @@ impl Engine {
     }
 
     fn auto_focus(&self, node: &Node) -> Option<(NodeIdentity, StateId, TextInputAction)> {
-        match &node.kind {
+        if !cfg!(feature = "text-input") || !sets!("autoFocus") { return None; }
+        match &*node.kind {
             #[cfg(feature = "text-input")]
             NodeKind::TextInput {
                 state,
@@ -3669,7 +3784,7 @@ impl Engine {
                 children.iter().find_map(|child| self.auto_focus(child))
             },
             NodeKind::Screen(screen) => screen.children.iter().chain(&screen.overlay).find_map(|child| self.auto_focus(child)),
-            NodeKind::Tabs { value, tabs } => self
+            NodeKind::Tabs { value, tabs, .. } => self
                 .active_tab_index(value, tabs.len())
                 .and_then(|active| self.auto_focus(&tabs[active].screen)),
             #[cfg(feature = "ui-canvas")]
@@ -3723,7 +3838,8 @@ impl Engine {
     fn measure_inner(&mut self, node: &Node, available: Rect) -> MeasuredSize {
         #[cfg(feature = "perf")]
         { self.perf.nodes_measured += 1; }
-        match &node.kind {
+        match &*node.kind {
+            NodeKind::Stack { axis: Axis::Horizontal, .. } if !horizontal_stacks() => MeasuredSize { width: 0.0, height: 0.0 },
             #[cfg(feature = "ui-canvas")]
             NodeKind::Canvas { width, height, .. } => {
                 let scale = self.viewport.scale.min(available.width / width).min(available.height / height);
@@ -3755,7 +3871,7 @@ impl Engine {
                 let size = children.first().map(|child| self.measure(child, Rect { width, ..available })).unwrap_or_default();
                 MeasuredSize { width: available.width, height: size.height }
             },
-            NodeKind::LinkPreview { children } => {
+            NodeKind::LinkPreview { children, .. } => {
                 let width = available.width.min(self.scaled(220.0));
                 let mut height = self.scaled(16.0);
                 for (index, child) in children.iter().enumerate() {
@@ -3884,7 +4000,7 @@ impl Engine {
                 let line_height = self.line_height(size, *line_height);
                 MeasuredSize {
                     width: fixed_width.unwrap_or_else(|| {
-                        if *align == TextAlign::Justify && lines.iter().any(|line| line.wrapped) {
+                        if uses!("justify") && *align == TextAlign::Justify && lines.iter().any(|line| line.wrapped) {
                             available.width
                         } else {
                             lines.iter().map(|line| line.width).fold(0.0, f32::max)
@@ -3943,6 +4059,7 @@ impl Engine {
                 }
             }
             NodeKind::Image {
+                support,
                 looping,
                 source,
                 bleed,
@@ -3962,7 +4079,7 @@ impl Engine {
                 let code_height = match source {
                     ImageSource::Native(module, url) if module == "barcode" => {
                         let pixels = measured_width.ceil().max(1.0) as u32;
-                        let key = RemoteImageKey { module: module.clone(), url: url.clone(), width: pixels, height: pixels, fit: *fit, looping: *looping };
+                        let key = RemoteImageKey { support: *support, module: module.clone(), url: url.clone(), width: pixels, height: pixels, fit: *fit, looping: *looping };
                         match self.remote_images.get(&key) {
                             Some(RemoteImageState::Ready { image, .. }) => Some(measured_width * image.height as f32 / image.width as f32),
                             _ => None,
@@ -4039,6 +4156,7 @@ impl Engine {
         self.layout_node(node, rect, true);
     }
 
+    #[inline]
     fn layout_node(&mut self, node: &Node, rect: Rect, screen_bottom_inset: bool) {
         let previous = std::mem::replace(&mut self.layout_owner, node.identity);
         self.layout_reused(node, rect, screen_bottom_inset);
@@ -4048,7 +4166,7 @@ impl Engine {
     fn layout_node_inner(&mut self, node: &Node, rect: Rect, screen_bottom_inset: bool) {
         let visible = rect.intersection(self.clip);
         if self.scrolling
-            && !match &node.kind {
+            && !match &*node.kind {
                 NodeKind::Screen(_) | NodeKind::Stack { .. } | NodeKind::Tabs { .. } => true,
                 #[cfg(feature = "ui-lists")]
                 NodeKind::MediaGridRow { .. } | NodeKind::MediaCell { .. } | NodeKind::ReactList { .. } => true,
@@ -4058,7 +4176,8 @@ impl Engine {
         {
             return;
         }
-        match &node.kind {
+        match &*node.kind {
+            NodeKind::Stack { axis: Axis::Horizontal, .. } if !horizontal_stacks() => {}
             #[cfg(feature = "ui-canvas")]
             NodeKind::Canvas { width, height, drawings } => self.layout_canvas(node.identity, *width, *height, drawings, rect),
             #[cfg(feature = "ui-lists")]
@@ -4069,9 +4188,9 @@ impl Engine {
                 }
             },
             #[cfg(feature = "ui-lists")]
-            NodeKind::MediaCell { source, selected, dimmed, video, check, play, action, long_action } => {
-                self.layout_media_preview(source, rect);
-                self.layout_image(node.identity, source, None, ImageFit::Cover, false, false, false, None, None, None, false, rect);
+            NodeKind::MediaCell { support, source, selected, dimmed, video, check, play, action, long_action } => {
+                self.layout_media_preview(*support, source, rect);
+                self.layout_image(*support, node.identity, source, None, ImageFit::Cover, false, false, false, None, None, None, false, rect);
                 if let Some(action) = action { self.push_press_region(rect, action.clone(), long_action.clone()); }
                 if *selected {
                     self.scene.masks.push(MaskRun {
@@ -4137,7 +4256,7 @@ impl Engine {
                     let size = self.measure(child, Rect { width, ..rect });
                     let child_rect = Rect { x, y: rect.y + (rect.height - size.height) / 2.0, width, height: size.height };
                     #[cfg(feature = "text-input")]
-                    if let NodeKind::TextInput { placeholder, state, action, prefix, suffix, clear, .. } = &child.kind {
+                    if let NodeKind::TextInput { placeholder, state, action, prefix, suffix, clear, .. } = &*child.kind {
                         self.layout_text_input(placeholder, *state, *action, prefix, suffix, clear,
                             Rect { width: width + side + gap, ..child_rect }, side + gap);
                         continue;
@@ -4161,7 +4280,7 @@ impl Engine {
                     self.layout(child, Rect { x: if *outgoing { rect.x + rect.width - width } else { rect.x }, width, ..rect });
                 }
             },
-            NodeKind::LinkPreview { children } => {
+            NodeKind::LinkPreview { children, .. } => {
                 let mut y = rect.y;
                 for (index, child) in children.iter().enumerate() {
                     let info = index + 1 == children.len();
@@ -4222,7 +4341,7 @@ impl Engine {
                     }
                 }
             },
-            NodeKind::RowTitle { children, text, size, max_lines } => {
+            NodeKind::RowTitle { children, text, size, max_lines, .. } => {
                 let inset = self.scaled(*size + 6.0);
                 let line_height = self.text_line_height(*size);
                 let lines = self.wrap_inset_text(text, self.scaled_font(*size), rect.width, *max_lines, TextStyle::default(), &[], inset);
@@ -4251,20 +4370,20 @@ impl Engine {
                         clip: self.clip, colour: self.scene.colour(Colour::WHITE), scrolling: self.scrolling,
                     });
                 }
-                if let Some(node) = gestures.swipe {
+                if let Some(node) = gestures.swipe && let Some(support) = supported!("gestures") {
                     self.swipe_regions.push(SwipeRegion {
-                        node, rect: rect.intersection(self.clip), directions: SwipeDirections::ALL, image: false,
+                        _support: support, node, rect: rect.intersection(self.clip), directions: SwipeDirections::ALL, image: false,
                     });
                 }
                 // The long press rides on a press region. Without a tap handler, a tap sends an
                 // onPress that JavaScript ignores and gives no haptic.
                 let taps = action.is_some() || gestures.double_action.is_some();
                 let tap = action.as_ref().or(gestures.double_action.as_ref()).cloned().or_else(|| match long_action {
-                    Some(Action::Native { operation }) => operation.event_target.map(|(id, _)| react::event(id, "onPress", Vec::new())),
+                    Some(Action::Event(event)) => Some(react::event(event.source, prop!("onPress"), Vec::new())),
                     _ => None,
                 });
                 if let Some(action) = tap.as_ref() {
-                    let hit = if children.first().is_some_and(|child| matches!(child.kind, NodeKind::Icon { .. })) {
+                    let hit = if children.first().is_some_and(|child| matches!(*child.kind, NodeKind::Icon { .. })) {
                         let width = rect.width.max(self.scaled(52.0));
                         let height = rect.height.max(self.scaled(52.0));
                         Rect { x: rect.x - (width - rect.width) / 2.0, y: rect.y - (height - rect.height) / 2.0, width, height }
@@ -4279,8 +4398,8 @@ impl Engine {
                 }
                 if let Some(child) = children.first() { self.layout(child, rect); }
             }
-            NodeKind::CaptureReadout { controller, kind } => self.layout_capture(*controller, *kind, rect),
-            NodeKind::PitchIndicator { cents } => {
+            NodeKind::CaptureReadout { controller, kind, .. } => self.layout_capture(*controller, *kind, rect),
+            NodeKind::PitchIndicator { cents, .. } => {
                 let active = cents.map(|value| {
                     if value.abs() <= 5.0 { 12.0 } else { (value + 50.0) / 100.0 * 24.0 }
                 });
@@ -4315,10 +4434,6 @@ impl Engine {
                     self.scene.quads.push(Quad { rect: Rect { y: bar.y + (bar.height - height) / 2.0, width, height, ..bar }, clip: self.clip, colour: self.scene.colour(Colour::WHITE), scrolling: self.scrolling });
                 }
                 let quad = self.scene.quads.len() - 1;
-                let mut edge = self.scene.quads[quad].clone();
-                edge.rect.width = 1.0;
-                edge.colour.alpha = 0.0;
-                self.scene.quads.push(edge);
                 let progress = self.playback_progress.entry(node.identity).or_insert_with(|| PlaybackProgress {
                     position: *position, duration: *duration, playing: *playing, looping: false, clock: *clock, speed,
                     started: Instant::now(), quad, width: rect.width, visible: true,
@@ -4357,7 +4472,7 @@ impl Engine {
                     self.push_hit_region(Rect { y: bar.y - self.scaled(15.0), height: self.scaled(36.0), ..bar }, Action::Seek { id: node.identity.0, left: rect.x, width: rect.width, duration: *duration });
                 }
             },
-            NodeKind::Row { children, has_image, selected, action, long_action } => {
+            NodeKind::Row { children, has_image, selected, action, long_action, .. } => {
                 let image_width = if *has_image { self.scaled(65.0).min(rect.width) } else { 0.0 };
                 if *has_image {
                     if let Some(image) = children.first() {
@@ -4446,7 +4561,7 @@ impl Engine {
                     });
                     let started = self.image_screens.entry(node.identity).or_insert(None);
                     if ready { *started = None; } else if started.is_none() { *started = Some(Instant::now()); }
-                    self.blocking_images.extend(blocking);
+                    for key in blocking { self.blocking_images.insert(key); }
                 }
             },
             NodeKind::Stack {
@@ -4476,7 +4591,7 @@ impl Engine {
             } => {
                 let size = font_size.unwrap_or(DEFAULT_TEXT_SIZE);
                 let font = self.scaled_font(size);
-                if *scroll {
+                if *scroll && uses!("marquee") {
                     let line = Rect { height: self.line_height(size, *line_height).min(rect.height), ..rect };
                     self.layout_marquee(node.identity, text, font, *style, *align, line);
                     // Scrolling text has no inline link positions; a press anywhere takes the first.
@@ -4516,7 +4631,7 @@ impl Engine {
                 }
                 let run = self.scene.text.len();
                 self.layout_text_lines(&lines, size, *line_height, *align, *style, *strikethrough, rect);
-                if node.identity.0 != 0 && *max_lines == Some(1) && links.is_empty() && !strikethrough && self.scene.text.len() == run + 1 {
+                if sets!("width") && sets!("maxLines") && node.identity.0 != 0 && *max_lines == Some(1) && links.is_empty() && !strikethrough && self.scene.text.len() == run + 1 {
                     if let Some(width) = width { let fixed = FixedTextRun {
                         run, width: *width, font_size: *font_size, align: *align, style: *style, line_height: *line_height,
                     };
@@ -4546,6 +4661,7 @@ impl Engine {
                 value,
                 action,
                 disabled,
+                ..
             } => self.layout_field(label, value, action, *disabled, rect),
             NodeKind::Icon { mask, tone, bounds, .. } => self.scene.masks.push(MaskRun {
                 mask: mask.clone(),
@@ -4558,37 +4674,43 @@ impl Engine {
                 colour: self.scene.colour(tone_colour(*tone)),
                 scrolling: self.scrolling,
             }),
-            NodeKind::Image { source, fallback, fit, zoomable, looping, preload, retain_while_loading, avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } => {
+            NodeKind::Image { support, source, fallback, fit, zoomable, looping, preload, retain_while_loading, avatar, rotation, background, crop, crop_events, horizontal_guides, overlay, press, swipe, video, play_icon, .. } => {
+                let (video, background) = (video.filter(|_| sets!("videoController")), background.filter(|_| sets!("background")));
+                let rotation = rotation.filter(|_| sets!("rotation"));
+                let overlay = overlay.as_ref().filter(|_| sets!("overlay"));
+                let looping = *looping && (sets!("loop") || has!("ui-messages"));
+                let retain_while_loading = *retain_while_loading && (sets!("retainWhileLoading") || has!("ui-playing"));
+                let preload = if sets!("preload") || has!("ui-playing") { preload.as_slice() } else { &[] };
                 if let Some(controller) = video && rect.intersection(self.clip).width > 0.0 {
-                    self.scene.video_portal = Some(MapPortal { controller: *controller, rect, clip: rect.intersection(self.clip) });
+                    self.scene.video_portal = Some(MapPortal { controller, rect, clip: rect.intersection(self.clip) });
                 }
                 if let Some(colour) = background {
-                    self.scene.quads.push(Quad { rect, clip: self.clip, colour: self.scene.colour(*colour), scrolling: self.scrolling });
+                    self.scene.quads.push(Quad { rect, clip: self.clip, colour: self.scene.colour(colour), scrolling: self.scrolling });
                 }
                 if let Some(action) = press { self.push_hit_region(rect, action.clone()); }
-                if let Some((next, previous)) = swipe {
+                if let Some((next, previous)) = swipe && let Some(support) = supported!("gestures") {
                     self.swipe_regions.push(SwipeRegion {
-                        node: node.identity, rect: rect.intersection(self.clip), image: true,
+                        _support: support, node: node.identity, rect: rect.intersection(self.clip), image: true,
                         directions: SwipeDirections { left: *next, right: *previous, ..SwipeDirections::default() },
                     });
                 }
-                if rotation.unwrap_or(0) == 0 { self.layout_media_placeholder(source, *fit, rotation.is_some(), rect); }
-                self.layout_image(node.identity, source, fallback.as_ref(), *fit, *zoomable, *retain_while_loading, *looping, *avatar, *rotation, *crop, *crop_events, rect);
-                self.layout_image_guides(horizontal_guides, rect);
-                if *play_icon { self.layout_play_icon(rect); }
+                if rotation.unwrap_or(0) == 0 { self.layout_media_placeholder(*support, source, *fit, rotation.is_some(), rect); }
+                self.layout_image(*support, node.identity, source, fallback.as_ref(), *fit, *zoomable, retain_while_loading, looping, *avatar, rotation, *crop, *crop_events, rect);
+                if uses!("image-guides") { self.layout_image_guides(horizontal_guides, rect); }
+                if *play_icon && sets!("playIcon") { self.layout_play_icon(rect); }
                 if let Some((source, bounds)) = overlay {
                     let overlay_rect = Rect { x: rect.x + bounds.x * rect.width, y: rect.y + bounds.y * rect.height,
                         width: bounds.width * rect.width, height: bounds.height * rect.height };
                     let clip = self.clip;
                     self.clip = self.clip.intersection(rect);
-                    self.layout_image(node.identity, source, None, ImageFit::Contain, false, false, false, None, None, None, false, overlay_rect);
+                    self.layout_image(*support, node.identity, source, None, ImageFit::Contain, false, false, false, None, None, None, false, overlay_rect);
                     self.clip = clip;
                 }
                 let visible = rect.intersection(self.clip);
                 if visible.width > 0.0 && visible.height > 0.0 {
                     for source in preload {
                         if let ImageSource::Native(module, url) = source {
-                            let key = remote_image_key(module, url, rect, *fit, *looping, rotation.is_some());
+                            let key = remote_image_key(*support, module, url, rect, *fit, looping, rotation.is_some());
                             self.visible_images.insert(key.clone());
                             if self.preloaded_images.insert(key.clone()) {
                                 if let Some(RemoteImageState::Ready { image, .. }) = self.remote_images.get(&key) {
@@ -4627,6 +4749,7 @@ impl Engine {
                 action,
                 off,
                 on,
+                ..
             } => {
                 let enabled = *value;
                 self.layout_toggle(
@@ -4639,7 +4762,7 @@ impl Engine {
                     rect,
                 );
             }
-            NodeKind::Tabs { value, tabs } => self.layout_tabs(value, tabs, rect),
+            NodeKind::Tabs { value, tabs, .. } => self.layout_tabs(value, tabs, rect),
         }
     }
 
@@ -4687,6 +4810,19 @@ impl Engine {
         rect: Rect,
     ) {
         let bar_regions_start = self.hit_regions.len();
+        let footer = footer.filter(|_| uses!("footer"));
+        let pinned_footer = pinned_footer && uses!("pinned-footer");
+        let title_action = title_action.filter(|_| uses!("title-action"));
+        let immersive = immersive && uses!("overlay-bars");
+        let overlay_bars = overlay_bars && uses!("overlay-bars");
+        let media_picker = media_picker && uses!("media-picker");
+        let auto_scroll_bar = auto_scroll_bar && uses!("auto-scroll-bar");
+        let left_action = left_action.filter(|_| sets!("leftIcon"));
+        let right_action = right_action.filter(|_| sets!("rightIcon"));
+        let pinned_header = pinned_header && sets!("pinnedHeader");
+        let wide = wide && sets!("wide");
+        let overlays = if uses!("screen-overlay") { overlays } else { &[] };
+        let action_bar = if uses!("action-bar") { action_bar } else { &[] };
         // Immersive screens keep the header's space, so hiding it never moves the content.
         let has_header = title.is_some() || self.back_icon.is_some() || left_action.is_some() || right_action.is_some();
         let back_icon = if immersive { None } else { self.back_icon.clone() };
@@ -4832,14 +4968,13 @@ impl Engine {
                 width: available_width,
                 height,
             };
-            let scaled = self.font.as_scaled(PxScale::from(font_size));
-            let baseline = (line_height - scaled.height()) / 2.0 + scaled.ascent();
+            let baseline = (line_height - font_size) / 2.0 + self.font.ascent(font_size);
             let ink_bottom = lines.last().into_iter().flat_map(|line| line.text.chars())
                 .filter_map(|character| {
                     let (_, font) = font_for_character(character, FontWeight::Regular);
-                    font.outline_glyph(font.glyph_id(character).with_scale(font_size))
+                    font.raster(font.glyph_id(character), font_size)
                 })
-                .map(|glyph| glyph.px_bounds().max.y)
+                .map(|glyph| glyph.top + glyph.height as f32)
                 .reduce(f32::max)
                 .unwrap_or(0.0);
             let baseline_shift = line_height - baseline - ink_bottom;
@@ -4958,7 +5093,7 @@ impl Engine {
             };
         }
         if children.len() == 1
-            && matches!(laid_out(&children[0]).kind, NodeKind::Stack {
+            && matches!(*laid_out(&children[0]).kind, NodeKind::Stack {
                 axis: Axis::Vertical, justify: Justification::SpaceBetween, ..
             })
         {
@@ -5105,7 +5240,7 @@ impl Engine {
         let mut activated = false;
         if released || due {
             pointer.emitted = Some(Instant::now());
-            activated = self.apply(react::event(pointer.progress.0, "onSeek", vec![position.into(), released.into()]));
+            activated = self.apply(react::event(pointer.progress.0, prop!("onSeek"), vec![position.into(), released.into()]));
         }
         if !released { self.pointers.insert(id, Pointer::Scrub(pointer)); }
         self.relayout_scene();
@@ -5118,16 +5253,17 @@ impl Engine {
         let mask = self.play_masks.entry(size).or_insert_with(|| play_triangle(size)).clone();
         let (centre_x, centre_y) = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
         let size = f32::from(size);
+        let (width, height) = mask.size(size);
         self.scene.masks.push(MaskRun {
             rect: Rect { x: (centre_x - size * 0.35).round() - 1.0, y: (centre_y - size / 2.0).round() - 1.0,
-                width: f32::from(mask.width), height: f32::from(mask.height) },
+                width: f32::from(width), height: f32::from(height) },
             mask, clip: self.clip, colour: Colour::WHITE, scrolling: self.scrolling,
         });
     }
 
     /// The widest line of a row's title and subtitle.
     fn row_text_width(&mut self, text: &Node, available: f32) -> f32 {
-        let NodeKind::Stack { children, .. } = &text.kind else { return available; };
+        let NodeKind::Stack { children, .. } = &*text.kind else { return available; };
         children.iter().map(|line| self.measure(line, Rect { x: 0.0, y: 0.0, width: available, height: f32::INFINITY }).width)
             .fold(0.0, f32::max).min(available)
     }
@@ -5220,9 +5356,9 @@ impl Engine {
             } else {
                 size.width.min(rect.width)
             };
-            let page_centred_child = (matches!(child.kind, NodeKind::Image { .. })
+            let page_centred_child = (matches!(*child.kind, NodeKind::Image { .. })
                 && matches!(align, Alignment::Centre | Alignment::Stretch)
-                || matches!(laid_out(child).kind, NodeKind::Stack { axis: Axis::Vertical, align: Alignment::Centre, .. }))
+                || matches!(*laid_out(child).kind, NodeKind::Stack { axis: Axis::Vertical, align: Alignment::Centre, .. }))
                 && self.scroll_max > 0.0
                 && (rect.x - self.scaled(CONTENT_INSET_START)).abs() < 1.0
                 && (rect.width
@@ -5253,7 +5389,7 @@ impl Engine {
 
     fn measure_horizontal_children(&mut self, children: &[Node], gap: f32, rect: Rect) -> Vec<MeasuredSize> {
         let mut sizes: Vec<_> = children.iter().map(|child| self.measure(child, rect)).collect();
-        let shrinkable = |child: &Node| matches!(laid_out(child).kind,
+        let shrinkable = |child: &Node| matches!(*laid_out(child).kind,
             NodeKind::Text { width: None, .. } | NodeKind::Stack { axis: Axis::Vertical, .. } | NodeKind::Row { .. });
         let label_width: f32 = children.iter().zip(&sizes)
             .filter(|(child, _)| shrinkable(child)).map(|(_, size)| size.width).sum();
@@ -5420,11 +5556,9 @@ impl Engine {
     fn layout_text_lines(&mut self, lines: &[WrappedLine], size: f32, line_height_em: Option<f32>, align: TextAlign, style: TextStyle, strikethrough: bool, rect: Rect) {
         let font_size = self.scaled_font(size);
         let line_height = self.line_height(size, line_height_em);
-        let midline = strikethrough.then(|| {
-            let scaled = self.font.as_scaled(PxScale::from(font_size));
-            let bounds = scaled.outline_glyph(scaled.scaled_glyph('x'))
-                .expect("Public Sans has an x glyph").px_bounds();
-            scaled.ascent() + (bounds.min.y + bounds.max.y) / 2.0 - scaled.height() / 2.0
+        let midline = (strikethrough && uses!("strikethrough")).then(|| {
+            let x = self.font.raster(self.font.glyph_id('x'), font_size).expect("Public Sans has an x glyph");
+            self.font.ascent(font_size) + (x.top + (x.top + x.height as f32)) / 2.0 - font_size / 2.0
         });
         for (index, line) in lines.iter().enumerate() {
             let mut line_rect = Rect {
@@ -5444,7 +5578,7 @@ impl Engine {
                 clip: self.clip,
                 font_size,
                 colour: self.scene.colour(Colour::WHITE),
-                align: if align == TextAlign::Justify && !line.wrapped {
+                align: if uses!("justify") && align == TextAlign::Justify && !line.wrapped {
                     TextAlign::Start
                 } else {
                     align
@@ -5452,7 +5586,7 @@ impl Engine {
                 scrolling: self.scrolling,
             });
             if let Some(midline) = midline {
-                let width = if align == TextAlign::Justify && line.wrapped && line.text.chars().any(char::is_whitespace) {
+                let width = if uses!("justify") && align == TextAlign::Justify && line.wrapped && line.text.chars().any(char::is_whitespace) {
                     line_rect.width
                 } else { line.width.min(line_rect.width) };
                 let inset = match align {
@@ -5520,7 +5654,7 @@ impl Engine {
         let mut lines = Vec::new();
         let mut offset = 0;
         for paragraph in value.split('\n') {
-            let breakpoints = linebreaks(paragraph).map(|(index, _)| index).collect::<Vec<_>>();
+            let breakpoints = unicode::line_breaks(paragraph).collect::<Vec<_>>();
             let mut start = 0;
             if paragraph.is_empty() { lines.push((offset, offset)); }
             while start < paragraph.len() {
@@ -5932,12 +6066,12 @@ impl Engine {
 
     /// Draws the stored preview beneath a media cell until its thumbnail is ready.
     #[cfg(feature = "ui-lists")]
-    fn layout_media_preview(&mut self, source: &ImageSource, rect: Rect) {
+    fn layout_media_preview(&mut self, support: ImageSupport, source: &ImageSource, rect: Rect) {
         let ImageSource::Native(module, url) = source else { return; };
         let visible = rect.intersection(self.clip);
         if visible.width <= 0.0 || visible.height <= 0.0 { return; }
         let thumbnail = RemoteImageKey {
-            looping: false, module: module.clone(), url: url.clone(),
+            support, looping: false, module: module.clone(), url: url.clone(),
             width: rect.width.ceil().max(1.0) as u32, height: rect.height.ceil().max(1.0) as u32, fit: ImageFit::Cover,
         };
         if matches!(self.remote_images.get(&thumbnail), Some(RemoteImageState::Ready { .. })) { return; }
@@ -5946,7 +6080,7 @@ impl Engine {
             let Some(pixels) = media_previews::previews().and_then(|previews| previews.get(key)) else { return; };
             let preview = RemoteImageKey { module: "media-preview".into(), width: media_previews::PREVIEW_SIZE, height: media_previews::PREVIEW_SIZE, ..thumbnail };
             let image = RemoteImage {
-                id: image_id(&preview), generation: 1,
+                support, id: image_id(&preview), generation: 1,
                 width: media_previews::PREVIEW_SIZE, height: media_previews::PREVIEW_SIZE, pixels,
             };
             if self.media_previews.len() >= 2048 { self.media_previews.clear(); }
@@ -5960,10 +6094,11 @@ impl Engine {
     }
 
     /// Shows a decoded grid thumbnail while a full-resolution library photo loads.
-    fn layout_media_placeholder(&mut self, source: &ImageSource, fit: ImageFit, rotates: bool, rect: Rect) {
+    fn layout_media_placeholder(&mut self, support: ImageSupport, source: &ImageSource, fit: ImageFit, rotates: bool, rect: Rect) {
+        if !cfg!(feature = "media-library") { return; }
         let ImageSource::Native(module, url) = source else { return; };
         let Some(thumbnail) = url.strip_suffix("&full=1") else { return; };
-        let full = remote_image_key(module, url, rect, fit, false, rotates);
+        let full = remote_image_key(support, module, url, rect, fit, false, rotates);
         if matches!(self.remote_images.get(&full), Some(RemoteImageState::Ready { .. })) { return; }
         let cached = self.remote_images.iter().find_map(|(key, state)| match state {
             RemoteImageState::Ready { image, .. } if key.module == *module && key.url == thumbnail => Some(image.clone()),
@@ -5972,7 +6107,7 @@ impl Engine {
         let Some(image) = cached else {
             // Decode the grid-sized thumbnail, which is much quicker than the full photo.
             let cell = (self.scene.width as f32 / 3.0).ceil().max(1.0);
-            let key = remote_image_key(module, thumbnail, Rect { x: 0.0, y: 0.0, width: cell, height: cell }, ImageFit::Cover, false, false);
+            let key = remote_image_key(support, module, thumbnail, Rect { x: 0.0, y: 0.0, width: cell, height: cell }, ImageFit::Cover, false, false);
             self.visible_images.insert(key.clone());
             self.queue_remote_image(key.clone());
             if rect.intersection(self.clip).width > 0.0 {
@@ -5991,6 +6126,7 @@ impl Engine {
 
     fn layout_image(
         &mut self,
+        support: ImageSupport,
         identity: NodeIdentity,
         source: &ImageSource,
         fallback: Option<&ImageAsset>,
@@ -6004,6 +6140,9 @@ impl Engine {
         crop_events: bool,
         rect: Rect,
     ) {
+        let zoomable = zoomable && uses!("image-zoom");
+        let crop = crop.filter(|_| uses!("image-zoom"));
+        let crop_events = crop_events && uses!("image-zoom");
         let visible = rect.intersection(self.clip);
         if visible.width <= 0.0 || visible.height <= 0.0 {
             let nearby = rect.intersection(Rect {
@@ -6023,7 +6162,7 @@ impl Engine {
                 if source.is_empty() {
                     fallback.cloned().map(ImageData::Asset)
                 } else {
-                    let key = remote_image_key(module, source, rect, fit, looping, rotation.is_some());
+                    let key = remote_image_key(support, module, source, rect, fit, looping, rotation.is_some());
                     self.visible_images.insert(key.clone());
                     let loaded = match self.remote_images.get(&key) {
                         Some(RemoteImageState::Ready { image, .. }) => {
@@ -6064,9 +6203,10 @@ impl Engine {
         } else { image };
         if let Some(image) = image {
             let rotation = rotation.unwrap_or(0);
-            let transform = if zoomable {
+            let transform = if zoomable && let Some(support) = supported!("image-zoom") {
                 let content = image_content_rect(&image, rect, fit, rotation);
                 let zoom = self.image_zooms.entry(identity).or_insert(ImageZoomState {
+                    _support: support,
                     viewport: rect,
                     content,
                     scrolling: self.scrolling,
@@ -6180,16 +6320,12 @@ impl Engine {
             style,
             links: links.iter().map(|(range, _)| range.clone()).collect(),
         };
-        let entry = match self.wrapped_text.entry(key) {
-            std::collections::hash_map::Entry::Occupied(mut entry) => {
-                let (lines, used) = entry.get_mut();
-                *used = true;
-                return lines.clone();
-            }
-            std::collections::hash_map::Entry::Vacant(entry) => entry,
-        };
+        if let Some((lines, used)) = self.wrapped_text.get_mut(&key) {
+            *used = true;
+            return lines.clone();
+        }
         let lines = Self::wrap_lines(text, font_size, available_width, max_lines, style, links, first_line_inset);
-        entry.insert((lines.clone(), true));
+        self.wrapped_text.insert(key, (lines.clone(), true));
         lines
     }
 
@@ -6202,7 +6338,8 @@ impl Engine {
         links: &[(std::ops::Range<usize>, Action)],
         first_line_inset: f32,
     ) -> WrappedLines {
-        let max_lines = max_lines.map_or(usize::MAX, |value| value as usize);
+        let max_lines = max_lines.filter(|_| sets!("maxLines") || uses!("row") || uses!("toggle") || uses!("image-zoom")
+            || has!("ui-messages") || has!("ui-playing") || has!("video")).map_or(usize::MAX, |value| value as usize);
         if max_lines == 0 {
             return Vec::new().into();
         }
@@ -6294,7 +6431,7 @@ impl Engine {
     ) -> (usize, f32) {
         let mut best = (start, 0.0);
         let mut measure = fonts::TextWidth::new(font_size, style);
-        for (offset, grapheme) in text[start..].grapheme_indices(true) {
+        for (offset, grapheme) in fonts::text_grapheme_indices(&text[start..]) {
             let end = start + offset + grapheme.len();
             let width = if rtl {
                 styled_text_width(&text[start..end], font_size, style)
@@ -6310,7 +6447,7 @@ impl Engine {
     /// The height of each line: `em` times the size when set, otherwise Ink's default. Glyphs
     /// sit in the middle, so the extra space is split evenly above and below them.
     fn line_height(&self, size: f32, em: Option<f32>) -> f32 {
-        em.map_or_else(|| self.text_line_height(size), |em| self.scaled(size * em))
+        em.filter(|_| sets!("lineHeight")).map_or_else(|| self.text_line_height(size), |em| self.scaled(size * em))
     }
 
     fn text_line_height(&self, size: f32) -> f32 {
@@ -6329,7 +6466,7 @@ impl Engine {
     fn text_cursor_for_offset(&self, text: &str, font_size: f32, offset: f32) -> usize {
         let mut previous = None;
         let mut width = 0.0;
-        for (index, grapheme) in text.grapheme_indices(true) {
+        for (index, grapheme) in fonts::text_grapheme_indices(text) {
             let start = width;
             if is_emoji_grapheme(grapheme) {
                 width += font_size;
@@ -6337,14 +6474,13 @@ impl Engine {
             } else {
                 for character in grapheme.chars() {
                     let (font_index, font) = font_for_character(character, FontWeight::Regular);
-                    let scaled = font.as_scaled(PxScale::from(font_size));
-                    let glyph = scaled.glyph_id(character);
+                    let glyph = font.glyph_id(character);
                     if let Some((previous_index, previous_glyph)) = previous {
                         if previous_index == font_index {
-                            width += scaled.kern(previous_glyph, glyph);
+                            width += font.kern(previous_glyph, glyph, font_size);
                         }
                     }
-                    width += scaled.h_advance(glyph);
+                    width += font.h_advance(glyph, font_size);
                     previous = Some((font_index, glyph));
                 }
             }
@@ -6369,7 +6505,7 @@ impl Engine {
         line.push('…');
         while styled_text_width(&line, font_size, style) > available_width {
             let prefix = &line[..line.len() - '…'.len_utf8()];
-            let Some((index, _)) = prefix.grapheme_indices(true).next_back() else {
+            let Some((index, _)) = fonts::text_grapheme_indices(prefix).last() else {
                 return String::new();
             };
             line.replace_range(index..prefix.len(), "");
@@ -6394,10 +6530,7 @@ impl Engine {
     fn press_target(&self, action: &Action) -> PressTarget {
         let (node, role) = match action {
             Action::CanvasRange { id } => (NodeIdentity(*id), PressRole::CanvasRange),
-            Action::Native { operation } => match operation.event_target {
-                Some((id, name)) => (NodeIdentity(id), PressRole::Event(name)),
-                None => (self.layout_owner, PressRole::Native),
-            },
+            Action::Event(event) => (NodeIdentity(event.source), PressRole::Event(event.name)),
             Action::Seek { id, .. } => (NodeIdentity(*id), PressRole::Seek),
             Action::FocusTextInput { .. } => (self.layout_owner, PressRole::Focus),
             Action::ClearInput { .. } => (self.layout_owner, PressRole::Clear),
@@ -6453,7 +6586,7 @@ fn text_cursor_boundary(text: &str, cursor: usize) -> usize {
     if cursor == text.len() {
         return cursor;
     }
-    text.grapheme_indices(true)
+    fonts::text_grapheme_indices(text)
         .map(|(index, _)| index)
         .take_while(|index| *index <= cursor)
         .last()
@@ -6461,7 +6594,8 @@ fn text_cursor_boundary(text: &str, cursor: usize) -> usize {
 }
 
 pub fn is_emoji_grapheme(grapheme: &str) -> bool {
-    if grapheme.is_ascii() || grapheme.chars().any(is_text_presentation_selector) {
+    // The selector that asks for text presentation.
+    if grapheme.is_ascii() || grapheme.contains('\u{FE0E}') {
         return false;
     }
 
@@ -6470,16 +6604,12 @@ pub fn is_emoji_grapheme(grapheme: &str) -> bool {
     let mut has_sequence_marker = false;
     let mut regional_indicators = 0;
     for character in grapheme.chars() {
-        has_emoji |= character.is_emoji_char();
-        has_emoji_presentation |= matches!(
-            character.emoji_status(),
-            EmojiStatus::EmojiPresentation
-                | EmojiStatus::EmojiPresentationAndModifierBase
-                | EmojiStatus::EmojiPresentationAndEmojiComponent
-                | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
-        );
-        has_sequence_marker |= is_emoji_presentation_selector(character) || is_zwj(character);
-        regional_indicators += usize::from(is_regional_indicator(character));
+        let (emoji, presentation) = unicode::emoji(character);
+        has_emoji |= emoji;
+        has_emoji_presentation |= presentation;
+        // The emoji presentation selector and the zero width joiner.
+        has_sequence_marker |= matches!(character, '\u{FE0F}' | '\u{200D}');
+        regional_indicators += usize::from(matches!(character, '\u{1F1E6}'..='\u{1F1FF}'));
     }
 
     has_emoji_presentation || (has_emoji && (has_sequence_marker || regional_indicators >= 2))
@@ -6546,7 +6676,7 @@ fn text_breakpoints(
     let mut boundaries = boundaries.into_iter().peekable();
     let mut protected = protected.into_iter().peekable();
     let mut protected_end = 0;
-    let mut natural = linebreaks(paragraph).map(|(index, _)| index).peekable();
+    let mut natural = unicode::line_breaks(paragraph).peekable();
     std::iter::from_fn(move || loop {
         let Some(&index) = natural.peek() else {
             return boundaries.next();
@@ -6622,11 +6752,12 @@ fn play_triangle(size: u16) -> Mask {
     Mask::owned(0x706c_6179_0000 | u64::from(size), width, height, pixels)
 }
 
-fn remote_image_key(module: &str, url: &str, rect: Rect, fit: ImageFit, looping: bool, rotates: bool) -> RemoteImageKey {
+fn remote_image_key(support: ImageSupport, module: &str, url: &str, rect: Rect, fit: ImageFit, looping: bool, rotates: bool) -> RemoteImageKey {
     // Editing uses one bounded, orientation-independent decode. Fit and
     // quarter turns only change the draw, never the source or texture ID.
     let editing_size = (rect.width.max(rect.height).ceil().max(1.0) as u32 * 2).min(2048);
     RemoteImageKey {
+        support,
         looping,
         module: module.to_owned(),
         url: url.to_owned(),
@@ -6645,14 +6776,14 @@ fn image_id(key: &RemoteImageKey) -> u64 {
 /// The node whose kind decides how it is sized: gesture handlers wrap a node in a Pressable,
 /// which must not change its layout.
 fn laid_out(node: &Node) -> &Node {
-    match &node.kind {
+    match &*node.kind {
         NodeKind::Pressable { children, .. } if children.len() == 1 => laid_out(&children[0]),
         _ => node,
     }
 }
 
 fn stretchable(node: &Node) -> bool {
-    match &laid_out(node).kind {
+    match &*laid_out(node).kind {
         NodeKind::Stack { .. }
         | NodeKind::RowTitle { .. }
         | NodeKind::Row { .. }
@@ -6682,7 +6813,7 @@ fn stretchable(node: &Node) -> bool {
 }
 
 fn full_bleed_image(node: &Node) -> bool {
-    match &node.kind {
+    match &*node.kind {
         NodeKind::Image { bleed: true, .. } => true,
         _ => false,
     }
@@ -6727,7 +6858,7 @@ fn constrained_axis(content_start: f32, content_size: f32, view_start: f32, view
 }
 
 fn fills_remaining_screen(node: &Node) -> bool {
-    match &node.kind {
+    match &*node.kind {
         #[cfg(any(feature = "ui-playing", feature = "video"))]
         NodeKind::PlayingLayout { .. } => true,
         #[cfg(feature = "camera")]

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "./react";
 
-declare const __inkPost: (message: string) => void;
+declare const __inkPost: (message: object) => void;
 
 export type ColourScheme = "dark" | "light";
 let colourScheme: ColourScheme = "dark";
@@ -9,7 +9,7 @@ const listeners = new Set<() => void>();
 export function setColourScheme(value: ColourScheme): void {
   if (value !== "dark" && value !== "light") throw new TypeError("Invalid colour scheme");
   if (value === colourScheme) return;
-  __inkPost(JSON.stringify({ type: "appearance", colourScheme: value }));
+  __inkPost({ type: "appearance", colourScheme: value });
   colourScheme = value;
   for (const listener of listeners) listener();
 }

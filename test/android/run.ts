@@ -1,7 +1,8 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import { limitedTo, lockDevice, withTurns } from "../turns";
 
 const root = resolve(import.meta.dir, "../..");
 const packageName = "com.vandam.ink.contracttests";
@@ -26,9 +27,8 @@ async function command(argv: string[], name: string, timeoutMs = 30_000, env = p
   return stdout;
 }
 
-let locked = false;
+let unlock: (() => void) | undefined;
 let installed = false;
-const lock = resolve(root, ".test-output", `android-${serial}.lock`);
 try {
   if (!Bun.which("adb")) throw new Error("Android tests require adb on PATH (Android SDK platform-tools).");
   const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? resolve(homedir(), "Library/Android/sdk");
@@ -55,8 +55,7 @@ try {
   }
   const api = Number((await command(["adb", "-s", serial, "shell", "getprop", "ro.build.version.sdk"], "device-api")).trim());
   if (api < 34) throw new Error(`Android tests require API 34 or later; ${serial} runs API ${api}.`);
-  try { await mkdir(lock); locked = true; }
-  catch { throw new Error(`Android tests already own ${serial} (${lock}). Remove this directory only if that run has stopped.`); }
+  unlock = await lockDevice(serial);
   const packages = await command(["adb", "-s", serial, "shell", "pm", "list", "packages", packageName], "existing-package");
   if (packages.split("\n").some(line => line.trim() === `package:${packageName}`)) {
     throw new Error(`Refusing to replace existing fixture ${packageName}. Uninstall it explicitly before rerunning.`);
@@ -67,12 +66,12 @@ try {
   await command(["adb", "-s", serial, "install", resolve(root, "test/fixtures/android/build/outputs/apk/debug/InkAndroidContracts-debug.apk")], "install");
   installed = true;
   console.log(`Running native Android contracts on ${serial}; real idle expiry takes 61 seconds.`);
-  const result = await command(["adb", "-s", serial, "shell", "am", "instrument", "-w", "-r", `${packageName}/com.vandam.ink.ContractInstrumentation`], "instrumentation", 180_000);
+  const result = await command(["adb", "-s", serial, "shell", "am", "instrument", "-w", "-r", `${packageName}/com.vandam.ink.ContractInstrumentation`], "instrumentation", 420_000);
   console.log(result);
   const summaryLine = result.split("\n").find(line => line.startsWith("INSTRUMENTATION_RESULT: ink.summary="));
   if (!summaryLine) throw new Error(`Instrumentation did not produce a test summary. See ${output}/instrumentation.log`);
   const summary = JSON.parse(summaryLine.slice("INSTRUMENTATION_RESULT: ink.summary=".length)) as { passed: number; failures: string[] };
-  if (!Array.isArray(summary.failures) || summary.passed + summary.failures.length !== 54) throw new Error("Instrumentation returned an incomplete test summary.");
+  if (!Array.isArray(summary.failures) || summary.passed + summary.failures.length !== 106) throw new Error("Instrumentation returned an incomplete test summary.");
   if (summary.failures.length) throw new Error(`${summary.failures.length} Android contract(s) failed. See ${output}/instrumentation.log`);
   console.log(`${summary.passed} Android contracts passed.`);
 } catch (error) {
@@ -83,5 +82,5 @@ try {
     try { await command(["adb", "-s", serial, "uninstall", packageName], "uninstall"); }
     catch (error) { console.error(`Fixture cleanup failed: ${error}`); process.exitCode = 1; }
   }
-  if (locked) await rm(lock, { recursive: true });
+  unlock?.();
 }

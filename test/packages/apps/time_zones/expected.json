@@ -1,0 +1,12 @@
+{
+  "luxonZones": ["2026-05-01T13:05:09.000Z", "2026-05-01T09:05:09.000-04:00", "2026-05-01T18:35:09.000+05:30"],
+  "luxonSummerTime": ["2026-03-29T02:30:00.000+01:00", "2026-10-25T01:30:00.000+00:00", true, false],
+  "luxonUnknownZone": [false, false],
+  "luxonLanguages": ["1 mai 2026", "1. Mai 2026", "viernes 1 mayo 2026, 14:05", "février"],
+  "luxonParsing": "2026-02-14",
+  "luxonRelative": ["in 2 days", "vor 3 Stunden"],
+  "dayjsZones": ["2026-05-01T13:05:00.000Z", "2026-05-01 09:05 -04:00", "2026-12-25 01:00 +00:00"],
+  "dateFnsZones": ["2026-03-29 00:30 +00:00", "2026-03-29 02:30 +01:00", 330],
+  "dateFnsLanguages": ["1. Mai 2026", "in 3 hours"],
+  "effectZones": ["2026-05-01T09:05:09.000-04:00[America/New_York]", 9, "1 May 2026", "09:05", true]
+}

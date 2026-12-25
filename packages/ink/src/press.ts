@@ -1,4 +1,4 @@
-import { navigate, type CheckedDestination, type Destination } from "./navigation";
+import type { CheckedDestination, Destination } from "./navigation";
 import { openLink } from "./external";
 
 export type SwipeDirection = "left" | "right" | "up" | "down";
@@ -18,11 +18,20 @@ export type PressProps<D extends Destination = Destination> =
   | { url: string; href?: never; onPress?: never }
   | { onPress?: () => void; href?: never; url?: never };
 
+/**
+ * The router gives this its `navigate`. An import would be a cycle: the host tree uses
+ * `pressHandler`, and the router is built on the runtime which builds the tree.
+ */
+export const router: { navigate?: (destination: Destination) => void } = {};
+
 export function pressHandler({ href, url, onPress }: { href?: Destination; url?: string; onPress?: () => void }) {
   if (href !== undefined && (url !== undefined || onPress !== undefined) || url !== undefined && onPress !== undefined) {
     throw new Error("Use only one of href, url or onPress");
   }
-  if (href !== undefined) return () => navigate(href);
+  if (href !== undefined) return () => {
+    if (!router.navigate) throw new Error("Navigation is unavailable before the app mounts");
+    router.navigate(href);
+  };
   if (url !== undefined) return () => openLink(url);
   return onPress;
 }

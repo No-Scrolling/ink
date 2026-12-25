@@ -1,7 +1,7 @@
 import { onNativeMessage } from "ink/native";
 import { runRegisteredTask } from "./index";
 
-declare const __inkPost: (message: string) => void;
+declare const __inkPost: (message: object) => void;
 export function startWorker() {
   const controller = new AbortController();
   let started = false;
@@ -10,12 +10,12 @@ export function startWorker() {
     if (started || typeof message.task !== "string") throw new Error("Invalid worker invocation");
     started = true;
     void runRegisteredTask(message.task, message.input, controller.signal).then(
-      result => __inkPost(JSON.stringify({ type: "task-result", result })),
+      result => __inkPost({ type: "task-result", result }),
       error => {
         console.error("Background task failed", error);
-        __inkPost(JSON.stringify({ type: "task-result", result: { status: "failed", reason: error instanceof Error ? error.name : "unexpected" } }));
+        __inkPost({ type: "task-result", result: { status: "failed", reason: error instanceof Error ? error.name : "unexpected" } });
       },
     );
   });
-  __inkPost(JSON.stringify({ type: "worker-ready" }));
+  __inkPost({ type: "worker-ready" });
 }

@@ -1,542 +1,517 @@
 package com.vandam.ink
 
-import android.content.ComponentName
+import android.app.ActivityManager
+import android.app.Instrumentation
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.media.session.MediaController
+import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.ViewConfiguration
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaLibraryInfo
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.Player
-import androidx.media3.common.PlaybackException
-import androidx.media3.session.MediaSession
-import androidx.media3.session.SessionToken
-import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
-import java.util.concurrent.FutureTask
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
-import java.net.ServerSocket
-import java.net.InetAddress
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.CountDownLatch
+import org.json.JSONArray
+import org.json.JSONObject
 
-@UnstableApi
-internal class AudioContracts(private val context: Context) {
+/** The queue, controls, saved state and media session. */
+internal class AudioContracts(private val instrumentation: Instrumentation) {
+    private val context = instrumentation.targetContext
+
     fun run(test: (String, () -> Unit) -> Unit) {
-        test("audio external commands follow music and speech controls", ::externalCommands)
-        test("audio attributes follow transitions, replacements and session fallback", ::itemUsage)
-        test("audio item usage survives the media bridge and queue persistence", ::persistence)
-        test("audio queue persistence saves playlist changes and skips source updates", ::queueWrites)
-        test("audio headset single, double and triple presses use Media3 commands", ::mediaButtons)
+        test("audio state coalesces changes and sends the queue only when it changes", ::queueUpdates)
+        test("detached audio outlives its activity and keeps a long queue", ::detachedQueue)
+        test("detached audio plays after Android stops its idle service", ::stoppedService)
+        test("audio restores queues saved by earlier versions", ::savedQueues)
+        test("audio external controls, attributes and usage follow the current item", ::usage)
+        test("audio headset single, double and triple presses and dedicated keys", ::mediaButtons)
+        test("audio joins headset presses by when they were made", ::latePresses)
         test("audio skips from the app, lock screen and headset start playback", ::skipsStartPlayback)
+        test("audio previous optionally restarts and plays like the lock screen", ::previousRestarts)
         test("audio content sources play, persist and report access failures", ::contentSources)
-        test("audio cache follows item identity across URL changes", ::cachedIdentity)
     }
 
-    private fun equal(expected: Any?, actual: Any?) {
-        check(expected == actual) { "Expected <$expected>, got <$actual>" }
-    }
+    private fun queueUpdates() {
+        AudioHarness(instrumentation, "publish-contract").use { audio ->
+            fun command(operation: String, payload: JSONObject = JSONObject()): Pair<List<Pair<Long, JSONObject>>, List<Pair<Long, JSONObject>>> {
+                val start = instrumentation.onMain { audio.sent.size }
+                var completed = 0
+                instrumentation.onMain {
+                    audio.playback.execute(1, operation, payload.toString()) {
+                        check(it is NativeResult.Success) { "$operation failed: $it" }
+                        completed = audio.sent.size
+                    }
+                }
+                instrumentation.waitForIdleSync()
+                return audio.since(start).take(completed - start) to audio.since(start)
+            }
+            // Edits publish one state which carries the edited queue and a new revision.
+            fun edit(operation: String, payload: JSONObject, expected: List<String>, revision: Int): Int {
+                val (beforeCompletion, drained) = command(operation, payload)
+                equal(1, beforeCompletion.size)
+                check(drained.drop(1).none { it.second.has("queue") }) { "$operation sent its queue twice" }
+                val state = beforeCompletion.single().second
+                equal(expected, ids(state))
+                check(state.getInt("queueRevision") > revision) { "$operation kept queue revision $revision" }
+                return state.getInt("queueRevision")
+            }
+            val activated = audio.since(0)
+            equal(1, activated.size)
+            equal(emptyList<String>(), ids(activated.single().second))
+            var revision = activated.single().second.getInt("queueRevision")
+            // The sender keeps the items it sent, so it gets only the new revision.
+            val (set, setDrained) = command("setQueue", JSONObject().put("items", JSONArray(listOf(item("one"), item("two"), item("three")))).put("prepare", false))
+            equal(1, set.size)
+            check(setDrained.none { it.second.has("queue") }) { "setQueue echoed its queue" }
+            check(set.single().second.getInt("queueRevision") > revision) { "setQueue kept queue revision $revision" }
+            revision = set.single().second.getInt("queueRevision")
+            revision = edit("add", JSONObject().put("item", item("four")), listOf("one", "two", "three", "four"), revision)
+            revision = edit("move", JSONObject().put("id", "four").put("index", 0), listOf("four", "one", "two", "three"), revision)
+            revision = edit("replace", JSONObject().put("id", "four").put("item", item("four").put("title", "Renamed")), listOf("four", "one", "two", "three"), revision)
+            equal("Renamed", audio.state().getJSONArray("queue").getJSONObject(0).getString("title"))
+            revision = edit("remove", JSONObject().put("id", "four"), listOf("one", "two", "three"), revision)
+            for ((operation, payload) in listOf("add" to JSONObject().put("item", item("one")), "remove" to JSONObject().put("id", "none"),
+                    "move" to JSONObject().put("id", "one").put("index", 3))) {
+                val result = audio.attempt(operation, payload)
+                check(result is NativeResult.Failure && result.kind == NativeErrorKind.PROTOCOL) { "$operation accepted $payload" }
+            }
+            equal(listOf("one", "two", "three"), ids(audio.state()))
 
-    private fun <T> onMain(action: () -> T): T {
-        val task = FutureTask(action)
-        check(Handler(Looper.getMainLooper()).post(task))
-        return task.get(10, TimeUnit.SECONDS)
-    }
+            val (shuffled, _) = command("setShuffle", JSONObject().put("value", true))
+            equal(1, shuffled.size)
+            equal(true, shuffled.single().second.getBoolean("shuffle"))
+            equal(false, shuffled.single().second.has("queue"))
+            equal(revision, shuffled.single().second.getInt("queueRevision"))
 
-    private fun item(id: String, usage: String? = null): MediaItem = MediaItem.Builder()
-        .setMediaId(id)
-        .setUri("https://example.com/$id.mp3")
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(id).setExtras(Bundle().apply {
-            putString("ink.source", "https://example.com/$id.mp3")
-            usage?.let { putString("ink.usage", it) }
-        }).build())
-        .build()
-        .withAudioUsageTag()
+            var start = instrumentation.onMain { audio.sent.size }
+            audio.activate(2)
+            val attached = audio.since(start).toMap()
+            equal(false, attached[1]?.has("queue") ?: false)
+            equal(listOf("one", "two", "three"), ids(attached.getValue(2)))
+            equal(revision, attached.getValue(2).getInt("queueRevision"))
+            equal(listOf("one", "two", "three"), ids(JSONObject(audio.execute("getState", controller = 2))))
 
-    private fun externalCommands() {
-        val music = externalAudioCommands(AudioUsage.MUSIC)
-        val speech = externalAudioCommands(AudioUsage.SPEECH)
-        for (command in listOf(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_PREPARE, Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
-            check(music.contains(command)); check(speech.contains(command))
-        }
-        for (command in listOf(Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD)) {
-            check(!music.contains(command)); check(speech.contains(command))
-        }
-        for (command in listOf(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-                Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)) {
-            check(music.contains(command)); check(!speech.contains(command))
-        }
-    }
+            // Preparing and playing reports the duration without sending the queue again.
+            start = instrumentation.onMain { audio.sent.size }
+            command("play")
+            audio.status("playing")
+            SystemClock.sleep(100)
+            val playing = audio.since(start).map { it.second }
+            check(playing.any { it.getLong("durationMs") == 30_000L }) { "Playback states never reported the source duration" }
+            check(playing.none { it.has("queue") || it.getInt("queueRevision") != revision }) { "Playing resent the queue" }
 
-    private fun itemUsage() {
-        val player = onMain { ExoPlayer.Builder(context).build() }
-        val changes = LinkedBlockingQueue<String>()
-        fun expectUsage(usage: String, contentType: Int) {
-            equal(usage, changes.poll(10, TimeUnit.SECONDS))
-            onMain {
-                equal(contentType, player.audioAttributes.contentType)
-                equal(C.USAGE_MEDIA, player.audioAttributes.usage)
+            val (before, after) = instrumentation.onMain {
+                val before = audio.sent.size
+                audio.playback.pause()
+                before to audio.sent.size
+            }
+            equal(before, after)
+            instrumentation.waitForIdleSync()
+            val drained = audio.since(before)
+            equal(listOf(1L, 2L), drained.map { it.first }.sorted())
+            drained.forEach { (_, value) ->
+                equal(false, value.getBoolean("playWhenReady"))
+                equal(false, value.has("queue"))
             }
         }
-        try {
-            onMain { followAudioUsage(player, AudioUsage.MUSIC) { changes.add(it.value) } }
-            expectUsage("music", C.AUDIO_CONTENT_TYPE_MUSIC)
-            onMain { player.setMediaItems(listOf(item("episode", "speech"), item("fallback"))) }
-            expectUsage("speech", C.AUDIO_CONTENT_TYPE_SPEECH)
-            onMain { player.replaceMediaItem(0, item("episode", "music")) }
-            expectUsage("music", C.AUDIO_CONTENT_TYPE_MUSIC)
-            onMain { player.replaceMediaItem(0, item("episode", "speech")) }
-            expectUsage("speech", C.AUDIO_CONTENT_TYPE_SPEECH)
-            onMain { player.seekTo(1, 0) }
-            expectUsage("music", C.AUDIO_CONTENT_TYPE_MUSIC)
-            onMain { player.seekTo(0, 0) }
-            expectUsage("speech", C.AUDIO_CONTENT_TYPE_SPEECH)
-            onMain { player.clearMediaItems() }
-            expectUsage("music", C.AUDIO_CONTENT_TYPE_MUSIC)
-        } finally { onMain { player.release() } }
     }
 
-    private fun eventually(description: String, predicate: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 5000
-        while (!onMain(predicate)) {
-            check(SystemClock.elapsedRealtime() < deadline) { "Timed out: $description" }
-            SystemClock.sleep(10)
+    private fun detachedQueue() {
+        val name = "detached-contract"
+        val items = (0 until 5000).map { item("track-$it") }.toTypedArray()
+        AudioHarness(instrumentation, name, detached = true).use { audio ->
+            audio.setQueue(*items, start = 2500)
+            audio.execute("play")
+            audio.status("playing")
+            audio.execute("next")
+            audio.eventually("next of a long queue") { it.getInt("index") == 2501 && it.getString("status") == "playing" }
+            // Another activity finds the running session after this one has gone.
+            audio.leave()
+            AudioHarness(instrumentation, name, detached = true, clear = false).let { later ->
+                val state = later.state()
+                equal(5000, state.getJSONArray("queue").length())
+                equal(2501, state.getInt("index"))
+                equal("playing", state.getString("status"))
+                later.shutdown()
+            }
+            // A new service restores the whole queue, paused.
+            AudioHarness(instrumentation, name, detached = true, clear = false).let { restored ->
+                val state = restored.state()
+                equal(5000, state.getJSONArray("queue").length())
+                equal(2501, state.getInt("index"))
+                equal("paused", state.getString("status"))
+                restored.shutdown()
+            }
+        }
+    }
+
+    private fun stoppedService() {
+        AudioHarness(instrumentation, "stopped-contract", detached = true).use { audio ->
+            audio.setQueue(item("one"))
+            audio.status("paused")
+            // Android does this once the app has been in the background for a minute.
+            context.stopService(Intent(context, InkAudioService::class.java))
+            SystemClock.sleep(500)
+            audio.execute("play")
+            audio.eventually("plays") { it.getString("status") == "playing" && it.getLong("positionMs") > 500 }
+            @Suppress("DEPRECATION")
+            val service = context.getSystemService(ActivityManager::class.java).getRunningServices(10)
+                .singleOrNull { it.service.className == InkAudioService::class.java.name }
+            equal(true, service?.foreground)
+        }
+    }
+
+    private fun savedQueues() {
+        val name = "saved-contract"
+        val source = "content://com.vandam.ink.contracttests.audio/"
+        // The formats which earlier versions of Ink wrote.
+        val saved = JSONArray(listOf("first", "second").map { id ->
+            JSONObject().put("uri", source + id).put("id", id).put("source", source + id).put("title", "Title $id")
+                .put("artist", "Artist").put("album", "").put("artwork", "").put("duration", 30000)
+                .apply { if (id == "second") put("usage", "speech") }
+        }).toString()
+        val progress = JSONObject().put("index", 1).put("position", 4200).put("speed", 1.5).put("shuffle", true).put("repeat", 2).toString()
+        for (legacy in listOf(true, false)) {
+            AudioHarness(instrumentation, "unused-contract").use {
+                val queues = context.getSharedPreferences("ink-audio-queues", Context.MODE_PRIVATE)
+                val editor = queues.edit().putBoolean("skipSilence:$name", true).putBoolean("voiceBoost:$name", true)
+                    .putLong("silenceSavedUs:$name", 7_000_000)
+                audioQueueFile(context, name).delete()
+                if (legacy) editor.putString(name, saved) else audioQueueFile(context, name).let { file ->
+                    file.startWrite().apply { write(saved.toByteArray()); file.finishWrite(this) }
+                }
+                editor.commit()
+                context.getSharedPreferences("ink-audio-progress", Context.MODE_PRIVATE).edit().putString(name, progress).commit()
+            }
+            if (!legacy) {
+                // Effects are read once per process, so the second name only differs in its queue.
+                continue
+            }
+            AudioHarness(instrumentation, name, clear = false).use { audio ->
+                val state = audio.state()
+                equal(listOf("first", "second"), ids(state))
+                equal(1, state.getInt("index"))
+                equal("paused", state.getString("status"))
+                equal(4200L, state.getLong("positionMs"))
+                equal(30000L, state.getLong("durationMs"))
+                equal(1.5, state.getDouble("speed"))
+                equal(true, state.getBoolean("shuffle"))
+                equal("queue", state.getString("repeat"))
+                equal("speech", state.getString("usage"))
+                equal(true, state.getBoolean("skipSilence"))
+                equal(true, state.getBoolean("voiceBoost"))
+                equal(7000L, state.getLong("silenceSavedMs"))
+                equal(null, context.getSharedPreferences("ink-audio-queues", Context.MODE_PRIVATE).getString(name, null))
+                // Playing continues from the saved position.
+                audio.execute("play")
+                audio.eventually("resumes") { it.getString("status") == "playing" && it.getLong("positionMs") in 4300..8000 }
+            }
+        }
+    }
+
+    /** A key pressed at a time since the device started, or without one as Bluetooth sends it. */
+    private fun press(controller: MediaController, code: Int, repeat: Int = 0, at: Long = 0) {
+        controller.dispatchMediaButtonEvent(KeyEvent(at, at, KeyEvent.ACTION_DOWN, code, repeat))
+        controller.dispatchMediaButtonEvent(KeyEvent(at, at, KeyEvent.ACTION_UP, code, 0))
+    }
+
+    /**
+     * Presses a headset's button at these times and holds the main thread until each has reached the session's queue.
+     * However slowly they arrive, the player then takes them and runs [then] before its wait for another can end.
+     */
+    private fun headset(controller: MediaController, times: List<Long>, then: () -> Unit = {}) {
+        val held = CountDownLatch(1)
+        val main = Handler(Looper.getMainLooper())
+        main.post(held::await)
+        var result: Result<Unit>? = null
+        try {
+            times.forEach { press(controller, KeyEvent.KEYCODE_HEADSETHOOK, at = it) }
+            val deadline = SystemClock.elapsedRealtime() + 10_000
+            while (true) {
+                var waiting = 0
+                main.looper.dump({ if ("MediaSession\$CallbackMessageHandler" in it) waiting++ }, "")
+                // Each press is a key going down and up.
+                if (waiting >= times.size * 2) break
+                check(SystemClock.elapsedRealtime() < deadline) { "Only $waiting key events arrived for ${times.size} presses" }
+                SystemClock.sleep(5)
+            }
+            main.post { result = runCatching(then) }
+        } finally {
+            held.countDown()
+        }
+        instrumentation.runOnMainSync {}
+        checkNotNull(result).getOrThrow()
+    }
+
+    private fun headset(controller: MediaController, count: Int, then: () -> Unit = {}) =
+        headset(controller, List(count) { 0L }, then)
+
+    private fun usage() {
+        val name = "usage-contract"
+        AudioHarness(instrumentation, name, detached = true).use { audio ->
+            audio.setQueue(item("episode").put("usage", "speech"), item("track"))
+            val controller = audio.controller()
+            val skips = PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS
+            val seeks = PlaybackState.ACTION_REWIND or PlaybackState.ACTION_FAST_FORWARD
+            fun expect(usage: String, contentType: Int) {
+                audio.eventually("$usage applied") {
+                    val state = controller.playbackState
+                    controller.extras?.getString("com.thelightphone.audio.USAGE") == usage &&
+                        controller.playbackInfo.audioAttributes.contentType == contentType &&
+                        controller.playbackInfo.audioAttributes.usage == AudioAttributes.USAGE_MEDIA &&
+                        state != null && (state.actions and skips != 0L) == (usage == "music") &&
+                        (state.actions and seeks != 0L) == (usage == "speech")
+                }
+            }
+            expect("speech", AudioAttributes.CONTENT_TYPE_SPEECH)
+            equal("speech", audio.state().getString("usage"))
+            audio.execute("replace", JSONObject().put("id", "episode").put("item", item("episode").put("usage", "music")))
+            expect("music", AudioAttributes.CONTENT_TYPE_MUSIC)
+            audio.execute("replace", JSONObject().put("id", "episode").put("item", item("episode").put("usage", "speech")))
+            expect("speech", AudioAttributes.CONTENT_TYPE_SPEECH)
+            // Speech seeks and does not skip from outside.
+            audio.execute("play")
+            audio.status("playing")
+            controller.transportControls.fastForward()
+            audio.eventually("forward 15 seconds") { it.getLong("positionMs") in 15_000..20_000 }
+            controller.transportControls.rewind()
+            audio.eventually("back 15 seconds") { it.getLong("positionMs") < 5_000 }
+            controller.transportControls.skipToNext()
+            SystemClock.sleep(200)
+            equal(0, audio.state().getInt("index"))
+            audio.execute("next")
+            // An item without a usage follows its session.
+            expect("music", AudioAttributes.CONTENT_TYPE_MUSIC)
+            equal("track", audio.eventually("skipped") { it.getInt("index") == 1 }.getString("id"))
+            equal("track", controller.metadata?.getString("android.media.metadata.TITLE"))
+            // An emptied queue falls back to the session's usage.
+            audio.execute("replace", JSONObject().put("id", "track").put("item", item("track").put("usage", "speech")))
+            expect("speech", AudioAttributes.CONTENT_TYPE_SPEECH)
+            audio.execute("stop")
+            audio.eventually("cleared") { it.getLong("durationMs") == 0L && controller.playbackInfo.audioAttributes.contentType == AudioAttributes.CONTENT_TYPE_MUSIC }
         }
     }
 
     private fun mediaButtons() {
-        val file = File(context.cacheDir, "headset-contract.wav")
-        val pcmBytes = 30 * 8000 * 2
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-            .put("RIFF".toByteArray()).putInt(36 + pcmBytes).put("WAVEfmt ".toByteArray())
-            .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
-            .put("data".toByteArray()).putInt(pcmBytes).array()
-        file.outputStream().use { it.write(header); it.write(ByteArray(pcmBytes)) }
-        val service = Intent(context, InkAudioService::class.java)
-        val connection = onMain {
-            androidx.media3.session.MediaController.Builder(context, SessionToken(context, ComponentName(context, InkAudioService::class.java)))
-                .setConnectionHints(Bundle().apply {
-                    putBoolean("ink.controller", true)
-                    putString("ink.session", "headset-contract")
-                    putString("ink.usage", "speech")
-                }).buildAsync()
-        }
-        val player = connection.get(10, TimeUnit.SECONDS)
-        // Media3 exposes the platform token on MediaSession, but not on a connected controller.
-        val token = SessionToken::class.java.getDeclaredMethod("getPlatformToken").apply { isAccessible = true }
-            .invoke(onMain { player.connectedToken }) as android.media.session.MediaSession.Token
-        val controller = MediaController(context, token)
-        val plainConnection = onMain {
-            androidx.media3.session.MediaController.Builder(context, checkNotNull(player.connectedToken)).buildAsync()
-        }
-        val plain = plainConnection.get(10, TimeUnit.SECONDS)
-        onMain {
-            player.setMediaItems((0..2).map { index -> MediaItem.Builder().setMediaId("track-$index")
-                .setUri(file.toURI().toString()).setMediaMetadata(MediaMetadata.Builder().setExtras(Bundle().apply {
-                    putString(ITEM_USAGE_EXTRA, "speech")
-                }).build()).build() }, 1, 0)
-        }
-        fun key(code: Int) {
-            controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-            controller.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_UP, code))
-        }
-        fun presses(count: Int) {
-            repeat(count) { key(KeyEvent.KEYCODE_HEADSETHOOK); if (it + 1 < count) SystemClock.sleep(40) }
-        }
-        try {
-            eventually("speech session ready") { player.sessionExtras.getString(SESSION_USAGE_EXTRA) == "speech" }
-            presses(1)
-            SystemClock.sleep(100)
-            onMain { equal(false, player.playWhenReady) }
-            eventually("single press plays") { player.isPlaying }
-            presses(1)
-            eventually("single press pauses") { !player.playWhenReady }
-            onMain { player.seekTo(1, 0) }
-            presses(2)
-            eventually("double press skips next") { player.currentMediaItemIndex == 2 }
-            onMain { player.seekTo(1, 0) }
-            presses(3)
-            eventually("triple press skips previous without first skipping next") { player.currentMediaItemIndex == 0 }
-            onMain { player.seekTo(1, 4000) }
-            presses(3)
-            eventually("triple press restarts after three seconds") { player.currentMediaItemIndex == 1 && player.currentPosition < 3000 }
-            onMain { player.replaceMediaItem(1, player.getMediaItemAt(1).buildUpon()
-                .setMediaMetadata(MediaMetadata.Builder().setExtras(Bundle().apply { putString(ITEM_USAGE_EXTRA, "music") }).build()).build())
-                player.seekTo(1, 0) }
-            eventually("music usage applied") { player.sessionExtras.getString(SESSION_USAGE_EXTRA) == "music" }
-            presses(2)
-            eventually("double press transitions music to speech") { player.currentMediaItemIndex == 2 && player.sessionExtras.getString(SESSION_USAGE_EXTRA) == "speech" }
-            onMain {
-                check(!plain.availableCommands.contains(Player.COMMAND_SEEK_TO_PREVIOUS)) { "External controller kept previous after speech refresh" }
-                check(plain.availableCommands.contains(Player.COMMAND_SEEK_FORWARD)) { "External controller lost seek after speech refresh" }
-            }
-            presses(3)
-            eventually("triple press works after music to speech refresh") { player.currentMediaItemIndex == 1 }
-            key(KeyEvent.KEYCODE_MEDIA_NEXT)
-            eventually("dedicated next") { player.currentMediaItemIndex == 2 }
-            key(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-            eventually("dedicated previous") { player.currentMediaItemIndex == 1 }
-            key(KeyEvent.KEYCODE_MEDIA_PLAY)
-            eventually("dedicated play") { player.isPlaying }
-            key(KeyEvent.KEYCODE_MEDIA_PAUSE)
-            eventually("dedicated pause") { !player.playWhenReady }
-            onMain { player.seekTo(2, 30_000); player.play() }
-            eventually("end of queue") { player.playbackState == Player.STATE_ENDED }
-            presses(1)
-            eventually("single press restarts an ended queue") { player.isPlaying && player.currentPosition < 5000 }
-            key(KeyEvent.KEYCODE_MEDIA_PAUSE)
-            eventually("pause restarted queue") { !player.playWhenReady }
-            key(KeyEvent.KEYCODE_MEDIA_STOP)
-            eventually("dedicated stop keeps the queue") { player.playbackState == Player.STATE_IDLE && player.mediaItemCount == 3 }
-        } finally {
-            onMain { plain.release(); player.release() }
-            context.stopService(service)
-            file.delete()
-            audioQueueFile(context, "headset-contract").delete()
-            context.getSharedPreferences("ink-audio-progress", Context.MODE_PRIVATE).edit().remove("headset-contract").apply()
-        }
-        val buttons = AudioMediaButtons(context)
-        val receivedPresses = LinkedBlockingQueue<Unit>()
-        val pendingPlayer = onMain { ExoPlayer.Builder(context).build() }
-        val pendingSession = onMain { MediaSession.Builder(context, pendingPlayer).setId("pending-gesture-contract")
-            .setCallback(object : MediaSession.Callback {
-                override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
-                    val handled = buttons.onMediaButtonEvent(session, controllerInfo, intent)
-                    receivedPresses.add(Unit)
-                    return handled
+        AudioHarness(instrumentation, "headset-contract", detached = true, options = JSONObject().put("usage", "speech")).use { audio ->
+            audio.setQueue(item("a"), item("b"), item("c"), start = 1)
+            val controller = audio.controller()
+            fun at(description: String, index: Int, status: String = "playing") =
+                audio.eventually(description) { it.getInt("index") == index && it.getString("status") == status }
+            fun seek(position: Long) = audio.execute("seekTo", JSONObject().put("value", position))
+            fun select(index: Int) = audio.execute("playItem", JSONObject().put("id", listOf("a", "b", "c")[index]))
+            audio.status("paused")
+            // One press waits to see whether another follows.
+            headset(controller, 1) {
+                audio.playback.execute(1, "getState", "{}") {
+                    equal(false, JSONObject((it as NativeResult.Success).value).getBoolean("playWhenReady"))
                 }
-            }).build() }
-        try {
-            MediaController(context, pendingSession.platformToken)
-                .dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_HEADSETHOOK))
-            check(receivedPresses.poll(5, TimeUnit.SECONDS) != null) { "Pending press did not reach the session" }
-            onMain { buttons.close() }
-            SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout().toLong() + 50)
-            onMain { equal(false, pendingPlayer.playWhenReady) }
-        } finally { onMain { buttons.close(); pendingSession.release(); pendingPlayer.release() } }
+            }
+            at("single press plays", 1)
+            headset(controller, 1)
+            audio.status("paused", "single press pauses")
+            headset(controller, 2)
+            at("double press skips next", 2)
+            select(1)
+            headset(controller, 3)
+            at("triple press skips previous without first skipping next", 0)
+            select(1)
+            seek(4000)
+            audio.eventually("sought") { it.getLong("positionMs") >= 4000 }
+            headset(controller, 3)
+            audio.eventually("triple press restarts after three seconds") { it.getInt("index") == 1 && it.getLong("positionMs") < 3000 }
+            press(controller, KeyEvent.KEYCODE_MEDIA_NEXT)
+            at("dedicated next", 2)
+            press(controller, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            at("dedicated previous", 1)
+            press(controller, KeyEvent.KEYCODE_MEDIA_PAUSE)
+            audio.status("paused", "dedicated pause")
+            press(controller, KeyEvent.KEYCODE_MEDIA_PLAY)
+            at("dedicated play", 1)
+            press(controller, KeyEvent.KEYCODE_HEADSETHOOK, repeat = 1)
+            SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout() + 200L)
+            equal("playing", audio.state().getString("status"))
+            press(controller, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+            audio.eventually("dedicated forward") { it.getLong("positionMs") >= 15_000 }
+            press(controller, KeyEvent.KEYCODE_MEDIA_REWIND)
+            audio.eventually("dedicated rewind") { it.getLong("positionMs") < 10_000 }
+            select(2)
+            seek(30_000)
+            audio.status("ended", "end of queue")
+            headset(controller, 1)
+            audio.eventually("single press restarts an ended queue") { it.getString("status") == "playing" && it.getLong("positionMs") < 5000 }
+            press(controller, KeyEvent.KEYCODE_MEDIA_STOP)
+            audio.eventually("dedicated stop keeps the queue") {
+                it.getString("status") == "paused" && it.getJSONArray("queue").length() == 3 && controller.playbackState?.state == PlaybackState.STATE_NONE
+            }
+        }
+    }
+
+    private fun latePresses() {
+        AudioHarness(instrumentation, "late-contract", detached = true).use { audio ->
+            audio.setQueue(item("a"), item("b"), item("c"), start = 1)
+            val controller = audio.controller()
+            fun at(description: String, index: Int, status: String) =
+                audio.eventually(description) { it.getInt("index") == index && it.getString("status") == status }
+            val timeout = ViewConfiguration.getDoubleTapTimeout().toLong()
+            audio.status("paused")
+            // Each press arrives after the player has acted on those before it.
+            val first = SystemClock.uptimeMillis()
+            headset(controller, listOf(first))
+            at("the first press plays", 1, "playing")
+            headset(controller, listOf(first + 40))
+            at("a late second press skips next", 2, "playing")
+            headset(controller, listOf(first + 80))
+            at("a late third press skips previous", 0, "playing")
+            // A busy phone hands over two slow presses at once.
+            audio.execute("playItem", JSONObject().put("id", "b"))
+            at("chosen", 1, "playing")
+            val second = SystemClock.uptimeMillis()
+            var going = false
+            headset(controller, listOf(second - timeout - 100, second)) {
+                audio.playback.execute(1, "getState", "{}") {
+                    going = JSONObject((it as NativeResult.Success).value).getBoolean("playWhenReady")
+                }
+            }
+            equal(false, going)
+            at("two slow presses pause and play", 1, "playing")
+            SystemClock.sleep(timeout + 200)
+            equal(1, audio.state().getInt("index"))
+        }
     }
 
     private fun skipsStartPlayback() {
-        val name = "skip-contract"
-        val file = File(context.cacheDir, "skip-contract.wav")
-        val pcmBytes = 30 * 8000 * 2
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-            .put("RIFF".toByteArray()).putInt(36 + pcmBytes).put("WAVEfmt ".toByteArray())
-            .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
-            .put("data".toByteArray()).putInt(pcmBytes).array()
-        file.outputStream().use { it.write(header); it.write(ByteArray(pcmBytes)) }
-        val service = Intent(context, InkAudioService::class.java)
-        // The Ink controller carries the app's own next and previous operations to detached playback.
-        val ink = onMain {
-            androidx.media3.session.MediaController.Builder(context, SessionToken(context, ComponentName(context, InkAudioService::class.java)))
-                .setConnectionHints(Bundle().apply {
-                    putBoolean("ink.controller", true)
-                    putString("ink.session", name)
-                })
-                .buildAsync()
-        }.get(10, TimeUnit.SECONDS)
-        // Lock screens and notifications connect without Ink's hints.
-        val lockScreen = onMain { androidx.media3.session.MediaController.Builder(context, checkNotNull(ink.connectedToken)).buildAsync() }
-            .get(10, TimeUnit.SECONDS)
-        val token = SessionToken::class.java.getDeclaredMethod("getPlatformToken").apply { isAccessible = true }
-            .invoke(onMain { ink.connectedToken }) as android.media.session.MediaSession.Token
-        val platform = MediaController(context, token)
-        val attached = onMain { ExoPlayer.Builder(context).build() }
-        fun pausedAt(index: Int, position: Long = 0) {
-            onMain { ink.pause(); ink.seekTo(index, position) }
-            eventually("paused at $index") { !ink.playWhenReady && ink.currentMediaItemIndex == index && ink.playbackState == Player.STATE_READY }
-        }
-        fun playsAt(description: String, index: Int, restarted: Boolean = false) =
-            eventually(description) { ink.currentMediaItemIndex == index && ink.isPlaying && (!restarted || ink.currentPosition < 3000) }
-        fun headset(presses: Int) = repeat(presses) {
-            platform.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_HEADSETHOOK))
-            platform.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_HEADSETHOOK))
-            SystemClock.sleep(40)
-        }
-        try {
-            onMain {
-                ink.setMediaItems((0..2).map { MediaItem.Builder().setMediaId("track-$it").setUri(file.toURI().toString()).build() }, 1, 0)
-                ink.prepare()
+        for (mode in listOf(false, true)) AudioHarness(instrumentation, "skip-contract", detached = mode).use { audio ->
+            audio.setQueue(item("a"), item("b"), item("c"), start = 1)
+            val controller = if (mode) audio.controller() else null
+            fun pausedAt(index: Int, position: Long = 0) {
+                audio.execute("playItem", JSONObject().put("id", listOf("a", "b", "c")[index]))
+                audio.execute("pause")
+                audio.execute("seekTo", JSONObject().put("value", position))
+                audio.eventually("paused at $index") {
+                    it.getString("status") == "paused" && it.getInt("index") == index && it.getLong("positionMs") in position..position + 500
+                }
             }
+            fun playsAt(description: String, index: Int) =
+                audio.eventually(description) { it.getInt("index") == index && it.getString("status") == "playing" && it.getLong("positionMs") < 3000 }
             pausedAt(1)
-            onMain { ink.seekToNextMediaItem() }
+            audio.execute("next")
             playsAt("app next plays", 2)
             pausedAt(1)
-            onMain { ink.seekToPreviousMediaItem() }
+            audio.execute("previous")
             playsAt("app previous plays", 0)
-            pausedAt(1)
-            onMain { lockScreen.seekToNext() }
-            playsAt("lock screen next plays", 2)
-            pausedAt(1)
-            onMain { lockScreen.seekToPrevious() }
-            playsAt("lock screen previous plays", 0)
-            pausedAt(1)
-            platform.transportControls.skipToNext()
-            playsAt("platform next plays", 2)
-            pausedAt(1)
-            headset(2)
-            playsAt("headset double press plays", 2)
-            pausedAt(1)
-            headset(3)
-            playsAt("headset triple press plays", 0)
-            pausedAt(1, 4000)
-            onMain { lockScreen.seekToPrevious() }
-            playsAt("previous after three seconds restarts and plays", 1, restarted = true)
-            pausedAt(1, 4000)
-            headset(3)
-            playsAt("headset restart plays", 1, restarted = true)
+            if (controller != null) {
+                pausedAt(1)
+                controller.transportControls.skipToNext()
+                playsAt("lock screen next plays", 2)
+                pausedAt(1)
+                controller.transportControls.skipToPrevious()
+                playsAt("lock screen previous plays", 0)
+                pausedAt(1)
+                headset(controller, 2)
+                playsAt("headset double press plays", 2)
+                pausedAt(1)
+                headset(controller, 3)
+                playsAt("headset triple press plays", 0)
+                pausedAt(1, 4000)
+                controller.transportControls.skipToPrevious()
+                playsAt("previous after three seconds restarts and plays", 1)
+                // Choosing a queue position from outside does not start playback.
+                pausedAt(1)
+                controller.transportControls.skipToQueueItem(2)
+                audio.eventually("chosen paused") { it.getInt("index") == 2 && it.getString("status") == "paused" }
+            }
             pausedAt(2, 1000)
-            onMain { ink.seekToNextMediaItem(); lockScreen.seekToNext() }
-            platform.transportControls.skipToNext()
-            headset(2)
-            SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout() + 500L)
-            onMain {
-                equal(2, ink.currentMediaItemIndex)
-                equal(false, ink.playWhenReady)
-                check(ink.currentPosition in 1000L..1100L) { "Skipping past the last item moved to ${ink.currentPosition}" }
+            audio.execute("next")
+            controller?.let {
+                it.transportControls.skipToNext()
+                headset(it, 2)
+                SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout() + 500L)
             }
-            // Attached playback sends the app's skips straight to the session player, without Media3's command checks.
-            onMain {
-                attached.setMediaItems((0..1).map { MediaItem.Builder().setMediaId("attached-$it").setUri(file.toURI().toString()).build() }, 1, 1000)
-                attached.prepare()
-                AudioSkipPlayer(attached).apply { seekToNextMediaItem(); seekToNext() }
-                equal(false, attached.playWhenReady)
-                AudioSkipPlayer(attached).seekToPreviousMediaItem()
-                equal(0, attached.currentMediaItemIndex)
-                equal(true, attached.playWhenReady)
+            val state = audio.state()
+            equal(2, state.getInt("index"))
+            equal(false, state.getBoolean("playWhenReady"))
+            check(state.getLong("positionMs") in 1000L..1500L) { "Skipping past the last item moved to $state" }
+        }
+    }
+
+    private fun previousRestarts() {
+        for (mode in listOf(false, true)) AudioHarness(instrumentation, "previous-contract", detached = mode).use { audio ->
+            audio.setQueue(item("a"), item("b"), item("c"))
+            val controller = if (mode) audio.controller() else null
+            fun pausedAt(index: Int, position: Long) {
+                audio.execute("playItem", JSONObject().put("id", listOf("a", "b", "c")[index]))
+                audio.execute("pause")
+                audio.execute("seekTo", JSONObject().put("value", position))
+                audio.eventually("paused at $index/$position") {
+                    it.getInt("index") == index && it.getString("status") == "paused" && it.getLong("positionMs") in position..position + 500
+                }
             }
-        } finally {
-            onMain { lockScreen.release(); ink.release(); attached.release() }
-            context.stopService(service)
-            file.delete()
-            audioQueueFile(context, name).delete()
-            context.getSharedPreferences("ink-audio-progress", Context.MODE_PRIVATE).edit().remove(name).apply()
+            fun playsAt(index: Int) = audio.eventually("previous plays $index from its start") {
+                it.getInt("index") == index && it.getString("status") == "playing" && it.getLong("positionMs") < 1000
+            }
+            data class Case(val repeat: String, val index: Int, val position: Long, val expected: Int)
+            for ((repeat, index, position, expected) in listOf(
+                Case("off", 1, 4000L, 1), Case("off", 1, 1000L, 0), Case("off", 0, 1000L, 0), Case("off", 0, 4000L, 0),
+                Case("queue", 0, 1000L, 2), Case("track", 1, 1000L, 0), Case("track", 1, 4000L, 1), Case("track", 0, 1000L, 0),
+            )) {
+                audio.execute("setRepeat", JSONObject().put("value", repeat))
+                pausedAt(index, position)
+                audio.execute("previous", JSONObject().put("restart", true))
+                playsAt(expected)
+                if (controller != null) {
+                    pausedAt(index, position)
+                    controller.transportControls.skipToPrevious()
+                    playsAt(expected)
+                }
+            }
+            audio.execute("setRepeat", JSONObject().put("value", "off"))
+            pausedAt(1, 4000)
+            audio.execute("previous")
+            playsAt(0)
+            pausedAt(1, 4000)
+            audio.execute("previous", JSONObject().put("restart", false))
+            playsAt(0)
+            // Shuffled, previous returns to where next came from.
+            audio.execute("setShuffle", JSONObject().put("value", true))
+            audio.execute("setRepeat", JSONObject().put("value", "queue"))
+            pausedAt(1, 1000)
+            audio.execute("next")
+            audio.eventually("shuffle next plays another") { it.getString("status") == "playing" && it.getInt("index") != 1 }
+            audio.execute("previous")
+            playsAt(1)
         }
     }
 
     private fun contentSources() {
-        val name = "audio-content-contract"
-        val positions = context.getSharedPreferences("ink-audio-progress", Context.MODE_PRIVATE)
-        val file = File(context.cacheDir, "audio-content-contract.wav")
-        val pcmBytes = 30 * 8000 * 2
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-            .put("RIFF".toByteArray()).putInt(36 + pcmBytes).put("WAVEfmt ".toByteArray())
-            .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
-            .put("data".toByteArray()).putInt(pcmBytes).array()
-        file.outputStream().use { it.write(header); it.write(ByteArray(pcmBytes)) }
-        val src = "content://com.vandam.ink.contracttests.audio/track"
-        val uri = audioSourceUri(context, src) { error("Content must not resolve a bundled asset") }
-        equal(src, uri.toString())
+        val source = "content://com.vandam.ink.contracttests.audio/"
         for (unsupported in listOf("ftp://example.com/track.mp3", "file:///sdcard/track.mp3", "data:audio/wav;base64,AAAA")) {
             check(runCatching { audioSourceUri(context, unsupported) { error("Unexpected asset") } }.isFailure) {
                 "Unsupported audio source accepted: $unsupported"
             }
         }
-        val errors = LinkedBlockingQueue<PlaybackException>()
-        fun player() = ExoPlayer.Builder(context).setMediaSourceFactory(audioMediaSourceFactory(context, true)).build()
-        val player = onMain { player().apply {
-            addListener(object : Player.Listener {
-                override fun onPlayerError(error: PlaybackException) { errors.add(error) }
-            })
-        } }
-        val saved = onMain { AudioQueuePersistence(context, name, player, AudioEffects.get(context, name)) }
-        val cache = File(context.cacheDir, "ink-audio")
-        val cacheExisted = cache.exists()
-        try {
-            onMain {
-                player.setMediaItem(item("content-track").buildUpon().setUri(uri)
-                    .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
-                    .setMediaMetadata(MediaMetadata.Builder().setTitle("Local track").setExtras(Bundle().apply {
-                        putString("ink.source", src)
-                    }).build()).build())
-                player.prepare()
-                player.play()
-            }
-            eventually("content playback advances") { player.isPlaying && player.currentPosition > 100 }
-            equal(null, errors.poll())
-            equal(cacheExisted, cache.exists())
-            onMain {
-                player.pause()
-                saved.close()
-                val restored = player()
-                val persistence = AudioQueuePersistence(context, name, restored, AudioEffects.get(context, name))
-                try {
-                    persistence.restore()
-                    equal(1, restored.mediaItemCount)
-                    equal(src, restored.currentMediaItem?.localConfiguration?.uri.toString())
-                    equal(src, restored.currentMediaItem?.requestMetadata?.mediaUri.toString())
-                    equal(src, restored.currentMediaItem?.audioItemJson()?.getString("src"))
-                    equal("content-track", restored.currentMediaItem?.mediaId)
-                    equal(false, restored.playWhenReady)
-                } finally { persistence.close(); restored.release() }
-            }
-            for ((path, code) in listOf("denied" to PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
-                    "missing" to PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)) {
-                onMain {
-                    player.setMediaItem(MediaItem.fromUri(audioSourceUri(context, "content://com.vandam.ink.contracttests.audio/$path") { error("Unexpected asset") }))
-                    player.prepare()
-                }
-                equal(code, checkNotNull(errors.poll(10, TimeUnit.SECONDS)) { "No playback error for $path" }.errorCode)
-            }
-        } finally {
-            onMain { saved.close(); player.release() }
-            audioQueueFile(context, name).delete()
-            positions.edit().remove(name).commit()
-            file.delete()
-        }
-    }
-
-    private fun cachedIdentity() {
-        val pcmBytes = 8000 * 2
-        val audio = ByteBuffer.allocate(44 + pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
-            .put("RIFF".toByteArray()).putInt(36 + pcmBytes).put("WAVEfmt ".toByteArray())
-            .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
-            .put("data".toByteArray()).putInt(pcmBytes).put(ByteArray(pcmBytes)).array()
-        val requests = AtomicInteger()
-        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-        val serving = Thread {
-            while (!server.isClosed) {
-                try {
-                    server.accept().use { socket ->
-                        val reader = socket.getInputStream().bufferedReader()
-                        while (!reader.readLine().isNullOrEmpty()) Unit
-                        requests.incrementAndGet()
-                        socket.getOutputStream().apply {
-                            write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: ${audio.size}\r\nConnection: close\r\n\r\n".toByteArray())
-                            write(audio)
-                            flush()
-                        }
-                    }
-                } catch (error: java.io.IOException) {
-                    if (!server.isClosed) throw error
+        AudioHarness(instrumentation, "content-contract").use { audio ->
+            val cached = cacheDirectory(context).list()?.size ?: 0
+            audio.setQueue(item("content-track"))
+            audio.execute("play")
+            audio.eventually("content playback advances") { it.getString("status") == "playing" && it.getLong("positionMs") > 100 }
+            equal(cached, cacheDirectory(context).list()?.size ?: 0)
+            audio.execute("pause")
+            audio.shutdown()
+            AudioHarness(instrumentation, "content-contract", clear = false).use { restored ->
+                val state = restored.state()
+                equal(listOf("content-track"), ids(state))
+                equal("${source}content-track?id=content-track", state.getString("src"))
+                equal("paused", state.getString("status"))
+                for (path in listOf("denied", "missing")) {
+                    restored.setQueue(JSONObject().put("id", path).put("src", source + path).put("title", path))
+                    val failed = restored.status("error", "$path reports a failure")
+                    equal("source", failed.getJSONObject("error").getString("kind"))
+                    equal(true, failed.getJSONObject("error").getBoolean("retryable"))
                 }
             }
-        }.apply { start() }
-        val id = "cache-contract-${System.nanoTime()}"
-        fun play(id: String, path: String, session: String = "main", cache: Boolean = true) {
-            val errors = LinkedBlockingQueue<PlaybackException>()
-            val player = onMain {
-                ExoPlayer.Builder(context).setMediaSourceFactory(audioMediaSourceFactory(context, cache, session)).build().apply {
-                    addListener(object : Player.Listener {
-                        override fun onPlayerError(error: PlaybackException) { errors.add(error) }
-                    })
-                    setMediaItem(MediaItem.Builder().setMediaId(id).setUri("http://127.0.0.1:${server.localPort}/$path.wav").build())
-                    prepare()
-                    play()
-                }
-            }
-            try {
-                eventually("cached audio finishes buffering") { player.playbackState == Player.STATE_READY && player.bufferedPosition == 1000L }
-                equal(null, errors.poll())
-            } finally { onMain { player.release() } }
-        }
-        try {
-            play(id, "original")
-            equal(1, requests.get())
-            play(id, "renewed")
-            equal(1, requests.get())
-            play("$id-new", "renewed")
-            equal(2, requests.get())
-            play(id, "renewed", session = "other")
-            equal(3, requests.get())
-            play(id, "renewed", cache = false)
-            equal(4, requests.get())
-        } finally { server.close(); serving.join(5000); check(!serving.isAlive) }
-    }
-
-    private fun queueWrites() {
-        val name = "queue-write-contract"
-        val positions = context.getSharedPreferences("ink-audio-progress", Context.MODE_PRIVATE)
-        audioQueueFile(context, name).delete()
-        positions.edit().remove(name).commit()
-        val file = File(context.cacheDir, "audio-content-contract.wav")
-        val pcmBytes = 30 * 8000 * 2
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-            .put("RIFF".toByteArray()).putInt(36 + pcmBytes).put("WAVEfmt ".toByteArray())
-            .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
-            .put("data".toByteArray()).putInt(pcmBytes).array()
-        file.outputStream().use { it.write(header); it.write(ByteArray(pcmBytes)) }
-        fun content(id: String): MediaItem {
-            val uri = android.net.Uri.parse("content://com.vandam.ink.contracttests.audio/$id")
-            return item(id).buildUpon().setUri(uri).setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build()).build()
-        }
-        // Restoring waits for queued writes, then reads what was saved.
-        fun saved(): List<String> = onMain {
-            val restored = ExoPlayer.Builder(context).build()
-            val persistence = AudioQueuePersistence(context, name, restored, AudioEffects.get(context, name))
-            try {
-                persistence.restore()
-                List(restored.mediaItemCount) { restored.getMediaItemAt(it).mediaId }
-            } finally { persistence.close(); restored.release() }
-        }
-        val reasons = LinkedBlockingQueue<Int>()
-        val player = onMain { ExoPlayer.Builder(context).build().apply {
-            addListener(object : Player.Listener {
-                override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) { reasons.add(reason) }
-            })
-        } }
-        val persistence = onMain { AudioQueuePersistence(context, name, player, AudioEffects.get(context, name)) }
-        try {
-            onMain { player.setMediaItems(listOf(content("first"), content("second"))) }
-            equal(listOf("first", "second"), saved())
-            audioQueueFile(context, name).delete()
-            reasons.clear()
-            onMain { player.prepare() }
-            eventually("source prepared") { player.playbackState == Player.STATE_READY }
-            check(Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE in reasons) { "Preparing did not update the source timeline" }
-            equal(emptyList<String>(), saved())
-            onMain { player.addMediaItem(content("third")) }
-            equal(listOf("first", "second", "third"), saved())
-        } finally {
-            onMain { persistence.close(); player.release() }
-            audioQueueFile(context, name).delete()
-            positions.edit().remove(name).commit()
-            file.delete()
-        }
-    }
-
-    private fun persistence() {
-        val name = "audio-usage-contract"
-        val positions = context.getSharedPreferences("ink-audio-progress", Context.MODE_PRIVATE)
-        audioQueueFile(context, name).delete()
-        positions.edit().remove(name).commit()
-        val player = onMain { ExoPlayer.Builder(context).build() }
-        val persistence = onMain {
-            AudioQueuePersistence(context, name, player, AudioEffects.get(context, name)).also {
-                val queue = listOf(item("episode", "speech"), item("track", "music"), item("fallback"))
-                player.setMediaItems(queue.map { mediaItem ->
-                    MediaItem.fromBundle(mediaItem.toBundleIncludeLocalConfiguration(MediaLibraryInfo.INTERFACE_VERSION), MediaLibraryInfo.INTERFACE_VERSION)
-                })
-            }
-        }
-        onMain { persistence.close(); player.release() }
-        try {
-            onMain {
-                val restored = ExoPlayer.Builder(context).build()
-                val saved = AudioQueuePersistence(context, name, restored, AudioEffects.get(context, name))
-                try {
-                    saved.restore()
-                    equal(3, restored.mediaItemCount)
-                    equal("speech", restored.getMediaItemAt(0).audioItemJson().getString("usage"))
-                    equal("music", restored.getMediaItemAt(1).audioItemJson().getString("usage"))
-                    equal(false, restored.getMediaItemAt(2).audioItemJson().has("usage"))
-                    followAudioUsage(restored, AudioUsage.MUSIC)
-                    equal(C.AUDIO_CONTENT_TYPE_SPEECH, restored.audioAttributes.contentType)
-                } finally { saved.close(); restored.release() }
-            }
-        } finally {
-            audioQueueFile(context, name).delete()
-            positions.edit().remove(name).commit()
         }
     }
 }

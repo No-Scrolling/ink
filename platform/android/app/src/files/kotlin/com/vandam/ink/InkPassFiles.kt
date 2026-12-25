@@ -10,7 +10,6 @@ import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
-import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -23,7 +22,7 @@ import java.util.zip.ZipFile
 internal class InkPassFiles(private val activity: Activity) {
     private val files = InkManagedFiles(activity)
     private val artworkNames = listOf("logo", "strip", "thumbnail", "background", "footer", "icon")
-    private val root get() = File(activity.cacheDir, "ink-shares/passes").apply { mkdirs() }
+    private val root get() = File(InkShareProvider.shares(activity), "passes").apply { mkdirs() }
     private fun archive(id: String): File {
         require(id.matches(Regex("[a-f0-9]{64}"))) { "Invalid pass identity" }
         return File(root, "$id/pass.pkpass")
@@ -274,7 +273,7 @@ internal class InkPassFiles(private val activity: Activity) {
     fun open(id: String, packageName: String) {
         val file = archive(id)
         check(file.isFile) { "Pass preview has expired; reopen it" }
-        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.ink.files", file)
+        val uri = InkShareProvider.uri(activity, file)
         activity.startActivity(intent(packageName).setDataAndType(uri, "application/vnd.apple.pkpass")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply {
                 clipData = ClipData.newUri(activity.contentResolver, "Pass", uri)

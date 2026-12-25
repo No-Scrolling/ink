@@ -1,4 +1,4 @@
-use std::{env, fmt, io::IsTerminal, time::Duration};
+use std::{collections::BTreeMap, env, fmt, io::IsTerminal, time::Duration};
 
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
 use owo_colors::{OwoColorize, Stream, set_override};
@@ -51,6 +51,23 @@ pub fn tree_field(parent_last: bool, last: bool, label: &str, value: impl AsRef<
     let prefix = if parent_last { "    " } else { "│   " };
     let branch = if last { "└──" } else { "├──" };
     println!("{prefix}{branch} {label:<13} {}", value.as_ref());
+}
+
+/// The Android permissions of an app, each with what needs it.
+pub fn tree_permissions(heading: &str, permissions: &BTreeMap<String, Vec<String>>, last: bool) {
+    if permissions.is_empty() {
+        tree_root_field(heading, "None", last);
+        return;
+    }
+    tree_section(heading, last);
+    let names: Vec<_> = permissions
+        .keys()
+        .map(|name| name.strip_prefix("android.permission.").unwrap_or(name))
+        .collect();
+    let width = names.iter().map(|name| name.len()).max().unwrap_or_default();
+    for (index, (name, reasons)) in names.iter().zip(permissions.values()).enumerate() {
+        tree_field(last, index + 1 == names.len(), &format!("{name:<width$}"), reasons.join(", "));
+    }
 }
 
 pub fn tree_step(label: &str, detail: &str, last: bool, passed: bool) {

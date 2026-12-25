@@ -11,6 +11,7 @@
       "downloads"
     ],
     "src/images.ts": [
+      "image",
       "network"
     ],
     "src/connections.ts": [

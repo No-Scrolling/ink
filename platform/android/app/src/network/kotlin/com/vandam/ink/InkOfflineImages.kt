@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.util.AtomicFile
+import android.util.Base64
+import android.graphics.BitmapFactory
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -13,6 +15,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -33,11 +36,58 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
     private val missing = LinkedHashSet<String>()
     private val failed = LinkedHashSet<String>()
     private var fetching = false
+    private var downloading: String? = null
+    private val expected = HashMap<String, CompletableFuture<Unit>>()
     private var watching = false
     private var retry: ScheduledFuture<*>? = null
     private var retryDelay = RETRY_MS
 
     fun file(url: String): File? = target(url).takeIf(File::isFile)
+
+    // A separate transport can offer small previews. Never block the network workers
+    // while waiting for bytes, and fall back to the normal URL if the offer expires.
+    @Synchronized fun pending(url: String) = expected[url]
+
+    @Synchronized private fun expect(url: String) {
+        require(allowedImageUrl(url))
+        if (url in expected || expected.size >= 8 || url == downloading || target(url).isFile) return
+        val ready = CompletableFuture<Unit>()
+        expected[url] = ready
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            operations.execute { synchronized(this) { if (expected[url] === ready) finish(url) } }
+        }, 1500)
+    }
+
+    private fun finish(url: String) {
+        expected.remove(url)?.complete(Unit)
+        if (url in counts && !target(url).isFile && url != downloading) {
+            missing.add(url)
+            fetch()
+        }
+    }
+
+    @Synchronized private fun supply(group: String, url: String, encoded: String) {
+        if (url !in expected) return
+        try {
+            if (encoded.isEmpty()) return
+            require(encoded.length <= 43692)
+            val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+            require(bytes.size <= 32768)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            require(bounds.outWidth in 1..1024 && bounds.outHeight in 1..1024)
+            val previous = load()[group].orEmpty()
+            directory.mkdirs()
+            val temporary = File.createTempFile("preview", ".part", directory)
+            try {
+                temporary.writeBytes(bytes)
+                check(temporary.renameTo(target(url)))
+                missing.remove(url)
+                failed.remove(url)
+                replace(group, (listOf(url) + previous).distinct().take(24).toSet())
+            } finally { temporary.delete() }
+        } finally { finish(url) }
+    }
 
     fun resume() = operations.execute { synchronized(this) { if (index.baseFile.exists()) load(); fetch() } }
 
@@ -45,6 +95,11 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
         complete(try {
             val input = JSONObject(payload)
             when (operation) {
+                "images-expect" -> {
+                    val urls = input.getJSONArray("urls")
+                    for (i in 0 until urls.length()) expect(urls.getString(i))
+                }
+                "images-supply" -> supply(input.getString("group"), input.getString("url"), input.optString("base64"))
                 "images-keep" -> {
                     val urls = input.getJSONArray("urls").let { urls -> (0 until urls.length()).mapTo(LinkedHashSet(), urls::getString) }
                     require(urls.all(::allowedImageUrl)) { "Offline images require HTTPS URLs" }
@@ -75,12 +130,14 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
     @Synchronized private fun clear() {
         groups = LinkedHashMap()
         counts.clear(); missing.clear(); failed.clear()
+        expected.values.forEach { it.complete(Unit) }
+        expected.clear()
         index.delete()
         directory.listFiles()?.forEach(File::delete)
     }
 
     private fun pin(url: String) {
-        if (counts.merge(url, 1) { count, _ -> count + 1 } == 1 && !target(url).isFile) missing.add(url)
+        if (counts.merge(url, 1) { count, _ -> count + 1 } == 1 && url != downloading && url !in expected && !target(url).isFile) missing.add(url)
     }
 
     private fun unpin(url: String) {
@@ -124,7 +181,7 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
         while (true) {
             val url = synchronized(this) {
                 if (connectivity?.activeNetwork == null) { failed.addAll(missing); missing.clear() }
-                missing.firstOrNull()?.also(missing::remove) ?: run { fetching = false; scheduleRetry(); return }
+                missing.firstOrNull()?.also { missing.remove(it); downloading = it } ?: run { fetching = false; scheduleRetry(); return }
             }
             val partial = File(directory, "${name(url)}.part")
             val result = download(url, partial)
@@ -135,6 +192,7 @@ internal class InkOfflineImages(context: Context, private val directory: File) {
                     null -> Unit
                 }
                 partial.delete()
+                downloading = null
             }
         }
     }

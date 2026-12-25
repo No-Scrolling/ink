@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { chmod, copyFile, mkdir } from "node:fs/promises";
 import { arch, cpus, homedir, loadavg, platform, release } from "node:os";
 import { dirname, resolve } from "node:path";
+import { libraryExtension } from "../native/program";
 import { primaryMetric, selectSuites, suites, validateRun, workloadNames, workloadSamples, type Run, type Sample, type Selection, type Suite } from "./suites";
 
 const root = resolve(import.meta.dir, "../..");
@@ -13,12 +14,13 @@ const { values } = parseArgs({ options: {
   samples: { type: "string", default: "20" },
   warmup: { type: "string", default: "4" },
   serial: { type: "string" },
+  engine: { type: "string" },
   "duration-seconds": { type: "string", default: "120" },
   list: { type: "boolean" },
   help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("Usage: bun run bench [--suite all|core|automatic|journeys|renderer|coverage|device] [--phase all|build|run] [--output DIRECTORY] [--rounds 3] [--samples 20] [--warmup 4] [--serial SERIAL] [--duration-seconds 120] [--list]");
+  console.log("Usage: bun run bench [--suite all|core|automatic|journeys|renderer|coverage|device] [--phase all|build|run] [--output DIRECTORY] [--rounds 3] [--samples 20] [--warmup 4] [--engine compiled|quickjs] [--serial SERIAL] [--duration-seconds 120] [--list]");
   console.log("Builds finish before serial release measurements. --serial adds Android; without it, Android is explicitly not requested. Core requires even sample and warm-up counts.");
   console.log("Use bench:core --baseline for saved core comparisons, or bench:compare:automatic for paired specialist comparisons.");
   process.exit(0);
@@ -55,11 +57,17 @@ type Manifest = {
   hashes: Record<string, string>;
   serial?: string;
   selection?: Selection;
+  engine?: string;
   rendererLibrary?: { path: string; sha256: string } | null;
 };
 const saved: Manifest | undefined = phase === "run" ? await Bun.file(resolve(output, "bundle.json")).json() : undefined;
 const selection = values.suite ? selectSuites(values.suite) : saved?.selection ?? selectSuites("coverage");
 if (saved && JSON.stringify(selection) !== JSON.stringify(saved.selection ?? selectSuites("coverage"))) throw Error("Requested suites differ from the saved build; use its original selection or build a new output directory");
+const engine = values.engine ?? (saved ? saved.engine ?? "quickjs" : "compiled");
+if (engine !== "quickjs" && engine !== "compiled") throw Error("Engine must be quickjs or compiled");
+if (saved && engine !== (saved.engine ?? "quickjs")) throw Error("The saved build used another engine; build a new output directory");
+process.env.INK_ENGINE = engine;
+const assetFiles = ["app.js", "ink-icons-v1.bin", ...engine === "compiled" ? [`app.${libraryExtension}`] : []];
 const serial = values.serial ?? saved?.serial;
 if (serial && samples > 48) throw Error("Samples must be 2–48 when Android workloads are included");
 if (!selection.suites.length && !serial) throw Error("The device suite requires --serial SERIAL");
@@ -104,22 +112,29 @@ if (phase !== "run") {
   const binaries = [...new Set(selection.suites.map(suite => suites[suite].binary))];
   const assets = [...new Set(selection.suites.flatMap(suite => suites[suite].assets))];
   if (binaries.length) {
-    await command("prepare", [process.execPath, "test/native/prepare.ts", "performance", "--profile", "release"]);
-    await command("build-host", ["cargo", "build", "--release", "-p", "ink-test", ...binaries.flatMap(name => ["--bin", name])]);
+    await command("prepare", [process.execPath, "test/native/prepare.ts", "performance", "--profile", "release", "--engine", engine]);
+    await command("build-host", ["cargo", "build", "--profile", "ink-release", "-p", "ink-test", ...binaries.flatMap(name => ["--bin", name])]);
   }
   await mkdir(bundle, { recursive: true });
   const hashes: Record<string, string> = {};
   for (const name of binaries) {
-    await copyFile(resolve(root, "target/release", name), resolve(bundle, name));
+    await copyFile(resolve(root, "target/ink-release", name), resolve(bundle, name));
     await chmod(resolve(bundle, name), 0o755);
     hashes[name] = hash(await Bun.file(resolve(bundle, name)).bytes());
   }
   for (const fixture of assets) {
     await mkdir(resolve(bundle, "assets", fixture), { recursive: true });
-    for (const file of ["app.js", "ink-icons-v1.bin"]) {
+    for (const file of assetFiles) {
       const path = `assets/${fixture}/${file}`;
       await copyFile(resolve(root, "test/fixtures/performance", fixture, ".ink/android/assets", file), resolve(bundle, path));
       hashes[path] = hash(await Bun.file(resolve(bundle, path)).bytes());
+    }
+  }
+  if (engine === "compiled" && binaries.includes("ink-journey-performance")) {
+    // Its boot settings are compiled in, which must happen before anything is timed.
+    await command("prepare-journeys", [resolve(bundle, "ink-journey-performance"), "--prepare"], { ...process.env, INK_PERF_ASSETS: resolve(bundle, "assets") });
+    for (const file of new Bun.Glob(`journeys/*.${libraryExtension}`).scanSync(resolve(bundle, "assets"))) {
+      hashes[`assets/${file}`] = hash(await Bun.file(resolve(bundle, "assets", file)).bytes());
     }
   }
   if (serial) await command("build-device", [process.execPath, "test/performance/device-run.ts", "--phase", "build", "--serial", serial, "--output", resolve(output, "device"), "--samples", String(samples), "--duration-seconds", String(duration)], process.env, 1_860_000);
@@ -138,7 +153,7 @@ if (phase !== "run") {
   await Bun.write(resolve(output, "tracked-changes.patch"), git("diff", "--binary", "HEAD"));
   const rustc = Bun.spawnSync(["rustc", "--version"], { stdout: "pipe", stderr: "pipe" });
   if (rustc.exitCode) throw Error("Cannot record the Rust toolchain");
-  await Bun.write(resolve(output, "bundle.json"), JSON.stringify({ version: 2, selection, machine, revision: git("rev-parse", "HEAD").trim(), dirty: !!git("status", "--porcelain"), hashes, sources, serial,
+  await Bun.write(resolve(output, "bundle.json"), JSON.stringify({ version: 2, selection, engine, machine, revision: git("rev-parse", "HEAD").trim(), dirty: !!git("status", "--porcelain"), hashes, sources, serial,
     toolchain: { bun: Bun.version, rustc: rustc.stdout.toString().trim() },
     rendererLibrary: usesRenderer ? { path: rendererPath, sha256: hash(await Bun.file(rendererPath).bytes()) } : null,
     builtAt: new Date().toISOString() }, null, 2) + "\n");
@@ -208,10 +223,10 @@ for (const group of selection.suites) {
       acknowledgementsBeforeListReady: inputs.length ? inputs.filter(input => input.before_list_ready).length : undefined });
   }
 }
-const result = { version: 2, status: "passed", selection, machine, rounds, samples, warmup,
+const result = { version: 2, status: "passed", selection, engine, machine, rounds, samples, warmup,
   executionOrder: runs.map(({group, round, hostLoad}) => ({group, round, hostLoad})), summary,
   device: serial ? { directory: "device", serial, status: deviceResult!.status, energy: deviceResult!.energy } : { status: "not_requested", reason: "Supply --serial to run Android workloads" },
-  boundaries: { host: "Release QuickJS and native scene application; excludes Android presentation", renderer: "Offscreen Vulkan device named in raw results; CPU submission and readback are separate metrics", energy: "Requires genuine physical-device counters; emulator battery values are not measurements" }, completedAt: new Date().toISOString() };
+  boundaries: { host: "Release runtime and native scene application; excludes Android presentation", renderer: "Offscreen Vulkan device named in raw results; CPU submission and readback are separate metrics", energy: "Requires genuine physical-device counters; emulator battery values are not measurements" }, completedAt: new Date().toISOString() };
 await Bun.write(resolve(output, "result.json"), JSON.stringify(result, null, 2) + "\n");
 const rows = summary.map(({group, name, primaryMetric, metrics}) => {
   const metric = metrics[primaryMetric];
@@ -222,5 +237,5 @@ const typingRows = summary.filter(row => row.inputMetrics).map(row => {
   return `| ${row.name} | ${(metric.median / 1e6).toFixed(3)} | ${(metric.p95 / 1e6).toFixed(3)} | ${metric.n} | ${row.acknowledgementsBeforeListReady} |`;
 });
 const typing = typingRows.length ? `\n## Typing during automatic refresh\n\nInput acknowledgements and final list readiness have separate endpoints.\n\n| Workload | Arrival-to-ack median ms | p95 ms | Inputs | Acknowledged before list ready |\n| --- | ---: | ---: | ---: | ---: |\n${typingRows.join("\n")}\n` : "";
-await Bun.write(resolve(output, "report.md"), `# Performance benchmark run\n\n${rounds} fresh processes per host suite. Times are milliseconds; the metric column names each endpoint. Renderer CPU submission excludes completion/readback, which remains in the raw results. Automatic typing reports both list readiness and individual input acknowledgements. Raw workload contracts, caps and floors remain in each suite JSON.\n\n| Suite | Workload | Metric | Median ms | p95 ms | Samples |\n| --- | --- | --- | ---: | ---: | ---: |\n${rows.join("\n")}\n${typing}\n${serial ? "Android results and physical-energy availability are in device/result.json." : "Android workloads were not requested; use --serial."}\n\nPaired historical comparisons remain available through bench:core --baseline and bench:compare:automatic. This current-build run does not claim a before/after optimisation.\n`);
+await Bun.write(resolve(output, "report.md"), `# Performance benchmark run\n\nEngine: ${engine}. ${rounds} fresh processes per host suite. Times are milliseconds; the metric column names each endpoint. Renderer CPU submission excludes completion/readback, which remains in the raw results. Automatic typing reports both list readiness and individual input acknowledgements. Raw workload contracts, caps and floors remain in each suite JSON.\n\n| Suite | Workload | Metric | Median ms | p95 ms | Samples |\n| --- | --- | --- | ---: | ---: | ---: |\n${rows.join("\n")}\n${typing}\n${serial ? "Android results and physical-energy availability are in device/result.json." : "Android workloads were not requested; use --serial."}\n\nPaired historical comparisons remain available through bench:core --baseline and bench:compare:automatic. This current-build run does not claim a before/after optimisation.\n`);
 console.log(`Completed ${summary.length} host/renderer workloads. Android: ${deviceResult?.status ?? "not requested"}. Evidence: ${output}`);

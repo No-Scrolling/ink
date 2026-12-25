@@ -1,0 +1,57 @@
+{
+  "ran": 1986,
+  "known": {
+    "both": {
+      "needs URL, which @ink/network provides": [
+        "classic/codec-examples | codec input validation",
+        "classic/codec-examples | codec transform error handling",
+        "classic/codec-examples | stringToHttpURL codec",
+        "classic/codec-examples | stringToURL codec",
+        "classic/instanceof | z.properties",
+        "classic/properties | z.instanceof().properties()",
+        "classic/properties | z.properties compiles inside a container",
+        "classic/url | url regex",
+        "mini/checks | z.properties",
+        "mini/string | z.ipv6",
+        "mini/string | z.url",
+        "mini/string | z.url - file urls",
+        "mini/string | z.url with both hostname and protocol regexes",
+        "mini/string | z.url with invalid regex patterns",
+        "mini/string | z.url with optional hostname regex",
+        "mini/string | z.url with optional protocol regex"
+      ],
+      "needs Vitest's spyOn": [
+        "classic/detached-methods | vi.spyOn wraps a prototype method that was never read"
+      ],
+      "needs the browser's crypto": [
+        "classic/hash | hash() API — types and runtime across all alg/enc combinations"
+      ],
+      "needs the browser's File": [
+        "classic/index | z.file",
+        "classic/properties | z.instanceof().properties() constrains the shape to the instance type",
+        "mini/index | z.file"
+      ],
+      "release bundles rename classes": [
+        "classic/instanceof | instanceof respects customError",
+        "v3/instanceof | instanceof"
+      ],
+      "asserts the text of stack traces": [
+        "mini/error | a thrown error carries a stack rooted at the parse call site"
+      ]
+    },
+    "quickjs": {
+      "deletes globalThis.Map": [
+        "v3/object-in-es5-env | doesn’t throw when Map is undefined"
+      ]
+    },
+    "compiled": {
+      "z.compile needs new Function": [
+        "classic/prefault | prefault preserves transformed undefined output",
+        "classic/prefault | undefined prefault preserves object keys (jitless: %s) 0",
+        "classic/prefault | undefined prefault preserves object keys (jitless: %s) 1",
+        "classic/validate | compiled validate keeps the fallback where INVALID is not a decidable rejection",
+        "classic/validate | the validate shortcut is taken for callback-free schemas only"
+      ]
+    }
+  }
+}

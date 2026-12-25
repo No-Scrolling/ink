@@ -1,14 +1,14 @@
-import { ReadableStream } from "web-streams-polyfill";
-import { callNative, callNativeBytes, NativeError } from "ink/native";
+import { Source } from "./source";
+import { callNative, callNativeBytes } from "ink/native";
 
 interface HttpRequest { url: string; method: string; headers: Readonly<Record<string, string>>; nativeParts?: Iterable<{ bytes: Uint8Array } | { src: string; offset: number; size: number }> }
-interface HttpResponse { status: number; statusText: string; url: string; headers: [string, string][]; body: ReadableStream<Uint8Array> | null }
+interface HttpResponse { status: number; statusText: string; url: string; headers: [string, string][]; body: Source }
 
-export async function requestHttp(request: HttpRequest, body: ReadableStream<Uint8Array> | null, signal: AbortSignal): Promise<HttpResponse> {
+export async function requestHttp(request: HttpRequest, body: Source | null, signal: AbortSignal): Promise<HttpResponse> {
   let upload: string | undefined;
   if (body) {
     upload = await callNative("network", "stream-upload-open", { managed: request.nativeParts !== undefined }, { signal });
-    const reader = request.nativeParts ? undefined : body.getReader();
+    const reader = request.nativeParts ? undefined : body;
     let rejectAbort: (reason: unknown) => void = () => {};
     const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
     const abort = () => {
@@ -40,50 +40,33 @@ export async function requestHttp(request: HttpRequest, body: ReadableStream<Uin
       throw error;
     } finally {
       signal.removeEventListener("abort", abort);
-      reader?.releaseLock();
     }
   }
-  let value: unknown;
+  // The host is Ink's own, so the shape of its answers is not checked again here.
+  let value: { status: number; statusText: string; url: string; headers: [string, string][]; stream: string };
   try { value = JSON.parse(await callNative("network", "stream-open", { url: request.url, method: request.method, headers: request.headers, upload }, { signal })); }
   catch (error) {
     if (upload) await callNative("network", "stream-upload-close", { upload }).catch(() => {});
     throw error;
   }
-  if (typeof value !== "object" || value === null
-    || !("status" in value) || typeof value.status !== "number"
-    || !("statusText" in value) || typeof value.statusText !== "string"
-    || !("url" in value) || typeof value.url !== "string"
-    || !("headers" in value) || !Array.isArray(value.headers)
-    || !("stream" in value) || typeof value.stream !== "string") throw new NativeError("protocol", "Invalid HTTP response");
-  const headers = value.headers.map((entry: unknown): [string, string] => {
-    if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string" || typeof entry[1] !== "string") throw new NativeError("protocol", "Invalid HTTP response header");
-    return [entry[0], entry[1]];
-  });
-  const stream = value.stream;
+  const { headers, stream } = value;
   let closed = false;
+  const abort = () => { void close().catch(() => {}); };
   const close = async () => {
     if (closed) return;
     closed = true;
     signal.removeEventListener("abort", abort);
     await callNative("network", "stream-close", { stream });
   };
-  let abort = () => {};
-  const responseBody = new ReadableStream<Uint8Array>({
-    start(controller) {
-      abort = () => { controller.error(signal.reason); void close().catch(() => {}); };
-      signal.addEventListener("abort", abort, { once: true });
-      if (signal.aborted) abort();
-    },
-    async pull(controller) {
-      try {
-        const result = await callNativeBytes("network", "stream-read-bytes", { stream }, { signal });
-        const chunk: unknown = JSON.parse(result.value);
-        if (typeof chunk !== "object" || chunk === null || !("done" in chunk) || typeof chunk.done !== "boolean") throw new NativeError("protocol", "Invalid HTTP stream chunk");
-        if (chunk.done) { await close(); controller.close(); }
-        else controller.enqueue(result.bytes);
-      } catch (error) { await close().catch(() => {}); controller.error(error); }
-    },
-    cancel: close,
-  }, { highWaterMark: 0 });
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) abort();
+  const responseBody = new Source(async () => {
+    try {
+      const result = await callNativeBytes("network", "stream-read-bytes", { stream }, { signal });
+      if (!JSON.parse(result.value).done) return { done: false, value: result.bytes };
+      await close();
+      return { done: true, value: undefined };
+    } catch (error) { await close().catch(() => {}); throw error; }
+  }, close, signal);
   return { status: value.status, statusText: value.statusText, url: value.url, headers, body: responseBody };
 }

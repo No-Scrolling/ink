@@ -1,9 +1,10 @@
 use crate::gpu;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
-use anyhow::{Result, anyhow, ensure};
-use ink_core::{Scene, is_emoji_grapheme};
-use unicode_segmentation::UnicodeSegmentation;
+use ink_protocol::hash_map::{FxHashMap, FxHashSet};
+
+use ink_core::{Scene, is_emoji_grapheme, text_graphemes};
+use ink_error::{Result, ensure, error};
 
 pub(crate) const ATLAS_SIZE: u32 = 256;
 const PADDING: u32 = 1;
@@ -45,7 +46,7 @@ struct AtlasPage {
 
 pub(crate) struct SystemGlyphAtlas {
     pages: Vec<AtlasPage>,
-    glyphs: HashMap<SystemGlyphKey, SystemGlyphEntry>,
+    glyphs: FxHashMap<SystemGlyphKey, SystemGlyphEntry>,
     next_request_id: u64,
     revision: Option<u64>,
     remaining: VecDeque<SystemGlyphKey>,
@@ -65,7 +66,7 @@ impl SystemGlyphAtlas {
     pub fn new() -> Self {
         Self {
             pages: Vec::new(),
-            glyphs: HashMap::new(),
+            glyphs: FxHashMap::default(),
             next_request_id: 1,
             revision: None,
             remaining: VecDeque::new(),
@@ -85,14 +86,10 @@ impl SystemGlyphAtlas {
         self.revision = Some(scene.revision);
         self.pending = None;
         self.remaining.clear();
-        let mut needed = HashSet::new();
+        let mut needed = FxHashSet::default();
         for run in &scene.text {
             let pixel_size = run.font_size.round().clamp(1.0, u16::MAX as f32) as u16;
-            for grapheme in run
-                .text
-                .graphemes(true)
-                .filter(|value| is_emoji_grapheme(value))
-            {
+            for grapheme in text_graphemes(&run.text).filter(|value| is_emoji_grapheme(value)) {
                 let key = SystemGlyphKey {
                     grapheme: grapheme.to_owned(),
                     pixel_size,
@@ -188,7 +185,7 @@ impl SystemGlyphAtlas {
         pixels: Option<&[u8]>,
     ) -> Result<()> {
         let Some((key, id)) = self.pending.as_ref() else {
-            return Err(anyhow!("unknown system glyph request {request_id}"));
+            return Err(error!("unknown system glyph request {request_id}"));
         };
         ensure!(
             *id == request_id,

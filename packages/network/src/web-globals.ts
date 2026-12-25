@@ -1,5 +1,14 @@
-export { ReadableStream, WritableStream, TransformStream, ByteLengthQueuingStrategy, CountQueuingStrategy } from "web-streams-polyfill";
-export { Blob, File, FormData } from "./blob";
+import "./blob-stream";
+import "./body-stream";
+import "./streams/bytes";
+import "./streams/from";
+import "./streams/tee";
+export { ReadableStream } from "./streams/readable";
+export { WritableStream } from "./streams/writable";
+export { TransformStream } from "./streams/transform";
+export { ByteLengthQueuingStrategy, CountQueuingStrategy } from "./streams/strategies";
+export { Blob, File } from "./blob";
+export { FormData } from "./form";
 export { WebSocket, MessageEvent, CloseEvent } from "./websocket";
-export { URL, URLSearchParams } from "whatwg-url";
+export { URL, URLSearchParams } from "./url";
 export { fetch, Headers, Request, Response } from "./fetch";

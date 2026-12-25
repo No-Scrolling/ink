@@ -1,0 +1,11 @@
+#!/bin/sh
+# Cargo, with what it compiles for this computer shared between checkouts by mbx (https://mr-boxington.jdx.dev),
+# where that is installed. `bun run test` and `bun run turn` put it first on PATH.
+PATH=$(printf %s "$PATH" | tr : '\n' | grep -vxF "$(cd "$(dirname "$0")" && pwd)" | paste -sd : -)
+# It would also move `target` into its cache, where deleting a worktree's build output does not reach it.
+export MBX_TARGET_VIEWS=0
+# mbx takes the place of any other wrapper, and Android releases need theirs to build for the Light Phone.
+case $1 in
+  build | check | clippy | test) [ -n "$RUSTC_WRAPPER" ] || ! command -v mbx >/dev/null || exec mbx "$@" ;;
+esac
+exec cargo "$@"

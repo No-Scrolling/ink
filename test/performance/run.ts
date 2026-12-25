@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { chmod, copyFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { arch, cpus, platform, release } from "node:os";
+import { libraryExtension } from "../native/program";
 import { coreWorkloads as expectedWorkloads } from "./suites";
 
 const root = resolve(import.meta.dir, "../..");
@@ -12,21 +13,26 @@ const { values } = parseArgs({
     samples: { type: "string", default: "100" },
     warmup: { type: "string", default: "20" },
     baseline: { type: "string" },
+    engine: { type: "string", default: "compiled" },
     help: { type: "boolean" },
   },
 });
 if (values.help) {
   console.log(
-    "Usage: bun run bench:core [--rounds 5] [--samples 100] [--warmup 20] [--baseline RUN_DIRECTORY]",
+    "Usage: bun run bench:core [--rounds 5] [--samples 100] [--warmup 20] [--engine compiled|quickjs] [--baseline RUN_DIRECTORY]",
   );
   console.log(
-    "Release QuickJS/scene benchmarks. Baseline runs alternate with the candidate; timings do not impose an automatic speed gate.",
+    "Release runtime/scene benchmarks. Baseline runs alternate with the candidate; timings do not impose an automatic speed gate.",
   );
   process.exit(0);
 }
 const rounds = Number(values.rounds),
   samples = Number(values.samples),
-  warmup = Number(values.warmup);
+  warmup = Number(values.warmup),
+  engine = values.engine!;
+if (engine !== "quickjs" && engine !== "compiled") throw Error("Engine must be quickjs or compiled");
+process.env.INK_ENGINE = engine;
+const assetFiles = ["app.js", "ink-icons-v1.bin", ...engine === "compiled" ? [`app.${libraryExtension}`] : []];
 if (!Number.isInteger(rounds) || rounds < 1 || rounds > 50) throw Error("Rounds must be 1–50");
 if (!Number.isInteger(samples) || samples < 2 || samples > 10000 || samples % 2 !== 0)
   throw Error("Samples must be even, from 2–10000");
@@ -72,6 +78,7 @@ const machine = { platform: platform(), arch: arch(), os: release(), cpu: cpus()
 const bundle = resolve(output, "bundle");
 
 interface Bundle {
+  engine: string;
   workloadHash: string;
   machine: typeof machine;
   binarySha256: string;
@@ -88,6 +95,8 @@ if (baseline) {
     throw Error("Baseline workload source differs; establish a new baseline");
   if (JSON.stringify(baselineBundle.machine) !== JSON.stringify(machine))
     throw Error("Baseline machine differs; use a baseline from this host");
+  if ((baselineBundle.engine ?? "quickjs") !== engine)
+    throw Error("Baseline engine differs; alternate separate runs to compare engines");
   await verifyBundle(resolve(baseline, "bundle"), baselineBundle);
 }
 
@@ -108,15 +117,17 @@ await build("prepare", [
   "performance",
   "--profile",
   "release",
+  "--engine",
+  engine,
 ]);
-await build("build", ["cargo", "build", "--release", "-p", "ink-test", "--bin", "ink-performance"]);
+await build("build", ["cargo", "build", "--profile", "ink-release", "-p", "ink-test", "--bin", "ink-performance"]);
 await mkdir(bundle, { recursive: true });
-await copyFile(resolve(root, "target/release/ink-performance"), resolve(bundle, "ink-performance"));
+await copyFile(resolve(root, "target/ink-release/ink-performance"), resolve(bundle, "ink-performance"));
 await chmod(resolve(bundle, "ink-performance"), 0o755);
 const assetHashes: Record<string, string> = {};
 for (const fixture of fixtures) {
   await mkdir(resolve(bundle, "assets", fixture), { recursive: true });
-  for (const file of ["app.js", "ink-icons-v1.bin"]) {
+  for (const file of assetFiles) {
     const relative = `assets/${fixture}/${file}`;
     await copyFile(
       resolve(root, "test/fixtures/performance", fixture, ".ink/android/assets", file),
@@ -126,6 +137,7 @@ for (const fixture of fixtures) {
   }
 }
 const candidateBundle: Bundle = {
+  engine,
   workloadHash,
   machine,
   assets: assetHashes,
@@ -299,7 +311,7 @@ const result = {
   status: "passed",
   revision: git("rev-parse", "HEAD").trim(),
   dirty: git("status", "--porcelain").length > 0,
-  profile: "release",
+  profile: "ink-release",
   bun: Bun.version,
   rustc: Bun.spawnSync(["rustc", "--version"], { stdout: "pipe" }).stdout.toString().trim(),
   rounds,
@@ -361,7 +373,7 @@ ${thumbRows.join("\n")}
 `;
 const report = `# Headless performance
 
-Release build on ${machine.cpu} (${machine.platform}/${machine.arch}). ${rounds} fresh processes, ${warmup} warm-ups and ${samples} measured operations per workload/process.
+Release build with the ${engine} engine on ${machine.cpu} (${machine.platform}/${machine.arch}). ${rounds} fresh processes, ${warmup} warm-ups and ${samples} measured operations per workload/process.
 
 | Workload | Median ms | p95 ms | p99 ms | Mean nodes measured |
 | --- | ---: | ---: | ---: | ---: |

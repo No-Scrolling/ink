@@ -9,11 +9,12 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 use std::cell::RefCell;
 
-use anyhow::{Context, Result};
 use ink_core::{
     Engine, ImageFit, InvalidCanvasPathStyle, NativeRequestKind, PointerOutcome, ReactCommit,
     ReactTree, ResourceError, ResourceErrorKind, TextEdit, TextInputAction,
 };
+use ink_error::{Context, Error, Result};
+use ink_protocol::{Value, json};
 use ink_renderer_vulkan::{RenderOutcome, Renderer};
 use serde::Serialize;
 
@@ -46,7 +47,11 @@ fn push(kind: char, record: &str) {
     });
 }
 
-fn push_error(error: &anyhow::Error) {
+fn push_event(event: &Value) {
+    push('J', &json::write(event));
+}
+
+fn push_error(error: &ink_error::Error) {
     let kind = if error.is::<InvalidCanvasPathStyle>() { 'C' } else { 'E' };
     push(kind, &serde_json::to_string(&format!("{error:#}")).expect("a string is valid JSON"));
 }
@@ -82,7 +87,7 @@ impl Host {
     /// Queue input and list viewport events, then native requests the scene started.
     fn settle(&mut self) -> Result<()> {
         for event in self.tree.input_events(&self.engine) {
-            push('J', &event.to_string());
+            push_event(&event);
         }
         if ink_core::fallback_fonts_needed() {
             if !self.requested_fallback_fonts {
@@ -93,12 +98,12 @@ impl Host {
             return Ok(());
         }
         for event in self.tree.viewport_events(&mut self.engine)? {
-            push('J', &event.to_string());
+            push_event(&event);
         }
         while let Some(request) = self.engine.take_native_request() {
             if request.module() == "ink" && request.operation() == "event" {
-                let message = self.tree.route_native_message(request.payload().to_owned())?;
-                push('J', &message);
+                let event = request.event().context("event request has no event")?;
+                push_event(&self.tree.route_native_message(event)?);
                 self.engine.complete_native_action(request.id());
                 continue;
             }
@@ -123,7 +128,7 @@ impl Host {
                         },
                     }),
             };
-            push('R', &serde_json::to_string(&record)?);
+            push('R', &serde_json::to_string(&record).map_err(Error::caused_by)?);
         }
         Ok(())
     }
@@ -173,7 +178,7 @@ pub extern "C" fn ink_free(pointer: *mut u8, length: usize) {
 pub extern "C" fn ink_install_primary_font(weight: u32, pointer: *mut u8, length: usize) -> bool {
     let font = unsafe { Vec::from_raw_parts(pointer, length, length.max(1)) };
     let Some(weight) = ink_core::FontWeight::ALL.into_iter().find(|known| u32::from(known.value()) == weight) else {
-        push_error(&anyhow::anyhow!("unsupported font weight {weight}"));
+        push_error(&ink_error::error!("unsupported font weight {weight}"));
         return false;
     };
     match ink_core::install_primary_font(weight, font) {
@@ -248,7 +253,8 @@ pub extern "C" fn ink_outbox_clear() {
 #[unsafe(no_mangle)]
 pub extern "C" fn ink_commit(batch: *const u8, length: usize) -> bool {
     with_host(|host| {
-        let commit: ReactCommit = serde_json::from_slice(bytes(batch, length)).context("invalid React commit")?;
+        let operations = json::parse(text(batch, length)?).context("invalid React commit")?;
+        let commit = ReactCommit::from_value(operations).map_err(Error::new)?;
         host.tree.apply(commit, &mut host.engine)?;
         Ok(true)
     })
@@ -257,7 +263,20 @@ pub extern "C" fn ink_commit(batch: *const u8, length: usize) -> bool {
 /// Lay the scene out for a canvas of `width` × `height` device pixels.
 #[unsafe(no_mangle)]
 pub extern "C" fn ink_set_viewport(width: u32, height: u32) -> bool {
-    with_host(|host| Ok(host.engine.set_viewport(width, height)))
+    with_host(|host| {
+        // Resizing the canvas emptied it, even if it is back at its size of before.
+        host.renderer.invalidate();
+        Ok(host.engine.set_viewport(width, height))
+    })
+}
+
+/// Draw the next frame even if it looks like the one on the page.
+#[unsafe(no_mangle)]
+pub extern "C" fn ink_redraw() {
+    with_host(|host| {
+        host.renderer.invalidate();
+        Ok(())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -360,11 +379,11 @@ pub extern "C" fn ink_render() -> i32 {
             return Ok(0);
         }
         Ok(match host.renderer.render(engine.scene())? {
-            RenderOutcome::Presented => 1,
+            RenderOutcome::Presented | RenderOutcome::Unchanged => 1,
             RenderOutcome::Deferred => 2,
             RenderOutcome::NeedsSystemGlyph(request) => {
                 let record = GlyphRecord { id: request.id, grapheme: &request.grapheme, size: request.pixel_size };
-                push('G', &serde_json::to_string(&record)?);
+                push('G', &serde_json::to_string(&record).map_err(Error::caused_by)?);
                 3
             }
             RenderOutcome::Skipped | RenderOutcome::SurfaceLost => 0,
@@ -435,7 +454,7 @@ pub extern "C" fn ink_capture_state(controller: f64, state: *const u8, length: u
             host.engine.remove_capture_state(controller as u64);
             return Ok(false);
         }
-        Ok(host.engine.update_capture_state(controller as u64, &serde_json::from_str(state)?))
+        Ok(host.engine.update_capture_state(controller as u64, &json::parse(state)?))
     })
 }
 
@@ -552,10 +571,10 @@ pub extern "C" fn ink_text_edit(action: i32, value: *const u8, length: usize) ->
         let submit = if edit == TextEdit::Submit { host.tree.submit_event(&host.engine) } else { None };
         let changed = submit.is_none() && host.engine.edit_text(edit);
         for event in host.tree.input_events(&host.engine) {
-            push('J', &event.to_string());
+            push_event(&event);
         }
         if let Some(event) = submit {
-            push('J', &event.to_string());
+            push_event(&event);
         }
         Ok(changed)
     })

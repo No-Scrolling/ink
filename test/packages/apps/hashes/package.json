@@ -1,0 +1,1 @@
+{ "name": "packages-hashes", "private": true, "dependencies": { "ink": "workspace:*" } }

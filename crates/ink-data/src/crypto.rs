@@ -25,7 +25,7 @@ pub(crate) fn call(call: &NativeCall, responder: &Responder) {
     let result = transform(call)
         .map_err(|()| Failure::protocol(format!("Could not {} data", call.operation)));
     match result {
-        Ok(text) => responder.resolve(call.id, &serde_json::to_string(&text).expect("strings serialise")),
+        Ok(text) => responder.resolve(call.id, &ink_protocol::json::write(&text.into())),
         Err(failure) => failure.send(responder, call.id),
     };
 }

@@ -6,6 +6,7 @@ import android.app.Instrumentation
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Intent
+import android.os.SystemClock
 import org.json.JSONObject
 import java.io.File
 import java.net.InetAddress
@@ -100,7 +101,7 @@ internal class PushContracts(private val instrumentation: Instrumentation) {
                 check(post.first == "POST $path HTTP/1.1") { post.first }
                 check(post.second["authorization"] == "Bearer contract-token")
                 check(JSONObject(post.third).getJSONArray("ids").toString() == """["$receipt"]""") { post.third }
-                val notification = notifications.activeNotifications.single { it.tag == "ink-push:thread-7" }.notification
+                val notification = shown("ink-push:thread-7")
                 check(notification.extras.getString(Notification.EXTRA_TITLE) == "Inbox contract")
                 check(notification.extras.getString(Notification.EXTRA_TEXT) == "Fetched from the subscription server")
                 val saved = JSONObject(stateFile.readText()).getJSONArray("messages").getJSONObject(0)
@@ -111,6 +112,16 @@ internal class PushContracts(private val instrumentation: Instrumentation) {
             check(!thread.isAlive)
             errors.poll()?.let { throw it }
         } finally { server.close(); thread.join(5_000) }
+    }
+
+    // Android lists a notification shortly after notify returns.
+    private fun shown(tag: String): Notification {
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        while (true) {
+            notifications.activeNotifications.singleOrNull { it.tag == tag }?.let { return it.notification }
+            check(SystemClock.elapsedRealtime() < deadline) { "Notification was not shown: $tag" }
+            SystemClock.sleep(20)
+        }
     }
 
     private fun noInbox() = withAdapter {

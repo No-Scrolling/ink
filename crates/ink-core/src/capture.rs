@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::Value;
+use ink_protocol::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CaptureKind { Recording, Level, Pitch }
@@ -13,7 +13,7 @@ struct Reading { kind: CaptureKind, text: String }
 
 #[derive(Clone, Default)]
 pub(super) struct CaptureReadings {
-    values: HashMap<u64, Reading>,
+    values: ink_protocol::SmallMap<u64, Reading>,
     runs: Vec<(u64, CaptureKind, usize)>,
 }
 

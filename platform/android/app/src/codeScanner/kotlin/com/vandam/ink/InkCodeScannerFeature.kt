@@ -1,22 +1,17 @@
 package com.vandam.ink
 
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.params.StreamConfigurationMap
+import android.media.Image
+import android.media.ImageReader
 import android.os.Handler
 import android.os.Looper
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageProxy
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
-import com.google.zxing.MultiFormatReader
-import com.google.zxing.PlanarYUVLuminanceSource
-import com.google.zxing.ReaderException
-import com.google.zxing.Result
-import com.google.zxing.common.HybridBinarizer
-import java.util.EnumMap
-import java.util.concurrent.Executors
+import android.util.Size
+import android.view.WindowManager
 import java.util.concurrent.atomic.AtomicBoolean
-import org.json.JSONObject
 import org.json.JSONArray
+import org.json.JSONObject
 
 internal fun createCodeScannerFeature(
     host: CameraSessionHost,
@@ -34,17 +29,7 @@ private class InkCodeScannerFeature(
     private val intervalMs = config.optLong("intervalMs", 1000L).coerceIn(100L, 60_000L)
     private var lastCode: String? = null
     private var lastScanAt = 0L
-    private val reader = MultiFormatReader().apply {
-        setHints(
-            EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
-                put(DecodeHintType.POSSIBLE_FORMATS, formats.map(FORMATS::getValue))
-                put(DecodeHintType.TRY_HARDER, true)
-                put(DecodeHintType.ALSO_INVERTED, true)
-                put(DecodeHintType.CHARACTER_SET, "UTF-8")
-            },
-        )
-    }
-    private val executor = Executors.newSingleThreadExecutor()
+    private val decoder = InkCodeDecoder(formats)
     private val handler = Handler(Looper.getMainLooper())
     private val completed = AtomicBoolean(false)
     private val timeout = Runnable {
@@ -52,15 +37,37 @@ private class InkCodeScannerFeature(
             host.fail("timeout", "No code was found before the scanner timed out", true)
         }
     }
-    private val analysis = ImageAnalysis.Builder()
-        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-        .build()
+    override val camera: InkCamera = object : InkCamera(host.activity, host.facing, "InkCodeScanner", ::fail) {
+        override val streams = true
+        // Another app which takes the camera gives it back.
+        override val waits = true
 
-    override val useCases = listOf(analysis)
+        // The largest 4:3 stream with no more pixels than the screen, which fills it.
+        override fun previewSize(map: StreamConfigurationMap): Size {
+            val screen = host.activity.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+            val sizes = fourByThree(map.getOutputSizes(SurfaceTexture::class.java))
+            return sizes.filter { area(it) <= screen.width() * screen.height() }.maxByOrNull(::area)
+                ?: sizes.minBy(::area)
+        }
+
+        // 640 × 480 where the camera has it, and decides how small a code can be read.
+        override fun frameSize(map: StreamConfigurationMap): Size {
+            val sizes = fourByThree(map.getOutputSizes(ImageFormat.YUV_420_888))
+            return sizes.filter { it.width >= 640 && it.height >= 480 }.minByOrNull(::area) ?: sizes.maxBy(::area)
+        }
+
+        override fun frame(reader: ImageReader) = analyse(reader)
+    }
+
+    private fun area(size: Size) = size.width * size.height
+
+    private fun fourByThree(sizes: Array<Size>?): List<Size> {
+        val all = sizes?.takeIf { it.isNotEmpty() } ?: error("Camera has no supported streams")
+        return all.filter { it.width * 3 == it.height * 4 }.ifEmpty { all.toList() }
+    }
 
     override fun start() {
-        host.preview.contentDescription = "Scanning for a code"
-        analysis.setAnalyzer(executor, ::analyse)
+        camera.preview.contentDescription = "Scanning for a code"
         if (!continuous) handler.postDelayed(timeout, SCAN_TIMEOUT_MS)
     }
 
@@ -69,43 +76,38 @@ private class InkCodeScannerFeature(
     override fun stop() {
         completed.set(true)
         handler.removeCallbacks(timeout)
-        analysis.clearAnalyzer()
-        executor.shutdownNow()
+        camera.stop()
     }
 
-    private fun analyse(image: ImageProxy) {
-        if (completed.get()) {
-            image.close()
-            return
-        }
+    private fun analyse(reader: ImageReader) {
+        var image: Image? = null
         val decoded = runCatching {
-            decode(luminance(image), image.width, image.height)
+            image = reader.acquireLatestImage()
+            image?.takeUnless { completed.get() }?.let {
+                val plane = it.planes[0]
+                decoder.decode(plane.buffer, plane.rowStride, it.width, it.height)
+            }
         }
-        image.close()
+        image?.close()
         decoded.onSuccess { result ->
             if (result != null && !completed.get()) {
                 val now = android.os.SystemClock.elapsedRealtime()
-                val key = "${result.barcodeFormat}:${result.text}"
+                val key = "${result.format}:${result.text}"
                 if (continuous && key == lastCode && now - lastScanAt < intervalMs) return@onSuccess
                 if (!continuous && !completed.compareAndSet(false, true)) return@onSuccess
                 lastCode = key
                 lastScanAt = now
-                val format = FORMAT_NAMES[result.barcodeFormat]
-                if (format == null) {
-                    fail("decoder", "Scanner returned an unsupported code format", false)
-                } else {
-                    host.activity.runOnUiThread {
-                        handler.removeCallbacks(timeout)
-                        val value = JSONObject()
-                            .put("text", result.text)
-                            .put("format", format)
-                            .put("rawBytes", result.rawBytes?.let { bytes ->
-                                JSONArray(bytes.map { it.toInt() and 0xff })
-                            } ?: JSONObject.NULL)
-                        if (continuous) {
-                            if (!completed.get()) host.emit(value)
-                        } else host.finish(value)
-                    }
+                host.activity.runOnUiThread {
+                    handler.removeCallbacks(timeout)
+                    val value = JSONObject()
+                        .put("text", result.text)
+                        .put("format", result.format)
+                        .put("rawBytes", result.rawBytes?.let { bytes ->
+                            JSONArray(bytes.map { it.toInt() and 0xff })
+                        } ?: JSONObject.NULL)
+                    if (continuous) {
+                        if (!completed.get()) host.emit(value)
+                    } else host.finish(value)
                 }
             }
         }.onFailure { error ->
@@ -113,47 +115,6 @@ private class InkCodeScannerFeature(
                 fail("decoder", error.message ?: "Code decoder failed", true)
             }
         }
-    }
-
-    private fun luminance(image: ImageProxy): ByteArray {
-        val plane = image.planes.firstOrNull() ?: error("Camera returned no luminance plane")
-        val buffer = plane.buffer
-        val start = buffer.position()
-        val limit = buffer.limit()
-        val output = ByteArray(image.width * image.height)
-        var outputIndex = 0
-        for (row in 0 until image.height) {
-            for (column in 0 until image.width) {
-                val index = start + row * plane.rowStride + column * plane.pixelStride
-                if (index >= limit) {
-                    error("Camera returned an invalid luminance plane")
-                }
-                output[outputIndex++] = buffer.get(index)
-            }
-        }
-        return output
-    }
-
-    private fun decode(bytes: ByteArray, width: Int, height: Int): Result? {
-        fun attempt(data: ByteArray, w: Int, h: Int): Result? {
-            val source = PlanarYUVLuminanceSource(data, w, h, 0, 0, w, h, false)
-            return try {
-                reader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
-            } catch (_: ReaderException) {
-                null
-            } finally {
-                reader.reset()
-            }
-        }
-        attempt(bytes, width, height)?.let { return it }
-        // ZXing reverses scan lines itself, but camera YUV sources cannot rotate.
-        val rotated = ByteArray(bytes.size)
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                rotated[(width - x - 1) * height + y] = bytes[y * width + x]
-            }
-        }
-        return attempt(rotated, height, width)
     }
 
     private fun fail(kind: String, message: String, retryable: Boolean) {
@@ -165,21 +126,5 @@ private class InkCodeScannerFeature(
 
     private companion object {
         private const val SCAN_TIMEOUT_MS = 60_000L
-        private val FORMATS = mapOf(
-            "qr" to BarcodeFormat.QR_CODE,
-            "aztec" to BarcodeFormat.AZTEC,
-            "data-matrix" to BarcodeFormat.DATA_MATRIX,
-            "pdf417" to BarcodeFormat.PDF_417,
-            "codabar" to BarcodeFormat.CODABAR,
-            "code-39" to BarcodeFormat.CODE_39,
-            "code-93" to BarcodeFormat.CODE_93,
-            "code-128" to BarcodeFormat.CODE_128,
-            "ean-8" to BarcodeFormat.EAN_8,
-            "ean-13" to BarcodeFormat.EAN_13,
-            "itf" to BarcodeFormat.ITF,
-            "upc-a" to BarcodeFormat.UPC_A,
-            "upc-e" to BarcodeFormat.UPC_E,
-        )
-        private val FORMAT_NAMES = FORMATS.entries.associate { (name, format) -> format to name }
     }
 }

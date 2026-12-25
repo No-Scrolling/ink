@@ -1,0 +1,10 @@
+{
+  "decodeEncode": [["a", "é", "𝕏"], 1709294400000, false, "{\"id\":1,\"name\":\"Ada\",\"tags\":[\"a\",\"é\",\"𝕏\"],\"joined\":\"2024-03-01T12:00:00.000Z\",\"role\":\"admin\"}"],
+  "transformations": [3.5, "12", "123456789012345678901234567890", { "a": 1 }, "{\"a\":2}", "x", true],
+  "classes": [true, 5, "{\"x\":3,\"y\":4}", true, "NotFound", true, "/a", "/a"],
+  "unions": [{ "_tag": "Square", "side": 2 }, "Expected { readonly \"_tag\": \"Circle\", ... } | { readonly \"_tag\": \"Square\", ... }", { "value": 1, "children": [{ "value": 2, "children": [] }] }],
+  "messages": ["Expected string", "Missing key\n  at [\"a\"]", "Expected number\n  at [\"a\"][\"b\"][1]", "Expected an integer", "Expected a value with a length of at least 3", "Expected \"a\" | \"b\""],
+  "standardSchema": [1, { "n": 1 }, [["n"]]],
+  "jsonSchema": { "type": "object", "properties": { "a": { "type": "string" }, "b": { "type": "boolean" } }, "required": ["a"], "additionalProperties": true },
+  "large": [5000, 12497500, "user 4999"]
+}

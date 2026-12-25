@@ -1,0 +1,5 @@
+{
+  "decode": [true, "{ name: string, age: (number | null) }", ["Invalid value 1 supplied to : { name: string, age: (number | null) }/name: string"]],
+  "recursive": [true, false],
+  "pipes": [[4, 6], "small", "no 21"]
+}

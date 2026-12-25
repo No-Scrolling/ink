@@ -1,8 +1,9 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
-use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
-use anyhow::{Result, anyhow};
-use ink_core::{FontWeight, Mask, font_for_character};
+use ink_protocol::hash_map::FxHashMap;
+
+use ink_core::{Font, FontWeight, GlyphId, Mask, font_for_character};
+use ink_error::{Result, error};
 
 use crate::gpu;
 
@@ -34,7 +35,7 @@ struct GlyphRaster {
 
 #[derive(Default)]
 pub(crate) struct GlyphRasterCache {
-    glyphs: HashMap<(usize, GlyphId, u16), Arc<GlyphRaster>>,
+    glyphs: FxHashMap<(usize, GlyphId, u16), Arc<GlyphRaster>>,
     pub bytes: usize,
     #[cfg(feature = "perf")]
     pub rasterisations: u64,
@@ -45,7 +46,7 @@ pub(crate) struct GlyphRasterCache {
 #[derive(Clone, Copy)]
 pub(crate) struct CachedCharacter {
     pub font_index: usize,
-    pub font: &'static FontArc,
+    pub font: &'static Font<'static>,
     pub id: GlyphId,
     pub advance: f32,
     pub bitmap: Option<CachedGlyph>,
@@ -80,6 +81,7 @@ impl std::fmt::Display for AtlasSpace {
 }
 
 impl std::error::Error for AtlasSpace {}
+ink_error::causes!(AtlasSpace);
 
 pub(crate) struct MaskUpload {
     pub origin: [u32; 2],
@@ -136,10 +138,10 @@ struct Page {
 pub(crate) struct GlyphAtlas {
     pub size: u32,
     pub rasters: GlyphRasterCache,
-    pub characters: HashMap<(char, FontWeight, u16), CachedCharacter>,
+    pub characters: FxHashMap<(char, FontWeight, u16), CachedCharacter>,
     pages: Vec<Page>,
-    glyphs: HashMap<(usize, GlyphId, u16), CachedGlyph>,
-    masks: HashMap<u64, CachedMask>,
+    glyphs: FxHashMap<(usize, GlyphId, u16), CachedGlyph>,
+    masks: FxHashMap<(u64, (u16, u16)), CachedMask>,
     frame: u64,
     next_generation: u64,
     stream: Option<GlyphStream>,
@@ -154,10 +156,10 @@ impl GlyphAtlas {
         Ok(Self {
             size: PAGE_SIZE,
             rasters: GlyphRasterCache::default(),
-            characters: HashMap::new(),
+            characters: FxHashMap::default(),
             pages: Vec::new(),
-            glyphs: HashMap::new(),
-            masks: HashMap::new(),
+            glyphs: FxHashMap::default(),
+            masks: FxHashMap::default(),
             frame: 0,
             next_generation: 1,
             stream: None,
@@ -210,7 +212,7 @@ impl GlyphAtlas {
     fn check_size(&self, width: u32, height: u32) -> Result<()> {
         let side = width.max(height) + 2 * PADDING;
         if side > MAX_SIZE {
-            return Err(anyhow!(
+            return Err(error!(
                 "an Ink glyph or mask exceeds the 4096 px atlas dimension"
             ));
         }
@@ -389,7 +391,7 @@ impl GlyphAtlas {
             font_index,
             font,
             id,
-            advance: font.as_scaled(PxScale::from(size as f32)).h_advance(id),
+            advance: font.h_advance(id, size as f32),
             bitmap: self.glyph(queue, font_index, font, id, size)?,
         };
         if self.characters.len() == 4096 {
@@ -403,7 +405,7 @@ impl GlyphAtlas {
         &mut self,
         queue: &gpu::Queue,
         font_index: usize,
-        font: &impl Font,
+        font: &Font,
         id: GlyphId,
         size: u16,
     ) -> Result<Option<CachedGlyph>> {
@@ -420,12 +422,10 @@ impl GlyphAtlas {
             }
             raster.clone()
         } else {
-            let Some(outlined) = font.outline_glyph(id.with_scale(size as f32)) else {
+            let Some(outlined) = font.raster(id, size as f32) else {
                 return Ok(None);
             };
-            let bounds = outlined.px_bounds();
-            let width = bounds.width() as u32;
-            let height = bounds.height() as u32;
+            let (width, height) = (outlined.width, outlined.height);
             if width == 0 || height == 0 {
                 return Ok(None);
             }
@@ -437,8 +437,8 @@ impl GlyphAtlas {
             let raster = Arc::new(GlyphRaster {
                 width,
                 height,
-                offset_x: bounds.min.x - PADDING as f32,
-                offset_y: bounds.min.y - PADDING as f32,
+                offset_x: outlined.left - PADDING as f32,
+                offset_y: outlined.top - PADDING as f32,
                 pixels,
             });
             #[cfg(feature = "perf")]
@@ -473,20 +473,20 @@ impl GlyphAtlas {
         Ok(Some(glyph))
     }
 
-    pub fn mask(&mut self, queue: &gpu::Queue, mask: &Mask) -> Result<CachedMask> {
-        if let Some(&cached) = self.masks.get(&mask.id) {
+    pub fn mask(&mut self, queue: &gpu::Queue, mask: &Mask, width: f32) -> Result<CachedMask> {
+        let size = mask.size(width);
+        if let Some(&cached) = self.masks.get(&(mask.id, size)) {
             self.pages[cached.location.page].last_used = self.frame;
             return Ok(cached);
         }
 
-        let width = u32::from(mask.width);
-        let height = u32::from(mask.height);
+        let pixels = mask.pixels(width);
+        let (width, height) = (u32::from(size.0), u32::from(size.1));
         self.check_size(width, height)?;
-        let pixels = mask.raster_pixels();
         if pixels.len() != (width * height) as usize {
-            return Err(anyhow!("an Ink mask has invalid dimensions"));
+            return Err(error!("an Ink mask has invalid dimensions"));
         }
-        let (location, [x, y]) = self.upload(queue, [width, height], pixels.as_ref())?;
+        let (location, [x, y]) = self.upload(queue, [width, height], &pixels)?;
         let cached = CachedMask {
             location,
             atlas_x: x + PADDING,
@@ -494,7 +494,7 @@ impl GlyphAtlas {
             width,
             height,
         };
-        self.masks.insert(mask.id, cached);
+        self.masks.insert((mask.id, size), cached);
         Ok(cached)
     }
 

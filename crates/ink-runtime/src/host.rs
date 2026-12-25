@@ -1,13 +1,11 @@
 //! Native modules implemented in Rust answer calls without crossing to the platform's UI thread.
 use std::{
     cell::RefCell,
-    collections::HashMap,
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use ink_protocol::Value;
 
 use crate::{Command, MAX_MESSAGE_BYTES, queue};
 
@@ -20,54 +18,46 @@ pub struct NativeCall {
     pub timeout: Duration,
 }
 
-// Field order and escaping match the existing JSON result envelope. Count its
-// encoded bytes without retaining a second copy of the result string.
-#[derive(Serialize)]
 pub(crate) struct NativeResult {
-    id: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kind: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    retryable: Option<bool>,
-    r#type: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    value: Option<String>,
+    pub(crate) id: u64,
+    pub(crate) kind: Option<String>,
+    pub(crate) message: Option<String>,
+    pub(crate) retryable: Option<bool>,
+    pub(crate) value: Option<String>,
 }
 
 impl NativeResult {
-    fn value(id: u64, value: &str) -> Self {
-        Self { id, kind: None, message: None, retryable: None, r#type: "result", value: Some(value.into()) }
+    fn value_of(id: u64, value: &str) -> Self {
+        Self { id, kind: None, message: None, retryable: None, value: Some(value.into()) }
     }
 
     fn error(id: u64, kind: &str, message: &str, retryable: bool) -> Self {
-        Self { id, kind: Some(kind.into()), message: Some(message.into()), retryable: Some(retryable), r#type: "result", value: None }
+        Self { id, kind: Some(kind.into()), message: Some(message.into()), retryable: Some(retryable), value: None }
     }
 
-    fn encoded_size(&self) -> usize {
-        struct Size(usize);
-        impl std::io::Write for Size {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0 += bytes.len();
-                Ok(bytes.len())
+    /// The message an app without the SDK receives. Only QuickJS builds it here.
+    #[cfg(feature = "quickjs")]
+    pub(crate) fn value(&self) -> Value {
+        let mut fields = ink_protocol::Map::new();
+        fields.insert("id", self.id.into());
+        for (name, text) in [("kind", &self.kind), ("message", &self.message)] {
+            if let Some(text) = text {
+                fields.insert(name, text.as_str().into());
             }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
         }
-        let mut size = Size(0);
-        serde_json::to_writer(&mut size, self).expect("native results serialise");
-        size.0
+        if let Some(retryable) = self.retryable {
+            fields.insert("retryable", retryable.into());
+        }
+        fields.insert("type", "result".into());
+        if let Some(value) = &self.value {
+            fields.insert("value", value.as_str().into());
+        }
+        Value::Object(fields)
     }
 
-    pub(crate) fn deliver(self, ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
-        let resolver: rquickjs::Value = ctx.globals().get("__inkResolveNativeResult")?;
-        if let Some(resolver) = resolver.as_function() {
-            resolver.call((self.id, self.value, self.kind, self.message, self.retryable))
-        } else {
-            // Embedders can supply __inkReceive without loading the Ink SDK.
-            let receive: rquickjs::Function = ctx.globals().get("__inkReceive")?;
-            receive.call((serde_json::to_string(&self).expect("native results serialise"),))
-        }
+    /// A lower bound for the message's size, without building it.
+    fn size(&self) -> usize {
+        32 + [&self.kind, &self.message, &self.value].into_iter().flatten().map(String::len).sum::<usize>()
     }
 }
 
@@ -76,7 +66,7 @@ impl NativeResult {
 pub struct Responder {
     commands: queue::Sender<Command>,
     stopped: Arc<AtomicBool>,
-    pending: Arc<Mutex<HashMap<u64, Instant>>>,
+    pending: Arc<Mutex<ink_protocol::SmallMap<u64, Instant>>>,
     delivery_failed: Arc<Mutex<Option<String>>>,
 }
 
@@ -90,13 +80,14 @@ impl Responder {
     }
 
     /// Queue a message for `__inkReceive`. Returns false when the runtime can no longer receive it.
-    pub fn send(&self, message: String) -> bool {
+    pub fn send(&self, message: impl Into<Value>) -> bool {
+        let message = ink_protocol::encode(&message.into());
         let bytes = message.len();
         self.send_command(Command::Message(message, None), bytes)
     }
 
     fn send_result(&self, result: NativeResult) -> bool {
-        let bytes = result.encoded_size();
+        let bytes = result.size();
         self.send_command(Command::NativeResult(result), bytes)
     }
 
@@ -114,8 +105,8 @@ impl Responder {
 
     /// Resolve request `id` with a string value, or reject it when the envelope exceeds the message limit.
     pub fn resolve(&self, id: u64, value: &str) -> bool {
-        let message = NativeResult::value(id, value);
-        let bytes = message.encoded_size();
+        let message = NativeResult::value_of(id, value);
+        let bytes = message.size();
         if bytes > MAX_MESSAGE_BYTES {
             return self.reject(id, "protocol", "Native result exceeds the message limit", false);
         }
@@ -124,7 +115,7 @@ impl Responder {
 
     pub fn reject(&self, id: u64, kind: &str, message: &str, retryable: bool) -> bool {
         let result = NativeResult::error(id, kind, message, retryable);
-        let bytes = result.encoded_size();
+        let bytes = result.size();
         self.complete(result, bytes)
     }
 
@@ -193,63 +184,47 @@ pub trait NativeSession {
     fn cancel(&mut self, id: u64) -> bool;
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Posted {
-    r#type: String,
-    id: u64,
-    module: Option<String>,
-    operation: Option<String>,
-    #[serde(default)]
-    payload: Value,
-    timeout_ms: Option<u64>,
-    controller: Option<Value>,
-    #[serde(default)]
-    binary: bool,
-}
-
 /// Returns true if the message was handled without forwarding to the platform.
-pub(crate) fn intercept(requests: &Requests, message: &str) -> bool {
-    if !message.starts_with(r#"{"type":"call""#) && !message.starts_with(r#"{"type":"cancel""#) {
-        return false;
-    }
-    let Ok(posted) = serde_json::from_str::<Posted>(message) else {
+pub(crate) fn intercept(requests: &Requests, message: &Value) -> bool {
+    let Some(id) = message.get("id").and_then(Value::as_u64) else {
         return false;
     };
-    match posted.r#type.as_str() {
-        "cancel" => {
-            let owned = requests.responder.pending.lock().unwrap().remove(&posted.id).is_some();
-            if owned { requests.session.borrow_mut().cancel(posted.id); }
+    let text = |name| message.get(name).and_then(Value::as_str);
+    match text("type") {
+        Some("cancel") => {
+            let owned = requests.responder.pending.lock().unwrap().remove(&id).is_some();
+            if owned { requests.session.borrow_mut().cancel(id); }
             owned
         }
-        "call" if posted.controller.is_none() && !posted.binary => {
-            let (Some(module), Some(operation)) = (posted.module, posted.operation) else {
+        Some("call") if message["controller"].is_null() && message["binary"] != Value::Bool(true) => {
+            let (Some(module), Some(operation)) = (text("module"), text("operation")) else {
                 return false;
             };
-            let timeout = Duration::from_millis(posted.timeout_ms.unwrap_or(30_000).clamp(1, 2_147_483_647));
+            let timeout = message.get("timeoutMs").and_then(Value::as_u64).unwrap_or(30_000).clamp(1, 2_147_483_647);
+            let timeout = Duration::from_millis(timeout);
             let failure = {
                 let mut pending = requests.responder.pending.lock().unwrap();
-                if posted.id == 0 || posted.id > 9_007_199_254_740_991 || pending.contains_key(&posted.id) {
+                if id == 0 || id > 9_007_199_254_740_991 || pending.contains_key(&id) {
                     Some(("protocol", "Invalid native request ID", false))
                 } else if pending.len() >= 256 {
                     Some(("busy", "Too many pending native requests", true))
                 } else {
-                    pending.insert(posted.id, Instant::now() + timeout);
+                    pending.insert(id, Instant::now() + timeout);
                     None
                 }
             };
             if let Some((kind, message, retryable)) = failure {
-                requests.responder.send_result(NativeResult::error(posted.id, kind, message, retryable));
+                requests.responder.send_result(NativeResult::error(id, kind, message, retryable));
                 return true;
             }
             let handled = requests.session.borrow_mut().call(NativeCall {
-                id: posted.id,
-                module,
-                operation,
-                payload: posted.payload,
+                id,
+                module: module.to_owned(),
+                operation: operation.to_owned(),
+                payload: message["payload"].clone(),
                 timeout,
             });
-            if !handled { requests.responder.pending.lock().unwrap().remove(&posted.id); }
+            if !handled { requests.responder.pending.lock().unwrap().remove(&id); }
             handled
         }
         _ => false,

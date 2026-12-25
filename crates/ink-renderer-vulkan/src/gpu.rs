@@ -1,9 +1,12 @@
 //! Vulkan resources and presentation. Frames complete before shared resources are reused.
-use anyhow::{Context, Result, anyhow, ensure};
 use ash::{Entry, vk};
+use ink_error::{Context, Error, Result, ensure};
 
 use crate::glyph_atlas::MaskUpload;
 
+// Offscreen targets, which only tests use, call functions the linked tables leave out.
+#[cfg(all(target_os = "android", not(feature = "offscreen")))]
+mod linked;
 #[cfg(feature = "offscreen")]
 mod offscreen;
 use std::{
@@ -46,8 +49,32 @@ pub struct UploadPerf {
     pub staging_buffer_capacity_bytes: u64,
 }
 
-pub fn surface_lost(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_SURFACE_LOST_KHR)
+pub fn surface_lost(error: &ink_error::Error) -> bool {
+    error.downcast_ref::<VulkanError>().is_some_and(|error| error.0 == vk::Result::ERROR_SURFACE_LOST_KHR)
+}
+
+/// A Vulkan result code, which errors carry as a number: ash's own result spells every one out
+/// twice over, which a release library need not.
+struct VulkanError(vk::Result);
+impl std::fmt::Display for VulkanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "VkResult {}", self.0.as_raw())
+    }
+}
+impl std::fmt::Debug for VulkanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, formatter)
+    }
+}
+impl std::error::Error for VulkanError {}
+ink_error::causes!(VulkanError);
+trait Checked<T> {
+    fn vk(self) -> Result<T, VulkanError>;
+}
+impl<T> Checked<T> for ash::prelude::VkResult<T> {
+    fn vk(self) -> Result<T, VulkanError> {
+        self.map_err(VulkanError)
+    }
 }
 pub struct SurfaceConfiguration {
     pub width: u32,
@@ -179,6 +206,13 @@ impl From<Entry> for VulkanEntry {
         }
     }
 }
+fn system_entry() -> Result<VulkanEntry> {
+    #[cfg(target_os = "android")]
+    let entry = Entry::linked();
+    #[cfg(not(target_os = "android"))]
+    let entry = unsafe { Entry::load() }.map_err(|error| ink_error::error!("load Vulkan: {error}"))?;
+    Ok(entry.into())
+}
 impl Drop for Core {
     fn drop(&mut self) {
         unsafe {
@@ -246,7 +280,7 @@ impl SharedDevice {
             };
             let portability = !presentable
                 && entry
-                    .enumerate_instance_extension_properties(None)?
+                    .enumerate_instance_extension_properties(None).vk()?
                     .iter()
                     .any(|extension| {
                         extension.extension_name_as_c_str().ok()
@@ -255,22 +289,23 @@ impl SharedDevice {
             if portability {
                 extensions.push(ash::khr::portability_enumeration::NAME.as_ptr());
             }
-            let instance = entry.create_instance(
-                &vk::InstanceCreateInfo::default()
-                    .application_info(&app)
-                    .flags(if portability {
-                        vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR
-                    } else {
-                        vk::InstanceCreateFlags::empty()
-                    })
-                    .enabled_extension_names(&extensions),
-                None,
-            )?;
+            let info = vk::InstanceCreateInfo::default()
+                .application_info(&app)
+                .flags(if portability {
+                    vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR
+                } else {
+                    vk::InstanceCreateFlags::empty()
+                })
+                .enabled_extension_names(&extensions);
+            #[cfg(all(target_os = "android", not(feature = "offscreen")))]
+            let instance = linked::instance(entry, &info).vk()?;
+            #[cfg(any(not(target_os = "android"), feature = "offscreen"))]
+            let instance = entry.create_instance(&info, None).vk()?;
             drop(instance_span);
             let device_span = crate::StartupSpan::new("device");
             let cleanup_instance = Cleanup(Some(|| instance.destroy_instance(None)));
             let mut choice = None;
-            for physical in instance.enumerate_physical_devices()? {
+            for physical in instance.enumerate_physical_devices().vk()? {
                 if instance.get_physical_device_properties(physical).api_version < vk::API_VERSION_1_1 {
                     continue;
                 }
@@ -285,7 +320,7 @@ impl SharedDevice {
                 }
             }
             let (physical, family) = choice.context("no Vulkan presentation queue")?;
-            let supported = instance.enumerate_device_extension_properties(physical)?;
+            let supported = instance.enumerate_device_extension_properties(physical).vk()?;
             let has = |name: &std::ffi::CStr| supported.iter().any(|extension| extension.extension_name_as_c_str().ok() == Some(name));
             let mut extensions = if presentable {
                 vec![ash::khr::swapchain::NAME.as_ptr()]
@@ -303,15 +338,17 @@ impl SharedDevice {
             let pipeline_feedback = has(ash::ext::pipeline_creation_feedback::NAME);
             #[cfg(feature = "presentation-timing")]
             if pipeline_feedback { extensions.push(ash::ext::pipeline_creation_feedback::NAME.as_ptr()); }
-            let device = instance.create_device(
-                physical,
-                &vk::DeviceCreateInfo::default()
-                    .queue_create_infos(&[vk::DeviceQueueCreateInfo::default()
-                        .queue_family_index(family)
-                        .queue_priorities(&[1.])])
-                    .enabled_extension_names(&extensions),
-                None,
-            )?;
+            let priorities = [1.];
+            let queues = [vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(family)
+                .queue_priorities(&priorities)];
+            let info = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&queues)
+                .enabled_extension_names(&extensions);
+            #[cfg(all(target_os = "android", not(feature = "offscreen")))]
+            let device = linked::device(&instance, physical, &info).vk()?;
+            #[cfg(any(not(target_os = "android"), feature = "offscreen"))]
+            let device = instance.create_device(physical, &info, None).vk()?;
             drop(device_span);
             cleanup_instance.disarm();
             Ok(Self {
@@ -791,6 +828,12 @@ impl Device {
         }
     }
 
+    /// Whether textures wait for pixels that no frame has shown.
+    pub fn take_texture_changes(&self) -> bool {
+        // The next frame drawn takes them.
+        !self.1.lock().unwrap().commands.is_empty()
+    }
+
     fn prepare_uploads(
         &self,
         reusable: &mut UploadStaging,
@@ -1016,63 +1059,29 @@ impl Device {
     }
     /// Serialised pipeline cache, for reuse by a later process.
     pub fn pipeline_cache_data(&self) -> Result<Vec<u8>> {
-        Ok(unsafe { self.0.device.get_pipeline_cache_data(self.0.pipeline_cache)? })
+        Ok(unsafe { self.0.device.get_pipeline_cache_data(self.0.pipeline_cache).vk()? })
     }
     pub fn pipeline(&self, format: TextureFormat, kind: PipelineKind) -> Result<RenderPipeline> {
         unsafe {
             let d = &self.0.device;
-            let (vs, fs, vname, fname) = match kind {
-                PipelineKind::Quad => (
-                    include_bytes!(concat!(env!("OUT_DIR"), "/quad_vertex.spv")).as_slice(),
-                    include_bytes!(concat!(env!("OUT_DIR"), "/quad_fragment.spv")).as_slice(),
-                    c"quad_vertex",
-                    c"quad_fragment",
-                ),
-                PipelineKind::Text => (
-                    include_bytes!(concat!(env!("OUT_DIR"), "/text_vertex.spv")).as_slice(),
-                    include_bytes!(concat!(env!("OUT_DIR"), "/text_fragment.spv")).as_slice(),
-                    c"text_vertex",
-                    c"text_fragment",
-                ),
-                PipelineKind::Line => (
-                    include_bytes!(concat!(env!("OUT_DIR"), "/line_vertex.spv")).as_slice(),
-                    include_bytes!(concat!(env!("OUT_DIR"), "/line_fragment.spv")).as_slice(),
-                    c"line_vertex",
-                    c"line_fragment",
-                ),
-            };
             // Every instance attribute is a vec4.
-            let attributes = match kind {
-                PipelineKind::Quad => 2,
-                PipelineKind::Text => 4,
-                PipelineKind::Line => 4,
+            let (shader, vname, fname, attributes): (&[u32], _, _, _) = match kind {
+                PipelineKind::Quad => (include!(concat!(env!("OUT_DIR"), "/quad.rs")), c"quad_vertex", c"quad_fragment", 2),
+                PipelineKind::Text => (include!(concat!(env!("OUT_DIR"), "/text.rs")), c"text_vertex", c"text_fragment", 4),
+                PipelineKind::Line => (include!(concat!(env!("OUT_DIR"), "/line.rs")), c"line_vertex", c"line_fragment", 4),
             };
-            let words = |bytes: &[u8]| {
-                bytes
-                    .chunks_exact(4)
-                    .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
-                    .collect::<Vec<_>>()
-            };
-            let vertex = d.create_shader_module(
-                &vk::ShaderModuleCreateInfo::default().code(&words(vs)),
-                None,
-            )?;
-            let _vertex = Cleanup(Some(|| d.destroy_shader_module(vertex, None)));
-            let fragment = d.create_shader_module(
-                &vk::ShaderModuleCreateInfo::default().code(&words(fs)),
-                None,
-            )?;
-            let _fragment = Cleanup(Some(|| d.destroy_shader_module(fragment, None)));
+            let module = d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(shader), None).vk()?;
+            let _module = Cleanup(Some(|| d.destroy_shader_module(module, None)));
             let pass = render_pass(d, format)?;
             let _pass = Cleanup(Some(|| d.destroy_render_pass(pass, None)));
             let stages = [
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::VERTEX)
-                    .module(vertex)
+                    .module(module)
                     .name(vname),
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::FRAGMENT)
-                    .module(fragment)
+                    .module(module)
                     .name(fname),
             ];
             let binding = [vk::VertexInputBindingDescription {
@@ -1143,7 +1152,7 @@ impl Device {
                 for pipeline in pipelines {
                     d.destroy_pipeline(pipeline, None);
                 }
-                anyhow!("graphics pipeline: {error:?}")
+                Error::from(VulkanError(error)).context("graphics pipeline")
             })?[0];
             Ok(RenderPipeline {
                 core: self.0.clone(),
@@ -1200,7 +1209,7 @@ fn render_pass_layout(
                 .subpasses(&subpass)
                 .dependencies(&dependencies),
             None,
-        )?)
+        ).vk()?)
     }
 }
 
@@ -1233,7 +1242,7 @@ impl GpuTiming {
                     .query_type(vk::QueryType::TIMESTAMP)
                     .query_count(2),
                 None,
-            )?;
+            ).vk()?;
             Ok(Some(Self {
                 core,
                 pool,
@@ -1250,7 +1259,7 @@ impl GpuTiming {
                 0,
                 &mut ticks,
                 vk::QueryResultFlags::TYPE_64,
-            )?;
+            ).vk()?;
         }
         Ok(((ticks[1].wrapping_sub(ticks[0]) & self.mask) as f64 * self.period) as u64)
     }
@@ -1319,14 +1328,14 @@ const PRESENT_FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
 impl Surface {
     pub fn prepare(pipeline_cache: &[u8]) -> Result<Self> {
         unsafe {
-            Self::create(Entry::load().context("load Vulkan")?.into(), Presentation::Detached, 1, 1, pipeline_cache)
+            Self::create(system_entry()?, Presentation::Detached, 1, 1, pipeline_cache)
         }
     }
 
     pub unsafe fn new(window: *mut c_void, width: u32, height: u32, pipeline_cache: &[u8]) -> Result<Self> {
         unsafe {
             Self::create(
-                Entry::load().context("load Vulkan")?.into(),
+                system_entry()?,
                 Presentation::Window(window),
                 width,
                 height,
@@ -1349,10 +1358,10 @@ impl Surface {
             let surface = self.android.create_android_surface(
                 &vk::AndroidSurfaceCreateInfoKHR::default().window(window.cast()),
                 None,
-            )?;
+            ).vk()?;
             let compatible = (|| -> Result<()> {
                 ensure!(
-                    self.loader.get_physical_device_surface_support(self.core.physical, self.core.family, surface)?,
+                    self.loader.get_physical_device_surface_support(self.core.physical, self.core.family, surface).vk()?,
                     "Vulkan queue cannot present to this window"
                 );
                 // Android's loader always offers R8G8B8A8 sRGB windows. Querying makes it probe
@@ -1361,7 +1370,7 @@ impl Surface {
                     return Ok(());
                 }
                 ensure!(
-                    self.loader.get_physical_device_surface_formats(self.core.physical, surface)?.iter()
+                    self.loader.get_physical_device_surface_formats(self.core.physical, surface).vk()?.iter()
                         .any(|f| f.format == self.format && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR),
                     "window does not support the prepared sRGB format"
                 );
@@ -1422,77 +1431,64 @@ impl Surface {
             let (physical, family, queue, memory) = (shared.physical, shared.family, shared.queue, shared.memory);
             #[cfg(feature = "presentation-timing")]
             let (has_display_timing, pipeline_feedback) = (shared.display_timing, shared.pipeline_feedback);
-            let loader = ash::khr::surface::Instance::new(entry, &instance);
-            let android = ash::khr::android_surface::Instance::new(entry, &instance);
-            let surface = if let Some(window) = window {
-                android.create_android_surface(
-                    &vk::AndroidSurfaceCreateInfoKHR::default().window(window.cast()),
-                    None,
-                )?
-            } else {
-                vk::SurfaceKHR::null()
+            // Every handle starts null, which Vulkan ignores when destroying, and is stored as soon
+            // as it exists: dropping these after a failure releases whatever had been created.
+            let mut core = Core {
+                shared: shared.clone(),
+                device: device.clone(),
+                physical,
+                family,
+                queue,
+                memory,
+                pipeline_cache: vk::PipelineCache::null(),
+                #[cfg(feature = "presentation-timing")]
+                pipeline_feedback,
+                commands: vk::CommandPool::null(),
+                upload: vk::CommandBuffer::null(),
+                descriptors: vk::DescriptorPool::null(),
+                uniform_layout: vk::DescriptorSetLayout::null(),
+                texture_layout: vk::DescriptorSetLayout::null(),
+                pipeline_layout: vk::PipelineLayout::null(),
+                sampler: vk::Sampler::null(),
             };
-            let cleanup_surface = Cleanup(Some(|| {
-                if surface != vk::SurfaceKHR::null() {
-                    loader.destroy_surface(surface, None);
-                }
-            }));
-            if surface != vk::SurfaceKHR::null() {
-                ensure!(loader.get_physical_device_surface_support(physical, family, surface)?, "Vulkan queue cannot present to this window");
-            }
-            let commands = device.create_command_pool(
+            core.commands = device.create_command_pool(
                 &vk::CommandPoolCreateInfo::default()
                     .queue_family_index(family)
                     .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
                 None,
-            )?;
-            let cleanup_commands = Cleanup(Some(|| device.destroy_command_pool(commands, None)));
+            ).vk()?;
             let buffers = device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(commands)
+                    .command_pool(core.commands)
                     .level(vk::CommandBufferLevel::PRIMARY)
                     .command_buffer_count(2),
-            )?;
-            let uniform_layout = device.create_descriptor_set_layout(
-                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&[
-                    vk::DescriptorSetLayoutBinding::default()
-                        .binding(0)
-                        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
-                        .descriptor_count(1)
-                        .stage_flags(vk::ShaderStageFlags::VERTEX),
-                ]),
-                None,
-            )?;
-            let cleanup_uniform_layout = Cleanup(Some(|| {
-                device.destroy_descriptor_set_layout(uniform_layout, None)
-            }));
-            let texture_layout = device.create_descriptor_set_layout(
-                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&[
-                    vk::DescriptorSetLayoutBinding::default()
-                        .binding(0)
-                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
-                        .descriptor_count(1)
-                        .stage_flags(vk::ShaderStageFlags::FRAGMENT),
-                    vk::DescriptorSetLayoutBinding::default()
-                        .binding(1)
-                        .descriptor_type(vk::DescriptorType::SAMPLER)
-                        .descriptor_count(1)
-                        .stage_flags(vk::ShaderStageFlags::FRAGMENT),
-                ]),
-                None,
-            )?;
-            let cleanup_texture_layout = Cleanup(Some(|| {
-                device.destroy_descriptor_set_layout(texture_layout, None)
-            }));
-            let pipeline_layout = device.create_pipeline_layout(
+            ).vk()?;
+            core.upload = buffers[0];
+            let set_layout = |bindings: &[(vk::DescriptorType, vk::ShaderStageFlags)]| {
+                let bindings: Vec<_> = bindings
+                    .iter()
+                    .zip(0..)
+                    .map(|(&(kind, stage), binding)| {
+                        vk::DescriptorSetLayoutBinding::default()
+                            .binding(binding)
+                            .descriptor_type(kind)
+                            .descriptor_count(1)
+                            .stage_flags(stage)
+                    })
+                    .collect();
+                device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)
+            };
+            core.uniform_layout = set_layout(&[(vk::DescriptorType::UNIFORM_BUFFER, vk::ShaderStageFlags::VERTEX)]).vk()?;
+            core.texture_layout = set_layout(&[
+                (vk::DescriptorType::SAMPLED_IMAGE, vk::ShaderStageFlags::FRAGMENT),
+                (vk::DescriptorType::SAMPLER, vk::ShaderStageFlags::FRAGMENT),
+            ]).vk()?;
+            core.pipeline_layout = device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()
-                    .set_layouts(&[uniform_layout, texture_layout]),
+                    .set_layouts(&[core.uniform_layout, core.texture_layout]),
                 None,
-            )?;
-            let cleanup_pipeline_layout = Cleanup(Some(|| {
-                device.destroy_pipeline_layout(pipeline_layout, None)
-            }));
-            let descriptors = device.create_descriptor_pool(
+            ).vk()?;
+            core.descriptors = device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
                     .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
                     .max_sets(4096)
@@ -1511,10 +1507,8 @@ impl Surface {
                         },
                     ]),
                 None,
-            )?;
-            let cleanup_descriptors =
-                Cleanup(Some(|| device.destroy_descriptor_pool(descriptors, None)));
-            let sampler = device.create_sampler(
+            ).vk()?;
+            core.sampler = device.create_sampler(
                 &vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
                     .min_filter(vk::Filter::LINEAR)
@@ -1522,95 +1516,33 @@ impl Surface {
                     .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
                     .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE),
                 None,
-            )?;
-            let cleanup_sampler = Cleanup(Some(|| device.destroy_sampler(sampler, None)));
+            ).vk()?;
             // Drivers ignore incompatible cache data and start empty.
             crate::startup_marker(if pipeline_cache.is_empty() { "pipeline_cache=miss" } else { "pipeline_cache=provided" });
-            let cache = device.create_pipeline_cache(
+            core.pipeline_cache = device.create_pipeline_cache(
                 &vk::PipelineCacheCreateInfo::default().initial_data(pipeline_cache),
                 None,
-            )?;
-            let cleanup_cache = Cleanup(Some(|| device.destroy_pipeline_cache(cache, None)));
-            let acquired = device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?;
-            let cleanup_acquired = Cleanup(Some(|| device.destroy_semaphore(acquired, None)));
-            let fence = device.create_fence(
-                &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
-                None,
-            )?;
-            let cleanup_fence = Cleanup(Some(|| device.destroy_fence(fence, None)));
-            let swap = ash::khr::swapchain::Device::new(&instance, &device);
-            #[cfg(feature = "presentation-timing")]
-            let display_timing = has_display_timing
-                .then(|| ash::google::display_timing::Device::new(&instance, &device));
-            let format = if window.is_some() {
-                let formats = loader.get_physical_device_surface_formats(physical, surface)?;
-                [PRESENT_FORMAT, vk::Format::B8G8R8A8_SRGB]
-                    .into_iter()
-                    .find(|format| formats.iter().any(|f| f.format == *format))
-                    .context("surface needs an sRGB format")?
-            } else {
-                PRESENT_FORMAT
-            };
-            let pass = render_pass_layout(
-                &device,
-                format,
-                if presentable {
-                    vk::ImageLayout::PRESENT_SRC_KHR
-                } else {
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL
-                },
-                false,
-            )?;
-            let cleanup_pass = Cleanup(Some(|| device.destroy_render_pass(pass, None)));
-            cleanup_pass.disarm();
-            cleanup_fence.disarm();
-            cleanup_acquired.disarm();
-            cleanup_sampler.disarm();
-            cleanup_cache.disarm();
-            cleanup_descriptors.disarm();
-            cleanup_pipeline_layout.disarm();
-            cleanup_texture_layout.disarm();
-            cleanup_uniform_layout.disarm();
-            cleanup_commands.disarm();
-            cleanup_surface.disarm();
-            let core = Arc::new(Core {
-                shared: shared.clone(),
-                device,
-                physical,
-                family,
-                queue,
-                memory,
-                pipeline_cache: cache,
-                #[cfg(feature = "presentation-timing")]
-                pipeline_feedback,
-                commands,
-                upload: buffers[0],
-                descriptors,
-                uniform_layout,
-                texture_layout,
-                pipeline_layout,
-                sampler,
-            });
+            ).vk()?;
             let mut s = Self {
                 #[cfg(feature = "offscreen")]
                 target: None,
-                core,
-                loader,
-                android,
-                swap,
-                surface,
+                core: Arc::new(core),
+                loader: ash::khr::surface::Instance::new(entry, &instance),
+                android: ash::khr::android_surface::Instance::new(entry, &instance),
+                swap: ash::khr::swapchain::Device::new(&instance, &device),
+                surface: vk::SurfaceKHR::null(),
                 windowless: !presentable,
                 chain: vk::SwapchainKHR::null(),
-                format,
+                format: PRESENT_FORMAT,
                 extent: vk::Extent2D::default(),
                 views: vec![],
                 frames: vec![],
-                pass,
+                pass: vk::RenderPass::null(),
                 resume_pass: None,
                 command: buffers[1],
-                acquired,
+                acquired: vk::Semaphore::null(),
                 rendered: vec![],
-                fence,
+                fence: vk::Fence::null(),
                 submitted: false,
                 uploads: None,
                 stream_uploads: Vec::new(),
@@ -1624,10 +1556,38 @@ impl Surface {
                 #[cfg(feature = "perf")]
                 upload_perf: UploadPerf::default(),
                 #[cfg(feature = "presentation-timing")]
-                display_timing,
+                display_timing: has_display_timing
+                    .then(|| ash::google::display_timing::Device::new(&instance, &device)),
                 #[cfg(feature = "presentation-timing")]
                 present_id: 0,
             };
+            if let Some(window) = window {
+                s.surface = s.android.create_android_surface(
+                    &vk::AndroidSurfaceCreateInfoKHR::default().window(window.cast()),
+                    None,
+                ).vk()?;
+                ensure!(s.loader.get_physical_device_surface_support(physical, family, s.surface).vk()?, "Vulkan queue cannot present to this window");
+                let formats = s.loader.get_physical_device_surface_formats(physical, s.surface).vk()?;
+                s.format = [PRESENT_FORMAT, vk::Format::B8G8R8A8_SRGB]
+                    .into_iter()
+                    .find(|format| formats.iter().any(|f| f.format == *format))
+                    .context("surface needs an sRGB format")?;
+            }
+            s.acquired = device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None).vk()?;
+            s.fence = device.create_fence(
+                &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
+                None,
+            ).vk()?;
+            s.pass = render_pass_layout(
+                &device,
+                s.format,
+                if presentable {
+                    vk::ImageLayout::PRESENT_SRC_KHR
+                } else {
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL
+                },
+                false,
+            )?;
             #[cfg(feature = "perf")]
             {
                 s.timing = GpuTiming::new(s.core.clone(), family)?;
@@ -1646,7 +1606,7 @@ impl Surface {
         let Some(timing) = &self.display_timing else {
             return Ok(None);
         };
-        let times = unsafe { timing.get_past_presentation_timing(self.chain)? };
+        let times = unsafe { timing.get_past_presentation_timing(self.chain).vk()? };
         Ok(Some(
             times
                 .into_iter()
@@ -1660,6 +1620,10 @@ impl Surface {
     pub fn resize(&mut self, w: u32, h: u32) {
         self.requested = [w, h];
         self.dirty = true;
+    }
+    /// Whether the next frame needs a new swapchain, and so has to be drawn.
+    pub fn outdated(&self) -> bool {
+        self.dirty
     }
     unsafe fn clear_chain(&mut self) {
         unsafe {
@@ -1685,13 +1649,13 @@ impl Surface {
             if self.windowless {
                 return self.recreate_offscreen();
             }
-            anyhow::bail!("Vulkan surface is detached");
+            ink_error::bail!("Vulkan surface is detached");
         }
         unsafe {
-            self.core.wait_idle()?;
+            self.core.wait_idle().vk()?;
             let caps = self
                 .loader
-                .get_physical_device_surface_capabilities(self.core.physical, self.surface)?;
+                .get_physical_device_surface_capabilities(self.core.physical, self.surface).vk()?;
             // Android reports the window's previous buffer size here until a buffer of the new size
             // is queued, and accepts any size in range, so use the size from the last resize.
             let fixed = caps.min_image_extent.width == caps.max_image_extent.width
@@ -1740,9 +1704,9 @@ impl Surface {
                     .present_mode(vk::PresentModeKHR::FIFO)
                     .clipped(true),
                 None,
-            )?;
+            ).vk()?;
             self.extent = extent;
-            for image in self.swap.get_swapchain_images(self.chain)? {
+            for image in self.swap.get_swapchain_images(self.chain).vk()? {
                 let view = self.core.device.create_image_view(
                     &vk::ImageViewCreateInfo::default()
                         .image(image)
@@ -1750,7 +1714,7 @@ impl Surface {
                         .format(self.format)
                         .subresource_range(colour_range()),
                     None,
-                )?;
+                ).vk()?;
                 self.views.push(view);
                 self.frames.push(
                     self.core.device.create_framebuffer(
@@ -1761,12 +1725,12 @@ impl Surface {
                             .height(extent.height)
                             .layers(1),
                         None,
-                    )?,
+                    ).vk()?,
                 );
                 self.rendered.push(
                     self.core
                         .device
-                        .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?,
+                        .create_semaphore(&vk::SemaphoreCreateInfo::default(), None).vk()?,
                 );
             }
             self.dirty = false;
@@ -1775,7 +1739,7 @@ impl Surface {
     }
 
     pub fn frame_ready(&self) -> Result<bool> {
-        Ok(!self.submitted || unsafe { self.core.device.get_fence_status(self.fence)? })
+        Ok(!self.submitted || unsafe { self.core.device.get_fence_status(self.fence).vk()? })
     }
 
     #[cfg(feature = "perf")]
@@ -1798,7 +1762,7 @@ impl Surface {
             unsafe {
                 self.core
                     .device
-                    .wait_for_fences(&[self.fence], true, u64::MAX)?;
+                    .wait_for_fences(&[self.fence], true, u64::MAX).vk()?;
             }
             self.submitted = false;
             self.uploads = None;
@@ -1838,17 +1802,17 @@ impl Surface {
                         self.dirty = true;
                         return Ok(None);
                     }
-                    Err(e) => return Err(anyhow::Error::new(e).context("acquire surface")),
+                    Err(e) => return Err(Error::from(VulkanError(e)).context("acquire surface")),
                 }
             };
             self.dirty = suboptimal;
             let d = &self.core.device;
-            d.reset_command_buffer(self.command, vk::CommandBufferResetFlags::empty())?;
+            d.reset_command_buffer(self.command, vk::CommandBufferResetFlags::empty()).vk()?;
             d.begin_command_buffer(
                 self.command,
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-            )?;
+            ).vk()?;
             let clear = if light { 1. } else { 0. };
             #[cfg(feature = "perf")]
             if let Some(timing) = &self.timing {
@@ -2048,8 +2012,8 @@ impl RenderPass<'_> {
                     1,
                 );
             }
-            d.end_command_buffer(s.command)?;
-            d.reset_fences(&[s.fence])?;
+            d.end_command_buffer(s.command).vk()?;
+            d.reset_fences(&[s.fence]).vk()?;
             #[cfg(feature = "perf")]
             let submit_trace = ink_core::PerfTraceSection::new(b"Ink vkQueueSubmit\0");
             let commands = [s.core.upload, s.command];
@@ -2064,7 +2028,7 @@ impl RenderPass<'_> {
                     s.core.queue,
                     &[vk::SubmitInfo::default().command_buffers(commands)],
                     s.fence,
-                )?;
+                ).vk()?;
                 s.submitted = true;
                 return Ok(true);
             }
@@ -2076,7 +2040,7 @@ impl RenderPass<'_> {
                     .command_buffers(commands)
                     .signal_semaphores(&[s.rendered[self.index as usize]])],
                 s.fence,
-            )?;
+            ).vk()?;
             #[cfg(feature = "perf")]
             drop(submit_trace);
             s.submitted = true;
@@ -2119,7 +2083,7 @@ impl RenderPass<'_> {
                     s.dirty = true;
                     Ok(false)
                 }
-                Err(e) => Err(anyhow::Error::new(e).context("present surface")),
+                Err(e) => Err(Error::from(VulkanError(e)).context("present surface")),
             }
         }
     }

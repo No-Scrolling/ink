@@ -27,11 +27,17 @@ class ContractInstrumentation : Instrumentation() {
             }
         }
         PermissionContracts(this).run(test)
+        NotificationContracts(this).run(test)
         PushContracts(this).run(test)
         ToolManagerContracts(targetContext).run(test)
         VibrationContracts(this).run(test)
         ContactsContracts(this).run(test)
+        TextEditorContracts(this).run(test)
+        AudioContracts(this).run(test)
         ContractTests(targetContext).run(test)
+        CodeContracts(this).run(test)
+        WebSocketContracts().run(test)
+        IntlContracts(this).run(test)
         AudioPlaybackContracts(this).run(test)
         finish(Activity.RESULT_OK, Bundle().apply {
             putString("ink.summary", JSONObject().put("passed", passed).put("failures", JSONArray(failures)).toString())

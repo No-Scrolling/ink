@@ -6,32 +6,16 @@ const app = urls.get("app");
 const assets = new URL("ink-assets/", app).href;
 let nextId = 1;
 
+// The page passes the app's values on to the engine as JSON.
 self.__inkCommit = batch => {
-  const operations = batch.map(operation => {
-    if (operation.op === "canvaspath" && operation.points) {
-      const { points } = operation;
-      return {
-        ...operation,
-        points: Array.from({ length: points.length / 2 }, (_, index) =>
-          [points[index * 2], points[index * 2 + 1]]),
-      };
-    }
-    const { changes } = operation;
-    if (operation.op !== "text" || !changes) return operation;
-    // The engine's JSON protocol uses separate arrays for text IDs and values.
-    const ids = [], values = [];
-    for (let index = 0; index < changes.length; index += 2) {
-      ids.push(changes[index]);
-      values.push(changes[index + 1]);
-    }
-    return { op: "text", ids, values };
-  });
+  const operations = batch.map(operation => operation.op === "canvaspath" && operation.points
+    ? { ...operation, points: Array.from(operation.points) } : operation);
   postMessage({ type: "commit", batch: JSON.stringify(operations) });
 };
-self.__inkPost = message => postMessage({ type: "post", message });
-self.__inkPostBytes = (message, bytes) => {
+self.__inkPost = value => postMessage({ type: "post", message: JSON.stringify(value) });
+self.__inkPostBytes = (value, bytes) => {
   const copy = bytes.slice();
-  postMessage({ type: "post", message, bytes: copy }, [copy.buffer]);
+  postMessage({ type: "post", message: JSON.stringify(value), bytes: copy }, [copy.buffer]);
 };
 self.__inkNextId = () => nextId++;
 self.__inkIsProxy = () => false;
@@ -48,7 +32,7 @@ self.addEventListener("error", event => report(event.error ?? event.message));
 self.addEventListener("unhandledrejection", event => report(event.reason));
 
 self.onmessage = ({ data }) => {
-  if (data.type === "receive") self.__inkReceive(data.source, data.bytes);
+  if (data.type === "receive") self.__inkReceive(JSON.parse(data.source), data.bytes);
   else if (data.type === "refresh") importScripts(data.source);
 };
 

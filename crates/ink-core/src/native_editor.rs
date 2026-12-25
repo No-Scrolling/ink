@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::{Value, json};
+use ink_protocol::{Value, json};
 
 fn byte_offset(text: &str, utf16: usize) -> Option<usize> {
     let mut units = 0;
@@ -24,36 +24,36 @@ impl Engine {
             return String::new();
         };
         let rect = input.text_rect;
-        let placeholder = match self.text_input_node(state).map(|node| &node.kind) {
+        let placeholder = match self.text_input_node(state).map(|node| &*node.kind) {
             #[cfg(feature = "text-input")]
             Some(NodeKind::TextInput { placeholder, .. }) => placeholder.as_str(),
             _ => "",
         };
         let y = rect.y + if input.scrolling { self.scroll_origin - self.scroll_offset } else { 0.0 };
         let font_size = self.scaled_font(TEXT_INPUT_TEXT_SIZE).round();
-        let font = self.font.as_scaled(PxScale::from(font_size));
         let hint = self.scene.colour(Colour::MUTED);
         let srgb = |linear: f32| {
             let value = if linear <= 0.0031308 { linear * 12.92 } else { 1.055 * linear.powf(1.0 / 2.4) - 0.055 };
             (value * 255.0).round() as u32
         };
         let hint_colour = 0xff000000 | srgb(hint.red) << 16 | srgb(hint.green) << 8 | srgb(hint.blue);
-        json!({
-            "id": state.0,
-            "text": text,
-            "placeholder": placeholder,
-            "hintColour": hint_colour as i32,
-            "cursor": text[..text_cursor_boundary(text, self.focused_input_cursor)].encode_utf16().count(),
-            "nativeEditor": self.native_editor_state == Some(state),
-            "editor": {
-                "x": rect.x, "y": y, "width": rect.width, "height": rect.height,
-                "fontSize": font_size
-                    * self.font.units_per_em().unwrap_or(self.font.height_unscaled()) / self.font.height_unscaled(),
-                "lineHeight": self.scaled(TEXT_INPUT_HEIGHT - TEXT_INPUT_BOTTOM_PADDING),
-                "baseline": (rect.height - font.height()) / 2.0 + font.ascent(),
-                "bottomPadding": self.scaled(TEXT_INPUT_BOTTOM_PADDING),
-            },
-        }).to_string()
+        let number = |value: f32| Value::Number(value.into());
+        json::write(&Value::object([
+            ("id", state.0.into()),
+            ("text", text.as_str().into()),
+            ("placeholder", placeholder.into()),
+            ("hintColour", (hint_colour as i32).into()),
+            ("cursor", text[..text_cursor_boundary(text, self.focused_input_cursor)].encode_utf16().count().into()),
+            ("nativeEditor", (self.native_editor_state == Some(state)).into()),
+            ("editor", Value::object([
+                ("x", number(rect.x)), ("y", number(y)), ("width", number(rect.width)), ("height", number(rect.height)),
+                ("fontSize", number(font_size
+                    * self.font.units_per_em() / self.font.height_unscaled())),
+                ("lineHeight", number(self.scaled(TEXT_INPUT_HEIGHT - TEXT_INPUT_BOTTOM_PADDING))),
+                ("baseline", number((rect.height - font_size) / 2.0 + self.font.ascent(font_size))),
+                ("bottomPadding", number(self.scaled(TEXT_INPUT_BOTTOM_PADDING))),
+            ])),
+        ]))
     }
 
     /// The focused field's caret in screen pixels, for hosts that draw it over Ink's own text.
@@ -88,7 +88,7 @@ impl Engine {
     }
 
     pub(super) fn apply_editor_update(&mut self, payload: &str) -> bool {
-        let Ok(data) = serde_json::from_str::<Value>(payload) else {
+        let Ok(data) = json::parse(payload) else {
             return false;
         };
         let Some(state) = self.focused_input else {

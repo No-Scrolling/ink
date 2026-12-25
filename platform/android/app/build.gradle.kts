@@ -1,5 +1,11 @@
+import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import com.android.build.gradle.internal.tasks.OptimizeResourcesTask
+import com.android.ide.common.signing.KeystoreHelper
+import com.android.signflinger.SignedApk
+import com.android.signflinger.SignedApkOptions
+import com.android.zipflinger.ZipArchive
+import java.io.ByteArrayOutputStream
 import org.gradle.api.tasks.Exec
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
@@ -33,20 +39,24 @@ val inkPresentationTiming = providers.environmentVariable("INK_PRESENTATION_TIMI
 val inkMemoryDiagnostics = providers.environmentVariable("INK_MEMORY_DIAGNOSTICS")
     .map { it == "1" }
     .orElse(false)
+// For builds which nobody downloads. The APK is a little larger.
+val inkQuickPackage = providers.environmentVariable("INK_QUICK_PACKAGE")
+    .map { it == "1" }
+    .orElse(false)
 val inkBenchmarkRevision = providers.environmentVariable("INK_BENCHMARK_REVISION")
     .orElse("unknown")
 val inkCapabilityCatalogueFile = repositoryRoot.file("crates/ink-compiler/capabilities-v1.json").asFile
 val inkCatalogue = JsonSlurper().parse(inkCapabilityCatalogueFile) as Map<*, *>
 val inkCapabilityCatalogue = inkCatalogue["capabilities"] as Map<*, *>
 val supportedInkCapabilities = inkCapabilityCatalogue.keys.map { it as String }.toSet()
-val inkCapabilities = providers.provider {
+val inkManifest = providers.provider {
     val source = inkCapabilitiesFile.get()
     if (!source.isFile) {
         error("Ink capability manifest does not exist: $source")
     }
     val manifest = JsonSlurper().parse(source) as? Map<*, *>
         ?: error("Ink capability manifest must be a JSON object")
-    if (manifest.keys != setOf("version", "capabilities")) {
+    if (manifest.keys != setOf("version", "capabilities", "without", "drawnFormats", "scannedFormats")) {
         error("Ink capability manifest has unknown fields")
     }
     val version = (manifest["version"] as? Number)?.toInt()
@@ -66,8 +76,14 @@ val inkCapabilities = providers.provider {
     if (unknown.isNotEmpty()) {
         error("Unknown Ink capabilities: ${unknown.joinToString(", ")}")
     }
-    names.toSet()
+    manifest
 }
+val inkCodeFormats = listOf("qr", "aztec", "data-matrix", "pdf417", "codabar", "code-39", "code-93", "code-128", "ean-8", "ean-13", "itf", "upc-a", "upc-e")
+val inkCapabilities = inkManifest.map { manifest -> (manifest["capabilities"] as List<*>).map { it as String }.toSet() }
+// Groups of elements which a release's program cannot name, for `ink-core` to leave out.
+val inkWithout = inkManifest.map { manifest -> (manifest["without"] as List<*>).joinToString(",") }
+// The barcode formats the app can draw and scan, whose writers and readers R8 keeps. `null` keeps all of them.
+fun inkFormats(use: String) = inkManifest.map { manifest -> (manifest[use] as List<*>?)?.map { it as String } ?: inkCodeFormats }
 fun inkUses(capability: String) = inkCapabilities.map { capability in it }
 val inkUsesLightSdk = inkUses("light-sdk")
 val inkUsesLightSdkRingtone = inkUses("light-sdk-ringtone")
@@ -86,11 +102,13 @@ val inkUsesCodeScanner = inkUses("code-scanner")
 val inkUsesBarcodeGenerate = inkUses("barcode-generate")
 val inkUsesImage = inkUses("image")
 val inkUsesMicrophonePermission = inkUses("microphone-permission")
-val inkUsesLocation = inkUses("location")
+val inkUsesLocationTracking = inkUses("location-tracking")
 val inkUsesNfc = inkUses("nfc")
 val inkUsesBackground = inkUses("background")
 val inkUsesConnectionsForeground = inkUses("connections-foreground")
 val inkUsesNotifications = inkUses("notifications")
+val inkUsesScheduledNotifications = inkUses("notifications-schedule")
+val inkUsesExactNotifications = inkUses("notifications-exact")
 val inkUsesOverlays = inkUses("overlays")
 val inkUsesApplicationOverlays = inkUses("overlays-application")
 val inkUsesAccessibilityOverlays = inkUses("overlays-accessibility-service")
@@ -106,12 +124,24 @@ val inkLightServerPackage = providers.gradleProperty("inkLightServerPackage").or
 val inkUsesDownloads = inkUses("downloads")
 val inkUsesMaps = inkUses("maps")
 val inkUsesFiles = inkUses("files")
-// Apps that place Android views over Ink keep a SurfaceView; others render into the window's own surface.
-val inkUsesWindowSurface = inkCapabilities.map { capabilities ->
+// Maps, videos and the camera are shown in a TextureView, which stays blank without hardware acceleration.
+val inkUsesTextureView = inkCapabilities.map { capabilities ->
     val cameraSession = ((inkCatalogue["androidCameraSources"] as Map<*, *>)["session"] as Map<*, *>)["capabilities"] as List<*>
-    listOf("maps", "text-input", "video").none(capabilities::contains) && cameraSession.none(capabilities::contains) &&
-        rootProject.findProject(":app-native") == null
+    (cameraSession + "maps" + "video").any(capabilities::contains)
 }
+// Android draws no views in a window whose surface Ink takes. An app's own Kotlin or Java can only add one with
+// one of these names, or through a library, whose code cannot be seen here.
+val inkAppAddsViews = rootProject.findProject(":app-native")?.projectDir?.walkTopDown()
+    ?.onEnter { it.name != "build" }
+    ?.filter { it.extension in setOf("kt", "java", "kts", "gradle") }
+    ?.any { file ->
+        val names = if (file.extension in setOf("kt", "java")) {
+            "\\bandroid\\.(view|widget|webkit|opengl)\\b|\\bandroidx\\b|ContentView|[wW]indow|[fF]ragment|\\bR\\.(id|layout)\\b"
+        } else "\\bdependencies\\b"
+        Regex(names).containsMatchIn(file.readText())
+    } == true
+// Apps that place views of their own over Ink keep a SurfaceView; others render into the window's own surface.
+val inkUsesWindowSurface = !inkAppAddsViews
 val inkAuthRedirectUri = providers.gradleProperty("inkAuthRedirectUri").orElse("")
 val inkLightSdkVersion = "0.2.7"
 val inkCapabilityFingerprint = inkCapabilities.map { it.sorted().joinToString(",") }
@@ -119,6 +149,13 @@ val inkPermissions = inkCapabilities.get().flatMap { name ->
     val declaration = inkCapabilityCatalogue[name] as Map<*, *>
     (declaration["permissions"] as List<*>).map { it as String }
 }.distinct().sorted()
+// MapLibre asks for these in every app, but Ink's maps work without them. Removing one takes it from
+// every library, so what the app's own native code declares stays.
+val inkUnusedPermissions = if (inkUsesMaps.get()) {
+    val native = rootProject.findProject(":app-native")?.file("src/main/AndroidManifest.xml")?.takeIf { it.isFile }?.readText().orEmpty()
+    listOf("ACCESS_WIFI_STATE", "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION").map { "android.permission.$it" }
+        .filter { it !in inkPermissions && it !in native }
+} else emptyList()
 val inkFeatures = buildList {
     if (inkUsesCameraPermission.get()) {
         add("android.hardware.camera")
@@ -130,6 +167,7 @@ val generateInkPermissionManifest by tasks.registering {
     inputs.file(inkCapabilitiesFile)
     inputs.file(inkCapabilityCatalogueFile)
     inputs.property("permissions", inkPermissions.joinToString())
+    inputs.property("unusedPermissions", inkUnusedPermissions.joinToString())
     inputs.property("features", inkFeatures.joinToString())
     inputs.property("nfc", inkUsesNfc)
     inputs.property("overlayHost", inkUsesApplicationOverlays.zip(inkUsesAccessibilityOverlays) { application, accessibility -> "$application,$accessibility" })
@@ -139,6 +177,9 @@ val generateInkPermissionManifest by tasks.registering {
         "components",
         listOf(
             inkUsesNotifications.get(),
+            inkUsesScheduledNotifications.get(),
+            inkUsesExactNotifications.get(),
+            inkUsesLocationTracking.get(),
             inkUsesLightSdkRingtone.get(),
             inkUsesLightSdkPush.get(),
             inkUsesToolManager.get(),
@@ -153,9 +194,12 @@ val generateInkPermissionManifest by tasks.registering {
         output.parentFile.mkdirs()
         output.writeText(buildString {
             appendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
-            appendLine("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">")
+            appendLine("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" xmlns:tools=\"http://schemas.android.com/tools\">")
             inkPermissions.forEach { permission ->
                 appendLine("    <uses-permission android:name=\"$permission\" />")
+            }
+            inkUnusedPermissions.forEach { permission ->
+                appendLine("    <uses-permission android:name=\"$permission\" tools:node=\"remove\" />")
             }
             inkFeatures.forEach { feature ->
                 appendLine("    <uses-feature android:name=\"$feature\" android:required=\"false\" />")
@@ -169,7 +213,7 @@ val generateInkPermissionManifest by tasks.registering {
                 inkUsesOverlays.get() ||
                 inkUsesNotifications.get() ||
                 inkUsesLightSdkRingtone.get() || inkUsesLightSdkPush.get() || inkUsesToolManager.get() ||
-                inkUsesLocation.get() || inkUsesNfc.get() || inkUsesNetwork.get() ||
+                inkUsesLocationTracking.get() || inkUsesNfc.get() || inkUsesNetwork.get() ||
                 inkUsesDownloads.get() || inkUsesFiles.get() || inkAuthRedirectUri.get().isNotEmpty()
             if (hasInkComponents) {
                 val networkSecurity = if (inkUsesLightSdkPush.get() || inkUsesNetwork.get()) {
@@ -197,9 +241,7 @@ val generateInkPermissionManifest by tasks.registering {
                 appendLine("        <service android:name=\".InkDownloadJobService\" android:exported=\"true\" android:permission=\"android.permission.BIND_JOB_SERVICE\" />")
             }
             if (inkUsesFiles.get()) {
-                appendLine("        <provider android:name=\"androidx.core.content.FileProvider\" android:authorities=\"${inkApplicationId.get()}.ink.files\" android:exported=\"false\" android:grantUriPermissions=\"true\">")
-                appendLine("            <meta-data android:name=\"android.support.FILE_PROVIDER_PATHS\" android:resource=\"@xml/ink_file_paths\" />")
-                appendLine("        </provider>")
+                appendLine("        <provider android:name=\".InkShareProvider\" android:authorities=\"${inkApplicationId.get()}.ink.files\" android:exported=\"false\" android:grantUriPermissions=\"true\" />")
             }
             if (inkAuthRedirectUri.get().isNotEmpty()) {
                 val scheme = inkAuthRedirectUri.get().substringBefore(':')
@@ -212,9 +254,7 @@ val generateInkPermissionManifest by tasks.registering {
                 appendLine("        </intent-filter></activity>")
             }
             if (inkUsesDetachedAudio.get()) {
-                appendLine("        <service android:name=\".InkAudioService\" android:exported=\"true\" android:foregroundServiceType=\"mediaPlayback\">")
-                appendLine("            <intent-filter><action android:name=\"androidx.media3.session.MediaSessionService\" /></intent-filter>")
-                appendLine("        </service>")
+                appendLine("        <service android:name=\".InkAudioService\" android:exported=\"false\" android:foregroundServiceType=\"mediaPlayback\" />")
             }
             if (inkUsesAccessibilityOverlays.get()) {
                 appendLine("        <service android:name=\"com.vandam.ink.InkAccessibilityService\" android:exported=\"true\" android:label=\"@string/app_name\" android:permission=\"android.permission.BIND_ACCESSIBILITY_SERVICE\">")
@@ -227,7 +267,7 @@ val generateInkPermissionManifest by tasks.registering {
                 appendLine("            <property android:name=\"android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE\" android:value=\"Display an interactive window over other apps at the user's request\" />")
                 appendLine("        </service>")
             }
-            if (inkUsesLocation.get()) {
+            if (inkUsesLocationTracking.get()) {
                 appendLine("        <service android:name=\"com.vandam.ink.InkLocationService\" android:exported=\"false\" android:foregroundServiceType=\"location\" />")
             }
             if (inkUsesNfc.get()) {
@@ -237,12 +277,16 @@ val generateInkPermissionManifest by tasks.registering {
                 appendLine("        </service>")
             }
             if (inkUsesNotifications.get()) {
-                appendLine("        <receiver android:name=\"com.vandam.ink.InkNotificationAlarmReceiver\" android:exported=\"false\" />")
                 appendLine("        <receiver android:name=\"com.vandam.ink.InkNotificationDismissReceiver\" android:exported=\"false\" />")
+            }
+            if (inkUsesScheduledNotifications.get()) {
+                appendLine("        <receiver android:name=\"com.vandam.ink.InkNotificationAlarmReceiver\" android:exported=\"false\" />")
                 appendLine("        <receiver android:name=\"com.vandam.ink.InkNotificationBootReceiver\" android:exported=\"true\">")
                 appendLine("            <intent-filter>")
                 appendLine("                <action android:name=\"android.intent.action.BOOT_COMPLETED\" />")
-                appendLine("                <action android:name=\"android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED\" />")
+                if (inkUsesExactNotifications.get()) {
+                    appendLine("                <action android:name=\"android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED\" />")
+                }
                 appendLine("            </intent-filter>")
                 appendLine("        </receiver>")
             }
@@ -265,6 +309,9 @@ val generateInkPermissionManifest by tasks.registering {
                 appendLine("            </intent-filter>")
                 appendLine("        </receiver>")
                 appendLine("        <receiver android:name=\"com.vandam.ink.InkLightPushDismissReceiver\" android:exported=\"false\" />")
+                // The push connector's own, which the check of a release only accepts if Ink names them.
+                appendLine("        <service android:name=\"org.unifiedpush.android.connector.internal.RaiseToForegroundService\" android:exported=\"true\" />")
+                appendLine("        <receiver android:name=\"org.unifiedpush.android.connector.internal.MessagingReceiverImpl\" android:exported=\"true\" />")
             }
             if (hasInkComponents) {
                 appendLine("    </application>")
@@ -287,11 +334,22 @@ android {
 
     defaultConfig {
         buildConfigField("boolean", "INK_TEXT_INPUT_ENABLED", inkUses("text-input").get().toString())
+        for (name in inkCodeFormats) {
+            val constant = name.uppercase().replace('-', '_')
+            buildConfigField("boolean", "INK_DRAW_$constant", (name in inkFormats("drawnFormats").get()).toString())
+            buildConfigField("boolean", "INK_SCAN_$constant", (name in inkFormats("scannedFormats").get()).toString())
+        }
+        for (name in listOf("auth", "clipboard", "connectivity", "image", "secure-store")) {
+            buildConfigField("boolean", "INK_${name.uppercase().replace('-', '_')}_ENABLED", inkUses(name).get().toString())
+        }
+        // @ink/auth signs in through the external window.
+        buildConfigField("boolean", "INK_EXTERNAL_ENABLED", (inkUsesExternal.get() || inkUses("auth").get()).toString())
         buildConfigField("boolean", "INK_CAMERA_ENABLED", inkUsesCameraPermission.get().toString())
         buildConfigField("boolean", "INK_VIDEO_ENABLED", inkUses("video").get().toString())
         buildConfigField("boolean", "INK_MAPS_ENABLED", inkUsesMaps.get().toString())
         buildConfigField("boolean", "INK_MEDIA_LIBRARY_ENABLED", inkUses("media-library").get().toString())
-        buildConfigField("boolean", "INK_WINDOW_SURFACE", inkUsesWindowSurface.get().toString())
+        buildConfigField("boolean", "INK_WINDOW_SURFACE", inkUsesWindowSurface.toString())
+        buildConfigField("boolean", "INK_VIEW_WINDOW", (inkUsesWindowSurface && inkUsesTextureView.get()).toString())
         buildConfigField("boolean", "INK_PRESENTATION_TIMING", (inkBridgeTiming.get() || inkPresentationTiming.get()).toString())
         buildConfigField("boolean", "INK_CLEARTEXT_NETWORK_ENABLED", inkUsesCleartextNetwork.get().toString())
         buildConfigField("boolean", "INK_CONNECTIONS_FOREGROUND", inkUsesConnectionsForeground.get().toString())
@@ -305,7 +363,7 @@ android {
         versionCode = inkVersionCode.get().toInt()
         versionName = inkVersionName.get()
         resValue("string", "app_name", inkAppName.get())
-        manifestPlaceholders["inkMapsHardwareAcceleration"] = inkUsesMaps.get()
+        manifestPlaceholders["inkHardwareAcceleration"] = inkUsesTextureView.get()
         manifestPlaceholders["inkLightSdkVersion"] = inkLightSdkVersion
         manifestPlaceholders["inkLightServerPackage"] = inkLightServerPackage.get()
         buildConfigField(
@@ -336,6 +394,10 @@ android {
     }
 
     packaging.resources.excludes += setOf("kotlin/*.kotlin_builtins", "kotlin/**/*.kotlin_builtins", "kotlin-tooling-metadata.json")
+    // The SDK Ink was built with, which nothing on the phone reads.
+    androidResources.additionalParameters += "--no-compile-sdk-metadata"
+    // Already compressed, as the kinds which Android's tools know to store are.
+    androidResources.noCompress += listOf("mov", "flac", "opus")
 
     sourceSets {
         val appNative = rootProject.findProject(":app-native")
@@ -344,7 +406,6 @@ android {
         getByName("main").java.srcDir("src/$audioSource/kotlin")
         getByName("main").res.srcDir(inkAndroidResources)
         if (inkUsesNfc.get()) getByName("main").res.srcDir("src/nfc/res")
-        if (inkUsesFiles.get()) getByName("main").res.srcDir("src/files/res")
         if (inkUsesAccessibilityOverlays.get()) {
             getByName("main").res.srcDir("src/overlaysAccessibilityService/res")
             getByName("main").res.srcDir("src/overlaysAccessibilityService/" + if (inkAppAccessibility) "keys" else "plain")
@@ -388,6 +449,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            vcsInfo.include = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -408,6 +470,14 @@ android {
     }
 }
 
+// People download releases as plain files, so theirs are compressed. Android unpacks them when it installs the app.
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+        variant.packaging.dex.useLegacyPackaging.set(true)
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
@@ -416,6 +486,55 @@ kotlin {
 
 tasks.withType<KotlinCompile>().configureEach {
     inputs.property("inkCapabilityFingerprint", inkCapabilityFingerprint)
+}
+
+/**
+ * Rust's description of an arm64 Android phone suits the oldest ones: functions keep a frame pointer, which nothing
+ * reads, thread-local variables go through a library, and reference counts change in a loop. This describes the Light
+ * Phone III instead. cargo-ndk takes targets only by name, so a script between Cargo and rustc swaps them.
+ */
+val lightPhone = mapOf(
+    "features" to "+v8.2a,+rcpc,+neon",
+    "frame-pointer" to "may-omit",
+    "has-thread-local" to true,
+    "tls-model" to "global-dynamic",
+)
+
+fun writeRustWrapper(script: File) {
+    val target = script.resolveSibling("aarch64-linux-android.json")
+    val description = ByteArrayOutputStream()
+    project.exec {
+        workingDir(repositoryRoot)
+        environment("RUSTC_BOOTSTRAP", "1")
+        commandLine("rustc", "-Zunstable-options", "--print", "target-spec-json", "--target", target.nameWithoutExtension)
+        standardOutput = description
+    }
+    val known = JsonSlurper().parseText(description.toString()) as Map<*, *>
+    script.parentFile.mkdirs()
+    target.writeText(JsonOutput.toJson(known - "metadata" + lightPhone))
+    script.writeText(
+        """
+        #!/bin/sh
+        for argument do
+          shift
+          [ "${'$'}argument" = ${target.nameWithoutExtension} ] && argument='${target.absolutePath}'
+          set -- "${'$'}@" "${'$'}argument"
+        done
+        exec "${'$'}@"
+        """.trimIndent() + "\n",
+    )
+    script.setExecutable(true)
+}
+
+val removedKotlin = layout.buildDirectory.file("outputs/mapping/release/usage.txt")
+
+/** The Rust functions whose Kotlin declarations are gone, from R8's list of each class and what it lost. */
+fun removedNativeFunctions(usage: File): List<String> {
+    var type = ""
+    return usage.readLines().mapNotNull { line ->
+        if (!line.startsWith(" ")) type = line.removeSuffix(":")
+        Regex(" native .* (\\w+)\\(").find(line)?.let { "Java_${type.replace('.', '_')}_${it.groupValues[1]}" }
+    }
 }
 
 fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<Exec>(
@@ -440,6 +559,12 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         ))
         addAll(listOf("--manifest-path", providers.gradleProperty("inkRustManifest").get()))
         addAll(profile)
+        // Releases rebuild std for size, and without the code that prints backtraces.
+        if (variant == "release") {
+            addAll(listOf("-Zbuild-std=std,panic_abort", "-Zbuild-std-features=optimize_for_size"))
+        }
+        // Release builds link the compiled app; debug builds run its JavaScript.
+        addAll(listOf("--features", if (variant == "release") "compiled" else "quickjs"))
         for ((feature, enabled) in listOf(
             "ui-lists" to inkUses("ui-lists"),
             "ui-playing" to inkUses("ui-playing"),
@@ -450,11 +575,15 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
             "video" to inkUses("video"),
             "maps" to inkUsesMaps,
             "network" to inkUsesNetwork,
+            "intl" to inkUses("intl"),
             "store" to inkUses("store"),
             "crypto" to inkUses("crypto"),
             "image" to inkUsesImage,
+            "media-library" to inkUses("media-library"),
             "audio" to inkUses("audio-microphone"),
+            "audio-capture" to inkUses("audio-capture"),
             "background" to inkUsesBackground,
+            "overlays" to inkUsesOverlays,
             "camera-photo" to inkUsesPhotoCapture,
             "benchmark" to inkBenchmark,
             "bridge-timing" to inkBridgeTiming,
@@ -463,9 +592,47 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         )) {
             if (enabled.get()) addAll(listOf("--features", feature))
         }
+        // Only native modules and the app's own Kotlin can pass the program a fraction.
+        val integersOnly = setOf("external", "image", "intl", "intl-dates", "intl-numbers", "ui-canvas", "ui-lists", "ui-messages", "ui-playing")
+        if (rootProject.findProject(":app-native") != null || inkCapabilities.get().any { it !in integersOnly }) {
+            addAll(listOf("--features", "json-numbers"))
+        }
     })
+    val rustWrapper = layout.buildDirectory.file("rust/rustc").get().asFile
+    if (variant == "release") {
+        inputs.property("inkWithout", inkWithout)
+        environment("INK_WITHOUT", inkWithout.get())
+        inputs.file(removedKotlin).withPathSensitivity(PathSensitivity.NONE)
+        // The pinned toolchain is stable, and rebuilding std needs its unstable flags.
+        environment("RUSTC_BOOTSTRAP", "1")
+        environment("RUSTC_WRAPPER", rustWrapper.absolutePath)
+        environment(
+            "RUSTFLAGS",
+            listOfNotNull(
+                System.getenv("RUSTFLAGS"),
+                "-Cforce-unwind-tables=no",
+                // A panic traps where it happens, without its message.
+                "-Zunstable-options -Cpanic=immediate-abort",
+                // Nor does anything print where a panic was, or a value as `{:?}` shows it.
+                "-Zlocation-detail=none -Zfmt-debug=none",
+                // The Light Phone's fast cores reorder instructions themselves. Left as they are chosen, the
+                // same steps come out as the same bytes, which compress better.
+                "-Cllvm-args=-enable-post-misched=false",
+                // Small functions which run often say themselves that they are worth copying into their callers.
+                "-Cllvm-args=-inline-threshold=10",
+                // Rust's library says so of nearly all of its own, so of these only the smallest are copied.
+                "-Cllvm-args=-inlinehint-threshold=60",
+                // Cargo rebuilds everything when its flags change, and does not know about the wrapper.
+                "--cfg=light_phone_${lightPhone.hashCode().toUInt()}",
+            ).joinToString(" "),
+        )
+    }
     doFirst {
         delete(generatedJniRoot.get().dir(variant))
+        if (variant == "release") {
+            writeRustWrapper(rustWrapper)
+            environment("INK_REMOVED_NATIVE", removedNativeFunctions(removedKotlin.get().asFile).joinToString(" "))
+        }
         val prebuilt = android.ndkDirectory.resolve("toolchains/llvm/prebuilt")
             .listFiles()!!.single { it.isDirectory }
         val sysroot = prebuilt.resolve("sysroot")
@@ -479,18 +646,23 @@ fun registerCargoBuild(variant: String, profile: List<String>) = tasks.register<
         val directory = generatedJniRoot.get().dir("$variant/arm64-v8a").asFile
         val combined = directory.resolve("lib${providers.gradleProperty("inkRustLibraryName").get()}.so")
         check(combined.isFile) { "Ink Rust build did not produce ${combined.name}" }
-        combined.copyTo(directory.resolve("libink_android.so"), overwrite = true)
+        val library = directory.resolve("libink_android.so")
+        combined.copyTo(library, overwrite = true)
+        // The one in the APK is stripped later.
+        if (variant == "release") {
+            combined.copyTo(layout.buildDirectory.file("outputs/symbols/libink_android.so").get().asFile, overwrite = true)
+            // Stripping leaves the names of the compilers, which Android never reads.
+            val objcopy = android.ndkDirectory.resolve("toolchains/llvm/prebuilt")
+                .listFiles()!!.single { it.isDirectory }.resolve("bin/llvm-objcopy")
+            project.exec { commandLine(objcopy, "--remove-section=.comment", library) }
+        }
         combined.delete()
     }
 }
 
 val cargoBuildDebug = registerCargoBuild("debug", listOf("--profile", "ink-dev"))
-val cargoBuildRelease = registerCargoBuild("release", listOf("--release"))
-cargoBuildRelease.configure {
-    // cc applies target-specific CFLAGS last. Host bytecode compilers keep the parser.
-    val flags = System.getenv("CFLAGS_aarch64-linux-android").orEmpty()
-    environment("CFLAGS_aarch64-linux-android", "$flags -DQJS_DISABLE_PARSER")
-}
+val cargoBuildRelease = registerCargoBuild("release", listOf("--profile", "ink-release"))
+cargoBuildRelease.configure { dependsOn("minifyReleaseWithR8") }
 
 tasks.configureEach {
     when (name) {
@@ -500,16 +672,44 @@ tasks.configureEach {
         "mergeReleaseJniLibFolders" -> dependsOn(cargoBuildRelease)
         "optimizeReleaseResources" -> {
             val optimise = this as OptimizeResourcesTask
-            inputs.property("inkCompactResourceEntries", true)
+            inputs.property("inkCompactResourceEntries", rootProject.findProject(":app-native") == null)
             doLast {
                 val aapt2 = optimise.aapt2.binaryDirectory.singleFile.resolve("aapt2")
                 // Shrinking converts the table back to binary, so compact its final output.
                 outputs.files.asFileTree.matching { include("**/*.ap_") }.forEach { resource ->
                     val compact = temporaryDir.resolve(resource.name)
                     project.exec {
-                        commandLine(aapt2, "optimize", "--enable-compact-entries", "-o", compact, resource)
+                        // Nothing in Ink looks a resource up by name, but an app's own Kotlin may.
+                        val names = if (rootProject.findProject(":app-native") == null) listOf("--collapse-resource-names") else emptyList()
+                        commandLine(listOf(aapt2, "optimize", "--enable-compact-entries") + names + listOf("-o", compact, resource))
                     }
                     compact.copyTo(resource, overwrite = true)
+                }
+            }
+        }
+        "packageRelease" -> android.signingConfigs.findByName("inkRelease")?.let { signing ->
+            val zipalign = file(providers.gradleProperty("inkBuildTools").get()).resolve("zipalign")
+            inputs.property("zipalign", zipalign.path)
+            inputs.property("inkQuickPackage", inkQuickPackage)
+            doLast {
+                val key = KeystoreHelper.getCertificateInfo(
+                    signing.storeType, signing.storeFile!!, signing.storePassword!!, signing.keyPassword!!, signing.keyAlias!!,
+                )
+                val options = SignedApkOptions.Builder()
+                    .setV2Enabled(true)
+                    .setMinSdkVersion(android.defaultConfig.minSdk!!)
+                    .setPrivateKey(key.key)
+                    .setCertificates(listOf(key.certificate))
+                    .build()
+                outputs.files.asFileTree.matching { include("**/*.apk") }.forEach { apk ->
+                    val packed = temporaryDir.resolve(apk.name)
+                    // The version of the Android plugin, which nothing on the phone reads.
+                    ZipArchive(apk.toPath()).use { it.delete("META-INF/com/android/build/gradle/app-metadata.properties") }
+                    // Zopfli finds shorter forms of the same compressed files. Repacking them drops the signature.
+                    val zopfli = if (inkQuickPackage.get()) emptyList() else listOf("-z")
+                    project.exec { commandLine(listOf(zipalign, "-f") + zopfli + listOf("4", apk, packed)) }
+                    SignedApk(packed, options).close()
+                    packed.copyTo(apk, overwrite = true)
                 }
             }
         }
@@ -521,29 +721,11 @@ dependencies {
         implementation("com.thelightphone.toolmanager:client-android:0.0.17")
     }
     rootProject.findProject(":app-native")?.let { implementation(project(it.path)) }
-    if (inkUsesFiles.get()) {
-        implementation("androidx.core:core:1.13.1")
-    }
     if (inkUsesMaps.get()) {
         implementation("org.maplibre.gl:android-sdk:11.11.0")
     }
-    if (inkUsesWebSockets.get()) {
-        implementation("com.squareup.okhttp3:okhttp:5.4.0")
-    }
     if (inkUsesLightSdkPush.get()) {
         implementation("org.unifiedpush.android:connector:3.3.2")
-    }
-    if (inkUsesAudioPlayback.get() || inkUsesDetachedAudio.get()) {
-        implementation("androidx.media3:media3-exoplayer:1.10.1")
-        implementation("androidx.media3:media3-exoplayer-dash:1.10.1")
-        implementation("androidx.media3:media3-session:1.10.1")
-    }
-    if (inkUsesPhotoCapture.get() || inkUsesCodeScanner.get()) {
-        implementation("androidx.lifecycle:lifecycle-runtime:2.6.2")
-        implementation("androidx.camera:camera-core:1.5.0")
-        implementation("androidx.camera:camera-camera2:1.5.0")
-        implementation("androidx.camera:camera-lifecycle:1.5.0")
-        implementation("androidx.camera:camera-view:1.5.0")
     }
     if (inkUsesCodeScanner.get() || inkUsesBarcodeGenerate.get()) {
         implementation("com.google.zxing:core:3.5.4")

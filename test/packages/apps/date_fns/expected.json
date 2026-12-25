@@ -1,0 +1,6 @@
+{
+  "format": ["Tuesday 5 March 2024, 14:07:09", "Mar 5, 2024, 2:07:09 PM", "5th Mar 24 at 2 PM", "5. März 2024"],
+  "arithmetic": ["2024-03-06", "2024-02-29", 359, 29, 1],
+  "distance": ["2 days", "44 minutes", "in about 2 hours"],
+  "parsing": ["2024-12-31", false, "2024-03-05T11:00:00.000Z"]
+}

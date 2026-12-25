@@ -9,7 +9,7 @@ rust-version.workspace = true
 path = "src/lib.rs"
 
 [features]
-default = ["ui-lists", "ui-playing", "ui-messages", "ui-canvas", "text-input", "camera", "video", "maps"]
+default = ["ui-lists", "ui-playing", "ui-messages", "ui-canvas", "text-input", "camera", "video", "maps", "image", "media-library"]
 ui-lists = []
 ui-playing = []
 ui-messages = []
@@ -18,27 +18,37 @@ text-input = []
 camera = []
 video = []
 maps = []
+# Images and remote images.
+image = []
+# Stored previews of the media library.
+media-library = ["image"]
 perf = []
+# Tests leave parts out while they run.
+leave-out = []
 design-fonts = []
 external-primary-font = []
 
 [dependencies]
-arabic_reshaper = "0.4.2"
-unicode-bidi = "0.3.18"
 ahash = "0.8.12"
-rustc-hash = "2.1.3"
+ink-font = { path = "../ink-font" }
 ink-protocol = { path = "../ink-protocol" }
-ab_glyph.workspace = true
-serde_json.workspace = true
-serde.workspace = true
-anyhow.workspace = true
-unicode-linebreak.workspace = true
-unicode-segmentation.workspace = true
-unicode-properties.workspace = true
+ab_glyph_rasterizer = "0.1.10"
+ink-error = { path = "../ink-error" }
 memmap2 = "0.9.11"
 
-[target.'cfg(target_os = "android")'.dependencies]
-roxmltree = "0.20.0"
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Android has the bidirectional algorithm in ICU.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-roxmltree = "0.20.0"
+ink-protocol = { path = "../ink-protocol", features = ["json-numbers"] }
+serde_json.workspace = true
+arabic_reshaper = "0.4.2"
+# What src/unicode*.bin are made from, to compare them with.
+unicode-bidi = "0.3.18"
+unicode-linebreak = "0.1.5"
+unicode-segmentation = "1.13.1"
+unicode-properties = { version = "0.1.4", default-features = false, features = ["emoji"] }

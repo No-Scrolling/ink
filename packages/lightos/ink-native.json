@@ -19,5 +19,44 @@
     "src/tool-manager.ts": [
       "light-sdk-tool-manager"
     ]
+  },
+  "calls": {
+    "notifications": {
+      "exact-status": [
+        "notifications-exact"
+      ],
+      "request-exact-permission": [
+        "notifications-exact"
+      ],
+      "*": []
+    },
+    "permissions": {
+      "*": [
+        {
+          "permission": {
+            "notifications": [
+              "notification-permission"
+            ],
+            "location-approximate": [
+              "location"
+            ],
+            "location-precise": [
+              "location"
+            ],
+            "photos": [
+              "media-images"
+            ],
+            "videos": [
+              "media-videos"
+            ],
+            "photos-and-videos": [
+              "media-images",
+              "media-videos"
+            ],
+            "*": []
+          }
+        }
+      ]
+    }
   }
 }

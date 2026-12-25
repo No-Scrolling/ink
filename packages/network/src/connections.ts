@@ -1,7 +1,7 @@
 import type { Snapshot, SnapshotSource } from "ink";
 import { callNative, callNativeBytes, onNativeMessage } from "ink/native";
 
-declare const __inkPost: (message: string) => void;
+declare const __inkPost: (message: object) => void;
 
 /** A received frame: text frames are strings and binary frames are bytes. */
 export type Frame = string | Uint8Array;
@@ -12,6 +12,8 @@ export interface ConnectionTarget {
   url: string | { href: string };
   headers?: Readonly<Record<string, string>>;
   protocols?: readonly string[];
+  /** Interval between WebSocket pings in milliseconds. Defaults to 60,000. */
+  pingIntervalMs?: number;
 }
 
 export type ConnectionStatus = "stopped" | "connecting" | "open" | "retrying" | "offline" | "suspended";
@@ -39,6 +41,10 @@ export interface ConnectionInfo {
 }
 
 export interface ConnectionContext<Outgoing> {
+  /** The active view supplied by the UI, or null when detached. */
+  view: string | null;
+  /** Send a transient event to the UI. Events are not stored or replayed. */
+  publish(value: string): void;
   id: string;
   send(message: Outgoing): Promise<void>;
   /** Aborted when the connection is stopped or a handler exceeds its time limit. */
@@ -79,6 +85,8 @@ export interface Connection<Outgoing> extends SnapshotSource<ConnectionInfo> {
   reconnect(): Promise<void>;
   send(message: Outgoing): Promise<void>;
   get(): Promise<ConnectionInfo>;
+  setView(view: string | null): Promise<void>;
+  listen(listener: (value: string) => void): () => void;
 }
 
 const HANDLER_LIMIT_MS = 60_000;
@@ -87,14 +95,11 @@ type Registered = {
   handle(event: Record<string, unknown>, bytes: Uint8Array, signal: AbortSignal): Promise<void>;
   controller: AbortController;
   publish(info: ConnectionInfo): void;
+  notify(value: string): void;
 };
 const registered = new Map<string, Registered>();
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
-
-function post(message: Record<string, unknown>) {
-  __inkPost(JSON.stringify(message));
-}
 
 function frameBytes(frame: FrameData): { text: boolean; bytes: Uint8Array } {
   if (typeof frame === "string") return { text: true, bytes: encoder.encode(frame) };
@@ -139,14 +144,14 @@ onNativeMessage("connection-connect", message => {
   if (typeof id !== "string" || typeof generation !== "number" || typeof attempt !== "number") throw new Error("Invalid connection request");
   const connection = registered.get(id);
   if (!connection) {
-    post({ type: "connection-target", id, generation, error: { kind: "unknown-connection", message: `Connection ${id} is not defined in the [background] entry` } });
+    __inkPost({ type: "connection-target", id, generation, error: { kind: "unknown-connection", message: `Connection ${id} is not defined in the [background] entry` } });
     return;
   }
   void connection.connect(attempt, connection.controller.signal).then(
-    target => post({ type: "connection-target", id, generation, target }),
+    target => __inkPost({ type: "connection-target", id, generation, target }),
     error => {
       console.error(`Connection ${id} could not connect`, error);
-      post({ type: "connection-target", id, generation, error: { message: error instanceof Error ? error.message : String(error) } });
+      __inkPost({ type: "connection-target", id, generation, error: { message: error instanceof Error ? error.message : String(error) } });
     },
   );
 });
@@ -166,11 +171,11 @@ onNativeMessage("connection-events", message => {
           await connection.handle(event, bytes, signal);
         } catch (error) {
           console.error(`Connection ${id} handler failed`, error);
-          post({ type: "connection-error", id, message: error instanceof Error ? error.message : String(error) });
+          __inkPost({ type: "connection-error", id, message: error instanceof Error ? error.message : String(error) });
         }
       }
     }
-    post({ type: "connection-ack", id, batch });
+    __inkPost({ type: "connection-ack", id, batch });
   })();
 });
 
@@ -179,6 +184,10 @@ onNativeMessage("connection-stopped", message => {
   if (!connection) return;
   connection.controller.abort(new DOMException("Connection stopped", "AbortError"));
   connection.controller = new AbortController();
+});
+
+onNativeMessage("connection-notice", message => {
+  if (typeof message.id === "string" && typeof message.value === "string") registered.get(message.id)?.notify(message.value);
 });
 
 onNativeMessage("connection-state", message => {
@@ -221,7 +230,11 @@ export function defineConnection<Outgoing = FrameData, Incoming = Frame>(
     if (protocols.some(protocol => typeof protocol !== "string" || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(protocol))) {
       throw new TypeError("Invalid connection protocol");
     }
-    return { url, headers, protocols };
+    const { pingIntervalMs } = value;
+    if (pingIntervalMs !== undefined && (!Number.isSafeInteger(pingIntervalMs) || pingIntervalMs < 1000 || pingIntervalMs > 2147483647)) {
+      throw new RangeError("pingIntervalMs must be an integer between 1000 and 2147483647");
+    }
+    return { url, headers, protocols, pingIntervalMs };
   }
 
   let snapshot: Snapshot<ConnectionInfo> = { status: "loading" };
@@ -232,7 +245,9 @@ export function defineConnection<Outgoing = FrameData, Incoming = Frame>(
     for (const listener of listeners) listener();
   }
 
+  const observers = new Set<(value: string) => void>();
   registered.set(id, {
+    notify(value) { for (const listener of observers) listener(value); },
     controller: new AbortController(),
     publish: info => { if (watching) publish({ status: "ready", data: info }); },
     async connect(attempt, signal) {
@@ -240,9 +255,13 @@ export function defineConnection<Outgoing = FrameData, Incoming = Frame>(
       return target(await definition.connect!({ attempt, signal }));
     },
     async handle(event, bytes, signal) {
+      const view = typeof event.view === "string" ? event.view : null;
+      const publish = (value: string) => {
+        if (!signal.aborted) __inkPost({ type: "connection-notice", id, value });
+      };
       if (event.type === "open") {
         const protocol = String(event.protocol ?? "");
-        if (definition.onOpen) await withinLimit(signal => definition.onOpen!({ id, protocol, send, signal }), signal);
+        if (definition.onOpen) await withinLimit(signal => definition.onOpen!({ id, protocol, send, signal, view, publish }), signal);
       } else if (event.type === "message") {
         const offset = Number(event.offset), length = Number(event.length);
         if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || offset + length > bytes.length) {
@@ -255,7 +274,7 @@ export function defineConnection<Outgoing = FrameData, Incoming = Frame>(
           const data = definition.decode ? await definition.decode(frame) : frame as Incoming;
           // A decoder that outlived its time limit or a stop must not deliver out of order.
           if (signal.aborted) return;
-          await definition.onMessage({ id, data, send, signal });
+          await definition.onMessage({ id, data, send, signal, view, publish });
         }, signal);
       } else if (event.type === "close") {
         // SAFETY: native code builds close errors with the ConnectionError fields.
@@ -269,6 +288,11 @@ export function defineConnection<Outgoing = FrameData, Incoming = Frame>(
 
   return {
     id,
+    async setView(view) { await callNative("connections", "view", { id, view }); },
+    listen(listener) {
+      observers.add(listener);
+      return () => { observers.delete(listener); };
+    },
     async start() { await callNative("connections", "start", { id, foreground }); },
     async stop() { await callNative("connections", "stop", { id }); },
     async reconnect() { await callNative("connections", "reconnect", { id }); },

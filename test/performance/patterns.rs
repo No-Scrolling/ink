@@ -14,7 +14,7 @@ impl App {
         let events = self.tree.viewport_events(&mut self.engine).unwrap();
         let count = events.len();
         for event in events {
-            self.runtime.send(event.to_string()).unwrap();
+            self.runtime.send(event).unwrap();
         }
         count
     }
@@ -48,7 +48,7 @@ impl App {
     }
 
     fn send(&self, payload: Value) {
-        self.runtime.send(payload.to_string()).unwrap();
+        self.runtime.send(ink_test::parsed(payload)).unwrap();
     }
 
     fn sample(&mut self, start: Instant) -> Value {
@@ -96,7 +96,7 @@ impl App {
         assert_eq!(request.module(), "ink");
         let event = self
             .tree
-            .route_native_message(request.payload().to_owned())
+            .route_native_message(request.event().expect("an event"))
             .unwrap();
         self.runtime.send(event).unwrap();
     }
@@ -119,7 +119,7 @@ impl App {
         );
         let events = self.tree.input_events(&self.engine);
         assert_eq!(events.len(), 1);
-        self.runtime.send(events[0].to_string()).unwrap();
+        self.runtime.send(events[0].clone()).unwrap();
     }
 
     fn observe(&mut self) -> Value {
@@ -131,7 +131,7 @@ impl App {
                     self.refresh();
                 }
                 Event::Message(message) => {
-                    let value: Value = serde_json::from_str(&message).unwrap();
+                    let value: Value = ink_test::posted(&message);
                     if value["type"] == "observed" {
                         return value;
                     }
@@ -428,11 +428,11 @@ fn image_arrival(samples: usize, warmup: usize) -> Value {
 }
 
 fn startup(samples: usize, warmup: usize) -> Value {
-    let (source, icons) = App::assets("navigation");
+    let (script, icons) = App::assets("navigation");
     let mut times = Vec::new();
     for step in 0..warmup + samples {
         let start = Instant::now();
-        let mut app = App::start(source.clone(), &icons);
+        let mut app = App::start(script(), &icons);
         app.wait_for(|app| app.has_label("Open album"));
         let time = app.sample(start);
         assert!(app.has_label("No selection"));
@@ -578,7 +578,7 @@ fn input(samples: usize, warmup: usize) -> Value {
 
 fn input_value(commit: &ReactCommit) -> Option<&str> {
     commit.0.iter().find_map(|operation| match operation {
-        Operation::Update { props, .. } => props.get("value").and_then(Value::as_str),
+        Operation::Update { props, .. } => props.get(ink_protocol::prop!("value")).and_then(ink_protocol::Value::as_str),
         _ => None,
     })
 }
@@ -800,7 +800,7 @@ pub(super) fn cpu_input(samples: usize, warmup: usize) -> Value {
     loop {
         match app.next() {
             Event::Message(message)
-                if serde_json::from_str::<Value>(&message).unwrap()["type"] == "cpu-start" =>
+                if ink_test::posted(&message)["type"] == "cpu-start" =>
             {
                 break;
             }
@@ -847,7 +847,7 @@ pub(super) fn cpu_input(samples: usize, warmup: usize) -> Value {
                 assert_eq!(context["text"], format!("CPU draft {} 🙂", sent - 1));
             }
             Ok(Event::Message(message)) => {
-                let message: Value = serde_json::from_str(&message).unwrap();
+                let message: Value = ink_test::posted(&message);
                 assert_eq!(message["type"], "cpu-done");
                 let remainder = work % 97;
                 assert_eq!(

@@ -382,10 +382,10 @@ internal fun receiveLightPush(context: Context, content: ByteArray) {
         try {
             val delivery = JSONObject().put("messages", JSONArray().apply { effects.shown.forEach { put(it.json()) } })
                 .put("cancelled", JSONArray(effects.cleared.toList()))
-            background.enqueuePush(delivery)
+            background?.enqueuePush(delivery)
         } catch (error: Exception) {
             Log.e(TAG, "Could not enqueue push handler", error)
-        } finally { background.stop() }
+        } finally { background?.stop() }
     }
 
     notifyLightPushStateChanged(context)

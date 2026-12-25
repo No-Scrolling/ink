@@ -13,16 +13,15 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
-internal data class InkSceneRequest(
+/** An image the engine asks Android for. Only apps with the image capability make these. */
+internal class InkSceneRequest(
     val id: Long,
-    val kind: Int,
     val module: String,
     val operation: String,
     val payload: String,
-    val controller: Long,
 )
 
-internal interface InkUiModules : AutoCloseable {
+internal interface InkUiModules {
     val presentation: InkHost.Callbacks? get() = null
     fun adapter(module: String): NativeAdapter?
     fun controller(requestId: Long, controller: Long, module: String, operation: String, payload: String, complete: NativeResultHandler) {
@@ -34,6 +33,8 @@ internal interface InkUiModules : AutoCloseable {
     fun cancelScene(requestId: Long)
     fun resetSession() {}
     fun appearanceChanged(light: Boolean) {}
+    // Not AutoCloseable: R8 would add the closing of executors to every call of an interface which is.
+    fun close()
 }
 
 internal class InkUiRuntime(
@@ -45,7 +46,7 @@ internal class InkUiRuntime(
     presentOnFirstDraw: Boolean = false,
     private val onFailure: (String) -> Unit,
 ) : InkJavaScriptHost, AudioProcessing, PlaybackClock, AutoCloseable {
-    var handle = InkNative.nativeCreate(context.codeCacheDir.absolutePath, BuildConfig.INK_MEDIA_LIBRARY_ENABLED)
+    var handle = InkNative.nativeCreate(context.codeCacheDir.absolutePath)
         private set
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var closed = false
@@ -69,8 +70,8 @@ internal class InkUiRuntime(
     val content: View get() = host.content
     /** Pass to [android.view.Window.takeSurface] when created with a window surface. */
     val surfaceCallback: SurfaceHolder.Callback2 get() = host
-    private val imageExecutor = Executors.newFixedThreadPool(4)
-    private var sceneRequests = NativeRequests(handler, NativeRequests.Policy.SCENE)
+    private val imageExecutor = if (BuildConfig.INK_IMAGE_ENABLED) Executors.newFixedThreadPool(4) else null
+    private var sceneRequests = newSceneRequests()
     private var refreshCompatibility: String? = null
     private var developmentIcons: ByteArray? = null
 
@@ -86,7 +87,7 @@ internal class InkUiRuntime(
         handler.removeCallbacks(drainJavaScript)
         javascriptPending.set(false)
         javascriptRequests = newJavaScriptRequests()
-        sceneRequests = NativeRequests(handler, NativeRequests.Policy.SCENE)
+        sceneRequests = newSceneRequests()
         check(InkNative.nativeStartJavaScript(handle, source, icons, context.assets,
             context.getDatabasePath("ink-store.db").path, context.filesDir.path, this, bundle.name)) {
             "Ink could not start JavaScript; see ink logs"
@@ -175,6 +176,9 @@ internal class InkUiRuntime(
     @Volatile private var javascriptSession: Any? = null
     private var javascriptRequests = newJavaScriptRequests()
     private val javascriptControllers = mutableMapOf<Long, String>()
+    private fun newSceneRequests() =
+        if (BuildConfig.INK_IMAGE_ENABLED) NativeRequests(handler, NativeRequests.Policy.SCENE) else null
+
     private fun newJavaScriptRequests(): NativeRequests {
         val session = Any()
         javascriptSession = session
@@ -191,9 +195,9 @@ internal class InkUiRuntime(
         javascriptSession = null
         javascriptRequests.close()
         pendingJavaScriptCalls = null
-        sceneRequests.close()
+        sceneRequests?.close()
         handler.removeCallbacks(drainNativeRequestsLater)
-        javascriptControllers.toMap().forEach { (controller, module) ->
+        LinkedHashMap(javascriptControllers).forEach { (controller, module) ->
             modules.controller(0, -controller, module, "deactivate", "{}") { disposeNativeResult(it) }
         }
         javascriptControllers.clear()
@@ -310,15 +314,14 @@ internal class InkUiRuntime(
         InkNative.nativeDestroy(handle)
         throw error
     }
-    private fun cancelNativeRequest(requestId: Long) {
-        if (!sceneRequests.cancel(requestId)) {
-            logResource("cancel $requestId  0ms")
-            modules.cancelScene(requestId)
-        }
-    }
-
     private fun drainNativeRequests() {
         if (!running || closed || drainingNativeRequests) return
+        // The engine hands the program its events from this call. Only images ask anything of Android.
+        if (!BuildConfig.INK_IMAGE_ENABLED) {
+            handler.removeCallbacks(drainNativeRequestsLater)
+            if (InkNative.nativeNextRequest(handle) != null) handler.post(drainNativeRequestsLater)
+            return
+        }
         drainingNativeRequests = true
         try {
             handler.removeCallbacks(drainNativeRequestsLater)
@@ -327,50 +330,56 @@ internal class InkUiRuntime(
             while (handle != 0L && handled++ < 32 && SystemClock.uptimeMillis() < deadline) {
                 val request = InkNative.nativeNextRequest(handle)?.let(::JSONObject) ?: return
                 if (request.optBoolean("yield")) break
-                val requestId = request.getLong("id")
-                val kind = request.getInt("kind")
-                if (kind == NATIVE_REQUEST_CANCEL) {
-                    cancelNativeRequest(requestId)
-                    continue
-                }
-                val module = request.getString("module")
-                val operation = request.getString("operation")
-                val payload = request.getString("payload")
-                val controller = request.getLong("controller")
-                val label = "$module/$operation"
-                val startedAt = SystemClock.elapsedRealtime()
-                logResource("start $requestId $label")
-                if (BuildConfig.INK_PRESENTATION_TIMING && kind == NATIVE_REQUEST_IMAGE) {
-                    val provenance = JSONObject(payload)
-                    Log.i("Ink", "InkImageRequest " + JSONObject().put("version", 1)
-                        .put("request_id", requestId).put("module", module).put("operation", operation)
-                        .put("source", provenance.optString("url", provenance.optString("source")))
-                        .put("ns", System.nanoTime()))
-                }
-                val session = javascriptSession
-                sceneRequests.execute(
-                    requestId,
-                    request.getLong("timeout"),
-                    { modules.cancelScene(requestId) },
-                    reply = { result ->
-                        if (!closed && running && javascriptSession === session) {
-                            completeNativeRequest(requestId, kind, label, startedAt, result)
-                        } else disposeNativeResult(result)
-                    },
-                    cancelled = {
-                        logResource("cancel $requestId $label ${SystemClock.elapsedRealtime() - startedAt}ms")
-                    },
-                ) { complete ->
-                    modules.scene(InkSceneRequest(requestId, kind, module, operation, payload, controller)) { result ->
-                        onMain { complete(result) }
-                    }
-                }
+                startSceneRequest(request)
             }
             handler.post(drainNativeRequestsLater)
         } finally { drainingNativeRequests = false }
     }
 
-    private fun completeNativeRequest(requestId: Long, kind: Int, label: String, startedAt: Long, result: NativeResult) {
+    private fun startSceneRequest(request: JSONObject) {
+        val sceneRequests = sceneRequests ?: return
+        val requestId = request.getLong("id")
+        if (request.getInt("kind") == NATIVE_REQUEST_CANCEL) {
+            if (!sceneRequests.cancel(requestId)) {
+                logResource("cancel $requestId  0ms")
+                modules.cancelScene(requestId)
+            }
+            return
+        }
+        val module = request.getString("module")
+        val operation = request.getString("operation")
+        val payload = request.getString("payload")
+        val label = "$module/$operation"
+        val startedAt = SystemClock.elapsedRealtime()
+        logResource("start $requestId $label")
+        if (BuildConfig.INK_PRESENTATION_TIMING) {
+            val provenance = JSONObject(payload)
+            Log.i("Ink", "InkImageRequest " + JSONObject().put("version", 1)
+                .put("request_id", requestId).put("module", module).put("operation", operation)
+                .put("source", provenance.optString("url", provenance.optString("source")))
+                .put("ns", System.nanoTime()))
+        }
+        val session = javascriptSession
+        sceneRequests.execute(
+            requestId,
+            request.getLong("timeout"),
+            { modules.cancelScene(requestId) },
+            reply = { result ->
+                if (!closed && running && javascriptSession === session) {
+                    completeNativeRequest(requestId, label, startedAt, result)
+                } else disposeNativeResult(result)
+            },
+            cancelled = {
+                logResource("cancel $requestId $label ${SystemClock.elapsedRealtime() - startedAt}ms")
+            },
+        ) { complete ->
+            modules.scene(InkSceneRequest(requestId, module, operation, payload)) { result ->
+                onMain { complete(result) }
+            }
+        }
+    }
+
+    private fun completeNativeRequest(requestId: Long, label: String, startedAt: Long, result: NativeResult) {
         if (handle == 0L) {
             disposeNativeResult(result)
             return
@@ -389,19 +398,13 @@ internal class InkUiRuntime(
                 completeImage(requestId, result)
                 return
             }
-            is NativeResult.Failure -> if (
-                kind == NATIVE_REQUEST_IMAGE
-            ) {
-                InkNative.nativeFailRequest(
-                    handle,
-                    requestId,
-                    result.kind.code,
-                    result.message,
-                    result.retryable,
-                )
-            } else {
-                InkNative.nativeCompleteAction(handle, requestId)
-            }
+            is NativeResult.Failure -> InkNative.nativeFailRequest(
+                handle,
+                requestId,
+                result.kind.code,
+                result.message,
+                result.retryable,
+            )
         }
         if (changed) view.requestFrame()
         modules.presentation?.changed()
@@ -411,7 +414,7 @@ internal class InkUiRuntime(
     private fun completeImage(requestId: Long, result: NativeResult) {
         val engine = handle
         val session = javascriptSession
-        imageExecutor.execute {
+        imageExecutor?.execute {
             if (javascriptSession !== session) { disposeNativeResult(result); return@execute }
             val update = when (result) {
                 is NativeResult.Asset -> InkNative.nativeCompleteAsset(engine, requestId, context.assets, result.path)
@@ -449,7 +452,7 @@ internal class InkUiRuntime(
             handler.removeCallbacks(drainJavaScript)
             handler.removeCallbacks(drainNativeRequestsLater)
             host.close()
-            imageExecutor.shutdown()
+            imageExecutor?.shutdown()
             InkNative.nativeDestroy(handle)
             handle = 0L
         }
@@ -458,7 +461,6 @@ internal class InkUiRuntime(
     private companion object {
         private const val RESOURCE_LOG_TAG = "InkResource"
         private const val NATIVE_REQUEST_CANCEL = 2
-        private const val NATIVE_REQUEST_IMAGE = 3
         private const val IMAGE_UNCHANGED = 0
         private const val IMAGE_VISIBLE = 1
         private const val IMAGE_OFFSCREEN = 2

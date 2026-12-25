@@ -2,12 +2,14 @@ mod capability;
 mod config;
 mod icon;
 mod icons;
+mod images;
 mod javascript;
 
 pub use icon::generate_image as generate_icon_image;
+pub use javascript::{Problems, show_time};
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -15,6 +17,7 @@ use anyhow::{Context, Result};
 pub use capability::{Capabilities, Capability};
 pub use config::ReleaseSigning;
 use config::ResolvedConfig;
+use javascript::Profile;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppInfo {
@@ -24,6 +27,12 @@ pub struct AppInfo {
     pub icon_variants: usize,
     pub capabilities: Vec<String>,
     pub capability_details: Vec<String>,
+    /// Each Android permission, and the capabilities that need it.
+    pub permissions: BTreeMap<String, Vec<String>>,
+    /// Development builds have all that the packages they import can ask for.
+    pub development: bool,
+    /// What may go wrong in code that is not the app's own.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -128,8 +137,9 @@ impl Project {
     }
 }
 
-pub fn check(project: &Project) -> Result<()> {
-    javascript::bundle(project)?;
+/// Compile what a release does, up to machine code. `finish` compiles the bundles further.
+pub fn check(project: &Project, finish: impl Fn() -> Result<()> + Sync) -> Result<()> {
+    javascript::bundle_profile(project, Profile::Native, &finish)?;
     Ok(())
 }
 
@@ -149,25 +159,33 @@ pub fn inspect(project: &Project) -> Result<Option<AppInfo>> {
         icon_variants: manifest["icons"].as_array().map_or(0, Vec::len),
         capabilities: capabilities.iter().map(|capability| capability.name().to_owned()).collect(),
         capability_details: capabilities.iter().map(|capability| format!("{}: {}", capability.name(), capability.native_cost())).collect(),
+        permissions: serde_json::from_value(manifest["permissions"].clone()).context("cached bundle has no permissions; run ink check to refresh it")?,
+        development: manifest["profile"] == "development",
+        warnings: serde_json::from_value(manifest["warnings"].clone()).unwrap_or_default(),
     }))
 }
 
 pub fn compile(project: &Project) -> Result<Capabilities> {
-    compile_profile(project, false)
+    compile_profile(project, Profile::Release, &|| Ok(()))
 }
 
 pub fn compile_development(project: &Project) -> Result<Capabilities> {
-    compile_profile(project, true)
+    compile_profile(project, Profile::Development, &|| Ok(()))
 }
 
-fn compile_profile(project: &Project, development: bool) -> Result<Capabilities> {
-    let bundle = javascript::bundle_profile(project, development)?;
-    install_bundle(project, bundle, development)
+/// Compile release bundles, for `finish` to turn into machine code.
+pub fn compile_native(project: &Project, finish: impl Fn() -> Result<()> + Sync) -> Result<Capabilities> {
+    compile_profile(project, Profile::Native, &finish)
+}
+
+fn compile_profile(project: &Project, profile: Profile, finish: javascript::Finish) -> Result<Capabilities> {
+    let bundle = javascript::bundle_profile(project, profile, finish)?;
+    install_bundle(project, bundle, profile == Profile::Development)
 }
 
 /// Compile a design entry point, optionally generating file routes.
 pub fn compile_preview(project: &Project, source: &str, routes: bool) -> Result<Capabilities> {
-    let bundle = javascript::bundle_entry(project, false, Some(source), routes)?;
+    let bundle = javascript::bundle_entry(project, Profile::Release, Some(source), routes, &|| Ok(()))?;
     install_bundle(project, bundle, false)
 }
 
@@ -204,11 +222,13 @@ fn install_bundle(
             }
         }
     }
-    for asset in &bundle.assets {
-        write_if_changed(
-            &asset_directory.join(&asset.name),
-            &std::fs::read(&asset.path)?,
-        )?;
+    let stored = if development {
+        bundle.assets.iter().map(|asset| asset.path.clone()).collect()
+    } else {
+        images::stored(project, &bundle.assets)?
+    };
+    for (asset, path) in bundle.assets.iter().zip(stored) {
+        write_if_changed(&asset_directory.join(&asset.name), &std::fs::read(path)?)?;
     }
     let capabilities = bundle.capabilities;
     let tool_manager_path = project.android_assets_path().join("ink-tool-manager.json");

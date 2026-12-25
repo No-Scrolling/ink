@@ -64,14 +64,14 @@ internal class ToolManagerContracts(private val context: Context) {
                 adapter.execute(100, "observe", """{"revision":7}""") { results.add(it) }
                 adapter.cancel(100)
                 preferences.edit().putLong("revision", 8).commit()
-                check(call(adapter, "observe", JSONObject().put("revision", 7)) == NativeResult.Success("8"))
+                check(call(adapter, "observe", JSONObject().put("revision", 7)).answered("8"))
                 check(results.poll(100, TimeUnit.MILLISECONDS) == null) { "Cancelled observer completed" }
                 adapter.execute(101, "observe", """{"revision":8}""") { results.add(it) }
                 check(call(adapter, "write-text", JSONObject().put("path", "contract/local.txt").put("text", "Local change")) is NativeResult.Success)
-                check(results.poll(5, TimeUnit.SECONDS) == NativeResult.Success("9")) { "Local write did not refresh observers" }
+                check(results.poll(5, TimeUnit.SECONDS).answered("9")) { "Local write did not refresh observers" }
                 check(File(context.filesDir, "shared/contract/local.txt").readText() == "Local change")
                 val restarted = createToolManagerAdapter(context)
-                try { check(call(restarted, "observe", JSONObject().put("revision", -1)) == NativeResult.Success("9")) }
+                try { check(call(restarted, "observe", JSONObject().put("revision", -1)).answered("9")) }
                 finally { restarted.stop() }
             }
         }

@@ -18,6 +18,15 @@ bun run bench --rounds 1 --samples 20 --warmup 4
 | `journeys` | 21 | Search, structural changes, persisted startup and resource/navigation states |
 | `renderer` | 17 | All existing renderer cases and the five new text, upload and artwork cases |
 
+The benchmarks measure apps compiled to machine code. To measure QuickJS, which development builds use, add `--engine quickjs`:
+
+```sh
+bun run bench --engine quickjs
+bun run bench:core --engine quickjs
+```
+
+A compiled run uses the flags of an Android release and loads each program once per process, so `startup-runtime-to-library` excludes loading it. Compiled apps have no native data search, so the journey that waits for its cache to warm runs the same JavaScript search as the first one. Compare engines by alternating separate runs.
+
 No emulator is needed for host workloads. Add `--serial SERIAL` to build and run Android media, lifecycle and sustained-usage coverage after the host suites. Start the LP3 emulator with `emulator -avd Light_Phone_III -writable-system` and use its actual serial. Without `--serial`, the report explicitly records Android as not requested. Physical energy requires eligible physical hardware.
 
 The renderer needs the Vulkan runtime from `scripts/setup-design-renderer`, or `INK_VULKAN_LIBRARY`. The core suite requires even sample and warm-up counts. Renderer caps/floors and automatic typing job caps remain in force; reports preserve actual counts and distinguish CPU submission, list readiness and input acknowledgement endpoints.
@@ -41,7 +50,7 @@ bun run bench:core --rounds 1 --samples 20 --warmup 4
 bun run bench:core --baseline .test-output/performance/<previous-run>
 ```
 
-This focused runner retains the original defaults and saved core baseline comparison. It is opt-in and separate from `bun run test`. It executes the real QuickJS runtime, commit transport, React tree and Rust layout engine. No Bun execution substitutes for QuickJS.
+This focused runner retains the original defaults and saved core baseline comparison. It is opt-in and separate from `bun run test`. It executes the real runtime, commit transport, React tree and Rust layout engine. No Bun execution substitutes for QuickJS.
 
 ## Workloads
 
@@ -58,7 +67,7 @@ This focused runner retains the original defaults and saved core baseline compar
 | `rows-native-scroll-1000`, `rows-react-scroll-1000` | Scroll standard rows and custom nested track components. Both must show the correct moving content and retain bounded hosts. The native path produces no JS window work; the custom React path must actually exercise JS window materialisation. |
 | `rows-pure-scroll-1000` | Scroll a module-level, expression-only custom row. Check moving content, bounded hosts and a tap returning the current item after scrolling. This exercises native template compilation when supported and the original React path in saved baselines. |
 | `rows-decoded-image-arrival` | Feed authored decoded RGBA through the real native-image completion boundary. Check the artwork dimensions/pixels, scene image revision and neighbouring rows. This measures scene application only; it supplies the decoder's output and does not measure file reads, decoding or GPU upload. |
-| `startup-runtime-to-library` | Start a fresh QuickJS runtime, React tree and engine, then reach a usable root screen. Source and icons are already read; this is not Android process launch or storage hydration. Every sample is a new runtime, including discarded warm-ups. |
+| `startup-runtime-to-library` | Start a fresh runtime, React tree and engine, then reach a usable root screen. Source and icons are already read; this is not Android process launch or storage hydration. Every sample is a new runtime, including discarded warm-ups. |
 | `navigation-open/back/tab` | Use native hit testing, native back and the compiled file router. Open an album with 100 rows, return to retained state and switch tabs. Check released page hosts, retained selection and valid back history. |
 | `conversation-controlled-input` | Edit the real multiline native editor and apply the resulting controlled React acknowledgement. Check the final draft, UTF-16 cursor and retained hosts. Android IME delivery is outside this measurement. |
 | `conversation-append/prepend` | Exercise `ConversationScreen`'s native message template, replies, author labels and reactions. Check new content, retained history, prepend anchor positions, receipt counts and bounded windows. |
@@ -236,3 +245,13 @@ The report separates host scene-application latency, renderer CPU submission tim
 `ink-automatic-performance SAMPLES WARMUP 1000,5000` measures one-row edits, complete replacements and input acknowledgements during a 5,000-row replacement. `INK_AUTOMATIC_ASSETS` selects the fixture's asset directory. Input arrives every two milliseconds; each job checks the final controlled value and current row content. The harness also checks current requested callbacks, supersession, unmount/remount and bounded native row windows.
 
 These current-build workloads run through `bun run bench` or `bun run bench:automatic`. For a historical comparison, build the same fixture and harness with both SDK versions before measuring. Each bundle must contain its executable and `assets/automatic`. Use `bun run bench:compare:automatic --baseline BUNDLE --candidate BUNDLE --output DIRECTORY` for four fresh processes in baseline/candidate/candidate/baseline order. Add `--controls` to run the 30 existing workloads too; those bundles also need `ink-performance` and its six fixture assets. The runner refuses to measure while compiler processes are active and saves every raw run with a summary.
+
+## Release size
+
+To see what a release APK contains, run the size tool on an app that has release signing configured:
+
+```sh
+bun run size examples/counter
+```
+
+It builds the release and prints the size of the APK, which is what people download, then the size of each file and of each part of `libink_android.so`. The compressed column compresses each of them on its own at the highest zip level, so its numbers are a little higher than what they take in the APK. Add `--json FILE` to save the numbers for a comparison: `total.stored` is the size of the APK, and `total.compressed` is what its files take in an ordinary zip archive.

@@ -6,14 +6,13 @@ use crate::gpu;
 use std::time::Instant;
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
     ops::Range,
 };
 
-use ab_glyph::{Font, PxScale, ScaleFont};
+use ink_protocol::hash_map::{FxHashMap, FxHashSet};
 #[cfg(any(feature = "image", not(target_os = "android")))]
-use anyhow::Context;
-use anyhow::{Result, anyhow};
+use ink_error::{Context, error};
+use ink_error::Result;
 use bytemuck::{Pod, Zeroable};
 use ink_core::{
     Colour, ImageAssetEncoding, ImageData, ImageFit, ImageRun, Rect, Scene, SmolStr,
@@ -64,34 +63,43 @@ struct TransformUniform {
     translation: [f32; 4],
 }
 
-struct InstanceBuffer<T> {
+/// Instances of one type and their GPU buffer, which only changed instances are written to.
+/// Every instance attribute is a vec4, so one copy of the code serves all types.
+struct InstanceBuffer {
     buffer: Option<gpu::Buffer>,
     capacity: usize,
-    instances: Vec<T>,
-    label: &'static str,
+    stride: usize,
+    snapshot: Vec<[u32; 4]>,
+    /// Whether the instances differ from those of the last frame compared.
+    changed: bool,
 }
 
-impl<T: Pod + PartialEq> InstanceBuffer<T> {
+impl InstanceBuffer {
     #[cfg(feature = "perf")]
     fn capacity_bytes(&self) -> usize {
-        self.capacity * size_of::<T>()
+        self.capacity * self.stride * 16
     }
 
-    fn new(device: &gpu::Device, label: &'static str, capacity: usize) -> Self {
+    #[cfg(feature = "perf")]
+    fn snapshot_capacity_bytes(&self) -> usize {
+        self.snapshot.capacity() * 16
+    }
+
+    fn new<T: Pod>(device: &gpu::Device, capacity: usize) -> Self {
         Self {
-            buffer: Some(raw_instance_buffer::<T>(device, label, capacity)),
+            buffer: Some(device.buffer(capacity * size_of::<T>(), false)),
             capacity,
-            instances: Vec::new(),
-            label,
+            ..Self::lazy::<T>()
         }
     }
 
-    fn lazy(label: &'static str) -> Self {
+    fn lazy<T: Pod>() -> Self {
         Self {
             buffer: None,
             capacity: 0,
-            instances: Vec::new(),
-            label,
+            stride: size_of::<T>() / 16,
+            snapshot: Vec::new(),
+            changed: false,
         }
     }
 
@@ -101,42 +109,50 @@ impl<T: Pod + PartialEq> InstanceBuffer<T> {
             .expect("instances uploaded before drawing")
     }
 
-    fn write(&mut self, device: &gpu::Device, queue: &gpu::Queue, instances: &[T]) -> usize {
-        let resized = instances.len() > self.capacity;
+    fn write<T: Pod>(&mut self, device: &gpu::Device, queue: &gpu::Queue, instances: &[T]) -> usize {
+        debug_assert_eq!(size_of::<T>(), self.stride * 16);
+        self.write_vectors(device, queue, bytemuck::cast_slice(instances))
+    }
+
+    fn write_vectors(&mut self, device: &gpu::Device, queue: &gpu::Queue, vectors: &[[u32; 4]]) -> usize {
+        let count = vectors.len() / self.stride;
+        let resized = count > self.capacity;
         if resized {
-            self.capacity = instances.len().next_power_of_two();
-            self.buffer = Some(raw_instance_buffer::<T>(device, self.label, self.capacity));
+            self.capacity = count.next_power_of_two();
+            self.buffer = Some(device.buffer(self.capacity * self.stride * 16, false));
         }
         let start = if resized {
             0
         } else {
-            self.instances
+            let first = self.snapshot
                 .iter()
-                .zip(instances)
+                .zip(vectors)
                 .position(|(current, next)| current != next)
-                .unwrap_or(self.instances.len().min(instances.len()))
+                .unwrap_or(self.snapshot.len().min(vectors.len()));
+            first - first % self.stride
         };
-        let end = if resized || self.instances.len() != instances.len() {
-            instances.len()
+        let end = if resized || self.snapshot.len() != vectors.len() {
+            vectors.len()
         } else {
-            self.instances
+            self.snapshot
                 .iter()
-                .zip(instances)
+                .zip(vectors)
                 .rposition(|(current, next)| current != next)
-                .map_or(start, |index| index + 1)
+                .map_or(start, |index| (index + 1).next_multiple_of(self.stride))
         };
+        self.changed |= start < end || self.snapshot.len() != vectors.len();
         let uploaded_bytes = if start < end {
             queue.write_buffer(
                 self.buffer(),
-                (start * size_of::<T>()) as u64,
-                bytemuck::cast_slice(&instances[start..end]),
+                (start * 16) as u64,
+                bytemuck::cast_slice(&vectors[start..end]),
             );
-            (end - start) * size_of::<T>()
+            (end - start) * 16
         } else {
             0
         };
-        self.instances.clear();
-        self.instances.extend_from_slice(instances);
+        self.snapshot.clear();
+        self.snapshot.extend_from_slice(vectors);
         uploaded_bytes
     }
 }
@@ -193,8 +209,6 @@ impl TextPlan {
 #[derive(Clone, Copy, PartialEq)]
 struct PreparedMaskRun {
     id: u64,
-    width: u16,
-    height: u16,
     rect: Rect,
     clip: Rect,
     colour: Colour,
@@ -205,8 +219,6 @@ impl From<&ink_core::MaskRun> for PreparedMaskRun {
     fn from(run: &ink_core::MaskRun) -> Self {
         Self {
             id: run.mask.id,
-            width: run.mask.width,
-            height: run.mask.height,
             rect: run.rect,
             clip: run.clip,
             colour: run.colour,
@@ -307,8 +319,8 @@ struct CachedImage {
 
 #[cfg(any(feature = "image", not(target_os = "android")))]
 struct ImageCache {
-    images: HashMap<u64, CachedImage>,
-    transient: HashSet<u64>,
+    images: FxHashMap<u64, CachedImage>,
+    transient: FxHashSet<u64>,
     policy_changed: bool,
     policy: crate::merlin::Merlin,
     frame: u64,
@@ -322,8 +334,8 @@ struct ImageCache {
 impl ImageCache {
     fn new() -> Self {
         Self {
-            images: HashMap::new(),
-            transient: HashSet::new(),
+            images: FxHashMap::default(),
+            transient: FxHashSet::default(),
             policy_changed: false,
             policy: crate::merlin::Merlin::new(IMAGE_CACHE_BYTES),
             frame: 0,
@@ -370,12 +382,13 @@ impl ImageCache {
                         Cow::Owned(
                             miniz_oxide::inflate::decompress_to_vec_zlib(asset.bytes.as_ref())
                                 .map_err(|error| {
-                                    anyhow!("an Ink image could not be decompressed: {error:?}")
+                                    error!("an Ink image could not be decompressed: {error:?}")
                                 })?,
                         ),
                         asset.width,
                         asset.height,
                     ),
+                    #[cfg(not(target_os = "android"))]
                     ImageAssetEncoding::Jpeg => {
                         let (width, height, pixels) = decode_encoded_image(asset.bytes.as_ref())?;
                         (Cow::Owned(pixels), width, height)
@@ -388,11 +401,11 @@ impl ImageCache {
                 ),
             };
             if width == 0 || height == 0 {
-                return Err(anyhow!("an Ink image has invalid dimensions"));
+                return Err(error!("an Ink image has invalid dimensions"));
             }
             let expected_length = width as usize * height as usize * 4;
             if pixels.len() != expected_length {
-                return Err(anyhow!("an Ink image has invalid pixel data"));
+                return Err(error!("an Ink image has invalid pixel data"));
             }
             let texture = device.texture(width, height, false);
             match image {
@@ -442,9 +455,9 @@ impl ImageCache {
         )
     }
 
-    fn trim(&mut self, protected: &HashSet<u64>) {
+    fn trim(&mut self, protected: &FxHashSet<u64>) {
         // Rejected images remain available for their current draw, then retire when unpinned.
-        for id in self.transient.extract_if(|id| !protected.contains(id)).collect::<Vec<_>>() {
+        for id in self.transient.iter().copied().filter(|id| !protected.contains(id)).collect::<Vec<_>>() {
             self.images.remove(&id);
         }
         if !std::mem::take(&mut self.policy_changed) {
@@ -465,20 +478,15 @@ impl ImageCache {
     }
 }
 
-#[cfg(target_os = "android")]
-fn decode_encoded_image(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-    crate::android_image::decode(bytes)
-}
-
 #[cfg(not(target_os = "android"))]
 #[cfg(not(feature = "offscreen"))]
 fn decode_encoded_image(_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-    Err(anyhow!("encoded bundled images require Android"))
+    Err(error!("encoded bundled images require Android"))
 }
 
 #[cfg(all(not(target_os = "android"), feature = "offscreen"))]
 fn decode_encoded_image(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-    let image = image::load_from_memory(bytes)?.into_rgba8();
+    let image = image::load_from_memory(bytes).map_err(ink_error::Error::caused_by)?.into_rgba8();
     Ok((image.width(), image.height(), image.into_raw()))
 }
 
@@ -498,6 +506,8 @@ struct SystemGlyphDraw {
 #[derive(Debug)]
 pub enum RenderOutcome {
     Presented,
+    /// The frame on the screen already shows the scene, so none was drawn.
+    Unchanged,
     Skipped,
     SurfaceLost,
     Deferred,
@@ -551,22 +561,28 @@ pub struct Renderer {
     scroll_transform: gpu::BindGroup,
     scroll_transform_buffer: gpu::Buffer,
     quad_pipeline: gpu::RenderPipeline,
-    quad_buffer: InstanceBuffer<QuadInstance>,
-    overlay_buffer: InstanceBuffer<QuadInstance>,
+    quad_buffer: InstanceBuffer,
+    overlay_buffer: InstanceBuffer,
     overlay_instances: Vec<QuadInstance>,
     /// Created when a scene first draws a path.
     line_pipeline: Option<gpu::RenderPipeline>,
-    line_buffer: InstanceBuffer<LineInstance>,
+    line_buffer: InstanceBuffer,
     text_pipeline: gpu::RenderPipeline,
-    text_buffer: InstanceBuffer<TextInstance>,
+    text_buffer: InstanceBuffer,
     #[cfg(any(feature = "image", not(target_os = "android")))]
-    image_buffer: InstanceBuffer<TextInstance>,
+    image_buffer: InstanceBuffer,
     #[cfg(any(feature = "image", not(target_os = "android")))]
     image_cache: ImageCache,
-    system_glyph_buffer: InstanceBuffer<TextInstance>,
+    system_glyph_buffer: InstanceBuffer,
     system_glyph_atlas: SystemGlyphAtlas,
     glyph_atlas: GlyphAtlas,
     prepared: PreparedScene,
+    /// How the frame on the screen was drawn, or none when the next one must be drawn.
+    shown: Option<Vec<u32>>,
+    #[cfg(feature = "text-input")]
+    editor: Option<crate::editor::EditorTexture>,
+    #[cfg(feature = "text-input")]
+    editor_buffer: InstanceBuffer,
     #[cfg(feature = "perf")]
     perf: RenderPerfMetrics,
 }
@@ -598,6 +614,7 @@ impl Renderer {
     /// # Safety
     /// `window` must point to a live Android `ANativeWindow` retained until [`Self::detach`] or drop.
     pub unsafe fn attach(&mut self, window: *mut std::ffi::c_void, width: u32, height: u32) -> Result<()> {
+        self.invalidate();
         unsafe { self.surface.attach(window, width, height)? };
         self.config.width = width;
         self.config.height = height;
@@ -661,15 +678,15 @@ impl Renderer {
                 translation: [0.0; 4],
             }),
         );
-        let quad_buffer = InstanceBuffer::new(&device, "Ink quad instances", MAX_QUADS);
-        let overlay_buffer = InstanceBuffer::new(&device, "Ink overlay instances", 3);
-        let text_buffer = InstanceBuffer::new(&device, "Ink text instances", MAX_GLYPHS);
+        let quad_buffer = InstanceBuffer::new::<QuadInstance>(&device, MAX_QUADS);
+        let overlay_buffer = InstanceBuffer::new::<QuadInstance>(&device, 3);
+        let text_buffer = InstanceBuffer::new::<TextInstance>(&device, MAX_GLYPHS);
         #[cfg(any(feature = "image", not(target_os = "android")))]
-        let image_buffer = InstanceBuffer::lazy("Ink image instances");
+        let image_buffer = InstanceBuffer::lazy::<TextInstance>();
         let system_glyph_atlas = SystemGlyphAtlas::new();
         #[cfg(any(feature = "image", not(target_os = "android")))]
         let image_cache = ImageCache::new();
-        let system_glyph_buffer = InstanceBuffer::lazy("Ink system glyph instances");
+        let system_glyph_buffer = InstanceBuffer::lazy::<TextInstance>();
         let atlas_span = crate::StartupSpan::new("atlas");
         let glyph_atlas = GlyphAtlas::new()?;
         drop(atlas_span);
@@ -687,7 +704,7 @@ impl Renderer {
             overlay_buffer,
             overlay_instances: Vec::with_capacity(2),
             line_pipeline: None,
-            line_buffer: InstanceBuffer::lazy("Ink line instances"),
+            line_buffer: InstanceBuffer::lazy::<LineInstance>(),
             text_pipeline,
             text_buffer,
         #[cfg(any(feature = "image", not(target_os = "android")))]
@@ -698,6 +715,11 @@ impl Renderer {
             system_glyph_atlas,
             glyph_atlas,
             prepared: PreparedScene::default(),
+            shown: None,
+            #[cfg(feature = "text-input")]
+            editor: None,
+            #[cfg(feature = "text-input")]
+            editor_buffer: InstanceBuffer::lazy::<TextInstance>(),
             #[cfg(feature = "perf")]
             perf: RenderPerfMetrics::default(),
         })
@@ -707,9 +729,40 @@ impl Renderer {
         if width == 0 || height == 0 {
             return;
         }
+        self.invalidate();
         self.config.width = width;
         self.config.height = height;
         self.surface.resize(self.config.width, self.config.height);
+    }
+
+    /// Draw the next frame even if it looks like the one on the screen, for a window which
+    /// lost that one or waits for a new buffer.
+    pub fn invalidate(&mut self) {
+        self.shown = None;
+    }
+
+    /// Show `image` over the frames of `scene` that follow, or nothing.
+    #[cfg(feature = "text-input")]
+    pub fn set_editor(&mut self, image: Option<&crate::EditorImage>, scene: &Scene) -> Result<()> {
+        let look = image.map(|image| image.look(scene));
+        if self.editor.as_ref().map(|editor| editor.look) == look {
+            return Ok(());
+        }
+        self.surface.wait_for_frame()?;
+        self.shown = None;
+        self.editor = image.zip(look).map(|(image, look)| {
+            let rect = image.rect();
+            let [left, top] = position(scene, rect.x, rect.y);
+            let [right, bottom] = position(scene, rect.x + rect.width, rect.y + rect.height);
+            self.editor_buffer.write(&self.device, &self.queue, &[TextInstance {
+                rect: [left, top, right, bottom],
+                uv: [0.0, 0.0, 1.0, 1.0],
+                colour: [1.0; 4],
+                atlas_transform: [0.0; 4],
+            }]);
+            crate::editor::EditorTexture::prepare(self.editor.take(), &self.device, image, look)
+        });
+        Ok(())
     }
 
     pub fn frame_ready(&self) -> bool {
@@ -745,6 +798,8 @@ impl Renderer {
             self.resize(scene.width, scene.height);
         }
         if self.system_glyph_atlas.begin_scene(scene, &self.queue) {
+            // The remaining pages got new numbers, which the frame on the screen does not use.
+            self.invalidate();
             self.prepared.ready = false;
             self.prepared.text_runs.clear();
         }
@@ -820,11 +875,23 @@ impl Renderer {
             self.perf.uploaded_bytes += image_bytes + glyph_bytes + system_glyph_bytes;
         }
 
+        // A streamed page is overwritten while its frame is drawn, so it cannot be compared.
+        let streaming_text = !self.prepared.text.atlas_batches.is_empty();
+        let drawing = (!streaming_text).then(|| self.drawing(scene, scroll_y, overlay_end));
+        let contents_changed = self.take_content_changes();
+        // Taken until the new frame is on its way, so that one which fails is drawn again.
+        let shown = self.shown.take();
+        if drawing.is_some() && drawing == shown && !contents_changed && !self.surface.outdated() {
+            self.shown = shown;
+            #[cfg(feature = "perf")]
+            { self.perf.frame_ns += elapsed_ns(frame_started); }
+            return Ok(RenderOutcome::Unchanged);
+        }
+
         #[cfg(feature = "perf")]
         let acquire_started = Instant::now();
         #[cfg(feature = "perf")]
         let acquire_trace = PerfTraceSection::new(b"Ink acquire\0");
-        let streaming_text = !self.prepared.text.atlas_batches.is_empty();
         let Some(mut pass) = self.surface.begin(scene.light, streaming_text)? else {
             return Ok(RenderOutcome::Deferred);
         };
@@ -945,7 +1012,7 @@ impl Renderer {
                     reset_scissor(&mut pass, scene);
                 }
             }
-            if let Some(pipeline) = &self.line_pipeline {
+            if ink_core::draws_lines() && let Some(pipeline) = &self.line_pipeline {
                 if !self.prepared.line_fixed.is_empty() {
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &self.fixed_transform);
@@ -966,6 +1033,14 @@ impl Renderer {
                 pass.set_bind_group(0, &self.fixed_transform);
                 pass.set_vertex_buffer(0, self.overlay_buffer.buffer());
                 pass.draw(0..6, 0..overlay_end);
+            }
+            #[cfg(feature = "text-input")]
+            if let Some(editor) = &self.editor {
+                pass.set_pipeline(&self.text_pipeline);
+                pass.set_bind_group(0, &self.fixed_transform);
+                pass.set_bind_group(1, &editor.bind_group);
+                pass.set_vertex_buffer(0, self.editor_buffer.buffer());
+                pass.draw(0..6, 0..1);
             }
         }
 
@@ -1022,7 +1097,59 @@ impl Renderer {
             self.perf.frame_ns += elapsed_ns(frame_started);
             drop(frame_trace);
         }
-        Ok(if presented { RenderOutcome::Presented } else { RenderOutcome::Deferred })
+        if !presented {
+            return Ok(RenderOutcome::Deferred);
+        }
+        self.shown = drawing;
+        Ok(RenderOutcome::Presented)
+    }
+
+    /// Whether buffers or textures hold something else than when this was last asked.
+    fn take_content_changes(&mut self) -> bool {
+        let mut changed = self.device.take_texture_changes();
+        for buffer in [
+            &mut self.quad_buffer,
+            &mut self.overlay_buffer,
+            &mut self.line_buffer,
+            &mut self.text_buffer,
+            &mut self.system_glyph_buffer,
+            #[cfg(any(feature = "image", not(target_os = "android")))]
+            &mut self.image_buffer,
+        ] {
+            changed |= std::mem::take(&mut buffer.changed);
+        }
+        changed
+    }
+
+    /// Everything a frame depends on besides the contents of its buffers and textures.
+    /// Whatever `render_frame` passes to a draw must be here.
+    fn drawing(&self, scene: &Scene, scroll_y: f32, overlay_end: u32) -> Vec<u32> {
+        let prepared = &self.prepared;
+        let clip = scene.scroll_clip.map_or([f32::NAN; 4], |clip| [clip.x, clip.y, clip.width, clip.height]);
+        let mut drawing = vec![scene.width, scene.height, scene.light as u32, scroll_y.to_bits(), overlay_end];
+        drawing.extend(clip.map(f32::to_bits));
+        for range in [&prepared.quad_fixed, &prepared.quad_scroll, &prepared.line_fixed, &prepared.line_scroll] {
+            drawing.extend([range.start, range.end]);
+        }
+        let mut draw = |texture: u64, instances: &Range<u32>, scrolling: bool| {
+            drawing.extend([texture as u32, (texture >> 32) as u32, instances.start, instances.end, scrolling as u32]);
+        };
+        // The number of draws keeps those of one kind apart from those of the next.
+        #[cfg(any(feature = "image", not(target_os = "android")))]
+        {
+            draw(prepared.image_draws.len() as u64, &(0..0), false);
+            for image in &prepared.image_draws {
+                draw(image.id, &image.instances, image.scrolling);
+            }
+        }
+        draw(prepared.text.system_draws.len() as u64, &(0..0), false);
+        for glyphs in &prepared.text.system_draws {
+            draw(glyphs.page as u64, &glyphs.instances, glyphs.scrolling);
+        }
+        for glyphs in &prepared.text.draws {
+            draw(glyphs.location.page as u64, &glyphs.instances, glyphs.scrolling);
+        }
+        drawing
     }
 
     #[cfg(feature = "perf")]
@@ -1057,12 +1184,12 @@ impl Renderer {
                 (fallback + usize::from(character.font_index > 0), missing + usize::from(character.id.0 == 0))
             });
         #[cfg(any(feature = "image", not(target_os = "android")))]
-        let (image_buffer_bytes, image_instances, image_texture_bytes) = (
-            self.image_buffer.capacity_bytes(), self.image_buffer.instances.capacity(),
+        let (image_buffer_bytes, image_snapshot_bytes, image_texture_bytes) = (
+            self.image_buffer.capacity_bytes(), self.image_buffer.snapshot_capacity_bytes(),
             self.image_cache.images.values().map(|image| image.bytes).sum(),
         );
         #[cfg(not(any(feature = "image", not(target_os = "android"))))]
-        let (image_buffer_bytes, image_instances, image_texture_bytes) = (0, 0, 0);
+        let (image_buffer_bytes, image_snapshot_bytes, image_texture_bytes) = (0, 0, 0);
         RenderMemoryMetrics {
             retained_staging_buffer_capacity_bytes,
             retained_staging_memory_bytes,
@@ -1076,13 +1203,12 @@ impl Renderer {
                 + self.text_buffer.capacity_bytes()
                 + image_buffer_bytes
                 + self.system_glyph_buffer.capacity_bytes(),
-            instance_snapshot_capacity_bytes: (self.quad_buffer.instances.capacity()
-                + self.overlay_buffer.instances.capacity())
-                * size_of::<QuadInstance>()
-                + (self.text_buffer.instances.capacity()
-                    + image_instances
-                    + self.system_glyph_buffer.instances.capacity()
-                    + self.prepared.text.instances.capacity()
+            instance_snapshot_capacity_bytes: self.quad_buffer.snapshot_capacity_bytes()
+                + self.overlay_buffer.snapshot_capacity_bytes()
+                + self.text_buffer.snapshot_capacity_bytes()
+                + image_snapshot_bytes
+                + self.system_glyph_buffer.snapshot_capacity_bytes()
+                + (self.prepared.text.instances.capacity()
                     + self.prepared.text.system_instances.capacity()
                     + self.prepared.previous_text.as_ref().map_or(0, |text| text.instances.capacity()))
                     * size_of::<TextInstance>(),
@@ -1094,6 +1220,7 @@ impl Renderer {
 
     #[cfg(target_arch = "wasm32")]
     pub fn fallback_fonts_changed(&mut self) {
+        self.invalidate();
         self.glyph_atlas.characters.retain(|_, glyph| glyph.id.0 != 0);
         self.prepared.ready = false;
         self.prepared.text_runs.clear();
@@ -1125,7 +1252,7 @@ impl Renderer {
             self.prepared.quad_scroll = fixed_end..quads.len() as u32;
             self.prepared.quads.clone_from(&scene.quads);
         }
-        if !self.prepared.ready || viewport_changed || self.prepared.lines != scene.lines {
+        if ink_core::draws_lines() && (!self.prepared.ready || viewport_changed || self.prepared.lines != scene.lines) {
             if !scene.lines.is_empty() && self.line_pipeline.is_none() {
                 self.line_pipeline = Some(self.device.pipeline(self.config.format, gpu::PipelineKind::Line)?);
             }
@@ -1183,17 +1310,7 @@ impl Renderer {
             || !self.prepared.preloaded_images.iter().copied().eq(scene.preloaded_images.iter().map(|image| (image.id(), image.generation())))
             || !prepared_images_match(&self.prepared.images, &scene.images)
         {
-            let (images, draws) = self.image_scene_instances(scene)?;
-            let _uploaded_bytes = self.image_buffer.write(&self.device, &self.queue, &images);
-            #[cfg(feature = "perf")]
-            {
-                self.perf.uploaded_bytes += _uploaded_bytes as u64;
-            }
-            self.prepared.image_draws = draws;
-            self.prepared.images.clear();
-            self.prepared
-                .images
-                .extend(scene.images.iter().map(PreparedImageRun::from));
+            self.refresh_images(scene)?;
         }
 
         self.prepared.revision = scene.revision;
@@ -1247,7 +1364,7 @@ impl Renderer {
         }
         draws.extend(scroll_draws);
         self.image_cache
-            .trim(&draws.iter().map(|draw| draw.id).chain(scene.preloaded_images.iter().map(ImageData::id)).collect::<HashSet<_>>());
+            .trim(&draws.iter().map(|draw| draw.id).chain(scene.preloaded_images.iter().map(ImageData::id)).collect::<FxHashSet<_>>());
         Ok((images, draws))
     }
 
@@ -1259,7 +1376,7 @@ impl Renderer {
             draws,
         } = geometry;
         let mut pages = [0; MAX_PAGES];
-        let mut groups = HashMap::<(bool, usize), Vec<TextInstance>>::new();
+        let mut groups = FxHashMap::<(bool, usize), Vec<TextInstance>>::default();
         for run in &runs {
             for glyphs in &run.system_glyphs {
                 groups
@@ -1269,7 +1386,7 @@ impl Renderer {
             }
         }
         let mut groups = groups.into_iter().collect::<Vec<_>>();
-        groups.sort_by_key(|((scrolling, page), _)| (*scrolling, *page));
+        groups.sort_unstable_by_key(|(key, _)| *key);
         let mut system_instances = Vec::new();
         let mut system_draws = Vec::with_capacity(groups.len());
         for ((scrolling, page), instances) in groups {
@@ -1352,7 +1469,7 @@ impl Renderer {
                 }
             }
             for run in scene.masks.iter().filter(|run| run.scrolling == scrolling) {
-                let mask = self.glyph_atlas.mask(&self.queue, &run.mask)?;
+                let mask = self.glyph_atlas.mask(&self.queue, &run.mask, run.rect.width)?;
                 if let Some(instance) =
                     mask_quad(scene, run.rect, run.clip, mask, run.colour, self.glyph_atlas.size)
                 {
@@ -1364,7 +1481,7 @@ impl Renderer {
     }
 
     fn prepare_text_runs(&mut self, scene: &Scene) -> Result<Vec<PreparedTextRun>> {
-        let mut previous = HashMap::<SmolStr, Vec<PreparedTextRun>>::new();
+        let mut previous = FxHashMap::<SmolStr, Vec<PreparedTextRun>>::default();
         for prepared in std::mem::take(&mut self.prepared.text_runs) {
             previous
                 .entry(prepared.run.text.clone())
@@ -1418,11 +1535,10 @@ impl Renderer {
         let visual_text = ink_core::visual_text(&run.text);
         let mut instances = Vec::new();
         let mut pages = [0; MAX_PAGES];
-        let mut system_glyphs = HashMap::<usize, Vec<TextInstance>>::new();
+        let mut system_glyphs = FxHashMap::<usize, Vec<TextInstance>>::default();
         let clip = intersect(run.rect, run.clip);
         if clip.width > 0.0 && clip.height > 0.0 {
             let size = run.font_size.round().clamp(1.0, u16::MAX as f32) as u16;
-            let scaled = font.as_scaled(PxScale::from(size as f32));
             let justified_space = if run.align == TextAlign::Justify {
                 let spaces = ink_core::text_graphemes(&visual_text)
                     .filter(|grapheme| grapheme.chars().all(char::is_whitespace))
@@ -1449,7 +1565,7 @@ impl Renderer {
                     run.rect.x + (run.rect.width - width).max(0.0)
                 }
             };
-            let baseline = run.rect.y + (run.rect.height - scaled.height()) / 2.0 + scaled.ascent();
+            let baseline = run.rect.y + (run.rect.height - size as f32) / 2.0 + font.ascent(size as f32);
             // Letter spacing surrounds each grapheme, so the first starts half a space in.
             let spacing = run.style.letter_spacing_pixels(size as f32);
             pen_x += spacing / 2.0;
@@ -1476,14 +1592,13 @@ impl Renderer {
                     continue;
                 }
                 for character in grapheme.chars() {
-                    let cached = self.glyph_atlas.character(&self.queue, character, run.style.weight, size)?;
+                    let cached = self.glyph_atlas.character(&self.queue, character, run.style.weight(), size)?;
                     let font_index = cached.font_index;
-                    let scaled = cached.font.as_scaled(PxScale::from(size as f32));
                     let id = cached.id;
-                    let tabular = run.style.tabular_numbers && character.is_ascii_digit();
+                    let tabular = run.style.tabular_numbers() && character.is_ascii_digit();
                     let glyph_advance = cached.advance;
                     let advance = if tabular {
-                        tabular_digit_width(size as f32, run.style.weight)
+                        tabular_digit_width(size as f32, run.style.weight())
                     } else {
                         glyph_advance
                     };
@@ -1492,7 +1607,7 @@ impl Renderer {
                     }
                     if let Some((previous_index, previous_glyph)) = previous {
                         if previous_index == font_index {
-                            pen_x += scaled.kern(previous_glyph, id);
+                            pen_x += cached.font.kern(previous_glyph, id, size as f32);
                         }
                     }
                     if let Some(glyph) = cached.bitmap
@@ -1589,13 +1704,6 @@ fn prepared_images_match(prepared: &[PreparedImageRun], current: &[ImageRun]) ->
             .all(|(prepared, current)| *prepared == PreparedImageRun::from(current))
 }
 
-fn raw_instance_buffer<T>(
-    device: &gpu::Device,
-    _label: &'static str,
-    instances: usize,
-) -> gpu::Buffer {
-    device.buffer(instances.max(1) * size_of::<T>(), false)
-}
 fn transform_buffer(device: &gpu::Device, _label: &'static str) -> gpu::Buffer {
     device.buffer(size_of::<TransformUniform>(), true)
 }

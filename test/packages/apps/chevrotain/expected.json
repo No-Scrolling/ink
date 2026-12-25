@@ -1,0 +1,5 @@
+{
+  "values": [7, 9, 0.5],
+  "errors": [[["MismatchedTokenException", 7]], [["NoViableAltException", 4]]],
+  "lexer": [[2, 1]]
+}

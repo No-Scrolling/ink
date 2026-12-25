@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::IsTerminal,
     path::{Path, PathBuf},
@@ -6,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use ink_compiler::Project;
 
 use crate::{output, process};
@@ -117,7 +118,26 @@ pub fn build(project: &Project, profile: Profile, verbose: bool) -> Result<Build
         output::tree_root_field("Verify", "failed", true);
         return Err(error);
     }
+    show_warnings(project)?;
     Ok(artifact)
+}
+
+/// What the last compilation warned of in the packages of the app.
+pub fn show_warnings(project: &Project) -> Result<()> {
+    for warning in ink_compiler::inspect(project)?.into_iter().flat_map(|app| app.warnings) {
+        output::warning(warning);
+    }
+    Ok(())
+}
+
+/// The permissions of the last compiled app, with those its own Android code declares.
+pub fn permissions(project: &Project) -> Result<BTreeMap<String, Vec<String>>> {
+    let app = ink_compiler::inspect(project)?.context("the app has not been compiled")?;
+    let mut permissions = app.permissions;
+    for name in crate::apk::native_permissions(project)? {
+        permissions.entry(name).or_default().push(crate::apk::NATIVE_MANIFEST.into());
+    }
+    Ok(permissions)
 }
 
 pub fn build_precompiled_for_device(
@@ -252,7 +272,11 @@ fn gradle_command(project: &Project, profile: Profile, light_server: &str) -> Re
         gradle
             .arg("-PinkSigning=release")
             .arg(format!("-PinkStoreFile={}", signing.keystore.display()))
-            .arg(format!("-PinkKeyAlias={}", signing.key_alias));
+            .arg(format!("-PinkKeyAlias={}", signing.key_alias))
+            .arg(format!(
+                "-PinkBuildTools={}",
+                apksigner()?.with_file_name("").display()
+            ));
     }
     gradle.arg(profile.gradle_task());
     Ok(gradle)
@@ -262,44 +286,39 @@ fn compile(project: &Project, profile: Profile) -> Result<()> {
     if profile == Profile::Debug {
         ink_compiler::compile_development(project)?;
     } else {
-        ink_compiler::compile(project)?;
-        prepare_release_assets(&project.android_assets_path(), &release_assets_path(project))?;
+        ink_compiler::compile_native(project, || crate::program::compile(project))?;
+        prepare_release_assets(project)?;
     }
     Ok(())
 }
-
-const BYTECODE_BUNDLES: [&str; 4] = ["app.js", "worker.js", "overlay.js", "ink-assets/ink-web.js"];
 
 fn release_assets_path(project: &Project) -> PathBuf {
     project.work_path().join("android/release-assets")
 }
 
-/// Copy assets, replacing JavaScript bundles with QuickJS bytecode.
-pub(crate) fn prepare_release_assets(assets: &Path, release: &Path) -> Result<()> {
-    match fs::remove_dir_all(release) {
+/// Copy assets, leaving out the app's JavaScript, which release builds compile into the library, and the list of
+/// capabilities, which only the build reads.
+fn prepare_release_assets(project: &Project) -> Result<()> {
+    let (assets, release) = (project.android_assets_path(), release_assets_path(project));
+    match fs::remove_dir_all(&release) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).with_context(|| format!("could not clear {}", release.display())),
     }
-    mirror(assets, release, assets)
+    let mut skipped = vec![project.capability_manifest_path()];
+    skipped.extend(crate::program::BUNDLES.map(|name| assets.join(format!("{name}.js"))));
+    mirror(&assets, &release, &skipped)
 }
 
-fn mirror(source: &Path, destination: &Path, root: &Path) -> Result<()> {
+fn mirror(source: &Path, destination: &Path, skipped: &[PathBuf]) -> Result<()> {
     fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let path = entry.path();
         let target = destination.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            mirror(&path, &target, root)?;
-            continue;
-        }
-        let relative = path.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
-        if BYTECODE_BUNDLES.contains(&relative.as_str()) {
-            let name = Path::new(&relative).file_name().unwrap().to_string_lossy().into_owned();
-            let source = fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
-            fs::write(target.with_extension("jsbc"), ink_runtime::compile(&source, &name)?)?;
-        } else if fs::hard_link(&path, &target).is_err() {
+            mirror(&path, &target, skipped)?;
+        } else if !skipped.contains(&path) && fs::hard_link(&path, &target).is_err() {
             fs::copy(&path, &target).with_context(|| format!("could not copy {}", path.display()))?;
         }
     }
@@ -331,12 +350,8 @@ pub fn copy_build(
     } else {
         ""
     };
-    let file_name = format!(
-        "{}-{}{suffix}.apk",
-        slug(project.name()),
-        project.version()
-    );
-    let output_path = output_directory.join(file_name);
+    let name = format!("{}-{}{suffix}", slug(project.name()), project.version());
+    let output_path = output_directory.join(format!("{name}.apk"));
     fs::copy(&artifact.apk, &output_path).with_context(|| {
         format!(
             "could not copy {} to {}",
@@ -344,6 +359,15 @@ pub fn copy_build(
             output_path.display()
         )
     })?;
+    if profile == Profile::Release {
+        let symbols = output_directory.join("symbols").join(name);
+        fs::create_dir_all(&symbols)?;
+        fs::copy(
+            project.root().join(".ink/build/android/outputs/symbols/libink_android.so"),
+            symbols.join("libink_android.so"),
+        )
+        .context("could not keep the release's symbols")?;
+    }
     Ok(output_path)
 }
 
@@ -438,6 +462,18 @@ pub fn select_device(requested: Option<&str>) -> Result<Device> {
 pub fn stream_logs(device: &Device, package: &str, resources: bool) -> Result<()> {
     let mut logs = LogStream::start(device, package, resources)?;
     logs.wait()
+}
+
+/// What the application and its crashes have logged since the device started, oldest first.
+pub fn saved_log(device: &Device, package: &str) -> Result<Vec<u8>> {
+    let uid = package_uid(device, package)?;
+    let output = adb(device)
+        .args(["logcat", "-d", "-b", "default,crash", &format!("--uid={uid}"), "-v", "threadtime"])
+        .args(["Ink:V", "InkWorker:V", "AndroidRuntime:E", "DEBUG:V", "libc:F", "*:E"])
+        .output()
+        .context("could not read Logcat")?;
+    ensure!(output.status.success(), "could not read Logcat: {}", String::from_utf8_lossy(&output.stderr));
+    Ok(output.stdout)
 }
 
 pub struct LogStream {
@@ -586,6 +622,18 @@ pub fn doctor() -> Result<()> {
                 "aarch64-linux-android is not installed".to_owned(),
             ));
         }
+        // Release builds rebuild std from its source, with the SDK's toolchain.
+        let components = framework.as_ref().map(|framework| {
+            Command::new("rustup")
+                .args(["component", "list", "--installed"])
+                .current_dir(framework)
+                .output()
+        });
+        if components.is_some_and(|result| {
+            !result.is_ok_and(|result| String::from_utf8_lossy(&result.stdout).contains("rust-src"))
+        }) {
+            android_issues.push(("Rust source", "rust-src is not installed".to_owned()));
+        }
     }
     if let Err(error) = apksigner() {
         android_issues.push(("APK signer", error.to_string()));
@@ -710,6 +758,16 @@ fn android_ndk(framework: &Path, sdk: &Path) -> Result<PathBuf> {
         );
     }
     Ok(ndk)
+}
+
+/// The tool that reads the symbols of a release.
+pub fn symbolizer(framework: &Path) -> Result<PathBuf> {
+    let ndk = android_ndk(framework, &android_sdk()?)?;
+    fs::read_dir(ndk.join("toolchains/llvm/prebuilt"))?
+        .flatten()
+        .map(|host| host.path().join("bin/llvm-symbolizer"))
+        .find(|path| path.is_file())
+        .context("the Android NDK has no llvm-symbolizer")
 }
 
 fn check_tool(program: &str, arguments: &[&str]) -> bool {

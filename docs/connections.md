@@ -158,7 +158,7 @@ After a failure or a closed socket, Ink retries with exponential backoff and ran
 
 Ink watches the default network. Without a usable network, the connection waits in `offline` instead of retrying. When the default network changes, such as from Wi-Fi to mobile data, Ink closes the old socket and connects on the new network. Each attempt resolves the host name on that network.
 
-Ink sends a WebSocket ping every 60 seconds. If the server does not reply before the next ping, Ink closes the socket and reconnects.
+By default, Ink sends a WebSocket ping every 60 seconds. To change the interval, return `pingIntervalMs` from `connect`. Use a whole number of milliseconds between 1,000 and 2,147,483,647. Choose an interval shorter than the idle timeout of your server and any proxies. If the server does not reply before the next ping, Ink closes the socket and reconnects.
 
 Retry delays do not advance while the device is asleep.
 

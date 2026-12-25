@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.provider.MediaStore
-import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.ConcurrentHashMap
@@ -63,11 +62,11 @@ private class InkFilesAdapter(private val activity: Activity, private val emit: 
                         val file = requireNotNull(files.open(data.getString("id"))) { "Attachment has been removed" }
                         val source = files.resolve(file.getString("src"))
                         val name = java.io.File(file.getString("name")).name.takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "Attachment"
-                        val shared = java.io.File(activity.cacheDir, "ink-shares/${file.getString("id")}/$name")
+                        val shared = java.io.File(InkShareProvider.shares(activity), "${file.getString("id")}/$name")
                         shared.parentFile?.mkdirs()
                         try { source.copyTo(shared, overwrite = true) }
                         catch (error: Exception) { shared.delete(); throw error }
-                        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.ink.files", shared)
+                        val uri = InkShareProvider.uri(activity, shared)
                         val intent = Intent(Intent.ACTION_SEND).setType(file.getString("mimeType"))
                             .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         intent.clipData = ClipData.newUri(activity.contentResolver, file.getString("name"), uri)

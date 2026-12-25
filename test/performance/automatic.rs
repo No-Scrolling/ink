@@ -2,6 +2,7 @@
 use ink_core::{Engine, ReactTree, TextEdit};
 use ink_protocol::{Operation, ReactCommit};
 use ink_runtime::{AppRuntime, Event, EventReceiver};
+use ink_test::{asset_script, spawn};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -29,10 +30,8 @@ impl App {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("../fixtures/performance/automatic/.ink/android/assets")
             });
-        let source =
-            std::fs::read_to_string(assets.join("app.js")).expect("prepared automatic app.js");
         let icons = std::fs::read(assets.join("ink-icons-v1.bin")).expect("prepared icons");
-        let (runtime, events) = AppRuntime::spawn(source).unwrap();
+        let (runtime, events) = spawn(asset_script(&assets)());
         let mut engine = Engine::new();
         engine.set_viewport(WIDTH, HEIGHT);
         let mut app = Self {
@@ -49,14 +48,14 @@ impl App {
 
     fn send(&self, mut message: Value) {
         message["type"] = json!("benchmark");
-        self.runtime.send(message.to_string()).unwrap();
+        self.runtime.send(ink_test::parsed(message)).unwrap();
     }
 
     fn refresh(&mut self) -> usize {
         let events = self.tree.viewport_events(&mut self.engine).unwrap();
         let count = events.len();
         for event in events {
-            self.runtime.send(event.to_string()).unwrap();
+            self.runtime.send(event).unwrap();
         }
         count
     }
@@ -69,7 +68,7 @@ impl App {
                 value
             }
             Event::Message(message) => {
-                let message: Value = serde_json::from_str(&message).unwrap();
+                let message: Value = ink_test::posted(&message);
                 match message["type"].as_str() {
                     Some("ready") => self.started = true,
                     Some("observed") => self.report = Some(message),
@@ -181,7 +180,7 @@ impl App {
         ));
         let events = self.tree.input_events(&self.engine);
         assert_eq!(events.len(), 1);
-        self.runtime.send(events[0].to_string()).unwrap();
+        self.runtime.send(events[0].clone()).unwrap();
     }
 
     fn press(&mut self, key: usize, index: usize, generation: usize) {
@@ -203,7 +202,7 @@ impl App {
         let request = self.engine.take_native_request().expect("native row press");
         let event = self
             .tree
-            .route_native_message(request.payload().to_owned())
+            .route_native_message(request.event().expect("an event"))
             .unwrap();
         self.runtime.send(event).unwrap();
         self.wait(|app| app.label(&format!("Lists {key}:{index}:Generation {generation}")));
@@ -213,8 +212,8 @@ impl App {
 fn input_value(commit: &ReactCommit) -> Option<String> {
     commit.0.iter().find_map(|op| match op {
         Operation::Update { props, .. } => props
-            .get("value")
-            .and_then(Value::as_str)
+            .get(ink_protocol::prop!("value"))
+            .and_then(ink_protocol::Value::as_str)
             .map(str::to_owned),
         _ => None,
     })
@@ -239,7 +238,7 @@ fn workload(count: usize, command: &str, samples: usize, warmup: usize) -> Value
         );
     }
     json!({"name":format!("ordinary-{command}-{count}"),"count":count,"samples":times,
-        "memory":app.tree.memory_diagnostics(),"queue_high_water_bytes":app.runtime.queue_metrics().1})
+        "memory":ink_test::json_value(&app.tree.memory_diagnostics()),"queue_high_water_bytes":app.runtime.queue_metrics().1})
 }
 
 fn typing(count: usize, samples: usize, warmup: usize) -> Value {

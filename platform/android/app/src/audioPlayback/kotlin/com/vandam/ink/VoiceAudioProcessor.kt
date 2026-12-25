@@ -1,10 +1,5 @@
 package com.vandam.ink
 
-import androidx.media3.common.C
-import androidx.media3.common.audio.AudioProcessor.AudioFormat
-import androidx.media3.common.audio.AudioProcessor.StreamMetadata
-import androidx.media3.common.audio.BaseAudioProcessor
-import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
@@ -17,11 +12,11 @@ import kotlin.math.roundToInt
 import kotlin.math.tan
 
 /** Streaming loudness levelling with linked-channel compression and peak protection. */
-@UnstableApi
-internal class VoiceAudioProcessor(private val enabled: () -> Boolean) : BaseAudioProcessor() {
-    private var ending = false
-    private var channels = 0
-    private var rate = 0
+internal class VoiceAudioProcessor(
+    private val rate: Int,
+    private val channels: Int,
+    private val enabled: () -> Boolean,
+) : PcmProcessor() {
     private var delay = 0
     private var write = 0L
     private var read = 0L
@@ -47,18 +42,7 @@ internal class VoiceAudioProcessor(private val enabled: () -> Boolean) : BaseAud
     private var release = 0.0
     private var limiterRelease = 0.0
 
-    override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount !in 1..2) {
-            return AudioFormat.NOT_SET
-        }
-        return inputAudioFormat
-    }
-
-    override fun onFlush(streamMetadata: StreamMetadata) {
-        ending = false
-        channels = inputAudioFormat.channelCount
-        rate = inputAudioFormat.sampleRate
-        if (rate <= 0 || channels !in 1..2) return
+    init {
         delay = (rate * .01).roundToInt()
         audio = FloatArray((delay + 1) * channels)
         peaks = FloatArray(delay + 1)
@@ -72,6 +56,8 @@ internal class VoiceAudioProcessor(private val enabled: () -> Boolean) : BaseAud
         limiterRelease = coefficient(.08)
         restart()
     }
+
+    override val held get() = (write - read).toInt()
 
     private fun coefficient(seconds: Double) = 1 - exp(-1 / (seconds * rate))
 
@@ -92,22 +78,22 @@ internal class VoiceAudioProcessor(private val enabled: () -> Boolean) : BaseAud
         limiter = 1.0
     }
 
-    override fun queueInput(inputBuffer: ByteBuffer) {
+    override fun process(inputBuffer: ByteBuffer): ByteBuffer {
         val count = inputBuffer.remaining() / (channels * 2)
-        if (count == 0) return
+        if (count == 0) return replaceOutput(0).also { it.limit(0) }
         val active = enabled()
         if (!active && mix == 0.0) {
             // Levelling is off and faded out: drain the lookahead, then pass PCM through untouched.
-            val output = replaceOutputBuffer(((write - read) * channels * 2).toInt() + inputBuffer.remaining())
+            val output = replaceOutput(((write - read) * channels * 2).toInt() + inputBuffer.remaining())
             if (write > read) {
                 while (read < write) emit(output)
                 restart()
             }
             output.put(inputBuffer)
             output.flip()
-            return
+            return output
         }
-        val output = replaceOutputBuffer(count * channels * 2)
+        val output = replaceOutput(count * channels * 2)
         repeat(count) {
             mix = (mix + (if (active) 1 else -1) / (rate * .02)).coerceIn(0.0, 1.0)
             val slot = (write % peaks.size).toInt()
@@ -153,6 +139,7 @@ internal class VoiceAudioProcessor(private val enabled: () -> Boolean) : BaseAud
             if (write - read > delay) emit(output)
         }
         output.flip()
+        return output
     }
 
     private fun emit(output: ByteBuffer) {
@@ -169,27 +156,11 @@ internal class VoiceAudioProcessor(private val enabled: () -> Boolean) : BaseAud
         while (tail > head && deque[(head % deque.size).toInt()] < read) head++
     }
 
-    override fun onQueueEndOfStream() { ending = true }
-
-    override fun getOutput(): ByteBuffer {
-        val pending = super.getOutput()
-        if (pending.hasRemaining() || !ending || write == read) return pending
-        val output = replaceOutputBuffer(((write - read) * channels * 2).toInt())
+    override fun finish(): ByteBuffer {
+        val output = replaceOutput(((write - read) * channels * 2).toInt())
         while (read < write) emit(output)
         output.flip()
-        return super.getOutput()
-    }
-
-    override fun isEnded() = super.isEnded() && write == read
-
-    override fun onReset() {
-        audio = FloatArray(0)
-        peaks = FloatArray(0)
-        deque = LongArray(0)
-        energies = DoubleArray(0)
-        filters = emptyArray()
-        write = 0
-        read = 0
+        return output
     }
 
     private class Filter(val b0: Double, val b1: Double, val b2: Double, val a1: Double, val a2: Double) {

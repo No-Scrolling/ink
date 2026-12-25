@@ -124,6 +124,8 @@ Recently displayed images are cached in memory, so returning to a page can reuse
 
 Animated GIF and WebP images play natively while visible. Imported `.gif` assets are supported. `Image` respects the file's repeat count by default; set `loop` to repeat continuously. Images in `Message` and `ConversationScreen` always loop. Animation pauses when the image is off-screen.
 
+A release stores an imported PNG as a lossless WebP with the same pixels when that makes the app smaller. The value that you import does not change, and it still ends in `.png`. If you shrink the image on the screen, its edges can look smoother than in `ink dev`, because Android scales the two formats in different ways. PNGs with 16 bits per channel, animation, rotation or a colour profile stay as they are.
+
 ## Keep images offline
 
 `offlineImages` saves remote images on the device. Pass the same HTTPS URL to `src`, `Row` `image` or `PlayingScreen` `image`; Ink shows the saved file when it exists and loads from the network otherwise.

@@ -1,6 +1,5 @@
 //! Additional renderer coverage. Fixture generation and pixel checks stay outside timed intervals.
 use super::*;
-use ab_glyph::Font;
 use std::collections::BTreeSet;
 
 const LANGUAGE_LINES: [(&str, &str); 10] = [
@@ -83,7 +82,7 @@ fn font_coverage(lines: &[(&str, &str)]) -> Value {
                 json!({"character":character.to_string(), "code_point":format!("U+{:04X}", character as u32),
                     "font_index":font_index, "glyph_id":glyph_id,
                     "status":if glyph_id == 0 { "missing: .notdef/tofu" }
-                        else if font_index == 0 { "bundled Public Sans" } else { "fallback font" }})
+                        else if font_index == 0 { "primary font" } else { "fallback font" }})
             }).collect::<Vec<_>>();
         let source = describe(text);
         let visual = ink_core::visual_text(text);
@@ -346,6 +345,7 @@ fn sustained_uploads(name: &str, variable: bool, samples: usize, warmup: usize) 
             images: vec![ImageRun {
                 avatar: None,
                 image: ImageData::Remote(RemoteImage {
+                    support: (),
                     id: 300_000,
                     generation: step as u64 + 1,
                     width,

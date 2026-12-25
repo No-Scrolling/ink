@@ -1,0 +1,4 @@
+{
+  "react": ["0 0 0", "1 2 1", "2 4 0"],
+  "middleware": [["a>b"], "{\"state\":{\"name\":\"b\",\"count\":1},\"version\":0}", true]
+}

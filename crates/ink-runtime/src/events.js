@@ -79,10 +79,12 @@
         const remove = () => this.removeEventListener(type, callback, capture);
         const algorithms = signalStates.get(signal).algorithms;
         algorithms.add(remove);
-        listener.cleanup = () => algorithms.delete(remove);
+        listen(signal, 1);
+        listener.cleanup = () => { algorithms.delete(remove); listen(signal, -1); };
       }
       listeners.push(listener);
       this.#listeners.set(type, listeners);
+      if (type === "abort") listen(this, 1);
     }
     removeEventListener(type, callback, options = {}) {
       type = String(type);
@@ -93,6 +95,7 @@
       const [listener] = listeners.splice(index, 1);
       listener.removed = true;
       listener.cleanup?.();
+      if (type === "abort") listen(this, -1);
       if (!listeners.length) this.#listeners.delete(type);
     }
     dispatchEvent(event) {
@@ -114,7 +117,7 @@
               if (typeof listener.callback === "function") listener.callback.call(this, event);
               else listener.callback.handleEvent(event);
             } catch (error) {
-              console.error(error?.stack ?? error);
+              console.error(error);
             }
           }
         }
@@ -128,9 +131,25 @@
     get [Symbol.toStringTag]() { return "EventTarget"; }
   }
 
-  const dependents = new FinalizationRegistry(sources => {
-    for (const { source, reference } of sources) signalStates.get(source)?.dependents.delete(reference);
-  });
+  // Adds a dependent, and now and then drops those that were collected.
+  function depend(state, reference) {
+    if (state.dependents.size >= state.sweep) {
+      for (const each of state.dependents) if (!each.deref()) state.dependents.delete(each);
+      state.sweep = Math.max(32, state.dependents.size * 2);
+    }
+    state.dependents.add(reference);
+  }
+  // Nothing else may have a dependent signal that is listened to, so what can abort it keeps it.
+  function listen(signal, change) {
+    const state = signalStates.get(signal);
+    if (!state?.dependent) return;
+    state.listeners += change;
+    for (const { source } of state.sources) {
+      const { kept } = signalStates.get(source);
+      if (state.listeners) kept.add(signal);
+      else kept.delete(signal);
+    }
+  }
   function abort(signal, reason) {
     const queue = [signal];
     const changed = [];
@@ -146,9 +165,13 @@
         if (dependent) queue.push(dependent);
       }
       state.dependents.clear();
-      for (const { source, reference } of state.sources) signalStates.get(source)?.dependents.delete(reference);
+      state.kept.clear();
+      for (const { source, reference } of state.sources) {
+        const { dependents, kept } = signalStates.get(source);
+        dependents.delete(reference);
+        kept.delete(current);
+      }
       state.sources.length = 0;
-      dependents.unregister(current);
     }
     for (const current of changed) {
       const state = signalStates.get(current);
@@ -165,7 +188,7 @@
     constructor(key) {
       super();
       if (key !== signalKey) throw new TypeError("Illegal constructor");
-      signalStates.set(this, { aborted: false, reason: undefined, dependent: false, algorithms: new Set(), dependents: new Set(), sources: [] });
+      signalStates.set(this, { aborted: false, reason: undefined, dependent: false, listeners: 0, algorithms: new Set(), dependents: new Set(), sweep: 32, kept: new Set(), sources: [] });
     }
     get aborted() { return signalStates.get(this).aborted; }
     get reason() { return signalStates.get(this).reason; }
@@ -213,10 +236,9 @@
       }
       for (const source of roots) {
         const reference = new WeakRef(signal);
-        signalStates.get(source).dependents.add(reference);
+        depend(signalStates.get(source), reference);
         references.push({ source, reference });
       }
-      if (references.length) dependents.register(signal, references, signal);
       return signal;
     }
     get [Symbol.toStringTag]() { return "AbortSignal"; }

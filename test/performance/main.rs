@@ -1,6 +1,7 @@
 use ink_core::{Engine, ReactTree};
 use ink_protocol::{HostKind, Operation, ReactCommit};
-use ink_runtime::{AppRuntime, Event, EventReceiver};
+use ink_runtime::{AppRuntime, Event, EventReceiver, Script};
+use ink_test::{asset_script, spawn};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -21,13 +22,13 @@ struct App {
 
 impl App {
     fn new(fixture: &str) -> Self {
-        let (source, icons) = Self::assets(fixture);
-        let mut app = Self::start(source, &icons);
+        let (script, icons) = Self::assets(fixture);
+        let mut app = Self::start(script(), &icons);
         app.engine.take_perf_metrics();
         app
     }
 
-    fn assets(fixture: &str) -> (String, Vec<u8>) {
+    fn assets(fixture: &str) -> (Box<dyn Fn() -> Script>, Vec<u8>) {
         let assets = match std::env::var_os("INK_PERF_ASSETS") {
             Some(root) => PathBuf::from(root).join(fixture),
             None => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -35,13 +36,12 @@ impl App {
                 .join(fixture)
                 .join(".ink/android/assets"),
         };
-        let source = std::fs::read_to_string(assets.join("app.js")).expect("prepared app.js");
         let icons = std::fs::read(assets.join("ink-icons-v1.bin")).expect("prepared icons");
-        (source, icons)
+        (asset_script(&assets), icons)
     }
 
-    fn start(source: String, icons: &[u8]) -> Self {
-        let (runtime, events) = AppRuntime::spawn(source).unwrap();
+    fn start(script: Script, icons: &[u8]) -> Self {
+        let (runtime, events) = spawn(script);
         let mut engine = Engine::new();
         engine.set_viewport(1080, 1240);
         let mut app = Self {
@@ -69,7 +69,7 @@ impl App {
                     app.tree.apply(commit, &mut app.engine).unwrap();
                 }
                 Event::Message(message) => {
-                    ready |= serde_json::from_str::<Value>(&message).unwrap()["type"] == "ready";
+                    ready |= ink_test::posted(&message)["type"] == "ready";
                 }
                 Event::Ready => {}
                 event => panic!("unexpected startup event: {}", event_name(&event)),
@@ -86,7 +86,7 @@ impl App {
 
     fn update(&mut self, payload: &str, inspect: bool) -> (Value, Value) {
         let start = Instant::now();
-        self.runtime.send(payload.to_owned()).unwrap();
+        self.runtime.send(ink_test::parsed(payload)).unwrap();
         let commit = loop {
             match self.next() {
                 Event::Commit(commit) => break commit,
@@ -200,7 +200,7 @@ fn event_name(event: &Event) -> String {
         Event::Error(error) => error.clone(),
         Event::Stopped => "stopped".into(),
         Event::Ready => "ready".into(),
-        Event::Message(message) => message.clone(),
+        Event::Message(message) => ink_test::text(message),
         Event::Commit(_) => "commit".into(),
     }
 }
@@ -216,18 +216,17 @@ fn commit_work(commit: &ReactCommit) -> Value {
             Operation::Remove { .. } => removes += 1,
             Operation::Update { props, .. } => {
                 changed_rows += props
-                    .get("itemChanges")
-                    .and_then(Value::as_array)
+                    .get(ink_protocol::prop!("itemChanges"))
+                    .and_then(ink_protocol::Value::as_array)
                     .map_or(0, Vec::len);
                 full_datasets +=
-                    usize::from(props.contains_key("items") || props.contains_key("itemKeys"));
+                    usize::from(props.contains_key(ink_protocol::prop!("items")) || props.contains_key(ink_protocol::prop!("itemKeys")));
             }
             _ => {}
         }
     }
     json!({ "operations": commit.0.len(), "creates": creates, "removes": removes,
-        "changed_rows": changed_rows, "full_datasets": full_datasets,
-        "serialised_commit_bytes": serde_json::to_vec(commit).unwrap().len() })
+        "changed_rows": changed_rows, "full_datasets": full_datasets })
 }
 
 fn cells(command: &str, samples: usize, warmup: usize) -> Value {

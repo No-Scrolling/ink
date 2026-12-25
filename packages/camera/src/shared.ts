@@ -5,6 +5,8 @@ import { useNativeController } from "ink/internal/controller";
 import type { FileRef } from "@ink/files";
 
 const previewController = Symbol("previewController");
+// An app that only scans codes leaves out what shows a photo, and with it Ink's support for images.
+let takesPhotos = false;
 
 export const codeFormats = ["qr", "aztec", "data-matrix", "pdf417", "codabar", "code-39", "code-93", "code-128", "ean-8", "ean-13", "itf", "upc-a", "upc-e"] as const;
 export type CodeFormat = typeof codeFormats[number];
@@ -20,6 +22,7 @@ interface CameraState<T> {
 }
 function initial<T>(): CameraState<T> { return { status: "idle", ready: false, value: null, reviewSource: null, saving: false, error: null }; }
 export function useSession<T>(kind: "photo" | "scanner", decode: (value: unknown) => T, config = "{}") {
+  if (kind === "photo") takesPhotos = true;
   const [state, setState] = useState<CameraState<T>>(initial);
   const [previewId, setPreviewId] = useState<number | null>(null);
   const controller = useNativeController("camera");
@@ -64,14 +67,14 @@ export function CameraPreview({ controller }: { controller: ReturnType<typeof us
   const command = useAction((run: () => Promise<void>) => run());
   const { state, [previewController]: previewId } = controller;
   let content;
-  if (state.reviewSource) {
+  if (takesPhotos && state.reviewSource) {
     content = createElement(Stack, { align: "stretch", gap: 47 },
       createElement(Image, { src: state.reviewSource, width: 300, height: 340 }),
       createElement(Button, { disabled: command.status === "pending", onPress: () => command.run(controller.retake) }, "Retake"),
       createElement(Button, { disabled: state.saving || command.status === "pending", onPress: () => command.run(controller.accept) }, state.saving ? "Saving photo…" : "Use photo"));
   } else if (state.status === "ready" && state.value) {
     content = createElement(Stack, { align: "stretch", gap: 47 },
-      "file" in state.value ? createElement(Image, { src: state.value.file.src, width: 300, height: 340 }) : createElement(Field, { label: "Code" }, state.value.text),
+      "text" in state.value ? createElement(Field, { label: "Code" }, state.value.text) : takesPhotos ? createElement(Image, { src: state.value.file.src, width: 300, height: 340 }) : null,
       createElement(Button, { disabled: command.status === "pending", onPress: () => command.run(controller.open) }, controller.kind === "photo" ? "Take another photo" : "Scan again"));
   } else if (state.error) {
     content = createElement(Stack, {}, createElement(Field, { label: "Camera" }, state.error.message),

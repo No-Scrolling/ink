@@ -74,7 +74,7 @@ import spotify from "./assets/spotify.svg";
 </Stack>
 ```
 
-<p>SVG icons use the current text colour. Use a transparent background and paths rather than text or external images. Use <a href="/images">Image</a> for colour artwork.</p>
+<p>SVG icons use the current text colour. Use a transparent background and filled or stroked shapes. Clips, masks and opacity work. Text is ignored, and filters, patterns, images and gradients that fade stop the build. Use <a href="/images">Image</a> for colour artwork.</p>
 
 </div>
 <div className="pattern-preview">
@@ -84,6 +84,6 @@ import spotify from "./assets/spotify.svg";
 
 ## Bundling
 
-Ink bundles only used icons as images. The APK does not include icon fonts or an SVG renderer.
+Ink bundles the outlines of the icons you use, at about 300 bytes each. The APK does not include icon fonts or an SVG renderer.
 
-An icon used at sizes 16, 24 and 48 needs only one image, sized for 48. If Ink cannot determine the size during the build, it uses at least 56. Enlarging an icon beyond its generated size can look blurry.
+Ink draws each icon at the size it has on screen, so one outline is sharp at every size.

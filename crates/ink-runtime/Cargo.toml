@@ -6,17 +6,19 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["network"]
+default = ["network", "quickjs"]
+# Locale data and formatting, which on Android the Android library provides.
+intl = []
 network = ["dep:idna"]
+# Runs JavaScript source, for development builds. Compiled apps do not need it.
+quickjs = ["dep:rquickjs", "intl", "ink-protocol/json-numbers"]
+# The program is in the same library as the runtime, and was compiled with INK_LINKED.
+linked = []
 
 [dependencies]
 ink-protocol = { path = "../ink-protocol" }
-anyhow.workspace = true
-rquickjs = { version = "=0.14.0", features = ["bindgen", "disable-assertions"] }
-serde_json.workspace = true
-serde.workspace = true
-idna = { version = "1.1.0", optional = true }
+ink-error = { path = "../ink-error" }
+rquickjs = { version = "=0.14.0", features = ["bindgen", "disable-assertions"], optional = true }
 
-[build-dependencies]
-anyhow.workspace = true
-rquickjs = { version = "=0.14.0", features = ["bindgen", "disable-assertions"] }
+[target.'cfg(not(target_os = "android"))'.dependencies]
+idna = { version = "1.1.0", optional = true }

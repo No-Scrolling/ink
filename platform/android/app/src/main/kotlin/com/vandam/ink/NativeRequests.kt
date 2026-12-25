@@ -74,7 +74,7 @@ internal class NativeRequests(
         val requests = synchronized(this) {
             if (closed) return
             closed = true
-            pending.values.toList().also { pending.clear() }
+            ArrayList(pending.values).also { pending.clear() }
         }
         requests.forEach { handler.removeCallbacks(it.timeout); it.cancel() }
     }
