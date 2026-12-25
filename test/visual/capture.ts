@@ -1,7 +1,8 @@
-import { mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { decode, inspect, sha256, type Region } from "./pixels";
 import { generateArtwork } from "./generate-artwork";
+import { lockDevice } from "../turns";
 
 type CaptureState = { name: string; file: string; meaning: string; actions: string[]; pngSha256: string; rgbaSha256: string;
   stableCaptures: number; regions: ReturnType<typeof inspect>[] };
@@ -82,11 +83,9 @@ export async function capture(serial: string, output: string) {
     } finally { clearTimeout(timeout); }
   }
   const adb = (args: string[], label: string) => command(["adb", "-s", serial, ...args], label);
-  const lock = resolve(root, ".test-output", `android-${serial}.lock`);
-  let locked = false, installed = false;
+  let unlock: (() => void) | undefined, installed = false;
   try {
-    await mkdir(lock); locked = true;
-    await writeFile(resolve(lock, "owner.json"), JSON.stringify({ pid: process.pid, fixture, startedAt: new Date().toISOString() }));
+    unlock = await lockDevice(serial);
     const avd = (await adb(["emu", "avd", "name"], "avd")).split(/\r?\n/)[0];
     if (avd !== "Light_Phone_III") throw Error("Visual capture requires the Light_Phone_III AVD");
     if ((await adb(["shell", "getprop", "sys.boot_completed"], "boot")).trim() !== "1") throw Error("Emulator is not booted");
@@ -195,7 +194,7 @@ export async function capture(serial: string, output: string) {
     try {
       if (installed) await adb(["uninstall", packageName], "uninstall");
     } finally {
-      if (locked) await rm(lock, { recursive: true });
+      unlock?.();
     }
   }
 }

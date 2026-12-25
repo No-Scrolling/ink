@@ -3,6 +3,7 @@ import { appendFile, cp, mkdir, readdir, rm, symlink, writeFile } from "node:fs/
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { limitedTo, lockDevice, withTurns } from "../turns";
 import "./prepare-app";
 
 const { values: { serial, engine } } = parseArgs({
@@ -18,7 +19,6 @@ const fixture = resolve(root, "test/fixtures/android-app/contracts");
 const packageName = "com.vandam.ink.sdkcontracts";
 const output = resolve(root, ".test-output/android-app", new Date().toISOString().replaceAll(":", "-") + `-${process.pid}`);
 await mkdir(output, { recursive: true });
-const lock = resolve(root, ".test-output", `android-${serial}.lock`);
 const devicePort = 18765;
 let phase = 1;
 const requests: { path: string; method: string; bytes: number[]; contentType: string | null; fixtureHeader: string | null; authorization: string | null; cookie: string | null }[] = [];
@@ -124,8 +124,11 @@ async function workerFinished(key: string, previous: string) {
 }
 
 async function build(app: string, argv: string[], name: string, env: Record<string, string> = {}) {
-  await command(["cargo", "run", "--profile", "ink-dev", "-p", "ink-cli", "--", "-C", app, "build", ...argv], name, 900_000,
-    { ...process.env, ...toolchain, INK_SDK_ROOT: root, ...env });
+  await withTurns(4, async () => {
+    const limited = { ...process.env, ...limitedTo(4), ...toolchain };
+    await command(["cargo", "build", "--profile", "ink-dev", "-p", "ink-cli"], `${name}-cli`, 900_000, limited);
+    await command([resolve(root, "target/ink-dev/ink"), "-C", app, "build", ...argv], name, 900_000, { ...limited, INK_SDK_ROOT: root, ...env });
+  });
   const directory = resolve(app, ".ink/build/android/outputs/apk", argv.includes("--debug") ? "debug" : "release");
   return resolve(directory, (await readdir(directory)).find(file => file.endsWith(".apk"))!);
 }
@@ -185,7 +188,7 @@ async function observe(expectedPhase: number): Promise<Record<string, unknown>> 
   throw new Error(`SDK phase ${expectedPhase} did not finish; see ${output}`);
 }
 
-let locked = false, installed = false, reversed = false;
+let unlock: (() => void) | undefined, installed = false, reversed = false;
 const toolchain = {
   JAVA_HOME: process.env.JAVA_HOME ?? "",
   ANDROID_HOME: process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? resolve(homedir(), "Library/Android/sdk"),
@@ -199,7 +202,7 @@ function contract(name: string, verify: () => void) {
 }
 try {
   if ((await adb(["shell", "getprop", "sys.boot_completed"], "boot")).trim() !== "1") throw new Error("Device has not completed boot.");
-  await mkdir(lock); locked = true;
+  unlock = await lockDevice(serial);
   const packages = await adb(["shell", "pm", "list", "packages", packageName], "existing-package");
   if (packages.split("\n").some(line => line.trim() === `package:${packageName}`)) throw new Error(`Refusing to replace existing fixture ${packageName}.`);
   const reverse = await adb(["reverse", "--list"], "existing-reverse");
@@ -222,7 +225,7 @@ try {
   // The template uses all that Ink offers, and a release is refused if it holds anything Ink does not expect.
   // It builds while the device is busy, but not beside the build above, which locks the same Cargo directory.
   const refused = compiled ? releaseCopy(resolve(root, "examples/light-template"), "template")
-    .then(({ app, password }) => build(app, [], "build-template", { INK_KEYSTORE_PASSWORD: password })).then(() => null, String) : null;
+    .then(({ app, password }) => build(app, [], "build-template", { INK_KEYSTORE_PASSWORD: password, INK_QUICK_PACKAGE: "1" })).then(() => null, String) : null;
   const entries = await command([resolve(toolchain.JAVA_HOME, "bin/jar"), "tf", apk], "apk-entries");
   contract("app Rust and Ink are packaged as one shared library", () => {
     deepStrictEqual(entries.split("\n").filter(name => name.endsWith(".so")), ["lib/arm64-v8a/libink_android.so"]);
@@ -437,7 +440,7 @@ try {
   server.stop(true);
   if (installed) try { await adb(["uninstall", packageName], "uninstall"); } catch (error) { errors.push(String(error)); console.error(error); process.exitCode = 1; }
   if (reversed) try { await adb(["reverse", "--remove", `tcp:${devicePort}`], "remove-reverse"); } catch (error) { errors.push(String(error)); console.error(error); process.exitCode = 1; }
-  if (locked) await rm(lock, { recursive: true, force: true });
+  unlock?.();
   await writeFile(resolve(output, "requests.json"), JSON.stringify(requests, null, 2) + "\n");
   await writeFile(resolve(output, "result.json"), JSON.stringify({ passed, failures, errors }, null, 2) + "\n");
 }

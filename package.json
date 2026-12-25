@@ -10,6 +10,7 @@
   "scripts": {
     "check": "tsc -p packages/ink/tsconfig.json",
     "test": "bun ./test/run.ts",
+    "turn": "bun ./test/turn.ts",
     "size": "bun ./scripts/app-size.ts",
     "bench": "bun ./test/performance/coverage-run.ts --suite all",
     "bench:core": "bun ./test/performance/run.ts",
