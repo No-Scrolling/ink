@@ -68,7 +68,11 @@ static u8* take_stack(void) {
   if (!S->free_stacks) {
     u8* all = mmap(NULL, (size_t)STACK_BYTES * STACKS_AT_ONCE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (all == MAP_FAILED) out_of_memory();
-    // The last word of a free stack links to the next one.
+    // The last word of all links to what was mapped before, and the one before the last of each free stack to
+    // the next free one.
+    void** mapped = (void**)(all + (size_t)STACKS_AT_ONCE * STACK_BYTES - 8);
+    *mapped = S->mapped_stacks;
+    S->mapped_stacks = mapped;
     for (u32 i = STACKS_AT_ONCE; i--;) {
       void** link = (void**)(all + (size_t)(i + 1) * STACK_BYTES - 16);
       *link = S->free_stacks;
@@ -93,6 +97,15 @@ static void give_stack(Coroutine* co) {
 static void release_free_stacks(void) {
   // The page that holds the link stays.
   for (void** link = S->free_stacks; link; link = *link) madvise((u8*)link + 16 - STACK_BYTES, STACK_BYTES - 16384, MADV_DONTNEED);
+}
+
+static void unmap_stacks(Instance* instance) {
+  for (void **mapped = instance->mapped_stacks, **next; mapped; mapped = next) {
+    next = *mapped;
+    u8* all = (u8*)mapped + 8 - (size_t)STACKS_AT_ONCE * STACK_BYTES;
+    ALLOW(all, (size_t)STACKS_AT_ONCE * STACK_BYTES);
+    munmap(all, (size_t)STACKS_AT_ONCE * STACK_BYTES);
+  }
 }
 
 static void set_limit(uintptr_t limit) {

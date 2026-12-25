@@ -225,7 +225,7 @@ typedef struct Instance {
   uintptr_t stack_top;
   uintptr_t main_top;           // The end of the stack the host calls on.
   struct Coroutine *running, *coroutines;
-  void* free_stacks;
+  void *free_stacks, *mapped_stacks;
   u32 stacks, stacks_kept;      // How many are in use, and how many the last collection left.
   Atom* atoms;
   u32 atom_count, atom_capacity;
