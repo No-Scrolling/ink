@@ -138,15 +138,22 @@ function release({ imports = "", code = "", action = "", element = "" }: App, fi
   return result;
 }
 
-for (const [name, { permissions, ...app }] of Object.entries(cases)) {
-  test.concurrent(`permissions of ${name}`, async () => { expect(permissionsOf(await release(app))).toEqual([...permissions].sort()); }, 120_000);
+const builds = new Map<string, Promise<Built>>();
+/** The release of one of `cases`, which is built once. */
+function released(name: string) {
+  const { permissions, ...app } = cases[name];
+  return builds.getOrInsertComputed(name, () => release(app));
+}
+
+for (const [name, { permissions }] of Object.entries(cases)) {
+  test.concurrent(`permissions of ${name}`, async () => { expect(permissionsOf(await released(name))).toEqual([...permissions].sort()); }, 120_000);
 }
 
 test.concurrent("loading a package on demand brings what importing it does", async () => {
   const cancel = 'notifications.cancel("a")';
   const [onDemand, imported] = await Promise.all([
     release({ action: `void import("@ink/notifications").then(({ notifications }) => ${cancel});` }),
-    release({ ...notify, action: `void ${cancel};` }),
+    released("a cancelled notification"),
   ]);
   expect(onDemand.capabilities).toEqual(imported.capabilities);
   // Neither opens a browser nor shares anything.
