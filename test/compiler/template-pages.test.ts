@@ -6,18 +6,10 @@ import { mkdir, mkdtemp, readdir, rm, symlink } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { dirname, resolve } from "node:path";
 import { createContext, runInContext } from "node:vm";
+import { bundle } from "./bundler";
 
 const repository = resolve(import.meta.dir, "../..");
 const template = resolve(repository, "examples/light-template");
-
-async function bundle(entry: string, profile: "release" | "native") {
-  const output = resolve(dirname(entry), `${profile}.js`);
-  const child = Bun.spawn([process.execPath, resolve(repository, "crates/ink-compiler/src/bundle-javascript.js"), template, entry, output, profile],
-    { env: { ...process.env, INK_SPLIT_WEB: "0" }, stdout: "ignore", stderr: "pipe" });
-  const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-  if (code) throw new Error(stderr);
-  return Bun.file(output).text();
-}
 
 type Props = Record<string, unknown>;
 type Template = { id: number; props: Props; children: Template[] };
@@ -117,7 +109,8 @@ import { FileNavigator } from "ink/file-router";
 import component from ${JSON.stringify(resolve(app, page))};
 ${files.includes(layout) && !page.startsWith("(tabs)") ? `import layout from ${JSON.stringify(resolve(app, layout))};` : "const layout = undefined;"}
 render(createElement(FileNavigator, { tree: { name: "app", layout, pages: [{ name: "index", path: "/", component }], children: [] } }));`);
-        const [whole, release] = await Promise.all([bundle(entry, "release").then(record), bundle(entry, "native").then(record)]);
+        const run = async (profile: "release" | "native") => record(await bundle(template, entry, resolve(dirname(entry), `${profile}.js`), profile));
+        const whole = await run("release"), release = await run("native");
         const line = [...whole, ""].findIndex((line, index) => line !== release[index]), before = whole[line] ?? "", after = release[line] ?? "";
         if (before === after) continue;
         let from = 0;
