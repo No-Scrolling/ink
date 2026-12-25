@@ -10,7 +10,7 @@ const native = [...compiler, "crates/ink-audio/", "crates/ink-data/", "crates/in
 /** The files and directories that each suite reads. A file which nothing here names belongs to every suite. */
 const inputs: Record<string, string[]> = {
   unit: ["crates/", "platform/", "assets/fonts/", "assets/icons/", "examples/counter/", "packages/background/", "packages/ink/", "packages/network/", "packages/overlays/", "scripts/install.sh", "test/unit/"],
-  compiler: [...compiler, "packages/", "examples/light-template/", "test/compiler/", "test/native/program.ts"],
+  compiler: [...compiler, "packages/", "examples/light-template/", "test/compiler/", "test/native/machine-code.ts", "test/native/program.ts"],
   sdk: ["packages/", "platform/web/", "scripts/push-server.ts", "tools/oxlint/", "oxlint.config.mjs", "test/sdk/"],
   // Cargo builds every program of the test crate for its first suite.
   runtime: [...native, "packages/ink/", "packages/network/", "packages/store/", "test/fixtures/runtime/", "test/performance/", "test/conformance/runner.rs", "test/web-platform/runner.rs"],

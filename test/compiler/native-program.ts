@@ -2,6 +2,7 @@ import { expect } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { compileC } from "../native/machine-code";
 import { checkedEnvironment, programCompiler, programFlags } from "../native/program";
 
 const repository = resolve(import.meta.dir, "../..");
@@ -25,8 +26,8 @@ export async function expectPosts(source: string, expected: string, flags: strin
   try {
     await writeFile(`${output}/app.js`, source.replaceAll("post(", "__inkPost("));
     expect(run([process.execPath, programCompiler, `${output}/app.js`, `${output}/app.c`, "test"]).stderr).toBe("");
-    const built = run(["cc", "-w", "-O1", ...flags, ...programFlags, `-I${repository}/crates/ink-runtime/program`, "-o", `${output}/app`, `${import.meta.dir}/native-host.c`, `${output}/app.c`, "-lm"]);
-    expect(built.stderr).toBe("");
+    const header = `${repository}/crates/ink-runtime/program/ink_program.h`;
+    expect(await compileC([`${import.meta.dir}/native-host.c`, `${output}/app.c`], `${output}/app`, ["-w", "-O1", ...flags, ...programFlags], header)).toBe("");
     const { ended, stdout, stderr, memory } = run([`${output}/app`], checkedEnvironment());
     expect(stderr).toBe("");
     expect(ended).toBe(0);
