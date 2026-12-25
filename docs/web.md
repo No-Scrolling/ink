@@ -35,6 +35,26 @@ Other modules return an `unavailable` error. LightOS features return an `unsuppo
 
 The browser prompts for camera, microphone and location access. Other permissions return `blocked`.
 
+## Use your own page
+
+Add `web/index.html` to replace the page around your app, such as to set its title or draw a device around the screen. Other files in `web` are served beside it, so the page can use `web/device.webp` as `device.webp`. They cannot use the name of a file Ink publishes.
+
+Copy Ink's [page](https://github.com/No-Scrolling/ink/blob/main/platform/web/index.html) to start. It must keep the `canvas`, `#keyboard`, `#caret` and `#status` elements and load `host.js`. Mark an element with `data-ink-screen` to fit the app into it instead of the window.
+
+Ink fires `ink:ready` on `window`, and sets `data-ink="ready"` on `<html>`, once the app's first frame is on screen. Use it to show a loading state until then.
+
+To set the volume, as a device's volume buttons do, dispatch `ink:volume` on `window` with a level from 0 to 1: `dispatchEvent(new CustomEvent("ink:volume", { detail: 0.5 }))`.
+
+To add a Home button, send `{ type: "home" }` from `web/native.js`. It returns to `/` and keeps the pages beneath it, as a phone's Home button does.
+
+```html title="web/index.html"
+<div class="device">
+  <img src="device.webp" alt="">
+  <div class="screen" data-ink-screen></div>
+</div>
+<canvas width="1080" height="1240"></canvas>
+```
+
 ## Add native modules
 
 Export a function from `web/native.js` that returns your app’s browser modules.

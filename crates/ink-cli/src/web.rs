@@ -90,6 +90,8 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
     for name in ["index.html", "worker.js", "audio-input.js"] {
         fs::copy(host.join(name), public.join(name))?;
     }
+    let native = project.root().join("web/native.js");
+    let app = json!({ "name": project.name(), "package": project.package(), "native": native.is_file(), "development": false });
     let mut bundle = Command::new("bun");
     bundle
         .args([
@@ -101,6 +103,8 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
             "--external=*barcode.js",
             "--external=*camera.js",
         ])
+        .arg("--define")
+        .arg(format!("INK_WEB_APP={app}"))
         .arg(host.join("host.js"))
         .arg("--outfile")
         .arg(public.join("host.js"));
@@ -115,6 +119,7 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
     for name in [
         "PublicSans-Regular.ttf",
         "PublicSans-Light.ttf",
+        "PublicSans-ExtraLight.ttf",
         "NotoSansSymbols-Regular-Subsetted.ttf",
         "NotoSansSymbols-Regular-Subsetted2.ttf",
         "NotoSansSymbols-LICENCE.txt",
@@ -162,7 +167,6 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
             public.join("fonts/DroidSansMono.woff2"),
         )?;
     }
-    let native = project.root().join("web/native.js");
     if native.is_file() {
         let mut command = Command::new("bun");
         command
@@ -173,8 +177,11 @@ pub fn export(project: Project, directory: &Path, verbose: bool) -> Result<()> {
         process::run_quiet(&mut command, "minifying web/native.js", verbose)?;
     }
     copy_directory(&project.android_assets_path(), &public.join("app"))?;
-    let app = json!({ "name": project.name(), "package": project.package(), "native": native.is_file(), "development": false });
     fs::write(public.join("app/ink-web.json"), serde_json::to_vec(&app)?)?;
+    let page = project.root().join("web");
+    if page.is_dir() {
+        copy_page(&page, &public, true)?;
+    }
     let worker = output_directory.join("src");
     fs::create_dir_all(&worker)?;
     fs::copy(host.join("proxy.js"), worker.join("proxy.js"))?;
@@ -248,6 +255,33 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<()> {
         } else {
             fs::copy(&path, &target)?;
         }
+    }
+    Ok(())
+}
+
+/// Copies an app's own page from `web/`: its `index.html` replaces Ink's, and its other files sit
+/// beside the host's. `native.js` is bundled separately, and no other file may replace Ink's.
+fn copy_page(source: &Path, destination: &Path, top: bool) -> Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in
+        fs::read_dir(source).with_context(|| format!("could not read {}", source.display()))?
+    {
+        let path = entry?.path();
+        let name = path.file_name().expect("directory entries have names");
+        if top && name == "native.js" {
+            continue;
+        }
+        let target = destination.join(name);
+        if path.is_dir() {
+            copy_page(&path, &target, false)?;
+            continue;
+        }
+        ensure!(
+            !target.exists() || (top && name == "index.html"),
+            "{} has the same path as a file Ink publishes; rename it",
+            path.display()
+        );
+        fs::copy(&path, &target)?;
     }
     Ok(())
 }
@@ -341,6 +375,10 @@ fn serve(sdk: &Path, project: &Project, wasm: &Path, port: u16, open: bool) -> R
     let native = project.root().join("web/native.js");
     if native.is_file() {
         command.arg("--native").arg(native);
+    }
+    let page = project.root().join("web");
+    if page.is_dir() {
+        command.arg("--page").arg(page);
     }
     if open {
         command.arg("--open");

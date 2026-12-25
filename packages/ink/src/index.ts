@@ -12,7 +12,7 @@ export { resource, type ResourceSnapshot, type ResourceSource } from "./resource
 export { useAction, type Action } from "./action";
 export { NativeError } from "./native";
 export { app } from "./app";
-export { navigate, replace, back, useBeforeBack, type Destination } from "./navigation";
+export { navigate, replace, back, home, switchTo, useBeforeBack, type Destination } from "./navigation";
 export { Tabs } from "./tabs";
 export { Slot } from "./layout";
 export { useRouteParams } from "./route-params";
@@ -41,6 +41,10 @@ export function Screen({ header, children, overlay, leftAction, rightAction, act
   rightAction?: { icon: IconAsset; onPress: () => void };
   /** Up to three actions in equal slots along the bottom; `null` leaves a slot empty. */
   actionBar?: readonly ActionBarItem[];
+  /** The space between the screen's children, in units. Defaults to Ink's content gap of 47. */
+  gap?: number;
+  /** The space between `header` and the scrolling content, in units. Defaults to the content gap. */
+  headerGap?: number;
   /** `"auto"` hides the scrollbar until the page scrolls. */
   scrollBar?: "auto";
   /** Hides the header and action bar while keeping their space, so content stays in place. */
@@ -83,7 +87,7 @@ export type TextProps<D extends Destination = Destination> = PressProps<D> & Ges
   maxLines?: number;
   tabularNumbers?: boolean;
   /** The font weight. Defaults to `"regular"`. */
-  weight?: "light" | "regular";
+  weight?: "extraLight" | "light" | "regular";
   /** Extra space around each character, in ems: `0.03` adds 3 % of the font size. Must be 0 or more. */
   letterSpacing?: number;
   /** The distance between lines, in ems: a multiple of `size`. Omit it for Ink's default spacing: 1.25 em, or 40 units at the default size of 30. */
