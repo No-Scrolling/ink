@@ -40,6 +40,8 @@ ink build
 
 Ink verifies the release APK’s signature, certificate, manifest, development assets, compression and native library alignment before copying it to `dist/`. Declare intentional native permissions and exported components in `android/src/main/AndroidManifest.xml`; undeclared additions from dependencies fail verification. Compiled apps preserve string literals, so keep credentials out of application code and `INK_PUBLIC_` environment variables.
 
+Run `ink check` first to find what a release would refuse. It checks formatting and lint rules, and compiles the app as a release does, without building an APK. It runs every step, so that you see all the problems at once. See [Find code that cannot run](/javascript#find-code-that-cannot-run).
+
 Ink writes the signed APK to `dist/`. Keep keystores and passwords out of version control.
 
 Release APKs use `<app-name>-<version>.apk`; development APKs add `-debug`.

@@ -48,7 +48,7 @@ The output only runs on arm64, and every file linked with it must be compiled wi
 - `toLocaleString` and its like are C functions that call JavaScript in `modules/dates.js` and `modules/numbers.js`. A program that names only `toLocaleTimeString` is linked without numbers, and one that never mentions `Date` without dates. `ink-compiler` asks `link.ts` the same question to choose the Kotlin of a release.
 - An app cannot compile code while it runs. `new Function` and `eval` throw an error when they are given source code.
 
-To see why a program contains something, set `INK_WHY` to a function of the runtime, a property such as `.normalize` or a prototype such as `PROTO_REGEXP`. The compiler prints the chain of references that leads to it. Set `INK_TIME=1` to print how long compiling took.
+To see why a program contains something, set `INK_WHY` to a function of the runtime, a property such as `.normalize` or a prototype such as `PROTO_REGEXP`. The compiler prints the chain of references that leads to it. Set `INK_TIME=1` for `ink check` or `ink build` to print how long each step took.
 
 ## Write runtime code
 
