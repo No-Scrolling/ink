@@ -56,7 +56,8 @@ async function spawn(argv: string[], cwd: string, timeout: number) {
 
 /** The bundle of one test file: the data it loads, the harness, then the scripts it includes and itself. */
 async function bundle(file: string, id: string) {
-  const directory = join(app, id);
+  // Some tests use what Ink does not have, which stops the build of an app but not of a package.
+  const directory = join(app, "node_modules", id);
   await mkdir(directory);
   const source = await readFile(join(wpt, file), "utf8");
   const scripts: string[] = [];
