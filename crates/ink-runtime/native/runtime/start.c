@@ -367,6 +367,7 @@ static void program_interrupt(InkInstance* instance) { __atomic_store_n(&((Insta
 static void program_stop(InkInstance* stopped) {
   Instance* instance = (Instance*)stopped;
   heap_destroy(instance->heap);
+  unmap_stacks(instance);
   free(instance->atoms); free(instance->atom_table); free(instance->jobs.items); free(instance->functions);
   free(instance->out.data);
   free((u8*)instance - CACHE_BYTES);

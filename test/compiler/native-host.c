@@ -1,5 +1,6 @@
 // The least a compiled program needs of its host: prints each message it posts. Given a length, it also sends the
-// program texts that long: an answer to call 1, one to call 2, some news, and a short message to end with.
+// program texts that long: an answer to call 1, one to call 2, some news, and a short message to end with. Given
+// a second number, it starts and stops the program that many times.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,13 +39,18 @@ static int send(InkInstance *instance, size_t length) {
     || ink_program_test.receive(instance, object("end", 0, (InkBytes){ 0 }), NULL) == INK_FAILED;
 }
 
+static int run(const InkHost *host, size_t length) {
+  InkInstance *instance = ink_program_test.create(host, INK_APP);
+  if (ink_program_test.start(instance) == INK_FAILED) return 1;
+  if (length && send(instance, length)) return 1;
+  for (int32_t state = INK_PENDING; state != INK_DONE;) if ((state = ink_program_test.run_jobs(instance, 1000)) == INK_FAILED) return 1;
+  ink_program_test.stop(instance);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   const InkHostCalls calls = { .error = error, .fail = fail, .post = post, .now = now };
   const InkHost host = { .stopped = &stopped, .calls = &calls };
-  InkInstance *instance = ink_program_test.create(&host, INK_APP);
-  if (ink_program_test.start(instance) == INK_FAILED) return 1;
-  if (argc > 1 && send(instance, atol(argv[1]))) return 1;
-  for (int32_t state = INK_PENDING; state != INK_DONE;) if ((state = ink_program_test.run_jobs(instance, 1000)) == INK_FAILED) return 1;
-  ink_program_test.stop(instance);
+  for (int left = argc > 2 ? atoi(argv[2]) : 1; left; left--) if (run(&host, argc > 1 ? atol(argv[1]) : 0)) return 1;
   return 0;
 }
