@@ -10,7 +10,6 @@ Use `@ink/notifications` to show a notification or schedule a local reminder. Ta
 | Permission | Required for |
 | --- | --- |
 | `notifications` | Showing notifications and scheduling reminders. |
-| [Exact alarm access](#exact-reminders) | Reminders with `exact: true`, in addition to notification access. |
 
 ```ts
 import { lightos } from "@ink/lightos";
@@ -21,24 +20,6 @@ const permission = await lightos.requestPermission("notifications");
 Use `lightos.getPermission("notifications")` to check without a prompt. See [Request a permission](/permissions-guide) for the returned statuses.
 
 Ink checks and requests notification access through LightOS on hosts with Light SDK server 0.2.4 or later. Older hosts, including server 0.1.1, and devices without LightOS use Android.
-
-### Exact reminders
-
-Android requires separate access to schedule reminders at an exact time:
-
-```ts
-if (!await lightos.canScheduleExact()) {
-  await lightos.requestExactPermission();
-}
-```
-
-`requestExactPermission()` returns after opening settings; it does not wait for a decision. When the user returns to the app, check again before scheduling:
-
-```ts
-const allowed = await lightos.canScheduleExact();
-```
-
-Only schedule with `exact: true` when `allowed` is true.
 
 ## Show a notification
 
@@ -71,13 +52,42 @@ await notifications.schedule({
 });
 ```
 
-`at` is a timestamp in milliseconds. Delivery time is approximate by default. `exact: true` requires exact-alarm access; without it, scheduling fails.
+`at` is a timestamp in milliseconds. Delivery time is approximate by default. Add `exact: true` to deliver on time. Exact reminders need no further permission.
 
 ### Cancel a reminder
 
 ```ts
 await notifications.cancel("tea");
 ```
+
+## Alerts
+
+An alert opens a screen of your app when its time arrives, including over the lock screen. Use alerts for alarms and timers that the user must respond to. Add `alert: true` and the `href` to open:
+
+```ts
+await notifications.schedule({
+  id: "wake-up",
+  at: alarm.getTime(),
+  title: "Wake up",
+  body: "07:00",
+  href: "/alarm",
+  alert: true,
+});
+```
+
+Alerts are always exact and need only notification access. Each `id` is a separate alert.
+
+An alert stays until you cancel it. Until then, LightOS returns to your app each time the screen turns off, and a restart shows the alert again. Cancel it from the screen that it opens:
+
+```tsx
+<Button onPress={() => notifications.cancel("wake-up")}>Dismiss</Button>
+```
+
+While an alert is active, the user can use your app without unlocking the phone. Opening an alert does not send a tap to `useNotificationTap()`.
+
+Ink plays no sound for an alert. An alarm clock plays its own from the opened screen, with [`usePlayer({ usage: "alarm" })`](/audio).
+
+Alerts require a LightOS version that supports them (Light SDK 0.4). Elsewhere, an alert is an ordinary silent notification, which opens the screen when tapped.
 
 ## Handle notification taps
 

@@ -413,6 +413,14 @@
         "disabled": "noNotifications"
       }
     },
+    "notifications-alerts": {
+      "cost": "alerts that LightOS opens the app for",
+      "dependencies": [
+        "notifications-exact",
+        "notifications-schedule"
+      ],
+      "permissions": []
+    },
     "notifications-schedule": {
       "cost": "alarms for notifications, which are set again after a restart",
       "dependencies": [
@@ -427,12 +435,12 @@
       }
     },
     "notifications-exact": {
-      "cost": "access to exact alarms",
+      "cost": "exact alarms",
       "dependencies": [
         "notifications"
       ],
       "permissions": [
-        "android.permission.SCHEDULE_EXACT_ALARM"
+        "android.permission.USE_EXACT_ALARM"
       ]
     },
     "overlays": {

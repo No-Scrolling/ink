@@ -13,6 +13,7 @@ android {
         versionCode = 1
         versionName = "1"
         buildConfigField("boolean", "INK_CLEARTEXT_NETWORK_ENABLED", "false")
+        buildConfigField("boolean", "INK_ALERTS_ENABLED", "true")
         buildConfigField("boolean", "INK_IMAGE_ENABLED", "true")
         buildConfigField("boolean", "INK_LIGHT_SDK_ENABLED", "true")
         buildConfigField("boolean", "INK_WINDOW_SURFACE", "true")

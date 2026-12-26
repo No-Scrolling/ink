@@ -66,7 +66,7 @@ A release includes only what its code can use. An unused import adds no permissi
 | --- | --- |
 | Show or cancel a notification | `POST_NOTIFICATIONS` |
 | Schedule a notification | `RECEIVE_BOOT_COMPLETED` |
-| Schedule with `exact: true` | `SCHEDULE_EXACT_ALARM` |
+| Schedule with `exact: true` or `alert: true` | `USE_EXACT_ALARM` |
 | Use the default location | None |
 | Request or watch a position | `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION` |
 | Track in the background | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `POST_NOTIFICATIONS` |

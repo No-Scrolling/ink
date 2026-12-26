@@ -53,6 +53,7 @@ pub enum Capability {
     Nfc,
     NotificationPermission,
     Notifications,
+    NotificationsAlerts,
     NotificationsExact,
     NotificationsSchedule,
     Overlays,

@@ -45,18 +45,13 @@ export const lightos = {
   },
   getPermission(name: Permission, { signal }: { signal?: AbortSignal } = {}) { return permission("status", name, signal); },
   requestPermission(name: Permission, { signal }: { signal?: AbortSignal } = {}) { return permission("request", name, signal); },
-  async canScheduleExact(): Promise<boolean> {
-    const value = await callNative("notifications", "exact-status", {});
-    if (value !== "granted" && value !== "denied") throw new NativeError("protocol", "Invalid exact alarm permission result");
-    return value === "granted";
-  },
-  async requestExactPermission(): Promise<void> {
-    await callNative("notifications", "request-exact-permission", {});
-  },
   async openDialler({ phoneNumber }: { phoneNumber: string }): Promise<void> {
     if (!phoneNumber.trim() || phoneNumber.length > 64 || /[\u0000-\u001f\u007f-\u009f]/.test(phoneNumber)) {
       throw new TypeError("Phone number must contain 1–64 characters without control characters");
     }
     await callNative("light-sdk", "open-dialler", { phoneNumber });
+  },
+  async openBluetoothSettings(): Promise<void> {
+    await callNative("light-sdk", "open-bluetooth-settings", "");
   },
 };

@@ -51,7 +51,6 @@ export const inspectWorker = defineTask({
   decode: v.parser(v.null()),
   async run({ signal }) {
     const permission = await lightos.getPermission("notifications");
-    const exact = await lightos.canScheduleExact();
     const scheduledJobs = await jobs.get({ signal });
     if (permission === "granted") {
       await notifications.show({
@@ -70,7 +69,7 @@ export const inspectWorker = defineTask({
       position = error instanceof Error ? error.message : String(error);
     }
     await workerReport.set(
-      `Notifications: ${permission}. Exact alarms: ${exact}. Jobs: ${scheduledJobs.length}. Location: ${position}`,
+      `Notifications: ${permission}. Jobs: ${scheduledJobs.length}. Location: ${position}`,
     );
     return { status: "success" };
   },

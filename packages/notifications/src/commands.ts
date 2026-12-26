@@ -8,6 +8,9 @@ export interface NotificationContent {
   href?: Destination;
   data?: string;
 }
+/** `alert` opens `href` over the lock screen on time, and stays until `cancel`. */
+export type ScheduledNotification = NotificationContent & { at: number }
+  & ({ exact?: boolean; alert?: false } | { alert: true; href: Destination });
 // Each method makes its own call, from which a release sees whether it needs alarms.
 async function settle(result: Promise<string>): Promise<void> {
   const value: unknown = JSON.parse(await result);
@@ -26,7 +29,7 @@ export function notificationError(value: unknown): NativeError {
 }
 export const notifications = {
   show(notification: NotificationContent) { return settle(callNative("notifications", "show", notification)); },
-  schedule({ at, ...notification }: NotificationContent & { at: number; exact?: boolean }) {
+  schedule({ at, ...notification }: ScheduledNotification) {
     if (!Number.isSafeInteger(at) || at < 0) return Promise.reject(new RangeError("Notification time must be a non-negative timestamp in milliseconds"));
     return settle(callNative("notifications", "schedule", { ...notification, triggerAtMs: at }));
   },

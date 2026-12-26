@@ -47,15 +47,14 @@ class InkNotificationAlarmReceiver : BroadcastReceiver() {
 
 class InkNotificationBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
-            intent.action != AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) return
+        // An update takes down what the app shows.
+        val updated = BuildConfig.INK_ALERTS_ENABLED && intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED && !updated) return
         runCatching { InkNotificationStore(context).scheduled() }
             .getOrDefault(emptyList())
             .forEach { notification ->
-                if (!notification.exact || context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) {
-                    runCatching { scheduleNotification(context, notification.id, notification.triggerAtMs, notification.exact) }
-                        .onFailure { android.util.Log.w("InkNotifications", "Could not restore scheduled notification", it) }
-                }
+                runCatching { scheduleNotification(context, notification.id, notification.triggerAtMs, notification.exact) }
+                    .onFailure { android.util.Log.w("InkNotifications", "Could not restore scheduled notification", it) }
             }
     }
 }
