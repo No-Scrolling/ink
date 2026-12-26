@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, rm, symlink } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, rm, symlink } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { generateFileRoutes } from "../../crates/ink-compiler/src/file-routes.js";
 import { build, buildCompiler, withApp } from "./helpers";
@@ -91,6 +91,45 @@ test.concurrent("a mistake in the syntax has its line and no JSON", async () => 
     expect(problems.join("\n")).not.toContain("{");
   });
 }, 60_000);
+
+// npm has the packages under other names, which are also those of their directories where Bun isolates packages.
+test.concurrent("a release is the same with the packages from npm as with those of the SDK", async () => {
+  const packages = ["ink", "network", "files", "barcode", "camera", "notifications"];
+  const files = {
+    "app/index.tsx": `import { Screen, Text } from "ink";
+import "@ink/network";
+import { Barcode } from "@ink/barcode";
+import { notifications } from "@ink/notifications";
+const load = () => fetch("https://a.example?" + new URLSearchParams({ q: "1" }));
+export default () => <Screen><Text onPress={() => { void load(); void notifications.show({ id: "loaded", title: "Loaded", body: "" }); }}>Load</Text><Barcode format="qr" value="ink" size={200} /></Screen>;
+`,
+  };
+  const releaseWith = async (install: (from: string, to: string, name: string) => Promise<void>, version: (name: string) => string, env = {}) => {
+    let bundle: { capabilities: string[]; javascriptBytes: number };
+    await withApp(files, async root => {
+      await rm(resolve(root, "node_modules/ink"));
+      await mkdir(resolve(root, "node_modules/@ink"));
+      for (const name of packages) await install(resolve(repository, "packages", name), resolve(root, "node_modules", name === "ink" ? "ink" : `@ink/${name}`), name);
+      await Bun.write(resolve(root, "package.json"), JSON.stringify({ dependencies: Object.fromEntries(packages.map(name => [name === "ink" ? "ink" : `@ink/${name}`, version(name)])) }));
+      expect(await build(root, "native", env)).toEqual({ code: 0, problems: [""] });
+      bundle = await Bun.file(resolve(root, ".ink/bundle/ink-bundle-v1.json")).json();
+    });
+    return bundle!;
+  };
+  const local = await releaseWith((from, to) => symlink(from, to), name => `file:../../packages/${name}`);
+  const published = await releaseWith(async (from, link, name) => {
+    const published = name === "ink" ? "ink-framework" : `ink-framework-${name}`, to = resolve(link, name === "ink" ? ".." : "../..", ".bun/node_modules", published);
+    await cp(from, to, { recursive: true, filter: path => !path.endsWith("/node_modules") });
+    // The other packages would find a second `ink` in theirs.
+    if (name === "ink") await symlink(resolve(from, "node_modules"), resolve(to, "node_modules"));
+    const manifest = await Bun.file(resolve(from, "package.json")).json();
+    await Bun.write(resolve(to, "package.json"), JSON.stringify({ ...manifest, name: published }));
+    await symlink(to, link);
+  }, name => `npm:ink-framework${name === "ink" ? "" : `-${name}`}@0.0.0`, { INK_RELEASE_ROOT: repository });
+  expect(local.capabilities).toContain("notifications");
+  expect(published.capabilities).toEqual(local.capabilities);
+  expect(published.javascriptBytes).toBe(local.javascriptBytes);
+}, 120_000);
 
 test.concurrent("a release built again has each change to what it was made from", async () => {
   await withApp({

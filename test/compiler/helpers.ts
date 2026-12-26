@@ -53,8 +53,8 @@ export async function withApp(files: Record<string, string | Uint8Array>, run: (
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
-export async function build(root: string, command = "native") {
-  const child = Bun.spawn([resolve(repository, "target/ink-dev/ink-compiler"), command, resolve(root, "ink.toml")], { cwd: repository, stdout: "pipe", stderr: "pipe" });
+export async function build(root: string, command = "native", env: Record<string, string> = {}) {
+  const child = Bun.spawn([resolve(repository, "target/ink-dev/ink-compiler"), command, resolve(root, "ink.toml")], { cwd: repository, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
   const [code, problems] = await Promise.all([child.exited, new Response(child.stderr).text()]);
   return { code, problems: problems.replace(/^error: /, "").trim().split("\n") };
 }
