@@ -39,7 +39,7 @@ export function Screen({ header, children, overlay, leftAction, rightAction, act
   bottomInset?: boolean;
   leftAction?: { icon: IconAsset; onPress: () => void };
   rightAction?: { icon: IconAsset; onPress: () => void };
-  /** Up to three actions in equal slots along the bottom; `null` leaves a slot empty. */
+  /** Up to three actions in equal slots along the bottom; `null` leaves a slot empty. A lone label spans the bar. */
   actionBar?: readonly ActionBarItem[];
   /** The space between the screen's children, in units. Defaults to Ink's content gap of 47. */
   gap?: number;
