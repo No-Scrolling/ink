@@ -386,8 +386,18 @@ impl ListMetrics {
             .min(self.rows.len().saturating_sub(1))
     }
 
+    /// The first row within the overscan above the viewport, however many rows are kept.
+    pub fn first_near(&self, offset: f32, height: f32) -> usize {
+        self.index_at((offset - height * super::SCROLL_OVERSCAN).max(0.0))
+    }
+
     pub fn window(&self, offset: f32, height: f32) -> (usize, usize) {
-        let start = self.index_at((offset - height * super::SCROLL_OVERSCAN).max(0.0));
+        // A short list keeps every row, so a fast scroll never reaches a row whose images have not
+        // started loading.
+        if self.total() <= height * super::SHORT_LIST_SCREENS {
+            return (0, self.rows.len());
+        }
+        let start = self.first_near(offset, height);
         let end = (self.index_at(offset + height * (1.0 + super::SCROLL_OVERSCAN)) + 1)
             .min(self.rows.len());
         (start, end)

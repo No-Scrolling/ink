@@ -781,7 +781,7 @@ impl ReactTree {
                 && node.props.object().flag(prop!("hasOlder"), false);
             let (load_more, load_older) = self.list_pagination.entry(*id)
                 .or_insert_with(|| super::list::ListPagination::new(node.kind == HostKind::List))
-                .requests(&metrics.rows, start, near_end, more, older);
+                .requests(&metrics.rows, metrics.first_near(offset, clip.height), near_end, more, older);
             if load_more {
                 let args = vec![metrics.rows.len().into(), metrics.rows.last().map_or(Json::Null, Json::from)];
                 events.push(event_value(*id, prop!("onEndReached"), args));
@@ -1355,6 +1355,8 @@ impl ReactTree {
                     screen.wide = props.wide;
                     screen.bottom_inset = props.bottom_inset.unwrap_or(true);
                     screen.pinned_header = state.is_none() && props.pinned_header;
+                    screen.header_gap = props.header_gap;
+                    screen.gap = props.gap;
                     screen.pinned_footer = state.is_none() && props.pinned_footer;
                     screen.left_action = left_action;
                     screen.right_action = right_action;
@@ -1713,6 +1715,8 @@ struct ScreenProps {
     wide: bool,
     centered: bool,
     pinned_header: bool,
+    header_gap: Option<f32>,
+    gap: Option<f32>,
     pinned_footer: bool,
     scroll_bar: Option<String>,
     immersive: bool,
@@ -1728,6 +1732,8 @@ impl ScreenProps {
             wide: flag(prop!("wide"))?,
             centered: flag(prop!("centered"))?,
             pinned_header: flag(prop!("pinnedHeader"))?,
+            header_gap: number(props, prop!("headerGap"))?,
+            gap: number(props, prop!("gap"))?,
             pinned_footer: flag(prop!("pinnedFooter"))?,
             scroll_bar: optional(props, prop!("scrollBar"), |value| value.as_str().map(str::to_owned))?,
             immersive: flag(prop!("immersive"))?,

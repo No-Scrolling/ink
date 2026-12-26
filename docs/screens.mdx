@@ -140,7 +140,7 @@ Gestures on a `Text` cover its whole block, so use them on a `Text` that is not 
 <div className="pattern-example">
 <div>
 
-<p><code>header</code> keeps content above a scrolling list.</p>
+<p><code>header</code> keeps content above a scrolling list. Set <code>headerGap</code> to change the space between them.</p>
 
 ```tsx
 <Screen title="Items" header={<Button onPress={addItem}>Add item</Button>}>
@@ -190,7 +190,7 @@ export default function Layout() {
 
 ## Spacing and appearance
 
-Screens and lists share a default gap of 47 logical units. `Stack` accepts `gap`, `align` and `justify`. Use `gap={0}` for compact groups; do not add padding around content already padded by the screen.
+Screens and lists share a default gap of 47 logical units. Set `gap` on `Screen` or `SettingsChoices` to change it. `Stack` accepts `gap`, `align` and `justify`. Use `gap={0}` for compact groups; do not add padding around content already padded by the screen.
 
 ### Background
 
