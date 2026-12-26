@@ -79,7 +79,7 @@ Alerts are always exact and need only notification access. Each `id` is a separa
 
 An alert stays until you cancel it. Until then, LightOS returns to your app each time the screen turns off, and a restart shows the alert again. Cancel it from the screen that it opens, or schedule the same `id` again to snooze it. Call `back()` afterwards to leave the screen:
 
-<div className="pattern-example">
+<div class="pattern-example">
 <div>
 
 ```tsx app/alarm.tsx
@@ -117,7 +117,7 @@ export default function Alarm() {
 ```
 
 </div>
-<div className="pattern-preview">
+<div class="pattern-preview">
 <img src="/images/patterns/notification-alarm.png" alt="An alarm with large Snooze and Stop actions and no Back button." width="1080" height="1240" />
 </div>
 </div>
