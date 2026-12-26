@@ -97,7 +97,7 @@ export default function Chat() {
 <div>
 
 <p>Add <code>image</code> with a source and dimensions. Text is optional.</p>
-<p>Tap an image to open it in the full content area with zoom. Back returns to the conversation at the same scroll position. Set <code>onImagePress</code> to replace this behaviour.</p>
+<p>Tap an image to open it in the full content area with zoom. Back returns to the conversation at the same scroll position. Set <code>onImagePress</code> to replace this behaviour, or to <code>null</code> to leave images untappable.</p>
 
 ```tsx
 {
@@ -153,6 +153,10 @@ export default function Chat() {
 Every message needs a stable `id` and a `timestamp` in milliseconds since the Unix epoch. Ink shows local time for today and adds the month and day for older messages. `reactions` adds text to the same information line.
 
 Use `actions(message)` for extra message actions, `onAttach` for the plus button, and `onDoubleTap` for double taps. Ink returns to the chat before running a custom action.
+
+Web addresses in `text` are links. Add `links` to underline other words, such as a name that opens a profile: `links: [{ text: "Ada", url: "https://example.com/ada" }]`.
+
+A conversation opens at its newest message. Set `initialPosition="start"` to open it at the first.
 
 Set `rightAction={{ icon, onPress }}` to add a header action, as with [Screen](/screens).
 

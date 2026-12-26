@@ -260,3 +260,16 @@ fn boundaries_request_once_and_empty_lists_release_rows() {
     assert!(tree.native_lists[&2].rows.is_empty());
     assert!(tree.native_events.is_empty());
 }
+
+#[test]
+fn a_short_list_opened_at_its_end_asks_for_older_rows_only_near_the_top() {
+    let (mut tree, mut engine, items) = fixture();
+    let mut properties = props(items[..80].to_vec());
+    properties.insert(prop!("hasOlder"), true.into());
+    properties.insert(prop!("onStartReached"), true.into());
+    tree.apply(ReactCommit(vec![Operation::Update { id: 2, props: properties }]), &mut engine).unwrap();
+    engine.scroll_by(f32::MAX);
+    assert!(tree.viewport_events(&mut engine).unwrap().is_empty());
+    engine.scroll_by(f32::MIN);
+    assert_eq!(tree.viewport_events(&mut engine).unwrap()[0]["name"], "onStartReached");
+}
