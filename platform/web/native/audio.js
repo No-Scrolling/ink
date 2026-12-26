@@ -17,7 +17,7 @@ export function audioModule({ emit, playbackClock, recordings }) {
   // Where Ink's server found each source's redirects end, and a count that ends stale lookups.
   const redirects = new Map();
   let loads = 0;
-  // The page can set the volume, as a device's volume buttons do: dispatch `ink:volume` with a
+  // Internal: the page can set the volume, as a device's volume buttons do: dispatch `ink:volume` with a
   // level from 0 to 1 as its detail.
   let volume = 1;
   addEventListener("ink:volume", event => {
