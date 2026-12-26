@@ -167,6 +167,8 @@ Many stations send the title of the current track. Ink shows it on the lock scre
 
 `state.streamTitle` is `null` when the station sends no title. If the connection drops, Ink joins the station again at what it is playing now.
 
+Use `mode: "detached"` for radio. LightOS opens its own screen when someone presses a volume button, and an attached player pauses when its screen is hidden.
+
 ### Volume
 
 Set the volume of one player from `0` to `1`, for example to fade out a sleep timer:

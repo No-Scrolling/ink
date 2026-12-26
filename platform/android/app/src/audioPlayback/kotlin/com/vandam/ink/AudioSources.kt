@@ -152,6 +152,8 @@ internal fun providerOpener(context: Context, uri: Uri) = AudioOpener { position
 private const val WINDOW = 2 * 1024 * 1024
 private const val SKIP = 1024 * 1024
 private const val HEAD = 1024 * 1024
+/** Enough to tell what a radio stream is, and less than stations send at once. */
+private const val LIVE_HEAD = 32 * 1024
 
 /**
  * A resource read by position. Recent bytes are kept for short backward seeks, a lost connection
@@ -176,6 +178,11 @@ internal class AudioStreamSource(private val opener: AudioOpener) : MediaDataSou
     @Volatile var live = false
         private set
     private var over = false
+    /**
+     * Set while an extractor finds out what this is, when a live stream seems to end after [LIVE_HEAD]. The Light
+     * Phone's own extractor would read 500 KB, which takes a station half a minute to send.
+     */
+    @Volatile var opening = false
     /** The title of what was read last. */
     @Volatile var title: String? = null
         private set
@@ -202,7 +209,7 @@ internal class AudioStreamSource(private val opener: AudioOpener) : MediaDataSou
         total?.let { if (position >= it) return -1 }
         if (position < windowStart || position > offset + SKIP) reposition(position)
         while (position >= offset) {
-            if (over) return -1
+            if (over || opening && live && position >= LIVE_HEAD) return -1
             if (opened == null) connect(offset)
             val current = requireNotNull(opened)
             val count = try {
@@ -374,10 +381,13 @@ internal fun openAudioInput(
                 }
                 val stream = AudioStreamSource(opener)
                 register(stream)
+                stream.opening = true
                 try {
                     extractor.setDataSource(stream)
                 } catch (error: Exception) {
                     throw stream.error ?: error
+                } finally {
+                    stream.opening = false
                 }
                 return AudioInput(extractor, stream, dash = dash, partStartUs = partStartUs)
             }

@@ -32,6 +32,7 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         test("audio resumes a dropped connection from where it stopped", ::droppedConnection)
         test("audio retries a failing request three times and again when asked to play", ::failingRequest)
         test("audio plays a stream without an end", ::endlessStream)
+        test("audio starts a radio station before much of it is sent", ::radioStarts)
         test("audio joins a radio station again after its connection drops, and shows its titles", ::radio)
         test("audio keeps streams by item, across restarts and within its limit", ::cache)
         test("audio reports positions in media time at other speeds, never going back", ::speed)
@@ -213,7 +214,7 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
     }
 
     private fun endlessStream() {
-        val tone = context.asset("tone.mp3")
+        val tone = context.asset("station.mp3")
         AudioServer { _, _, _, output ->
             output.write("HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nConnection: close\r\n\r\n".toByteArray())
             while (true) output.write(tone)
@@ -243,8 +244,34 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         output.flush()
     }
 
+    /** A station sends some seconds at once and the rest as fast as it plays, so reading far ahead is silence. */
+    private fun radioStarts() {
+        for (file in listOf("station.mp3", "station.aac")) {
+            val tone = context.asset(file)
+            AudioServer { _, _, _, output ->
+                output.write("HTTP/1.1 200 OK\r\nicy-name: Contract\r\nConnection: close\r\n\r\n".toByteArray())
+                var sent = 0
+                while (true) {
+                    output.write(tone)
+                    sent += tone.size
+                    if (sent > 100_000) SystemClock.sleep(tone.size / 16L)
+                }
+            }.use { server ->
+                Streaming().use { stream ->
+                    val started = SystemClock.elapsedRealtime()
+                    stream.play("${server.url}/$file")
+                    stream.eventually("$file is heard") { it.playing && it.positionMs > 0 }
+                    val took = SystemClock.elapsedRealtime() - started
+                    check(took < 4000) { "$file was heard after $took ms" }
+                    stream.eventually("$file plays on") { it.playing && it.positionMs > 8000 }
+                    equal(1, server.requests.size)
+                }
+            }
+        }
+    }
+
     private fun radio() {
-        for (file in listOf("tone.mp3", "tone.aac")) station(context.asset(file), "Don't Stop; it's É", "").use { server ->
+        for (file in listOf("station.mp3", "station.aac")) station(context.asset(file), "Don't Stop; it's É", "").use { server ->
             Streaming().use { stream ->
                 TrackSamples().use { samples ->
                     stream.play("${server.url}/$file")
@@ -263,12 +290,12 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
             }
         }
         val short = wav(1)
-        station(context.asset("tone.mp3"), "After a recording").use { live ->
+        station(context.asset("station.mp3"), "After a recording").use { live ->
             AudioServer { _, from, _, output -> output.respond(short, from) }.use { server ->
                 Streaming().use { stream ->
                     stream.play("${server.url}/first.wav")
                     instrumentation.onMain {
-                        val url = "${live.url}/tone.mp3"
+                        val url = "${live.url}/station.mp3"
                         stream.player.add(listOf(AudioItem("live", url, "live", "", "", "", null, null, Uri.parse(url))), 1)
                     }
                     stream.eventually("a station after a recording shows its title") { it.streamTitle == "After a recording" }
@@ -279,7 +306,7 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
             if (request > 1) output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
             else {
                 output.write("HTTP/1.1 200 OK\r\nicy-name: Contract\r\nConnection: close\r\n\r\n".toByteArray())
-                repeat(2) { output.write(context.asset("tone.mp3")) }
+                repeat(2) { output.write(context.asset("station.mp3")) }
             }
         }.use { server ->
             Streaming().use { stream ->
