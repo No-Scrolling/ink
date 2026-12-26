@@ -229,6 +229,7 @@ const SCROLL_OVERSCAN: f32 = 2.0;
 /// Scrolling content at most this many screens tall is laid out whole; longer content keeps the overscan window.
 const SHORT_LIST_SCREENS: f32 = 10.0;
 const ACTION_BAR_HEIGHT: f32 = 56.0;
+const FOOTER_COLUMN_GAP: f32 = 28.0;
 const HEADER_TITLE_ICON_SIZE: f32 = 24.0;
 const SWIPE_DISTANCE: f32 = 40.0;
 #[cfg(any(feature = "ui-playing", feature = "video"))]
@@ -962,13 +963,16 @@ struct ScreenNode {
     title: Option<String>,
     background: Option<Colour>,
     centred: bool,
-    footer: Option<(String, Option<Action>)>,
+    /// Large actions along the bottom.
+    footer: Vec<(String, Option<Action>)>,
     pinned_header: bool,
     /// The space below a pinned header, in units; Ink's content gap when unset.
     header_gap: Option<f32>,
     /// The space between the screen's children, in units; Ink's content gap when unset.
     gap: Option<f32>,
     pinned_footer: bool,
+    /// Whether Back can leave the screen.
+    back: bool,
     wide: bool,
     bottom_inset: bool,
     left_action: Option<(Mask, Action)>,
@@ -1005,11 +1009,12 @@ impl Node {
                 title,
                 background: None,
                 centred,
-                footer: None,
+                footer: Vec::new(),
                 pinned_header: false,
                 header_gap: None,
                 gap: None,
                 pinned_footer: false,
+                back: true,
                 wide: false,
                 bottom_inset: true,
                 left_action: None,
@@ -1900,6 +1905,8 @@ pub struct Engine {
     next_image_generation: u64,
     back_icon: Option<Mask>,
     navigation_handler: Option<(Mask, Arc<Event>)>,
+    /// The visible screen has no Back.
+    back_blocked: bool,
     font: &'static ink_font::Font<'static>,
     wrapped_text: ink_protocol::hash_map::HashMap<TextWrapKey, (WrappedLines, bool), ahash::RandomState>,
     #[cfg(feature = "perf")]
@@ -2015,6 +2022,7 @@ impl Engine {
             next_image_generation: 1,
             back_icon: None,
             navigation_handler: None,
+            back_blocked: false,
             font: primary_font(FontWeight::Regular).1,
             wrapped_text: Default::default(),
             #[cfg(feature = "perf")]
@@ -2458,7 +2466,7 @@ impl Engine {
             return PointerOutcome::default().captured();
         }
 
-        if self.navigation_handler.is_some() && x <= self.scaled(BACK_SWIPE_EDGE_WIDTH) {
+        if self.navigation_handler.is_some() && !self.back_blocked && x <= self.scaled(BACK_SWIPE_EDGE_WIDTH) {
             self.pointers.insert(id, Pointer::EdgeBack(EdgeBackPointer {
                 target,
                 start_x: x,
@@ -3220,7 +3228,8 @@ impl Engine {
         if self.focused_input.is_some() {
             return self.edit_text(TextEdit::Dismiss);
         }
-        self.pop_route()
+        // Unhandled, it would close the app.
+        self.back_blocked || self.pop_route()
     }
 
     #[cfg(not(feature = "text-input"))]
@@ -3689,6 +3698,7 @@ impl Engine {
         self.scene.lines.clear();
         self.scene.text.clear();
         self.fixed_text_runs.clear();
+        self.back_blocked = false;
         self.clear_capture_runs();
         for marquee in self.marquees.values_mut() { marquee.visible = false; }
         #[cfg(any(feature = "ui-playing", feature = "video", feature = "ui-canvas"))]
@@ -4543,6 +4553,7 @@ impl Engine {
                     header_gap,
                     gap,
                     pinned_footer,
+                    back,
                     wide,
                     left_action,
                     right_action,
@@ -4560,6 +4571,7 @@ impl Engine {
                         rect, clip: self.clip, colour: self.scene.colour(*colour), scrolling: false,
                     });
                 }
+                self.back_blocked = sets!("back") && !back;
                 self.visible_image_screens.insert(node.identity);
                 let waiting = self.image_screens.get(&node.identity) != Some(&None);
                 let pending_start = self.pending_images.len();
@@ -4569,7 +4581,7 @@ impl Engine {
                     overlay,
                     title.as_deref(),
                     *centred,
-                    footer.as_ref(),
+                    footer,
                     *pinned_header,
                     *header_gap,
                     *gap,
@@ -4835,7 +4847,7 @@ impl Engine {
         overlays: &[Node],
         title: Option<&str>,
         centred: bool,
-        footer: Option<&(String, Option<Action>)>,
+        footer: &[(String, Option<Action>)],
         pinned_header: bool,
         header_gap: Option<f32>,
         content_gap: Option<f32>,
@@ -4853,7 +4865,7 @@ impl Engine {
         rect: Rect,
     ) {
         let bar_regions_start = self.hit_regions.len();
-        let footer = footer.filter(|_| uses!("footer"));
+        let footer = if uses!("footer") { footer } else { &[] };
         let pinned_footer = pinned_footer && uses!("pinned-footer");
         let title_action = title_action.filter(|_| uses!("title-action"));
         let immersive = immersive && uses!("overlay-bars");
@@ -4867,8 +4879,9 @@ impl Engine {
         let overlays = if uses!("screen-overlay") { overlays } else { &[] };
         let action_bar = if uses!("action-bar") { action_bar } else { &[] };
         // Immersive screens keep the header's space, so hiding it never moves the content.
-        let has_header = title.is_some() || self.back_icon.is_some() || left_action.is_some() || right_action.is_some();
-        let back_icon = if immersive { None } else { self.back_icon.clone() };
+        let back_icon = self.back_icon.clone().filter(|_| !self.back_blocked);
+        let has_header = title.is_some() || back_icon.is_some() || left_action.is_some() || right_action.is_some();
+        let back_icon = back_icon.filter(|_| !immersive);
         let (title, left_action, right_action) = if immersive { (None, None, None) } else { (title, left_action, right_action) };
         let automatic_back = left_action.is_none();
         let header_height = if has_header {
@@ -4997,53 +5010,7 @@ impl Engine {
             (messages, Rect { height: (rect.height - height).max(header_height), ..rect })
         } else { (children, rect) };
 
-        let rect = if let Some((label, action)) = footer {
-            let font_size = self.scaled_font(40.0);
-            let inset = self.scaled(CONTENT_INSET_START);
-            let available_width = (rect.width - inset * 2.0).max(0.0);
-            let lines = self.wrap_text(label, font_size, available_width, None, TextStyle::default());
-            let line_height = self.text_line_height(40.0);
-            let height = (line_height * lines.len() as f32 + self.scaled(CONTENT_BOTTOM))
-                .min((rect.height - header_height).max(0.0));
-            let action_rect = Rect {
-                x: rect.x + inset,
-                y: rect.y + rect.height - height,
-                width: available_width,
-                height,
-            };
-            let baseline = (line_height - font_size) / 2.0 + self.font.ascent(font_size);
-            let ink_bottom = lines.last().into_iter().flat_map(|line| line.text.chars())
-                .filter_map(|character| {
-                    let (_, font) = font_for_character(character, FontWeight::Regular);
-                    font.raster(font.glyph_id(character), font_size)
-                })
-                .map(|glyph| glyph.top + glyph.height as f32)
-                .reduce(f32::max)
-                .unwrap_or(0.0);
-            let baseline_shift = line_height - baseline - ink_bottom;
-            for (index, line) in lines.iter().enumerate() {
-                self.scene.text.push(TextRun {
-                    style: TextStyle::default(),
-                    text: line.text.clone(),
-                    rect: Rect {
-                        y: action_rect.y + index as f32 * line_height + baseline_shift,
-                        height: line_height,
-                        ..action_rect
-                    },
-                    clip: action_rect.intersection(self.clip),
-                    font_size,
-                    colour: self.scene.colour(if action.is_some() { Colour::WHITE } else { Colour::MUTED }),
-                    align: TextAlign::Centre,
-                    scrolling: false,
-                });
-            }
-            if let Some(action) = action {
-                self.push_hit_region(action_rect, action.clone());
-            }
-            Rect { height: rect.height - height, ..rect }
-        } else {
-            rect
-        };
+        let rect = if footer.is_empty() { rect } else { self.layout_footer(footer, rect, header_height) };
 
         let (children, header_height) = if pinned_header && !children.is_empty() {
             let top = self.scaled(if has_header { HEADER_CONTENT_TOP } else { CONTENT_TOP });
@@ -5232,6 +5199,80 @@ impl Engine {
                 scrolling: self.scrolling,
             });
         }
+    }
+
+    /// Draws large bottom actions and returns the area above them. Two share a row if they fit; more
+    /// stack, smaller as there are more, and shrink until the longest fits.
+    fn layout_footer(&mut self, items: &[(String, Option<Action>)], rect: Rect, header_height: f32) -> Rect {
+        let inset = self.scaled(CONTENT_INSET_START);
+        let width = (rect.width - inset * 2.0).max(0.0);
+        let widest = |engine: &Self, size: f32| items.iter()
+            .map(|(label, _)| engine.text_width(label, engine.scaled_font(size)))
+            .fold(0.0, f32::max);
+        // Two have the same space before, between and after them.
+        let space = |engine: &Self, size: f32| {
+            let both: f32 = items.iter().map(|(label, _)| engine.text_width(label, engine.scaled_font(size))).sum();
+            (rect.width - both) / 3.0
+        };
+        let paired = (items.len() == 2).then(|| [40.0, 36.0, 32.0].into_iter()
+            .find(|&size| space(self, size) >= self.scaled(FOOTER_COLUMN_GAP))).flatten();
+        let columns = if paired.is_some() { 2 } else { 1 };
+        let size = paired.unwrap_or_else(|| {
+            let largest: f32 = match items.len() { 1 => 40.0, 2 | 3 => 32.0, 4 => 28.0, _ => 26.0 };
+            // A lone label wraps instead.
+            if items.len() == 1 { return largest; }
+            (largest * (width / widest(self, largest)).min(1.0)).max(18.0)
+        });
+        let font_size = self.scaled_font(size);
+        let line_height = self.text_line_height(size);
+        let labels: Vec<Vec<_>> = items.iter().map(|(label, _)| if items.len() == 1 {
+            self.wrap_text(label, font_size, width, None, TextStyle::default()).iter().map(|line| line.text.clone()).collect()
+        } else {
+            vec![self.ellipsize(label, font_size, if columns == 2 { rect.width } else { width }).into()]
+        }).collect();
+        let row_height = if items.len() == columns { line_height * labels[0].len() as f32 } else { self.scaled(match items.len() { 2 | 3 => 58.0, 4 => 50.0, _ => 44.0 }) };
+        let rows = items.len().div_ceil(columns);
+        let bottom = self.scaled(CONTENT_BOTTOM);
+        let height = (row_height * rows as f32 + bottom).min((rect.height - header_height).max(0.0));
+        let baseline = (line_height - font_size) / 2.0 + self.font.ascent(font_size);
+        let ink_bottom = labels.iter().filter_map(|lines| lines.last()).flat_map(|line| line.chars())
+            .filter_map(|character| {
+                let (_, font) = font_for_character(character, FontWeight::Regular);
+                font.raster(font.glyph_id(character), font_size)
+            })
+            .map(|glyph| glyph.top + glyph.height as f32)
+            .reduce(f32::max)
+            .unwrap_or(0.0);
+        let baseline_shift = line_height - baseline - ink_bottom;
+        let space = space(self, size);
+        let mut left = rect.x + if columns == 2 { space / 2.0 } else { inset };
+        for (index, ((label, action), lines)) in items.iter().zip(&labels).enumerate() {
+            let row = index / columns;
+            let cell_width = if columns == 2 { self.text_width(label, font_size) + space } else { width };
+            let cell = Rect {
+                x: left,
+                y: rect.y + rect.height - height + row_height * row as f32,
+                width: cell_width,
+                // The last row reaches the edge of the screen.
+                height: if row + 1 == rows { height - row_height * row as f32 } else { row_height },
+            };
+            if columns == 2 { left += cell_width; }
+            let top = cell.y + row_height - line_height * lines.len() as f32 + baseline_shift;
+            for (line, text) in lines.iter().enumerate() {
+                self.scene.text.push(TextRun {
+                    style: TextStyle::default(),
+                    text: text.clone(),
+                    rect: Rect { y: top + line as f32 * line_height, height: line_height, ..cell },
+                    clip: cell.intersection(self.clip),
+                    font_size,
+                    colour: self.scene.colour(if action.is_some() { Colour::WHITE } else { Colour::MUTED }),
+                    align: TextAlign::Centre,
+                    scrolling: false,
+                });
+            }
+            if let Some(action) = action { self.push_hit_region(cell, action.clone()); }
+        }
+        Rect { height: rect.height - height, ..rect }
     }
 
     /// Draws up to three bottom actions in equal slots and returns the area above them.

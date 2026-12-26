@@ -1163,9 +1163,9 @@ impl ReactTree {
                     false,
                 );
                 if let NodeKind::Screen(screen) = screen.kind_mut() {
-                    screen.footer = Some((label.to_owned(),
+                    screen.footer = vec![(label.to_owned(),
                         (!props.flag(prop!("pending"), false))
-                            .then(|| event(id, prop!("onConfirm"), vec![]))));
+                            .then(|| event(id, prop!("onConfirm"), vec![])))];
                 }
                 screen
             }
@@ -1308,6 +1308,18 @@ impl ReactTree {
                     Some(Json::Null) | None => Vec::new(),
                     Some(_) => bail!("invalid action bar"),
                 };
+                let footer = match props.get(prop!("footerItems")).filter(|_| uses!("footer")) {
+                    Some(Json::Array(items)) => {
+                        ensure!(items.len() <= 5, "Screens have at most five footer actions");
+                        items.iter().enumerate().map(|(index, item)| {
+                            let label = item.as_str().context("Footer actions need a label")?;
+                            let name = [prop!("onFooter0"), prop!("onFooter1"), prop!("onFooter2"), prop!("onFooter3"), prop!("onFooter4")][index];
+                            Ok((label.to_owned(), handler(id, props, name)))
+                        }).collect::<Result<Vec<_>>>()?
+                    }
+                    Some(Json::Null) | None => Vec::new(),
+                    Some(_) => bail!("invalid footer actions"),
+                };
                 let props = ScreenProps::read(props)?;
                 let mut state = None;
                 for (child_id, child) in self.child_nodes(host) {
@@ -1327,8 +1339,8 @@ impl ReactTree {
                     if let Some(label) = string(state, prop!("retryLabel")) {
                         ensure!(state.flag(prop!("onRetry"), false), "Error state requires onRetry");
                         if let NodeKind::Screen(screen) = screen.kind_mut() {
-                            screen.footer = Some((label.to_owned(), (!state.flag(prop!("disabled"), false))
-                                .then(|| event(state_id, prop!("onRetry"), vec![]))));
+                            screen.footer = vec![(label.to_owned(), (!state.flag(prop!("disabled"), false))
+                                .then(|| event(state_id, prop!("onRetry"), vec![])))];
                         }
                     }
                     screen
@@ -1351,7 +1363,10 @@ impl ReactTree {
                             }
                         }
                     }
+                    // An error keeps its own action, which tries again.
+                    if screen.footer.is_empty() { screen.footer = footer; }
                     screen.background = background;
+                    screen.back = props.back;
                     screen.wide = props.wide;
                     screen.bottom_inset = props.bottom_inset.unwrap_or(true);
                     screen.pinned_header = state.is_none() && props.pinned_header;
@@ -1715,6 +1730,7 @@ impl Engine {
 struct ScreenProps {
     bottom_inset: Option<bool>,
     title: Option<String>,
+    back: bool,
     wide: bool,
     centered: bool,
     pinned_header: bool,
@@ -1732,6 +1748,7 @@ impl ScreenProps {
         Ok(Self {
             bottom_inset: optional(props, prop!("bottomInset"), Json::as_bool)?,
             title: optional(props, prop!("title"), |value| value.as_str().map(str::to_owned))?,
+            back: optional(props, prop!("back"), Json::as_bool)?.unwrap_or(true),
             wide: flag(prop!("wide"))?,
             centered: flag(prop!("centered"))?,
             pinned_header: flag(prop!("pinnedHeader"))?,
