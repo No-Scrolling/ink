@@ -8,7 +8,7 @@ const station = {
 };
 
 export default function Radio() {
-  const player = usePlayer({ session: "radio" });
+  const player = usePlayer({ session: "radio", mode: "detached" });
   const { state } = player;
   const toggle = useAction(async () => {
     if (!state.current) await player.setQueue([station]);
