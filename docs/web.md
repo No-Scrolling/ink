@@ -43,10 +43,6 @@ Copy Ink's [page](https://github.com/No-Scrolling/ink/blob/main/platform/web/ind
 
 Ink fires `ink:ready` on `window`, and sets `data-ink="ready"` on `<html>`, once the app's first frame is on screen. Use it to show a loading state until then.
 
-To set the volume, as a device's volume buttons do, dispatch `ink:volume` on `window` with a level from 0 to 1: `dispatchEvent(new CustomEvent("ink:volume", { detail: 0.5 }))`.
-
-To add a Home button, send `{ type: "home" }` from `web/native.js`. It returns to `/` and keeps the pages beneath it, as a phone's Home button does.
-
 ```html title="web/index.html"
 <div class="device">
   <img src="device.webp" alt="">

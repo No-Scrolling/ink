@@ -12,7 +12,7 @@ export { resource, type ResourceSnapshot, type ResourceSource } from "./resource
 export { useAction, type Action } from "./action";
 export { NativeError } from "./native";
 export { app } from "./app";
-export { navigate, replace, back, home, switchTo, useBeforeBack, type Destination } from "./navigation";
+export { navigate, replace, back, switchTo, useBeforeBack, type Destination } from "./navigation";
 export { Tabs } from "./tabs";
 export { Slot } from "./layout";
 export { useRouteParams } from "./route-params";

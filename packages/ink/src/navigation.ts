@@ -28,10 +28,6 @@ function tasks(entries: readonly Entry[]) {
   return result;
 }
 
-// A device's Home button, such as the one drawn around an app in the browser.
-onNativeMessage("home", () => {
-  if (dispatch) home();
-});
 onNativeMessage("navigate", message => {
   if (typeof message.path !== "string" || !message.path.startsWith("/")) return;
   const params = message.params;
@@ -72,6 +68,8 @@ export function navigate<const D extends Destination>(destination: D & CheckedDe
 router.navigate = destination => send({ type: "push", destination });
 export function replace<const D extends Destination>(destination: D & CheckedDestination<D>) { send({ type: "swap", destination }); }
 /**
+ * @internal For an app that is a whole phone, with other apps inside it.
+ *
  * Shows a task as it was left, as a phone switches between open apps: the task named by the
  * destination's first segment, with the pages opened within it, moves to the top, or the destination
  * opens as a new task if there is none. Back stays within a task, so its first page has none. With
@@ -80,8 +78,6 @@ export function replace<const D extends Destination>(destination: D & CheckedDes
 export function switchTo<const D extends Destination>(destination: D & CheckedDestination<D>, options?: { restart?: boolean }) {
   send({ type: "switch", destination, restart: options?.restart });
 }
-/** Shows the home screen, `/`, as a phone's Home button does, leaving other tasks as they are. */
-export function home() { switchTo("/"); }
 export function back() {
   const handler = beforeBack;
   const at = navigations;
