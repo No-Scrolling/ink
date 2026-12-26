@@ -151,6 +151,8 @@ const convertedModules = new Map();
 let discovering = development;
 const deferredDecoders = new Map();
 let deferHtmlDecodeTree = target === "web-export" && !development;
+/** The name by which apps import a package of Ink, which is published under another. */
+const importName = name => name === "ink-framework" ? "ink" : name?.replace(/^ink-framework-/, "@ink/");
 async function inspect(path) {
   path = await realpath(path);
   if (inspectedPackages.has(path)) return inspectedPackages.get(path);
@@ -180,16 +182,17 @@ async function inspect(path) {
         declarations.set(directory, { pkg, declaration });
       }
       const { pkg, declaration } = declarations.get(directory);
+      const packageName = importName(pkg.name);
       if (declaration) {
         const module = relative(directory, path).replaceAll("\\", "/");
         const names = [...(declaration.modules["*"] ?? []), ...(declaration.modules[module] ?? [])];
         moduleCapabilities.set(path, [...new Set([...(moduleCapabilities.get(path) ?? []), ...names])]);
         if (development) for (const name of names) capabilities.add(name);
       }
-      if (pkg.name === "@ink/network" && path === resolve(directory, "src/index.ts")) networkEntry = path;
+      if (packageName === "@ink/network" && path === resolve(directory, "src/index.ts")) networkEntry = path;
       if (declaration?.calls) moduleCalls.set(path, declaration.calls);
-      inspectedPackages.set(path, pkg.name);
-      return pkg.name;
+      inspectedPackages.set(path, packageName);
+      return packageName;
     }
     const parent = dirname(directory);
     if (parent === directory) return;
@@ -415,8 +418,7 @@ function htmlDecoder(...args) {
       let compilerMap;
       const appSource = path.startsWith(root + "/") && !path.includes("/node_modules/") && !path.includes("/.ink/");
       if (dataViewsAvailable && appSource && !path.startsWith(frameworkDirectory + "/")
-        && packageName !== "ink" && !packageName?.startsWith("@ink/")
-        && packageName !== "ink-framework" && !packageName?.startsWith("ink-framework-")) {
+        && packageName !== "ink" && !packageName?.startsWith("@ink/")) {
         contents = compileDataViews(ts, path, contents);
       }
       contents = compileNativeLists(ts, path, contents);
@@ -566,7 +568,7 @@ async function shortenNames(text, modules) {
 async function sourcesOf(source, metafile) {
   const { namesRead, runtimeNames } = await nativeTools("members.ts");
   const packages = new Map(Object.keys(metafile.inputs).map(path => [path, inspectedPackages.get(resolve(bundleDirectory, path))]));
-  const own = module => /^(?:ink|@ink\/.*|ink-framework(?:-.*)?)$/.test(packages.get(module) ?? "");
+  const own = module => /^(?:ink|@ink\/.*)$/.test(packages.get(module) ?? "");
   // Without the paths, no module would show what it needs, and the app would ship without it.
   if (![...source.matchAll(/^\/\/ (.+)$/gm)].some(([, path]) => packages.has(path))) throw new Error("This version of Bun does not head the code of modules with their paths, which Ink needs");
   const outside = runtimeNames();
@@ -727,7 +729,7 @@ async function specialised() {
     for (const name of needs) capabilities.add(name);
   }
   // These modules of Ink take names from lists that they write out, or from elements whose own names are asked about.
-  if (unnamed.filter(isShipped).some(({ module }) => !own(module) || !/\/ink\/src\/(?:conversation|fixed-list-row|fiber\/memo)\.ts$/.test(module))) capabilities.add("every-property");
+  if (unnamed.filter(isShipped).some(({ module }) => !own(module) || !/\/ink(?:-framework)?\/src\/(?:conversation|fixed-list-row|fiber\/memo)\.ts$/.test(module))) capabilities.add("every-property");
   const modules = new Set(statements.filter(isShipped).map(({ module }) => module));
   for (const call of calls.filter(isShipped)) {
     const needs = moduleCalls.get(resolve(bundleDirectory, call.module));

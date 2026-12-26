@@ -1137,7 +1137,7 @@ class Pass {
   /** Whether a function takes the name of a native module first and then what it is asked to do. */
   #isNativeCaller(func: Func): boolean {
     return func.node.type === "FunctionDeclaration" && /^(callNative|callNativeBytes|postNative|attachNativeController)\d*$/.test(func.node.id.name)
-      && /\/ink\/src\/(native|controller)\.ts$/.test(this.moduleAt(func.node.start)) && this.sources.own(this.moduleAt(func.node.start));
+      && /\/ink(?:-framework)?\/src\/(native|controller)\.ts$/.test(this.moduleAt(func.node.start)) && this.sources.own(this.moduleAt(func.node.start));
   }
 
   calls(): NativeCall[] {
