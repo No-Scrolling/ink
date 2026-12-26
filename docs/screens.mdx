@@ -168,7 +168,8 @@ Gestures on a `Text` cover its whole block, so use them on a `Text` that is not 
 <div>
 
 <p><code>footerActions</code> shows up to five large actions along the bottom, in the style of <a href="/confirmation">Confirmation</a>. Set <code>disabled</code> on an action to turn it off.</p>
-<p>Two actions share a row when they fit. Longer labels and three or more actions stack, and the text shrinks as there are more.</p>
+<p>Two actions share a row when they fit. Longer labels and three or more actions stack in smaller text. A label too long for a stacked row shrinks, then ends in an ellipsis. The label of a single action wraps.</p>
+<p>More than five actions cause an error. An <code>ErrorState</code> with its own action replaces the footer while it is shown.</p>
 
 ```tsx
 <Screen centered footerActions={[

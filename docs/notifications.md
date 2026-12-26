@@ -79,6 +79,9 @@ Alerts are always exact and need only notification access. Each `id` is a separa
 
 An alert stays until you cancel it. Until then, LightOS returns to your app each time the screen turns off, and a restart shows the alert again. Cancel it from the screen that it opens, or schedule the same `id` again to snooze it. Call `back()` afterwards to leave the screen:
 
+<div className="pattern-example">
+<div>
+
 ```tsx app/alarm.tsx
 import { notifications } from "@ink/notifications";
 import { Screen, Text, back, useAction } from "ink";
@@ -113,7 +116,13 @@ export default function Alarm() {
 }
 ```
 
-While an alert is active, the user can use your app without unlocking the phone. Set `back={false}` so that they cannot leave the alert for the rest of your app. Opening an alert does not send a tap to `useNotificationTap()`.
+</div>
+<div className="pattern-preview">
+<img src="/images/patterns/notification-alarm.png" alt="An alarm with large Snooze and Stop actions and no Back button." width="1080" height="1240" />
+</div>
+</div>
+
+While an alert is active, the user can use your app without unlocking the phone. Set `back={false}` to prevent them from going back to the rest of your app. Opening an alert does not send a tap to `useNotificationTap()`.
 
 Ink plays no sound for an alert. An alarm clock plays its own from the opened screen, with [`usePlayer({ usage: "alarm" })`](/audio).
 
