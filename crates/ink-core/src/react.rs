@@ -1355,8 +1355,8 @@ impl ReactTree {
                     screen.wide = props.wide;
                     screen.bottom_inset = props.bottom_inset.unwrap_or(true);
                     screen.pinned_header = state.is_none() && props.pinned_header;
-                    screen.header_gap = props.header_gap.filter(|gap| gap.is_finite() && *gap >= 0.0);
-                    screen.gap = props.gap.filter(|gap| gap.is_finite() && *gap >= 0.0);
+                    screen.header_gap = props.header_gap;
+                    screen.gap = props.gap;
                     screen.pinned_footer = state.is_none() && props.pinned_footer;
                     screen.left_action = left_action;
                     screen.right_action = right_action;
@@ -1732,8 +1732,8 @@ impl ScreenProps {
             wide: flag(prop!("wide"))?,
             centered: flag(prop!("centered"))?,
             pinned_header: flag(prop!("pinnedHeader"))?,
-            header_gap: optional(props, prop!("headerGap"), |value| value.as_f64().map(|gap| gap as f32))?,
-            gap: optional(props, prop!("gap"), |value| value.as_f64().map(|gap| gap as f32))?,
+            header_gap: number(props, prop!("headerGap"))?,
+            gap: number(props, prop!("gap"))?,
             pinned_footer: flag(prop!("pinnedFooter"))?,
             scroll_bar: optional(props, prop!("scrollBar"), |value| value.as_str().map(str::to_owned))?,
             immersive: flag(prop!("immersive"))?,
