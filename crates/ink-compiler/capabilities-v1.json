@@ -159,6 +159,11 @@
         "disabled": "noCrypto"
       }
     },
+    "device-volume": {
+      "cost": "media volume adapter",
+      "dependencies": [],
+      "permissions": []
+    },
     "downloads": {
       "cost": "durable HTTP download jobs",
       "dependencies": [

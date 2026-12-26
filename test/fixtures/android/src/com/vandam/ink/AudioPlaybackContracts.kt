@@ -16,6 +16,8 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import org.json.JSONObject
 
@@ -30,6 +32,7 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         test("audio resumes a dropped connection from where it stopped", ::droppedConnection)
         test("audio retries a failing request three times and again when asked to play", ::failingRequest)
         test("audio plays a stream without an end", ::endlessStream)
+        test("audio joins a radio station again after its connection drops, and shows its titles", ::radio)
         test("audio keeps streams by item, across restarts and within its limit", ::cache)
         test("audio reports positions in media time at other speeds, never going back", ::speed)
         test("audio stays ended, and stops counting as playing, when the queue changes afterwards", ::ended)
@@ -146,9 +149,9 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
     }
 
     /** The production player with addresses the adapter refuses in this build: the server is plain HTTP. */
-    private inner class Streaming(cache: Boolean = false) : Closeable {
+    private inner class Streaming(cache: Boolean = false, usage: AudioUsage = AudioUsage.MUSIC) : Closeable {
         val player = instrumentation.onMain {
-            AudioPlayer(context, "stream-contract", AudioUsage.MUSIC, cache, 0, 1000, AudioEffects.get(context, "stream-contract"))
+            AudioPlayer(context, "stream-contract", usage, cache, 0, 1000, AudioEffects.get(context, "stream-contract"))
         }
 
         fun play(url: String, id: String = "stream") = instrumentation.onMain {
@@ -224,6 +227,69 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
         }
     }
 
+    /** A station which puts [titles] between every 1,000 bytes and drops the first connection after two seconds of sound. */
+    private fun station(tone: ByteArray, vararg titles: String) = AudioServer { _, _, request, connection ->
+        val output = connection.buffered()
+        output.write("HTTP/1.1 200 OK\r\nicy-name: Contract\r\nicy-metaint: 1000\r\nConnection: close\r\n\r\n".toByteArray())
+        val text = "StreamTitle='${titles[minOf(request, titles.size) - 1]}';StreamUrl='';".toByteArray()
+        val title = ByteArray((text.size + 15) / 16 * 16 + 1).also { it[0] = (it.size / 16).toByte(); text.copyInto(it, 1) }
+        var sent = 0
+        while (request > 1 || sent < tone.size * 2) {
+            if (sent > 0 && sent % 1000 == 0) output.write(if (sent == 1000) title else byteArrayOf(0))
+            output.write(tone[sent++ % tone.size].toInt())
+        }
+        // Closing with a part of the next frame sent, as a dropped connection does.
+        output.write(tone, 0, 100)
+        output.flush()
+    }
+
+    private fun radio() {
+        for (file in listOf("tone.mp3", "tone.aac")) station(context.asset(file), "Don't Stop; it's É", "").use { server ->
+            Streaming().use { stream ->
+                TrackSamples().use { samples ->
+                    stream.play("${server.url}/$file")
+                    stream.eventually("$file shows what the station plays") { it.streamTitle == "Don't Stop; it's É" }
+                    stream.eventually("$file plays on after the connection drops") { it.playing && it.positionMs > 4500 }
+                    stream.eventually("$file shows nothing once the station does") { it.streamTitle == null }
+                    equal(listOf("/$file" to 0L, "/$file" to 0L), server.requests.toList())
+                    // As much was heard as the position says, so nothing was thrown away to catch up.
+                    check(samples.bytes >= 4500 * 44_100 * 2 / 1000) { "Only ${samples.bytes} bytes were played" }
+                }
+                instrumentation.onMain { stream.player.pause() }
+                SystemClock.sleep(300)
+                val position = instrumentation.onMain { stream.player.positionMs }
+                SystemClock.sleep(300)
+                equal(position, instrumentation.onMain { stream.player.positionMs })
+            }
+        }
+        val short = wav(1)
+        station(context.asset("tone.mp3"), "After a recording").use { live ->
+            AudioServer { _, from, _, output -> output.respond(short, from) }.use { server ->
+                Streaming().use { stream ->
+                    stream.play("${server.url}/first.wav")
+                    instrumentation.onMain {
+                        val url = "${live.url}/tone.mp3"
+                        stream.player.add(listOf(AudioItem("live", url, "live", "", "", "", null, null, Uri.parse(url))), 1)
+                    }
+                    stream.eventually("a station after a recording shows its title") { it.streamTitle == "After a recording" }
+                }
+            }
+        }
+        AudioServer { _, _, request, output ->
+            if (request > 1) output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            else {
+                output.write("HTTP/1.1 200 OK\r\nicy-name: Contract\r\nConnection: close\r\n\r\n".toByteArray())
+                repeat(2) { output.write(context.asset("tone.mp3")) }
+            }
+        }.use { server ->
+            Streaming().use { stream ->
+                stream.play("${server.url}/closed")
+                stream.eventually("a station which has gone is an error") { it.failure?.retryable == true }
+                equal(5, server.requests.size)
+            }
+        }
+    }
+
     private fun speed() {
         AudioServer { _, from, _, output -> output.respond(wav, from) }.use { server ->
             Streaming().use { stream ->
@@ -264,7 +330,7 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
                 TrackSamples().use { samples ->
                     val url = "${server.url}/second.wav"
                     instrumentation.onMain {
-                        stream.player.add(AudioItem("second", url, "second", "", "", "", null, null, Uri.parse(url)), 1)
+                        stream.player.add(listOf(AudioItem("second", url, "second", "", "", "", null, null, Uri.parse(url))), 1)
                         stream.player.setRepeat(AudioRepeat.QUEUE)
                         stream.player.setShuffle(true)
                     }
@@ -648,6 +714,36 @@ internal class AudioPlaybackContracts(private val instrumentation: Instrumentati
             }
             SystemClock.sleep(300)
             equal(false, audio.state().getBoolean("playWhenReady"))
+        }
+        alarmFocus()
+    }
+
+    /** Another app's sound stops for an alarm, and goes on once the alarm has paused or ended. */
+    private fun alarmFocus() {
+        val manager = context.getSystemService(AudioManager::class.java)
+        val changes = LinkedBlockingQueue<Int>()
+        val music = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+            .setOnAudioFocusChangeListener { changes.add(it) }
+            .build()
+        fun hears(change: Int) = equal(change, changes.poll(15, TimeUnit.SECONDS))
+        val short = wav(1)
+        AudioServer { _, from, _, output -> output.respond(short, from) }.use { server ->
+            Streaming(usage = AudioUsage.ALARM).use { stream ->
+                equal(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(music))
+                try {
+                    stream.play("${server.url}/alarm.wav")
+                    hears(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+                    instrumentation.onMain { stream.player.pause() }
+                    hears(AudioManager.AUDIOFOCUS_GAIN)
+                    instrumentation.onMain { stream.player.play() }
+                    hears(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+                    stream.finish("the alarm ends")
+                    hears(AudioManager.AUDIOFOCUS_GAIN)
+                } finally {
+                    manager.abandonAudioFocusRequest(music)
+                }
+            }
         }
     }
 }

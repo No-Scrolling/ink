@@ -10,6 +10,7 @@ Use `@ink/audio` to play audio and manage queues.
 | `@ink/audio` | Playback and native media controls. |
 | `@ink/audio/microphone` | Sound levels and pitch detection. |
 | `@ink/audio/recording` | Record audio files. |
+| `@ink/audio/volume` | The phone's media volume. |
 
 ## Permissions
 
@@ -87,6 +88,7 @@ Detached playback continues after leaving the screen.
 | `mode: "detached"` | Keeps playing through a native media service. Call `stop()` to stop it. |
 | [`usage: "music"`](#choose-a-usage) (default) | Music playback. |
 | [`usage: "speech"`](#choose-a-usage) | Spoken audio. |
+| [`usage: "alarm"`](#play-an-alarm) | Alarms and timers. |
 | `cache: true` | Reuses cached HTTP(S) audio. Off by default. |
 | `preloadNext: 1500` | Targets 1,500 ms of buffered audio for the next queued item when the current item is not loading. Off by default; accepts 0–30,000 ms. |
 | `startupBuffer: 300` | Buffers 300 ms before streamed audio starts. Defaults to 1,000 ms; accepts 0–30,000 ms. Smaller values can start sooner but provide less protection against a slow connection. Does not change normal buffering or buffering after an interruption. Android reads a stream in 64 KiB blocks, so playback never starts before the first block arrives. |
@@ -137,6 +139,53 @@ await player.setQueue([
   },
 ]);
 ```
+
+### Play an alarm
+
+```ts
+const player = usePlayer({ session: "alarm", usage: "alarm" });
+```
+
+An alarm uses the phone's alarm volume instead of its media volume. It keeps playing when headphones are disconnected, and other apps' music resumes after it stops. Every item in the session plays as an alarm, so items cannot override this usage.
+
+To open your app at a set time, schedule an [alert](/notifications#alerts).
+
+### Play a radio stream
+
+Use the stream's HTTPS address as `src`:
+
+```ts
+await player.setQueue([{ id: "station", src: "https://radio.example.com/live", title: "Station name" }]);
+await player.play();
+```
+
+Many stations send the title of the current track. Ink shows it on the lock screen in place of the item's title, when that track is heard. In your app, read it from `state.streamTitle`:
+
+```tsx
+<Text>{player.state.streamTitle ?? player.state.current?.title}</Text>
+```
+
+`state.streamTitle` is `null` when the station sends no title. If the connection drops, Ink joins the station again at what it is playing now.
+
+### Volume
+
+Set the volume of one player from `0` to `1`, for example to fade out a sleep timer:
+
+```ts
+await player.setVolume(0.5);
+```
+
+`state.volume` contains the current value. It starts at `1`, is not saved, and is relative to the phone's volume.
+
+To read or change the phone's media volume, use `useDeviceVolume`:
+
+```tsx
+import { useDeviceVolume } from "@ink/audio/volume";
+
+const { volume, setVolume } = useDeviceVolume();
+```
+
+`volume` is `null` until Ink has read it, then a value from `0` to `1`. It follows the phone's volume buttons while the screen is open. The phone has a limited number of volume steps, so `setVolume` selects the nearest one.
 
 ### Cache streamed audio
 
@@ -365,7 +414,7 @@ If there is no item to skip to, such as calling `next()` on the last item with r
 
 ### Edit the queue during playback
 
-Use `add`, `remove`, `move` and `replace` to edit the queue. Editing upcoming items or moving the current item preserves the current audio, position and play/pause state. Ink saves edits automatically.
+Use `add`, `remove`, `move`, `replace` and `updateQueue` to edit the queue. Editing upcoming items or moving the current item preserves the current audio, position and play/pause state. Ink saves edits automatically.
 
 Use the existing `player` from `usePlayer`. Call `editQueue` from a button action after `player.state.ready` is true:
 
@@ -383,6 +432,20 @@ async function editQueue() {
   await player.remove(episode.id);
 }
 ```
+
+`add` also accepts a list, which it inserts in order with one update:
+
+```ts
+await player.add(album, { at: "next" });
+```
+
+If you already have the whole new queue, such as after sorting or syncing, pass it to `updateQueue`:
+
+```ts
+await player.updateQueue(episodes);
+```
+
+Ink matches items by ID. The current item plays on without interruption if the new queue contains it. If it does not, the next item that remains takes its place. Unlike `setQueue`, `updateQueue` does not choose where to start.
 
 To insert a new item immediately after the current item, pass `{ at: "next" }`:
 

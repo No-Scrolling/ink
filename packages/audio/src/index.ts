@@ -19,7 +19,8 @@ export type SourceReplacement = { prepare?: boolean } & ({ position?: number; of
 export interface PlayerOptions {
   session?: string;
   mode?: "attached" | "detached";
-  usage?: "music" | "speech";
+  /** `alarm` follows the phone's alarm volume and plays on when headphones are disconnected. */
+  usage?: "music" | "speech" | "alarm";
   /** Reuse HTTP(S) audio in a shared 256 MiB disc cache. Off by default. */
   cache?: boolean;
   /** Milliseconds to buffer for the next queued item. Off by default. */
@@ -41,6 +42,10 @@ export interface PlayerState {
   position: number;
   duration: number;
   speed: number;
+  /** This player's own volume, from 0 to 1. */
+  volume: number;
+  /** What a radio stream says it is playing. */
+  streamTitle: string | null;
   shuffle: boolean;
   repeat: "off" | "queue" | "track";
   skipSilence: boolean;
@@ -48,7 +53,7 @@ export interface PlayerState {
   silenceSaved: number;
   error: Error | null;
 }
-const initial: PlayerState = { ready: false, playing: false, playWhenReady: false, buffering: false, loading: false, ended: false, queue: [], current: null, index: -1, position: 0, duration: 0, speed: 1, shuffle: false, repeat: "off", skipSilence: false, voiceBoost: false, silenceSaved: 0, error: null };
+const initial: PlayerState = { ready: false, playing: false, playWhenReady: false, buffering: false, loading: false, ended: false, queue: [], current: null, index: -1, position: 0, duration: 0, speed: 1, volume: 1, streamTitle: null, shuffle: false, repeat: "off", skipSilence: false, voiceBoost: false, silenceSaved: 0, error: null };
 
 function validateItem(item: AudioItem) {
   validateId(item.id);
@@ -72,7 +77,7 @@ function validateQueue(items: readonly AudioItem[]) {
 export function usePlayer(options: PlayerOptions = {}) {
   const { session = "main", mode = "attached", usage = "music", cache = false, preloadNext = 0, startupBuffer = 1000 } = options;
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(session)) throw new TypeError("Audio session names must be 1–64 letters, numbers, dots, underscores or hyphens");
-  if (usage !== "music" && usage !== "speech") throw new TypeError("Audio usage must be music or speech");
+  if (usage !== "music" && usage !== "speech" && usage !== "alarm") throw new TypeError("Audio usage must be music, speech or alarm");
   if (!Number.isSafeInteger(preloadNext) || preloadNext < 0 || preloadNext > 30_000) throw new RangeError("Next-item preloading must be between 0 and 30000 milliseconds");
   if (!Number.isSafeInteger(startupBuffer) || startupBuffer < 0 || startupBuffer > 30_000) throw new RangeError("Startup buffering must be between 0 and 30000 milliseconds");
   const [state, setState] = useState(initial);
@@ -100,6 +105,12 @@ export function usePlayer(options: PlayerOptions = {}) {
       if (!controller.current || !current.current.ready) throw new NativeError("unavailable", "Audio player is not ready");
       await controller.current.call(operation, payload);
     };
+    // Native answers with the new queue's revision alone, since the decoder keeps what was sent.
+    const send = async (operation: string, items: readonly AudioItem[], options = {}) => {
+      const forget = decoder.current?.sending(items);
+      try { await call(operation, { items, ...options }); }
+      finally { forget?.(); }
+    };
     return {
       async getState(): Promise<PlayerState> {
         const active = controller.current;
@@ -123,16 +134,20 @@ export function usePlayer(options: PlayerOptions = {}) {
         validateQueue(items);
         const startPosition = options.startPosition ?? 0;
         if (!Number.isFinite(startPosition) || startPosition < 0) throw new RangeError("Audio position must be a non-negative number of milliseconds");
-        const forget = decoder.current?.sending(items);
-        try { await call("setQueue", { items, startIndex: options.startIndex ?? 0, startPosition, prepare: options.prepare ?? true }); }
-        finally { forget?.(); }
+        await send("setQueue", items, { startIndex: options.startIndex ?? 0, startPosition, prepare: options.prepare ?? true });
       },
-      async add(item: AudioItem, options: { at?: number | "next" } = {}) {
-        validateItem(item);
+      /** Changes the queue around the current item, which plays on if the new queue has an item with its ID and source. */
+      async updateQueue(items: readonly AudioItem[]) {
+        validateQueue(items);
+        await send("updateQueue", items);
+      },
+      async add(item: AudioItem | readonly AudioItem[], options: { at?: number | "next" } = {}) {
+        const items = "id" in item ? [item] : item;
+        validateQueue(items);
         if (options.at !== undefined && options.at !== "next" && (!Number.isSafeInteger(options.at) || options.at < 0)) {
           throw new RangeError("Audio insertion index must be a non-negative integer");
         }
-        await call("add", { item, ...options });
+        await call("add", { items, ...options });
       },
       remove: (id: string) => call("remove", { id }),
       async move(id: string, index: number) {
@@ -156,6 +171,10 @@ export function usePlayer(options: PlayerOptions = {}) {
       setSpeed(speed: number) {
         if (!Number.isFinite(speed) || speed < 0.25 || speed > 4) return Promise.reject(new RangeError("Playback speed must be between 0.25 and 4"));
         return call("setSpeed", { value: speed });
+      },
+      setVolume(volume: number) {
+        if (!(volume >= 0 && volume <= 1)) return Promise.reject(new RangeError("Playback volume must be between 0 and 1"));
+        return call("setVolume", { value: volume });
       },
       setVoiceBoost: (enabled: boolean) => call("setVoiceBoost", { value: enabled }),
       setSkipSilence: (enabled: boolean) => call("setSkipSilence", { value: enabled }),

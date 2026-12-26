@@ -26,6 +26,7 @@ pub enum Capability {
     Connectivity,
     Contacts,
     Crypto,
+    DeviceVolume,
     Downloads,
     External,
     FileImages,

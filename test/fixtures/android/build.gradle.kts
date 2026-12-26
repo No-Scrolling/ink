@@ -56,7 +56,7 @@ kotlin {
             "**/AudioSources.kt", "**/AudioQueuePersistence.kt", "**/AudioEffects.kt", "**/AudioContracts.kt", "**/AudioHarness.kt", "**/AudioPlaybackContracts.kt",
             "**/InkAudioPlayback.kt", "**/AudioPlayback.kt", "**/AudioAdapter.kt", "**/InkBundle.kt",
             "**/InkAudioService.kt", "**/VoiceAudioProcessor.kt", "**/QuietAudioProcessor.kt",
-            "**/AudioSource.kt", "**/InkMediaSources.kt", "**/AudioContractProvider.kt",
+            "**/AudioSource.kt", "**/DeviceVolumeAdapter.kt", "**/DeviceVolumeContracts.kt", "**/InkMediaSources.kt", "**/AudioContractProvider.kt",
             "**/NotificationContracts.kt", "**/PushContracts.kt", "**/InkLightPushAdapter.kt", "**/LightPushAdapter.kt",
             "**/InkNotificationsAdapter.kt", "**/InkNotificationSchedule.kt", "**/NotificationsAdapter.kt", "**/InkCipher.kt",
             "**/ToolManagerContracts.kt", "**/ToolManagerAdapter.kt", "**/InkSharedFiles.kt", "**/InkToolManagerAdapter.kt",

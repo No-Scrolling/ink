@@ -339,7 +339,7 @@ android {
             buildConfigField("boolean", "INK_DRAW_$constant", (name in inkFormats("drawnFormats").get()).toString())
             buildConfigField("boolean", "INK_SCAN_$constant", (name in inkFormats("scannedFormats").get()).toString())
         }
-        for (name in listOf("auth", "clipboard", "connectivity", "image", "secure-store")) {
+        for (name in listOf("auth", "clipboard", "connectivity", "device-volume", "image", "secure-store")) {
             buildConfigField("boolean", "INK_${name.uppercase().replace('-', '_')}_ENABLED", inkUses(name).get().toString())
         }
         // @ink/auth signs in through the external window.

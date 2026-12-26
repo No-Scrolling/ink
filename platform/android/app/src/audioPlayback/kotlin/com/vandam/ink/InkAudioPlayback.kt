@@ -41,7 +41,7 @@ private class InkAudioPlayback(
         val name = values.optString("session", "main")
         val mode = values.optString("playback", "attached")
         val usage = values.optString("usage", "music")
-        if (usage != "music" && usage != "speech") return protocol("Audio usage must be music or speech")
+        if (AudioUsage.entries.none { it.value == usage }) return protocol("Audio usage must be music, speech or alarm")
         val startupBuffer = values.optInt("startupBuffer", 1000)
         val preloadNext = values.optLong("preloadNext", 0)
         if (startupBuffer !in 0..30_000) return protocol("Invalid audio startup buffer")
@@ -178,7 +178,7 @@ private class AudioSessionPlayback(
                 refreshQueue()
                 return NativeResult.Success(snapshot().put("queue", queueJson()).toString())
             }
-            if (editing) edit(operation, body) else command(controller, operation, body)
+            if (editing) edit(controller, operation, body) else command(controller, operation, body)
             publishNow()
             NativeResult.Success("")
         } catch (error: Exception) {
@@ -201,9 +201,9 @@ private class AudioSessionPlayback(
             }
             "prepare" -> player.prepare()
             "setQueue" -> {
-                val items = AudioItem.list(body.getJSONArray("items")) { audioSourceUri(activity, it, bundle::audioUri) }
+                val items = items(body)
                 setQueue(items, body.optInt("startIndex"), body.optLong("startPosition", 0), body.optBoolean("prepare", true))
-                sentQueueRevisions[controller] = queueRevision
+                sent(controller, items)
             }
             "pause" -> player.pause()
             "toggle" -> if (player.going) player.pause() else player.play()
@@ -230,12 +230,17 @@ private class AudioSessionPlayback(
                 require(speed in 0.25f..4f) { "Playback speed must be between 0.25 and 4" }
                 player.setSpeed(speed)
             }
+            "setVolume" -> {
+                val volume = body.getDouble("value").toFloat()
+                require(volume in 0f..1f) { "Playback volume must be between 0 and 1" }
+                player.setVolume(volume)
+            }
             "replaceSource" -> replaceSource(body)
             else -> error("Unknown audio player operation: $operation")
         }
     }
 
-    private fun edit(operation: String, body: JSONObject) {
+    private fun edit(controller: Long, operation: String, body: JSONObject) {
         fun item() = audioItem(activity, bundle, requireNotNull(body.optJSONObject("item")) { "Audio queue edit requires an item" })
         fun position(field: String): Int {
             val value = body.getDouble(field)
@@ -246,11 +251,17 @@ private class AudioSessionPlayback(
             "next" -> player.next()
             "previous" -> if (body.optBoolean("restart")) player.previous() else player.previousItem()
             "playItem" -> player.playAt(player.indexOf(body.getString("id")))
-            "add" -> player.add(item(), when {
+            "add" -> player.add(items(body), when {
                 !body.has("at") -> player.queue.size
                 body.opt("at") == "next" -> if (player.queue.isEmpty()) 0 else player.index + 1
                 else -> position("at")
             })
+            "updateQueue" -> {
+                val items = items(body)
+                require(items.isNotEmpty()) { "Audio queues cannot be empty" }
+                player.updateQueue(items)
+                sent(controller, items)
+            }
             "remove" -> player.remove(body.getString("id"))
             "move" -> player.move(body.getString("id"), position("index"))
             "replace" -> player.replace(body.getString("id"), item())
@@ -269,9 +280,15 @@ private class AudioSessionPlayback(
         }
         player.setQueue(items, start, positionMs)
         if (prepare) player.prepare()
-        // The sender keeps the items it sent, so it learns only the revision, even for an identical queue.
+    }
+
+    private fun items(body: JSONObject) = AudioItem.list(body.getJSONArray("items")) { audioSourceUri(activity, it, bundle::audioUri) }
+
+    /** The sender keeps the items it sent, so it learns only the revision, even for an identical queue. */
+    private fun sent(controller: Long, items: List<AudioItem>) {
         queue = items
         queueRevision++
+        sentQueueRevisions[controller] = queueRevision
     }
 
     private fun replaceSource(body: JSONObject) {
@@ -354,6 +371,8 @@ private class AudioSessionPlayback(
             .put("durationMs", player.durationMs)
             .put("bufferedMs", player.bufferedMs)
             .put("speed", player.speed)
+            .put("volume", player.volume)
+            .put("streamTitle", player.streamTitle)
             .put("shuffle", player.shuffle)
             .put("repeat", player.repeat.value)
             .put("silenceSavedMs", player.effects.silenceSavedMs)
@@ -363,6 +382,6 @@ private class AudioSessionPlayback(
     }
 
     private companion object {
-        private val QUEUE_OPERATIONS = setOf("add", "remove", "move", "replace", "playItem", "next", "previous")
+        private val QUEUE_OPERATIONS = setOf("add", "updateQueue", "remove", "move", "replace", "playItem", "next", "previous")
     }
 }

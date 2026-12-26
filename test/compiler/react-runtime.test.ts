@@ -586,7 +586,7 @@ export default function App() {
     app.evaluate(`__inkResolveNativeResult(${activate.id}, "")`);
     app.evaluate(`__inkReceive(${JSON.stringify({ type: "controller", id: activate.controller, value: {
       ready: true, status: "paused", src: "", index: -1, queue: [], queueRevision: 1,
-      positionMs: 0, durationMs: 0, speed: 1, shuffle: false, repeat: "off", silenceSavedMs: 0,
+      positionMs: 0, durationMs: 0, speed: 1, volume: 1, shuffle: false, repeat: "off", silenceSavedMs: 0,
     } })})`);
     await app.settle();
     for (const args of [[], [{ restart: true }], [{ restart: false }], [{ restart: "true" }]]) {

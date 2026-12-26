@@ -49,6 +49,9 @@ internal class AudioSession(
     /** Whether the tags were looked for since the item loaded. */
     private var retried = false
     private var shownDuration = -1L
+    /** What a radio station says it plays, or else the item's own title. */
+    val title get() = player.streamTitle ?: tags.title
+    private var shownTitle = ""
     private var usage: AudioUsage? = null
     private var queuePublished = false
     private val artworkChanged = mutableListOf<() -> Unit>()
@@ -139,17 +142,18 @@ internal class AudioSession(
         val loaded = item != null && player.prepared && !retried
         if (loaded) retried = true
         if (item != null && (changed || loaded && tags.artwork == null)) loadTags(item, head)
-        if (changed || player.durationMs != shownDuration) publishMetadata()
+        if (changed || player.durationMs != shownDuration || title != shownTitle) publishMetadata()
         media.setPlaybackState(state())
     }
 
     private fun publishMetadata() {
         shownDuration = player.durationMs
+        shownTitle = title
         val item = player.current ?: return media.setMetadata(null)
         val metadata = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, item.id)
             .putString(MediaMetadata.METADATA_KEY_MEDIA_URI, item.uri.toString())
-            .putString(MediaMetadata.METADATA_KEY_TITLE, tags.title)
+            .putString(MediaMetadata.METADATA_KEY_TITLE, title)
         if (tags.artist.isNotEmpty()) metadata.putString(MediaMetadata.METADATA_KEY_ARTIST, tags.artist)
         if (tags.album.isNotEmpty()) metadata.putString(MediaMetadata.METADATA_KEY_ALBUM, tags.album)
         if (shownDuration > 0) metadata.putLong(MediaMetadata.METADATA_KEY_DURATION, shownDuration)

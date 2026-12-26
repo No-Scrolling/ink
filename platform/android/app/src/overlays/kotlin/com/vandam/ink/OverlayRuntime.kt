@@ -38,6 +38,7 @@ private class InkOverlayModules(
     private val window: OverlayWindow,
 ) : InkUiModules {
     private val connectivity = if (BuildConfig.INK_CONNECTIVITY_ENABLED) ConnectivityAdapter(context) { message -> runtime.send(message) } else null
+    private val deviceVolume = if (BuildConfig.INK_DEVICE_VOLUME_ENABLED) DeviceVolumeAdapter(context, runtime::send) else null
     // The app screens own the HTTP cache, which only one engine in a process can open.
     private val network = createNetworkAdapter(context, null)
     private val auth = if (BuildConfig.INK_AUTH_ENABLED) AuthAdapter(context) { message -> runtime.send(message) } else null
@@ -63,6 +64,7 @@ private class InkOverlayModules(
         "secure-store" -> secureStore
         "auth" -> auth
         "connectivity" -> connectivity
+        "device-volume" -> deviceVolume
         "network" -> network ?: disabledNetwork()
         else -> app[module]
     }
@@ -77,10 +79,12 @@ private class InkOverlayModules(
     override fun resetSession() {
         network?.reset()
         connectivity?.reset()
+        deviceVolume?.reset()
     }
 
     override fun close() {
         connectivity?.close()
+        deviceVolume?.close()
         network?.stop()
         auth?.close()
         overlays.stop()

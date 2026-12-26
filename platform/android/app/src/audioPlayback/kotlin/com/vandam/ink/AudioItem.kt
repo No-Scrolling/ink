@@ -9,16 +9,18 @@ import org.json.JSONObject
 internal const val SESSION_USAGE_EXTRA = "com.thelightphone.audio.USAGE"
 internal const val AUDIO_SEEK_INCREMENT_MS = 15_000L
 
-internal enum class AudioUsage(val value: String, val contentType: Int) {
+internal enum class AudioUsage(val value: String, val contentType: Int, val usage: Int = AudioAttributes.USAGE_MEDIA) {
     MUSIC("music", AudioAttributes.CONTENT_TYPE_MUSIC),
-    SPEECH("speech", AudioAttributes.CONTENT_TYPE_SPEECH);
+    SPEECH("speech", AudioAttributes.CONTENT_TYPE_SPEECH),
+    /** For a whole player only. */
+    ALARM("alarm", AudioAttributes.CONTENT_TYPE_SONIFICATION, AudioAttributes.USAGE_ALARM);
 
     fun attributes(): AudioAttributes =
-        AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(contentType).build()
+        AudioAttributes.Builder().setUsage(usage).setContentType(contentType).build()
 
     companion object {
         fun from(value: String): AudioUsage = requireNotNull(entries.firstOrNull { it.value == value }) {
-            "Audio usage must be music or speech"
+            "Audio usage must be music, speech or alarm"
         }
     }
 }

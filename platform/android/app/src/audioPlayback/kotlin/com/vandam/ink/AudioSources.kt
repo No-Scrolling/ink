@@ -10,6 +10,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.util.function.BooleanSupplier
 
 /** One open read of a resource from some position. */
@@ -18,6 +20,10 @@ internal class OpenedAudio(
     /** Length of the whole resource, or null when it has no known end. */
     val total: Long?,
     val seek: ((Long) -> Unit)? = null,
+    /** A radio stream, which only ever gives what is on now. */
+    val live: Boolean = false,
+    /** The title that a radio stream last gave for the sound read next. */
+    val title: () -> String? = { null },
     private val interrupt: () -> Unit,
 ) : Closeable {
     override fun close() {
@@ -47,6 +53,7 @@ internal fun httpOpener(url: String) = AudioOpener { position, cancelled ->
         connection.readTimeout = TIMEOUT_MS
         connection.instanceFollowRedirects = false
         connection.setRequestProperty("Accept-Encoding", "identity")
+        connection.setRequestProperty("Icy-MetaData", "1")
         if (position > 0) connection.setRequestProperty("Range", "bytes=$position-")
         val status = connection.responseCode
         if (status in listOf(300, 301, 302, 303, 307, 308)) {
@@ -74,11 +81,53 @@ internal fun httpOpener(url: String) = AudioOpener { position, cancelled ->
         }
         val length = connection.contentLengthLong.takeIf { it >= 0 }
         val input = connection.inputStream
+        val interval = connection.getHeaderFieldInt("icy-metaint", 0)
+        if (interval > 0 || length == null && connection.headerFields.keys.any { it?.startsWith("icy-", true) == true }) {
+            val icy = if (interval > 0) IcyInput(input, interval) else null
+            opened = OpenedAudio(icy ?: input, null, live = true, title = { icy?.title }) { connection.disconnect() }
+            continue
+        }
         // A server without ranges sends the whole resource again.
         if (status == 200) skipFully(input, position)
         opened = OpenedAudio(input, if (status == 200) length else size ?: length?.plus(position)) { connection.disconnect() }
     }
     opened
+}
+
+/** Takes out the titles that a radio stream puts between every [interval] bytes of sound. */
+internal class IcyInput(private val input: InputStream, private val interval: Int) : InputStream() {
+    var title: String? = null
+        private set
+    private var left = interval
+
+    override fun read(): Int = ByteArray(1).let { if (read(it, 0, 1) < 0) -1 else it[0].toInt() and 255 }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (left == 0) {
+            val size = input.read() * 16
+            if (size < 0) return -1
+            val block = input.readNBytes(size)
+            if (block.size < size) return -1
+            streamTitle(block)?.let { title = it }
+            left = interval
+        }
+        val count = input.read(buffer, offset, minOf(length, left))
+        if (count > 0) left -= count
+        return count
+    }
+
+    /** The title in `StreamTitle='…';StreamUrl='…';`, which is empty where the station clears it. */
+    private fun streamTitle(block: ByteArray): String? {
+        val text = try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(block)).toString()
+        } catch (error: CharacterCodingException) {
+            block.toString(Charsets.ISO_8859_1)
+        }
+        val start = text.indexOf("StreamTitle='").takeIf { it >= 0 } ?: return null
+        val rest = text.substring(start + "StreamTitle='".length).trimEnd('\u0000')
+        // Titles have apostrophes of their own.
+        return rest.substringBefore("';", rest.substringBeforeLast('\'')).trim()
+    }
 }
 
 private fun skipFully(input: InputStream, count: Long) {
@@ -97,7 +146,7 @@ internal fun providerOpener(context: Context, uri: Uri) = AudioOpener { position
         stream.close()
         throw PermanentAudioException("Media source did not honour the requested position")
     }
-    OpenedAudio(stream.input, stream.total, stream.seek, stream::close)
+    OpenedAudio(stream.input, stream.total, stream.seek, interrupt = stream::close)
 }
 
 private const val WINDOW = 2 * 1024 * 1024
@@ -123,6 +172,15 @@ internal class AudioStreamSource(private val opener: AudioOpener) : MediaDataSou
     private var offset = 0L
     private var total: Long? = null
     private var failures = 0
+    /** Whether this is a radio stream. It ends with its connection, as an extractor cannot follow the jump to another. */
+    @Volatile var live = false
+        private set
+    private var over = false
+    /** The title of what was read last. */
+    @Volatile var title: String? = null
+        private set
+    private var titleAhead: String? = null
+    private val titles = ArrayDeque<Pair<Long, String?>>()
     private val scratch = ByteArray(64 * 1024)
     private val wait = Object()
 
@@ -144,9 +202,21 @@ internal class AudioStreamSource(private val opener: AudioOpener) : MediaDataSou
         total?.let { if (position >= it) return -1 }
         if (position < windowStart || position > offset + SKIP) reposition(position)
         while (position >= offset) {
+            if (over) return -1
             if (opened == null) connect(offset)
-            val count = requireNotNull(opened).input.read(scratch)
+            val current = requireNotNull(opened)
+            val count = try {
+                current.input.read(scratch)
+            } catch (failure: IOException) {
+                if (live) -1 else throw failure
+            }
+            if (current.title() != titleAhead) {
+                titleAhead = current.title()
+                titles.addLast(offset to titleAhead)
+            }
             if (count < 0) {
+                over = live
+                if (over) return -1
                 // Ending early is a lost connection.
                 if (total?.let { offset < it } == true) throw IOException("Audio stream ended early")
                 return -1
@@ -154,6 +224,7 @@ internal class AudioStreamSource(private val opener: AudioOpener) : MediaDataSou
             keep(scratch, count)
             failures = 0
         }
+        while (titles.isNotEmpty() && titles.first().first <= position) title = titles.removeFirst().second
         val count = minOf(size.toLong(), offset - position).toInt()
         val from = (position % WINDOW).toInt()
         val first = minOf(count, WINDOW - from)
@@ -192,6 +263,7 @@ internal class AudioStreamSource(private val opener: AudioOpener) : MediaDataSou
             throw PermanentAudioException("Audio source is closed")
         }
         total = next.total
+        live = next.live
         // A provider may only be able to seek a stream which it opened from the start.
         if (position != offset) {
             offset = position

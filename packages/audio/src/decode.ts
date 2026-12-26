@@ -90,6 +90,8 @@ function decodeState(value: unknown, previous?: Queue, sent: (readonly AudioItem
   if (repeat !== "off" && repeat !== "queue" && repeat !== "track") throw new NativeError("protocol", "Invalid repeat mode");
   const shuffle = field("shuffle");
   if (typeof shuffle !== "boolean") throw new NativeError("protocol", "Invalid shuffle mode");
+  const streamTitle = field("streamTitle") ?? null;
+  if (streamTitle !== null && typeof streamTitle !== "string") throw new NativeError("protocol", "Invalid stream title");
   let items: readonly AudioItem[];
   if (Array.isArray(queue)) items = queue.map(decodeItem);
   else if (queue === undefined && previous?.revision === revision) items = previous.items;
@@ -105,7 +107,7 @@ function decodeState(value: unknown, previous?: Queue, sent: (readonly AudioItem
     queue: items,
     index,
     current: src ? { id: text("id"), src, title: text("title"), artist: text("artist"), album: text("album"), artwork: text("artwork"), duration, usage: decodeUsage(field("usage")) } : null,
-    position: number("positionMs"), duration, speed: number("speed"),
+    position: number("positionMs"), duration, speed: number("speed"), volume: number("volume"), streamTitle,
     shuffle, repeat,
     skipSilence: field("skipSilence") === true, voiceBoost: field("voiceBoost") === true,
     silenceSaved: number("silenceSavedMs"), error,

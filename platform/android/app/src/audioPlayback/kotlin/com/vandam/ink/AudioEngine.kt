@@ -46,6 +46,8 @@ internal interface AudioEngineEvents {
     fun onEnded(serial: Int)
     fun onFailed(serial: Int, failure: AudioFailure)
     fun onPrepared(serial: Int, durationMs: Long, tags: () -> ByteArray?)
+    /** A radio stream says what it plays from about now, which is empty for nothing. */
+    fun onTitle(serial: Int, title: String)
 }
 
 private const val BUFFER_US = 50_000_000L
@@ -79,7 +81,7 @@ internal class AudioEngine(
     private var nextLoader: AudioLoader? = null
     private var playing = false
     private var speed = 1f
-    private var volume = 1f
+    @Volatile private var volume = 1f
     private var skipSilence = false
 
     private var track: AudioTrack? = null
@@ -137,9 +139,10 @@ internal class AudioEngine(
             if (clock == null) track?.let(::applySpeed)
         }
     }
-    fun volume(value: Float) = post {
+    fun volume(value: Float) {
+        if (value == volume) return
         volume = value
-        track?.setVolume(value)
+        post { track?.setVolume(value) }
     }
     fun skipSilence(value: Boolean) = post {
         skipSilence = value
@@ -763,6 +766,10 @@ internal class AudioEngine(
             emit { events.onPrepared(serial, duration, loader::tags) }
         }
 
+        private fun poll(): AudioSample? = loader.poll()?.also { next ->
+            next.title?.let { emit { events.onTitle(spec.serial, it) } }
+        }
+
         /** Decodes until there is something to write, and returns whether anything moved. */
         fun decode(): Boolean {
             if (outputDone) return false
@@ -770,14 +777,14 @@ internal class AudioEngine(
             if (onChip) return gather()
             var moved = false
             if (raw) {
-                val next = loader.poll()
+                val next = poll()
                 if (next != null) accept(ByteBuffer.wrap(next.data).order(ByteOrder.nativeOrder()), next.timeUs)
                 else if (loader.ended) outputDone = true
                 return next != null || outputDone
             }
             val decoder = codec ?: return false
             while (!inputDone) {
-                val waiting = sample ?: loader.poll()
+                val waiting = sample ?: poll()
                 sample = waiting
                 if (waiting == null && !(loader.ended && loader.empty)) break
                 val index = decoder.dequeueInputBuffer(0)
@@ -826,7 +833,7 @@ internal class AudioEngine(
             var moved = false
             val frames = if (rate < 32_000) 576 else 1152
             while (pending.position() < CHIP_BYTES) {
-                val next = loader.poll() ?: break
+                val next = poll() ?: break
                 moved = true
                 val endUs = next.timeUs - delayUs + frames * 1_000_000L / rate
                 if (endUs <= startUs) continue

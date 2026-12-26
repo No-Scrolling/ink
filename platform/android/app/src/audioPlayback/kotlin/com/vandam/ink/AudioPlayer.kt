@@ -55,6 +55,12 @@ internal class AudioPlayer(
         private set
     var speed = 1f
         private set
+    /** Of this player alone, from 0 to 1. */
+    var volume = 1f
+        private set
+    private var ducked = false
+    /** What a radio stream last said that it plays, and in which load. */
+    private var announced: Pair<Int, String>? = null
     var shuffle = false
         private set
     var repeat = AudioRepeat.OFF
@@ -93,7 +99,8 @@ internal class AudioPlayer(
     }
 
     val current: AudioItem? get() = queue.getOrNull(index)
-    val usage get() = current?.usage ?: sessionUsage
+    val usage get() = usageOf(current)
+    val streamTitle get() = announced?.takeIf { it.first == spec?.serial }?.second?.ifEmpty { null }
     val playing get() = playWhenReady && state == AudioState.READY && !suppressed
     /** Whether a button which plays and pauses would pause. Playback which waits for another app's sound can be asked for again. */
     val going get() = playWhenReady && !suppressed && state != AudioState.ENDED
@@ -157,11 +164,14 @@ internal class AudioPlayer(
 
     // Loading.
 
+    /** An alarm stays one whatever it plays. */
+    private fun usageOf(item: AudioItem?) = item?.usage?.takeIf { sessionUsage != AudioUsage.ALARM } ?: sessionUsage
+
     private fun specFor(item: AudioItem) =
-        AudioSpec(++serial, item.uri, if (cache && item.uri.scheme != "ink-source") "$name:${item.id}" else null, item.usage ?: sessionUsage)
+        AudioSpec(++serial, item.uri, if (cache && item.uri.scheme != "ink-source") "$name:${item.id}" else null, usageOf(item))
 
     private fun AudioSpec.plays(item: AudioItem) =
-        uri == item.uri && usage == (item.usage ?: sessionUsage)
+        uri == item.uri && usage == usageOf(item)
 
     /** Loads the current item from [positionMs]. */
     private fun load(positionMs: Long) {
@@ -212,14 +222,20 @@ internal class AudioPlayer(
     /** Focus, the noisy receiver, staying awake and whether sound should move follow the state. */
     private fun update() {
         if (released) return
-        if (playWhenReady && state != AudioState.IDLE && (focus == null || focusUsage != usage)) requestFocus()
+        val alarm = sessionUsage == AudioUsage.ALARM
+        if (playWhenReady && state != AudioState.IDLE && !(alarm && state == AudioState.ENDED)) {
+            if (focus == null || focusUsage != usage) requestFocus()
+        } else if (alarm) abandonFocus() // Music goes on after an alarm.
         val wanted = playWhenReady && !suppressed && spec != null
         engine.play(wanted)
         effects.countSavings = playWhenReady
         engine.skipSilence(skipSilence)
         engine.speed(speed)
-        if (playWhenReady != noisy) {
-            noisy = playWhenReady
+        engine.volume(if (ducked) volume * DUCKED else volume)
+        // An alarm goes on through the speaker when headphones are taken out.
+        val listen = playWhenReady && !alarm
+        if (listen != noisy) {
+            noisy = listen
             if (noisy) context.registerReceiver(becomingNoisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
                 Context.RECEIVER_NOT_EXPORTED)
             else context.unregisterReceiver(becomingNoisy)
@@ -233,7 +249,8 @@ internal class AudioPlayer(
 
     private fun requestFocus() {
         abandonFocus()
-        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        val request = AudioFocusRequest.Builder(
+            if (usage == AudioUsage.ALARM) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT else AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(usage.attributes())
             // Speech pauses where music is lowered.
             .setWillPauseWhenDucked(usage == AudioUsage.SPEECH)
@@ -243,10 +260,7 @@ internal class AudioPlayer(
         focus = request
         focusUsage = usage
         when (manager.requestAudioFocus(request)) {
-            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
-                suppressed = false
-                engine.volume(1f)
-            }
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> suppressed = false
             AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> suppressed = true
             else -> playWhenReady = false
         }
@@ -256,6 +270,7 @@ internal class AudioPlayer(
         focus?.let { manager.abandonAudioFocusRequest(it) }
         focus = null
         suppressed = false
+        ducked = false
     }
 
     internal fun onFocus(change: Int) {
@@ -264,7 +279,7 @@ internal class AudioPlayer(
             when (change) {
                 AudioManager.AUDIOFOCUS_GAIN -> {
                     suppressed = false
-                    engine.volume(1f)
+                    ducked = false
                 }
                 AudioManager.AUDIOFOCUS_LOSS -> {
                     playWhenReady = false
@@ -272,7 +287,7 @@ internal class AudioPlayer(
                 }
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> suppressed = true
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
-                    if (usage == AudioUsage.SPEECH) suppressed = true else engine.volume(DUCKED)
+                    if (usage == AudioUsage.SPEECH) suppressed = true else ducked = true
             }
         }
     }
@@ -395,6 +410,8 @@ internal class AudioPlayer(
 
     fun setSpeed(value: Float) = change { speed = value }
 
+    fun setVolume(value: Float) = change { volume = value }
+
     fun setSkipSilence(value: Boolean) = change { skipSilence = value }
 
     fun setVoiceBoost(value: Boolean) = change {
@@ -407,67 +424,78 @@ internal class AudioPlayer(
 
     fun indexOf(id: String) = requireIndex(id)
 
-    private fun requireUnique(item: AudioItem, except: Int = -1) =
-        require(queue.indices.none { it != except && queue[it].id == item.id }) { "Audio queue item IDs must be unique" }
+    /** The items that come after the current one. */
+    private fun upcoming(): List<AudioItem> {
+        val items = ordered()
+        val at = if (shuffle) items.indexOf(current) else index
+        return items.drop(at + 1) + if (repeat == AudioRepeat.QUEUE) items.take(at) else emptyList()
+    }
 
-    fun add(item: AudioItem, at: Int) = change(AUDIO_STATE or AUDIO_QUEUE) {
-        requireUnique(item)
+    /**
+     * Takes [items] as the queue. The current item becomes [now] and plays on if that has the same source. If it is
+     * null, the first item left of those that came next takes its place, or playback stops.
+     */
+    private fun edit(items: List<AudioItem>, now: AudioItem?) {
+        val byId = items.associateByTo(HashMap(items.size)) { it.id }
+        require(byId.size == items.size) { "Audio queue item IDs must be unique" }
+        val old = current
+        val position = positionMs
+        val failed = failure != null
+        val next = now ?: if (old == null) null else upcoming().firstNotNullOfOrNull { byId[it.id] }
+        order = order?.let { held ->
+            val kept = held.mapNotNullTo(ArrayList(items.size)) { byId.remove(it.id) }
+            byId.values.forEach { kept.add((0..kept.size).random(), it) }
+            kept
+        }
+        queue = items
+        index = (next ?: ordered().firstOrNull())?.let(items::indexOf) ?: 0
+        if (old == null) return
+        if (now?.uri == old.uri) {
+            if (spec?.plays(now) == false) {
+                spec = null
+                load(position)
+            }
+            return
+        }
+        spec = null
+        resumeMs = 0
+        failure = null
+        if (next == null) {
+            playWhenReady = false
+            unload(0)
+            abandonFocus()
+            return
+        }
+        if (now != null && state == AudioState.ENDED) playWhenReady = false
+        if (state != AudioState.IDLE || failed) load(0)
+    }
+
+    fun add(items: List<AudioItem>, at: Int) = change(AUDIO_STATE or AUDIO_QUEUE) {
         require(at in 0..queue.size) { "Audio insertion index must be within the queue" }
-        val was = current
-        queue = queue.toMutableList().apply { add(at, item) }
-        order?.let { it.add((0..it.size).random(), item) }
-        index = was?.let { queue.indexOf(it) } ?: 0
+        edit(queue.toMutableList().apply { addAll(at, items) }, current)
     }
 
     fun remove(id: String) = change(AUDIO_STATE or AUDIO_QUEUE) {
         val at = requireIndex(id)
-        val removingCurrent = at == index
-        val successor = if (removingCurrent) adjacent(1, repeat == AudioRepeat.QUEUE)?.let(queue::get)?.takeIf { it.id != id } else current
-        val retry = removingCurrent && failure != null
-        order?.removeAll { it.id == id }
-        queue = queue.filterIndexed { item, _ -> item != at }
-        index = successor?.let { queue.indexOf(it) } ?: 0
-        if (!removingCurrent) return@change
-        spec = null
-        resumeMs = 0
-        failure = null
-        if (queue.isEmpty() || successor == null) {
-            // Nothing follows, so playback stops and the earlier items stay queued.
-            if (queue.isNotEmpty()) index = queue.indexOf(ordered().first())
-            playWhenReady = false
-            unload(0)
-            abandonFocus()
-        } else if (state != AudioState.IDLE || retry) load(0)
+        edit(queue.filterIndexed { item, _ -> item != at }, current.takeIf { at != index })
     }
 
     fun move(id: String, to: Int) = change(AUDIO_STATE or AUDIO_QUEUE) {
         val at = requireIndex(id)
         require(to in queue.indices) { "Audio destination index must be within the queue" }
-        val was = current
-        queue = queue.toMutableList().apply { add(to, removeAt(at)) }
-        index = was?.let { queue.indexOf(it) } ?: 0
+        edit(queue.toMutableList().apply { add(to, removeAt(at)) }, current)
     }
 
-    fun replace(id: String, item: AudioItem, positionMs: Long? = null) = change(AUDIO_STATE or AUDIO_QUEUE) {
+    fun replace(id: String, item: AudioItem) = change(AUDIO_STATE or AUDIO_QUEUE) {
         val at = requireIndex(id)
-        requireUnique(item, at)
-        val old = queue[at]
-        order?.let { it[it.indexOfFirst { held -> held.id == old.id }] = item }
-        val restart = at == index && old.uri != item.uri
-        val position = if (restart) 0 else this.positionMs
-        val retry = failure != null
-        queue = queue.toMutableList().apply { set(at, item) }
-        if (at != index) return@change
-        if (restart) {
-            if (state == AudioState.ENDED) playWhenReady = false
-            spec = null
-            failure = null
-            resumeMs = position
-            if (state != AudioState.IDLE || retry) load(position)
-        } else if (spec?.plays(item) == false) {
-            spec = null
-            load(position)
-        }
+        val items = queue.toMutableList().apply { set(at, item) }
+        require(items.none { it !== item && it.id == item.id }) { "Audio queue item IDs must be unique" }
+        order?.replaceAll { if (it.id == id) item else it }
+        edit(items, if (at == index) item else current)
+    }
+
+    fun updateQueue(items: List<AudioItem>) = change(AUDIO_STATE or AUDIO_QUEUE) {
+        edit(items, current?.let { playing -> items.firstOrNull { it.id == playing.id } })
     }
 
     /** Moves the current item to another source at [positionMs], keeping whether it plays. */
@@ -575,6 +603,12 @@ internal class AudioPlayer(
             state = AudioState.IDLE
             this.failure = failure
         }
+    }
+
+    override fun onTitle(serial: Int, title: String) {
+        // A station can announce its title before it takes over from the item before.
+        if (serial != spec?.serial && serial != following?.first?.serial || released) return
+        change { announced = serial to title }
     }
 
     override fun onPrepared(serial: Int, durationMs: Long, tags: () -> ByteArray?) {

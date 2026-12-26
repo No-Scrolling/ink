@@ -5,14 +5,20 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Process
+import java.io.IOException
 import java.nio.ByteBuffer
 
-internal class AudioSample(val data: ByteArray, val timeUs: Long)
+/** With a [title], a radio stream says what it plays from here on, which is empty for nothing. */
+internal class AudioSample(val data: ByteArray, val timeUs: Long, val title: String? = null)
 
 private const val BUFFER_US = 50_000_000L
 private const val BUFFER_BYTES = 16 * 1024 * 1024
 /** Shorter sounds end before the chip has saved anything. */
 private const val MINIMUM_CHIP_US = 10_000_000L
+/** A radio connection that gave less than this is not opened again at once. */
+private const val SHORT_CONNECTION_US = 5_000_000L
+/** About as long as one frame, which keeps times apart where a radio stream is joined again. */
+private const val FRAME_US = 20_000L
 
 /**
  * Reads an item's compressed samples on its own thread, so a blocked read never stops the sound.
@@ -58,8 +64,8 @@ internal class AudioLoader(
     var delayInTimes = false
         private set
     val network get() = uri.scheme == "http" || uri.scheme == "https" || uri.scheme == "ink-source"
-    /** A DASH stream is joined at a segment, so a seek opens it again. */
-    val seekable get() = input?.dash?.parts.isNullOrEmpty()
+    /** A DASH stream is joined at a segment and radio at what is on now, so a seek opens them again. */
+    val seekable get() = input?.run { dash?.parts.isNullOrEmpty() && stream?.live != true } ?: true
 
     /** The tags at the start of a network source. */
     fun tags(): ByteArray? = input?.stream?.tags()
@@ -124,18 +130,26 @@ internal class AudioLoader(
         changed()
     }
 
-    private fun load() {
-        val opened = openAudioInput(context, uri, cacheKey, startUs) {
-            source = it
-            if (synchronized(lock) { closed }) it.close()
-        }
-        input = opened
-        val extractor = opened.extractor
+    private fun open() = openAudioInput(context, uri, cacheKey, startUs) {
+        source = it
+        if (synchronized(lock) { closed }) it.close()
+    }.also { input = it }
+
+    private fun select(extractor: MediaExtractor): MediaFormat {
         val track = (0 until extractor.trackCount).firstOrNull {
             extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")
         } ?: throw UnsupportedOperationException("No audio track")
         extractor.selectTrack(track)
-        val found = extractor.getTrackFormat(track)
+        return extractor.getTrackFormat(track)
+    }
+
+    private fun sound(format: MediaFormat) = listOf(format.getString(MediaFormat.KEY_MIME),
+        format.getInteger(MediaFormat.KEY_SAMPLE_RATE), format.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
+
+    private fun load() {
+        var opened = open()
+        var extractor = opened.extractor
+        val found = select(extractor)
         val dash = opened.dash
         delayInTimes = extractor.sampleTime < 0
         durationUs = dash?.durationUs?.takeIf { it > 0 }
@@ -144,6 +158,8 @@ internal class AudioLoader(
             val first = extractor.sampleTime.coerceAtLeast(0)
             val expected = opened.partStartUs + dash.offsetUs
             shiftUs = (if (kotlin.math.abs(first - expected) < first) 0 else opened.partStartUs) - dash.offsetUs
+        } else if (opened.stream?.live == true) {
+            shiftUs = startUs
         } else {
             val listen = chipUsage != null && !network && durationUs > MINIMUM_CHIP_US && AudioChip.plays(found, chipUsage)
             runsOn = if (listen) runCatching { endsWithSound(extractor, found, durationUs) }.getOrDefault(true) else !network
@@ -157,6 +173,11 @@ internal class AudioLoader(
         changed()
         val buffer = ByteBuffer.allocateDirect(largest)
         var startedUs = startUs
+        var joinedUs = startUs
+        var title: String? = null
+        // Every frame of raw AAC without a known length is at zero.
+        val untimedUs = if (opened.stream?.live == true && found.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_AAC)
+            1024 * 1_000_000L / found.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 0
         while (true) {
             synchronized(lock) {
                 while (!closed && seekUs == null && (ended || full)) lock.wait()
@@ -169,6 +190,20 @@ internal class AudioLoader(
             }
             val size = extractor.readSampleData(buffer, 0)
             if (size < 0) {
+                if (opened.stream?.live == true) {
+                    if (lastUs == joinedUs) throw opened.stream?.error ?: IOException("Live audio stream ended")
+                    synchronized(lock) {
+                        if (!closed && lastUs - joinedUs < SHORT_CONNECTION_US) lock.wait(1000)
+                        if (closed) return
+                    }
+                    opened.release()
+                    opened = open()
+                    extractor = opened.extractor
+                    if (sound(select(extractor)) != sound(found)) throw IOException("Live audio stream changed its format")
+                    joinedUs = lastUs
+                    shiftUs = lastUs + FRAME_US
+                    continue
+                }
                 // The extractor reports a failed read as the end.
                 opened.stream?.error?.let { throw it }
                 synchronized(lock) { if (seekUs == null) ended = true }
@@ -180,10 +215,12 @@ internal class AudioLoader(
             buffer.get(data)
             buffer.clear()
             val timeUs = extractor.sampleTime + shiftUs
+            shiftUs += untimedUs
+            val changedTitle = opened.stream?.title?.takeIf { it != title }?.also { title = it }
             extractor.advance()
             val first = synchronized(lock) {
                 if (seekUs != null) return@synchronized false
-                samples.addLast(AudioSample(data, timeUs))
+                samples.addLast(AudioSample(data, timeUs, changedTitle))
                 bytes += data.size
                 lastUs = timeUs
                 full = bytes >= BUFFER_BYTES || timeUs - maxOf(samples.peekFirst()!!.timeUs, startedUs) >= limitUs
