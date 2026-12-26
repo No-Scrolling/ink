@@ -55,6 +55,28 @@ useBeforeBack(leave.run);
 
 If saving fails, the page stays open. Show `leave.error` in an `ErrorState` when `leave.status` is `"error"`; call `back()` to retry. `useAction` ignores repeated Back requests while saving. A saved `proceed` function has no effect after the page is hidden, and can close the page only once.
 
+### Remove Back
+
+<div className="pattern-example">
+<div>
+
+<p>Set <code>back</code> to <code>false</code> on a <code>Screen</code> that only its own actions can leave, such as an <a href="/notifications#alerts">alert</a>. This hides the header button and disables the back gesture and hardware Back.</p>
+<p>Call <code>back()</code> from an action on the page to leave it.</p>
+
+```tsx
+import { Screen, Text, back } from "ink";
+
+<Screen centered back={false} footerActions={[{ label: "Done", onPress: back }]}>
+  <Text>Time is up</Text>
+</Screen>
+```
+
+</div>
+<div className="pattern-preview">
+<img src="/images/patterns/screen-no-back.png" alt="A finished timer with a large Done action and no Back button." width="1080" height="1240" />
+</div>
+</div>
+
 ## Page paths
 
 | File | Path |

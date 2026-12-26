@@ -29,7 +29,18 @@ export function actionBarProps(items: readonly ActionBarItem[] | undefined) {
   };
 }
 
-export function Screen({ header, children, overlay, leftAction, rightAction, actionBar, ...props }: {
+export type FooterAction = { label: string; onPress: () => void; disabled?: boolean };
+
+function footerProps(items: readonly FooterAction[] | undefined) {
+  if (!items) return {};
+  const press = (index: number) => items[index]?.disabled ? undefined : items[index]?.onPress;
+  return {
+    footerItems: items.map(item => item.label.toUpperCase()),
+    onFooter0: press(0), onFooter1: press(1), onFooter2: press(2), onFooter3: press(3), onFooter4: press(4),
+  };
+}
+
+export function Screen({ header, children, overlay, leftAction, rightAction, actionBar, footerActions, ...props }: {
   children?: ReactNode;
   header?: ReactNode;
   title?: string;
@@ -37,10 +48,14 @@ export function Screen({ header, children, overlay, leftAction, rightAction, act
   centered?: boolean;
   wide?: boolean;
   bottomInset?: boolean;
+  /** `false` removes the Back button and gesture, for a page that only its own actions leave. `back()` still works. */
+  back?: boolean;
   leftAction?: { icon: IconAsset; onPress: () => void };
   rightAction?: { icon: IconAsset; onPress: () => void };
   /** Up to three actions in equal slots along the bottom; `null` leaves a slot empty. A lone label spans the bar. */
   actionBar?: readonly ActionBarItem[];
+  /** Up to five large actions along the bottom, as in `Confirmation`. Two share a row if they fit; more stack, and shrink to leave space for the page. */
+  footerActions?: readonly FooterAction[];
   /** The space between the screen's children, in units. Defaults to Ink's content gap of 47. */
   gap?: number;
   /** The space between `header` and the scrolling content, in units. Defaults to the content gap. */
@@ -59,7 +74,7 @@ export function Screen({ header, children, overlay, leftAction, rightAction, act
   titleIcon?: IconAsset;
 }) {
   const scroll = scrolling.useScreen?.();
-  const screen = jsx("Screen", { ...props, ...actionBarProps(actionBar), scrollToEnd: scroll ? scroll.requests : 0, pinnedHeader: header != null, leftIcon: leftAction?.icon, onLeftPress: leftAction?.onPress, rightIcon: rightAction?.icon, onRightPress: rightAction?.onPress, children: [
+  const screen = jsx("Screen", { ...props, ...actionBarProps(actionBar), ...footerProps(footerActions), scrollToEnd: scroll ? scroll.requests : 0, pinnedHeader: header != null, leftIcon: leftAction?.icon, onLeftPress: leftAction?.onPress, rightIcon: rightAction?.icon, onRightPress: rightAction?.onPress, children: [
     header != null && jsx(Stack, { gap: 47, children: header }),
     children,
     overlay != null && jsx("ScreenOverlay", { children: overlay }),

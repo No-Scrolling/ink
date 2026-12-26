@@ -85,7 +85,7 @@ Use `--entry` to export a default-exported component without file routing or app
 
 Create `design/inbox.tsx`. Include a `Screen` and any context providers the component needs.
 
-<div className="pattern-example">
+<div class="pattern-example">
 <div>
 
 ```tsx
@@ -105,7 +105,7 @@ export default function Inbox({ messages }: {
 ```
 
 </div>
-<div className="pattern-preview">
+<div class="pattern-preview">
 <img src="/images/patterns/design-export-inbox.png" alt="An exported Inbox screen with messages from Alex and Sam." width="1080" height="1240" />
 </div>
 </div>

@@ -162,6 +162,40 @@ Gestures on a `Text` cover its whole block, so use them on a `Text` that is not 
 </div>
 </div>
 
+## Footer actions
+
+<div className="pattern-example">
+<div>
+
+<p><code>footerActions</code> shows up to five large actions along the bottom, in the style of <a href="/confirmation">Confirmation</a>. Set <code>disabled</code> on an action to turn it off.</p>
+<p>Two actions share a row when they fit. Longer labels and three or more actions stack in smaller text. A label too long for a stacked row shrinks, then ends in an ellipsis. The label of a single action wraps.</p>
+<p>More than five actions cause an error. An <code>ErrorState</code> with its own action replaces the footer while it is shown.</p>
+
+```tsx
+<Screen centered footerActions={[
+  { label: "Snooze", onPress: snooze },
+  { label: "Stop", onPress: stop },
+]}>
+  <Stack gap={8} align="center">
+    <Text size={96} tabularNumbers>07:00</Text>
+    <Text>Wake up</Text>
+  </Stack>
+</Screen>
+```
+
+</div>
+<div className="pattern-preview">
+<Tabs inline>
+<Tab title="Two">
+<img src="/images/patterns/screen-footer-pair.png" alt="An alarm with large Snooze and Stop actions side by side at the bottom." width="1080" height="1240" />
+</Tab>
+<Tab title="Three">
+<img src="/images/patterns/screen-footer-stacked.png" alt="A reminder with three large actions stacked at the bottom." width="1080" height="1240" />
+</Tab>
+</Tabs>
+</div>
+</div>
+
 ## Tabs
 
 <div className="pattern-example">

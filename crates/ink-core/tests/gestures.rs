@@ -80,6 +80,42 @@ fn a_long_press_in_the_back_swipe_edge_reaches_the_stack() {
 }
 
 #[test]
+fn a_screen_without_back_ignores_every_way_to_leave_it() {
+    let mut engine = Engine::new();
+    engine.set_viewport(1080, 1240);
+    engine.set_viewport_scale(1.0);
+    let back = ReactIcon { name: "arrow_back_ios".into(), filled: false, shape: IconShape::new(1, &[]).unwrap() };
+    let mut tree = ReactTree::with_icons(&ReactIcon::encode(&[back]).unwrap()).unwrap();
+    tree.apply(commit(json!([
+        {"op":"create","id":1,"type":"Navigator","props":{"onBack":true}},
+        {"op":"insert","id":1,"parent":0},
+        {"op":"create","id":2,"type":"Screen","props":{"back":false}},
+        {"op":"insert","id":2,"parent":1},
+        {"op":"create","id":3,"type":"Text","props":{"text":"page"}},
+        {"op":"insert","id":3,"parent":2},
+    ])), &mut engine).unwrap();
+    // Presses the header button, swipes from the left edge and presses hardware Back, and returns what the app hears.
+    fn leave(engine: &mut Engine) -> Vec<bool> {
+        engine.pointer_down(1, 30.0, 30.0);
+        engine.pointer_up(1, 30.0, 30.0);
+        let pressed = engine.take_native_request().is_some();
+        engine.pointer_down(2, 5.0, 600.0);
+        engine.pointer_move(2, 300.0, 600.0);
+        engine.pointer_move(2, 700.0, 600.0);
+        engine.pointer_up(2, 700.0, 600.0);
+        let swiped = engine.take_native_request().is_some();
+        assert!(engine.back(), "hardware Back never closes the app here");
+        vec![pressed, swiped, engine.take_native_request().is_some()]
+    }
+    let top = engine.scene().text[0].rect.y;
+    assert_eq!(leave(&mut engine), [false; 3]);
+
+    tree.apply(commit(json!([{"op":"update","id":2,"props":{"back":true}}])), &mut engine).unwrap();
+    assert!(engine.scene().text[0].rect.y > top, "only a header with a Back button takes space");
+    assert_eq!(leave(&mut engine), [true; 3]);
+}
+
+#[test]
 fn a_long_press_follows_the_stacks_haptic_setting() {
     for haptic in [true, false] {
         let (mut engine, _) = layout(json!(["Stack", {"haptic":haptic, "onLongPress":true}, [text("page")]]));
@@ -142,4 +178,32 @@ fn swipes_never_vibrate_but_presses_still_do() {
     engine.pointer_down(2, 800.0, 600.0);
     let tap = engine.pointer_up(2, 800.0, 600.0);
     assert!(tap.activated && tap.haptic, "a press keeps its haptic");
+}
+
+#[test]
+fn each_large_action_has_its_own_place_and_fits_the_screen() {
+    let screen = |labels: &[&str]| {
+        let (mut engine, _) = layout(json!(["Screen", {"footerItems":labels, "onFooter0":true, "onFooter2":true, "onFooter4":true}, [text("page")]]));
+        // The Light Phone III draws three pixels for each unit.
+        engine.set_viewport_scale(3.0);
+        let runs: Vec<_> = engine.scene().text.iter().filter(|run| run.text != "page")
+            .map(|run| [run.rect.x, run.rect.y, run.rect.width, run.rect.height]).collect();
+        (engine, runs)
+    };
+    let (_, pair) = screen(&["SNOOZE", "STOP"]);
+    assert_eq!(pair[0][1], pair[1][1], "two short actions share a row");
+    let (_, long) = screen(&["REMIND ME TOMORROW", "MARK AS DONE"]);
+    assert!(long[0][1] < long[1][1], "two long actions stack");
+
+    let (mut engine, actions) = screen(&["ONE", "TWO", "THREE", "FOUR", "A LABEL TOO LONG FOR ONE LINE AT ANY READABLE SIZE"]);
+    assert_eq!(actions.len(), 5, "each takes one line");
+    assert!(actions.iter().all(|[x, y, width, height]| *x >= 0.0 && x + width <= 1080.0 && y + height <= 1240.0));
+    for (index, [x, y, width, height]) in actions.iter().enumerate() {
+        let (x, y) = (x + width / 2.0, y + height / 2.0);
+        engine.pointer_down(1, x, y);
+        engine.pointer_up(1, x, y);
+        let heard = engine.take_native_request().and_then(|request| request.event().map(|event| event["name"].as_str().unwrap().to_owned()));
+        // The second and fourth are disabled.
+        assert_eq!(heard, (index % 2 == 0).then(|| format!("onFooter{index}")));
+    }
 }

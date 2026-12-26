@@ -77,13 +77,52 @@ await notifications.schedule({
 
 Alerts are always exact and need only notification access. Each `id` is a separate alert.
 
-An alert stays until you cancel it. Until then, LightOS returns to your app each time the screen turns off, and a restart shows the alert again. Cancel it from the screen that it opens:
+An alert stays until you cancel it. Until then, LightOS returns to your app each time the screen turns off, and a restart shows the alert again. Cancel it from the screen that it opens, or schedule the same `id` again to snooze it. Call `back()` afterwards to leave the screen:
 
-```tsx
-<Button onPress={() => notifications.cancel("wake-up")}>Dismiss</Button>
+<div class="pattern-example">
+<div>
+
+```tsx app/alarm.tsx
+import { notifications } from "@ink/notifications";
+import { Screen, Text, back, useAction } from "ink";
+
+export default function Alarm() {
+  const snooze = useAction(async () => {
+    await notifications.schedule({
+      id: "wake-up",
+      at: Date.now() + 9 * 60 * 1_000,
+      title: "Wake up",
+      body: "Snoozed",
+      href: "/alarm",
+      alert: true,
+    });
+    back();
+  });
+  const stop = useAction(async () => {
+    await notifications.cancel("wake-up");
+    back();
+  });
+
+  return (
+    <Screen centered back={false} footerActions={[
+      { label: "Snooze", onPress: () => snooze.run() },
+      { label: "Stop", onPress: () => stop.run() },
+    ]}>
+      <Text size={48}>Wake up</Text>
+      {snooze.status === "error" && <Text size={18}>{snooze.error.message}</Text>}
+      {stop.status === "error" && <Text size={18}>{stop.error.message}</Text>}
+    </Screen>
+  );
+}
 ```
 
-While an alert is active, the user can use your app without unlocking the phone. Opening an alert does not send a tap to `useNotificationTap()`.
+</div>
+<div class="pattern-preview">
+<img src="/images/patterns/notification-alarm.png" alt="An alarm with large Snooze and Stop actions and no Back button." width="1080" height="1240" />
+</div>
+</div>
+
+While an alert is active, the user can use your app without unlocking the phone. Set `back={false}` to prevent them from going back to the rest of your app. Opening an alert does not send a tap to `useNotificationTap()`.
 
 Ink plays no sound for an alert. An alarm clock plays its own from the opened screen, with [`usePlayer({ usage: "alarm" })`](/audio).
 

@@ -36,6 +36,7 @@ Every page is exactly one of these types. Use the listed components and nothing 
 | Input | Enter or edit one value | One `TextInput` with `autoFocus`. Its keyboard action submits. Hints or errors underneath only |
 | Options | Actions for one item | `Button`s only, one per action |
 | Confirmation | Destructive or irreversible action | `Confirmation` as the whole page |
+| Alert | A timer, alarm or reminder that must be answered | `Screen centered back={false}` without a title: what it is, then one or two `footerActions` |
 | Media or chat | Playback or messages | `PlayingScreen` or `ConversationScreen` |
 | Custom visual | Diagrams, boards, gauges | `Canvas` primitives inside `Screen`, with Ink components for any controls |
 
@@ -57,6 +58,7 @@ Pick the component that matches what the element means, not how you want it to l
 | A one-of-many choice | `SettingsChoices` on a choice page | Toggles that turn each other off, or `+` and `−` buttons |
 | Content that stays above scrolling | `Screen header` | A custom pinned view |
 | Up to three persistent bottom actions | `Screen actionBar` | Buttons placed against the screen edge |
+| The answers that a page asks for, up to five | `Screen footerActions` | `actionBar` with labels |
 | A secondary navigation action | `leftAction` or `rightAction` with an icon from `ink/icons` | A button in the content |
 | Supporting text | `Text size={18}` below what it explains | A paragraph above the controls |
 | A large primary reading | One `Text` with a large `size` and `tabularNumbers` | Several large sizes on one page |
