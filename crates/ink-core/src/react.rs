@@ -781,7 +781,7 @@ impl ReactTree {
                 && node.props.object().flag(prop!("hasOlder"), false);
             let (load_more, load_older) = self.list_pagination.entry(*id)
                 .or_insert_with(|| super::list::ListPagination::new(node.kind == HostKind::List))
-                .requests(&metrics.rows, start, near_end, more, older);
+                .requests(&metrics.rows, metrics.first_near(offset, clip.height), near_end, more, older);
             if load_more {
                 let args = vec![metrics.rows.len().into(), metrics.rows.last().map_or(Json::Null, Json::from)];
                 events.push(event_value(*id, prop!("onEndReached"), args));

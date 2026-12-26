@@ -260,7 +260,8 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<()> {
 }
 
 /// Copies an app's own page from `web/`: its `index.html` replaces Ink's, and its other files sit
-/// beside the host's. `native.js` is bundled separately, and no other file may replace Ink's.
+/// beside the host's. `native.js` is bundled separately, hidden files such as `.env` stay private,
+/// and no other file may replace Ink's.
 fn copy_page(source: &Path, destination: &Path, top: bool) -> Result<()> {
     fs::create_dir_all(destination)?;
     for entry in
@@ -268,7 +269,7 @@ fn copy_page(source: &Path, destination: &Path, top: bool) -> Result<()> {
     {
         let path = entry?.path();
         let name = path.file_name().expect("directory entries have names");
-        if top && name == "native.js" {
+        if name.as_encoded_bytes().starts_with(b".") || (top && name == "native.js") {
             continue;
         }
         let target = destination.join(name);

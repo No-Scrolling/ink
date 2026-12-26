@@ -37,7 +37,7 @@ The browser prompts for camera, microphone and location access. Other permission
 
 ## Use your own page
 
-Add `web/index.html` to replace the page around your app, such as to set its title or draw a device around the screen. Other files in `web` are served beside it, so the page can use `web/device.webp` as `device.webp`. They cannot use the name of a file Ink publishes.
+Add `web/index.html` to replace the page around your app, such as to set its title or draw a device around the screen. Other files in `web`, except hidden ones, are published beside it, so the page can use `web/device.webp` as `device.webp`. They cannot use the name of a file Ink publishes.
 
 Copy Ink's [page](https://github.com/No-Scrolling/ink/blob/main/platform/web/index.html) to start. It must keep the `canvas`, `#keyboard`, `#caret` and `#status` elements and load `host.js`. Mark an element with `data-ink-screen` to fit the app into it instead of the window.
 
