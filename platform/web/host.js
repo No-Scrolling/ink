@@ -138,8 +138,8 @@ async function start(worker) {
   const glyphs = [];
   let loadingFallbackFonts = false;
   let field = null;
-  // Whether the app has committed a scene, a frame of it has been drawn, and the page has been told.
-  let committed = false, presented = false, ready = false;
+  // Whether the app has committed a scene, and a frame of it has been drawn.
+  let committed = false, presented = false;
   const deliver = (source, bytes) => worker.postMessage({ type: "receive", source, bytes }, bytes ? [bytes.buffer] : []);
   const requests = new Map();
   const native = createModules({
@@ -358,13 +358,6 @@ async function start(worker) {
   }
 
   let revealTimer = 0;
-  // The first frame with the app's content tells the page, which can show a loading state until then.
-  function announceReady() {
-    if (ready || !committed) return;
-    ready = true;
-    document.documentElement.dataset.ink = "ready";
-    dispatchEvent(new Event("ink:ready"));
-  }
   function present() {
     if (loadingFallbackFonts) return;
     clearTimeout(revealTimer);
@@ -373,11 +366,14 @@ async function start(worker) {
     for (let attempt = 0; attempt < 8; attempt++) {
       const outcome = call("ink_render");
       if (outcome !== 3) {
-        presented ||= committed && outcome === 1;
         // Content that moved under a still mouse changes what it is over.
         showCursor();
         // Only a drawn frame counts: one skipped while the screen's images load would show it blank.
-        if (presented) announceReady();
+        if (!presented && committed && outcome === 1) {
+          presented = true;
+          document.documentElement.dataset.ink = "ready";
+          dispatchEvent(new Event("ink:ready"));
+        }
         return;
       }
       for (const { id, grapheme, size } of glyphs.splice(0)) {
@@ -500,7 +496,7 @@ async function start(worker) {
   let hover = null;
   const showCursor = () => {
     if (!hover) return;
-    const cursor = CURSORS[ink.ink_cursor(...hover)] ?? "";
+    const cursor = CURSORS[ink.ink_cursor(...hover)];
     if (canvas.style.cursor !== cursor) canvas.style.cursor = cursor;
   };
   canvas.addEventListener("pointerleave", () => { hover = null; canvas.style.cursor = ""; });
