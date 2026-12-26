@@ -8,7 +8,7 @@ internal sealed interface TextEdit {
 
 internal interface TextInputAdapter {
     val hasEditor: Boolean get() = false
-    fun sync(active: Boolean, action: Int, numeric: Boolean)
+    fun sync(active: Boolean, action: Int, mode: Int)
     fun setLightAppearance(light: Boolean)
     fun dismiss(): Boolean
     fun syncContext(context: String) {}

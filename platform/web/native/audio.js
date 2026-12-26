@@ -19,10 +19,11 @@ export function audioModule({ emit, playbackClock, recordings }) {
   let loads = 0;
   // Internal: the page can set the volume, as a device's volume buttons do: dispatch `ink:volume` with a
   // level from 0 to 1 as its detail.
-  let volume = 1;
+  let volume = 1, playerVolume = 1;
+  const applyVolume = () => { if (audio) audio.volume = volume * playerVolume; };
   addEventListener("ink:volume", event => {
     volume = Math.min(1, Math.max(0, Number(event.detail) || 0));
-    if (audio) audio.volume = volume;
+    applyVolume();
   });
 
   const item = () => queue[index] ?? null;
@@ -48,7 +49,7 @@ export function audioModule({ emit, playbackClock, recordings }) {
       id: current?.id ?? "", src: current?.src ?? "", title: current?.title ?? "", artist: current?.artist ?? "",
       album: current?.album ?? "", artwork: current?.artwork ?? "", usage: current?.usage,
       index, queueRevision: revision, positionMs: milliseconds(audio?.currentTime), durationMs: duration(),
-      speed, shuffle, repeat, silenceSavedMs: 0, voiceBoost, skipSilence,
+      speed, volume: playerVolume, shuffle, repeat, silenceSavedMs: 0, voiceBoost, skipSilence,
       error: { kind: failure?.kind ?? "unexpected", message: failure?.message ?? "", retryable: failure?.retryable ?? false },
     };
   }
@@ -76,7 +77,7 @@ export function audioModule({ emit, playbackClock, recordings }) {
   function element() {
     if (audio) return audio;
     audio = new Audio();
-    audio.volume = volume;
+    applyVolume();
     audio.preload = "auto";
     audio.preservesPitch = true;
     for (const name of ["play", "pause", "playing", "waiting", "seeked", "durationchange", "loadedmetadata", "canplay", "ratechange"]) {
@@ -271,14 +272,26 @@ export function audioModule({ emit, playbackClock, recordings }) {
       else if (index > 0) load(index - 1, 0);
       else seek(0);
     }),
-    add: command(({ item: entry, at }) => {
+    updateQueue: command(({ items }) => {
+      const playing = item();
+      const upcoming = [playing, ...queue.slice(index + 1), ...(repeat === "queue" ? queue.slice(0, index) : [])];
+      queue = items.map(encode);
+      revision++;
+      if (!playing) return void load(0, 0, false);
+      const next = upcoming.map(entry => queue.findIndex(({ id }) => id === entry.id)).find(found => found >= 0);
+      if (next === undefined) load(0, 0, false);
+      else if (queue[next].id === playing.id && queue[next].src === playing.src) index = next;
+      // A new source for an ended item waits to be played.
+      else load(next, 0, playWhenReady && !(ended && queue[next].id === playing.id));
+    }, ({ items }) => items.map(item => item.src)),
+    add: command(({ items, at }) => {
       const position = at === undefined ? queue.length : at === "next" ? (queue.length ? index + 1 : 0) : at;
       if (position < 0 || position > queue.length) throw new NativeError("unexpected", "Audio insertion index must be within the queue");
-      queue.splice(position, 0, encode(entry));
-      if (position <= index) index++;
+      queue.splice(position, 0, ...items.map(encode));
+      if (position <= index) index += items.length;
       revision++;
       if (index < 0) load(0, 0, false);
-    }, ({ item }) => [item?.src]),
+    }, ({ items }) => items.map(item => item.src)),
     remove: command(({ id }) => {
       const found = find(id);
       queue.splice(found, 1);
@@ -327,6 +340,7 @@ export function audioModule({ emit, playbackClock, recordings }) {
       speed = value;
       if (audio) audio.playbackRate = speed;
     }),
+    setVolume: command(({ value }) => { playerVolume = value; applyVolume(); }),
     setSkipSilence: command(({ value }) => { skipSilence = !!value; }),
     setVoiceBoost: command(({ value }) => { voiceBoost = !!value; }),
   };

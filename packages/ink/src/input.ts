@@ -7,7 +7,8 @@ export function TextInput(props: {
   placeholder?: string;
   autoFocus?: boolean;
   action?: "return" | "search" | "done";
-  inputMode?: "text" | "numeric";
+  /** `plain` turns off capitals and corrections. `password` also shows dots. */
+  inputMode?: "text" | "numeric" | "plain" | "password";
   prefix?: string;
   suffix?: string;
 }) {

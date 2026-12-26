@@ -646,6 +646,7 @@ async function start(worker) {
     videoPlaced = cameraPlaced = null;
     requestFrame();
   });
+  const numeric = state => (state >> 1 & 3) === 1;
   function syncKeyboard() {
     const state = ink.ink_text_input_state();
     placeCaret();
@@ -675,7 +676,7 @@ async function start(worker) {
     editing = field.id;
     synced = field.text;
     keyboard.value = field.text;
-    keyboard.inputMode = state & 2 ? "numeric" : "text";
+    keyboard.inputMode = numeric(state) ? "numeric" : "text";
     keyboard.focus({ preventScroll: true });
     keyboard.setSelectionRange(field.cursor, field.cursor);
   }
@@ -687,8 +688,8 @@ async function start(worker) {
     call("ink_text_input_context");
     // Single-line fields take pasted line breaks as spaces, and numeric fields drop them.
     const state = ink.ink_text_input_state();
-    if ((state >> 2 & 3) !== 0 && /[\r\n]/.test(keyboard.value)) {
-      const single = text => text.replace(/\r\n?|\n/g, state & 2 ? "" : " ");
+    if ((state >> 3 & 3) !== 0 && /[\r\n]/.test(keyboard.value)) {
+      const single = text => text.replace(/\r\n?|\n/g, numeric(state) ? "" : " ");
       const cursor = single(keyboard.value.slice(0, keyboard.selectionEnd)).length;
       keyboard.value = single(keyboard.value);
       keyboard.setSelectionRange(cursor, cursor);
@@ -705,7 +706,7 @@ async function start(worker) {
     // Fields with the Return action take new lines, as Android's keyboard gives them, unless they
     // submit: then Enter submits and Shift+Enter adds the line, as in desktop chat apps.
     const state = ink.ink_text_input_state();
-    if (event.key === "Enter" && ((state >> 2 & 3) !== 0 || (state & 16 && !event.shiftKey))) edit(2);
+    if (event.key === "Enter" && ((state >> 3 & 3) !== 0 || (state & 32 && !event.shiftKey))) edit(2);
     else if (event.key === "Escape") edit(3);
     else return;
     event.preventDefault();

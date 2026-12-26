@@ -59,6 +59,7 @@ internal class TextEditorContracts(private val instrumentation: Instrumentation)
     fun run(test: (String, () -> Unit) -> Unit) {
         test("a text field in Ink's own window opens the keyboard and shows what is typed", ::typing)
         test("a long text shows its caret in the first frame after it changes", ::scrolling)
+        test("a password shows as dots, whatever its letters", ::password)
         test("a closed text field leaves with the frame that replaces it and draws no more", ::closing)
     }
 
@@ -84,13 +85,13 @@ internal class TextEditorContracts(private val instrumentation: Instrumentation)
         error(message)
     }
 
-    private fun withField(text: String, test: (TextEditorContractActivity) -> Unit) {
+    private fun withField(text: String, mode: Int = 0, test: (TextEditorContractActivity) -> Unit) {
         val activity = instrumentation.startActivitySync(Intent(instrumentation.targetContext, TextEditorContractActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as TextEditorContractActivity
         try {
             waitFor("The window did not take focus") { activity.hasWindowFocus() }
             onMain {
-                activity.adapter.sync(true, 2, false)
+                activity.adapter.sync(true, 2, mode)
                 activity.adapter.syncContext(context(1, text))
             }
             waitFor("The field was not drawn") { activity.frames.isNotEmpty() }
@@ -123,10 +124,27 @@ internal class TextEditorContracts(private val instrumentation: Instrumentation)
         check(onMain { activity.frames[before]!!.hasInk(width - 60, width) }) { "The first frame did not show the end of the text" }
     }
 
+    private fun password() {
+        // A letter which was just typed shows for a moment.
+        fun picture(text: String, mode: Int): ByteArray {
+            var last = ByteArray(0)
+            withField(text, mode) { activity ->
+                Thread.sleep(2000)
+                // Without the caret at the end, which blinks.
+                last = onMain { activity.frames.last()!!.run { ByteArray(height * 60) { pixels[(it / 60 * width + it % 60) * 4 + 3] } } }
+            }
+            return last
+        }
+        check(picture("WWWW", 0).any { it != 0.toByte() }) { "The text was not drawn" }
+        check(!picture("WWWW", 0).contentEquals(picture("iiii", 0))) { "Different text looks the same" }
+        check(picture("WWWW", 3).any { it != 0.toByte() }) { "The password was not drawn" }
+        check(picture("WWWW", 3).contentEquals(picture("iiii", 3))) { "The password can be read" }
+    }
+
     private fun closing() = withField("text") { activity ->
         waitFor("The keyboard did not open") { activity.inset > 0 }
         val last = onMain {
-            activity.adapter.sync(false, 2, false)
+            activity.adapter.sync(false, 2, 0)
             activity.adapter.syncContext("")
             check(activity.frames.last() != null) { "The field left before the frame that replaces it" }
             activity.adapter.beforeFrame()

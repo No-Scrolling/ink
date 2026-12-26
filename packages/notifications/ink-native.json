@@ -4,7 +4,8 @@
     "*": [
       "notifications",
       "notifications-schedule",
-      "notifications-exact"
+      "notifications-exact",
+      "notifications-alerts"
     ]
   },
   "calls": {
@@ -26,6 +27,13 @@
             "undefined": [],
             "*": [
               "notifications-exact"
+            ]
+          },
+          "alert": {
+            "false": [],
+            "undefined": [],
+            "*": [
+              "notifications-alerts"
             ]
           }
         }

@@ -21,15 +21,6 @@
     ]
   },
   "calls": {
-    "notifications": {
-      "exact-status": [
-        "notifications-exact"
-      ],
-      "request-exact-permission": [
-        "notifications-exact"
-      ],
-      "*": []
-    },
     "permissions": {
       "*": [
         {

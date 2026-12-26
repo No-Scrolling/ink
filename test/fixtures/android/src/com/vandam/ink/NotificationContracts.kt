@@ -24,7 +24,11 @@ internal class NotificationContracts(private val instrumentation: Instrumentatio
         contract("a scheduled notification waits for its alarm", ::waits)
         contract("showing a scheduled notification takes back its alarm", ::showsEarly)
         contract("a restart sets the alarms of notifications that were not shown", ::restarts)
-        contract("an exact time without access to exact alarms is refused", ::refusesExact)
+        contract("an exact time needs nothing from the user", ::exact)
+        contract("an alert is posted as LightOS looks for it", ::alerts)
+        contract("opening an alert leads to its route and leaves it shown", ::opensAlert)
+        contract("a restart shows an alert again until it is cancelled", ::restartsAlert)
+        contract("an alert without a route is refused", ::refusesAlert)
     }
 
     private fun shows() {
@@ -66,12 +70,83 @@ internal class NotificationContracts(private val instrumentation: Instrumentatio
         check(alarms() == 0)
     }
 
-    private fun refusesExact() {
-        val result = call("schedule", JSONObject(later()).put("exact", true).toString())
-        check(result.getString("status") == "error")
-        check(result.getJSONObject("error").getString("kind") == "permission-exact")
+    private fun exact() {
+        succeed("schedule", JSONObject(later()).put("exact", true).toString())
+        check(alarms() == 1)
+    }
+
+    // The names and values here are those of the Light SDK's own client and notification listener.
+    private fun alerts() {
+        succeed("schedule", alert(System.currentTimeMillis() + 3_000))
+        check(alarms() == 1)
+        check(active() == null)
+        val shown = shown()
+        check(shown.extras.getString("com.thelightphone.sdk.extra.ALERT_ID") == ID)
+        check(shown.category == "alarm")
+        check(shown.visibility == Notification.VISIBILITY_PUBLIC)
+        check(shown.flags and Notification.FLAG_ONGOING_EVENT != 0)
+        check(shown.flags and Notification.FLAG_AUTO_CANCEL == 0)
+        val channel = notifications.getNotificationChannel(shown.channelId)
+        check(channel.importance == NotificationManager.IMPORTANCE_HIGH)
+        check(channel.sound == null)
+        check(!channel.shouldVibrate())
+        succeed("cancel", ID)
+        eventually("The alert was not cancelled") { active() == null }
+    }
+
+    private fun opensAlert() {
+        val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val taps = mutableListOf<String>()
+        fun app() = createNotificationsAdapter(activity, {}) { _, value -> taps.add(JSONObject(value).getString("status")) }
+        /** Opens the app as LightOS does, and returns the route that leads to. */
+        fun NotificationsAdapter.open(id: String?): String? {
+            val intent = Intent().setClassName(context, "com.thelightphone.sdk.LightActivity")
+            if (id != null) intent.putExtra("com.thelightphone.sdk.extra.BRING_FORWARD", true).putExtra("com.thelightphone.sdk.extra.ALERT_ID", id)
+            instrumentation.runOnMainSync { handleIntent(intent); refreshEvents() }
+            return intent.getStringExtra(EXTRA_NOTIFICATION_HREF)
+        }
+        try {
+            val app = app()
+            app.executeController(1, "activate", """{"kind":"notification-tap"}""") {}
+            succeed("schedule", alert(System.currentTimeMillis() + 3_600_000))
+            check(app.open(ID) == null) { "An alert that has not arrived was opened" }
+            succeed("schedule", alert(System.currentTimeMillis()))
+            shown()
+            check(app.open(ID) == "/alarm")
+            check(app.open("another") == null)
+            check(app.open(null) == null) { "The app was moved from where it was" }
+            check(app().open(null) == "/alarm") { "A closed app did not return to its alert" }
+            check(active() != null)
+            check(taps.isNotEmpty() && taps.all { it == "empty" })
+            succeed("cancel", ID)
+            check(app().open(ID) == null)
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
+    private fun restartsAlert() {
+        succeed("schedule", alert(System.currentTimeMillis()))
+        shown()
+        // Android takes down every notification when the phone restarts.
+        notifications.cancelAll()
+        eventually("The notification stayed") { active() == null }
+        InkNotificationBootReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        check(title(shown()) == "Alarm")
+        succeed("cancel", ID)
+        eventually("The alert was not cancelled") { active() == null }
+        InkNotificationBootReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        SystemClock.sleep(500)
+        check(active() == null)
+    }
+
+    private fun refusesAlert() {
+        val result = call("schedule", JSONObject(later()).put("alert", true).toString())
+        check(result.getJSONObject("error").getString("kind") == "invalid-request")
         check(alarms() == 0)
     }
+
+    private fun alert(at: Long) = """{"id":"$ID","title":"Alarm","body":"Body","href":"/alarm","alert":true,"triggerAtMs":$at}"""
 
     private fun later() = """{"id":"$ID","title":"Later","body":"Body","triggerAtMs":${System.currentTimeMillis() + 3_600_000}}"""
 

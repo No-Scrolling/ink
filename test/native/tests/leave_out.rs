@@ -2,7 +2,7 @@
 //! everything, and compares all that they draw and do.
 use std::{collections::BTreeSet, path::PathBuf, time::Instant};
 
-use ink_core::{Engine, ReactTree, ResourceError, ResourceErrorKind, Scene, leave_out};
+use ink_core::{Engine, ReactTree, ResourceError, ResourceErrorKind, Scene, TextInputMode, leave_out};
 use ink_runtime::{AppRuntime, Event, EventReceiver, Script};
 use ink_test::{WAIT, command, next_event, posted, spawn};
 use serde_json::Value;
@@ -98,7 +98,7 @@ struct Step {
     requests: Vec<String>,
     calls: Value,
     scene: Scene,
-    keyboard: (String, bool),
+    keyboard: (String, TextInputMode),
 }
 
 /// What an app draws first and after every kind of gesture everywhere on the screen, until something fails.
@@ -109,7 +109,7 @@ fn run(directory: &std::path::Path) -> Result<Vec<Step>, String> {
         let requests = app.requests();
         let calls = app.settle()?;
         let scene = app.engine.scene().clone();
-        let keyboard = (app.engine.text_input_context(), app.engine.text_input_numeric());
+        let keyboard = (app.engine.text_input_context(), app.engine.text_input_mode());
         steps.push(Step { gesture: gesture.clone(), activated, requests, calls, scene, keyboard });
         let pictures = std::mem::take(&mut app.pictures);
         if !pictures.is_empty() {

@@ -5,7 +5,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./microphone": "./src/microphone.ts",
-    "./recording": "./src/recording.ts"
+    "./recording": "./src/recording.ts",
+    "./volume": "./src/volume.ts"
   },
   "peerDependencies": {
     "@ink/files": "0.1.0-alpha.26",

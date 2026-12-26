@@ -2,7 +2,6 @@ package com.vandam.ink
 
 import android.app.Activity
 import android.Manifest
-import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,11 +11,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.Settings
+import android.os.Bundle
 import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.lang.ref.WeakReference
 
 internal fun createNotificationsAdapter(
     activity: Activity,
@@ -34,6 +34,7 @@ private class InkNotificationsAdapter(
     haptic: () -> Unit = {},
 ) : NotificationsAdapter {
     private var tapController: Long? = null
+    private var opened = false
     private val lightPush = activity?.let { createLightPushAdapter(it, haptic, update) }
 
     override fun start() { lightPush?.start() }
@@ -46,20 +47,11 @@ private class InkNotificationsAdapter(
         payload: String,
         complete: NativeResultHandler,
     ) {
-        if (activity == null && operation !in setOf("exact-status", "show", "schedule", "cancel", "permission-status")) {
+        if (activity == null && operation !in setOf("show", "schedule", "cancel", "permission-status")) {
             complete(NativeResult.Failure(NativeErrorKind.UNAVAILABLE, "This notification operation requires an active app", false))
             return
         }
         when (operation) {
-            "exact-status" -> complete(NativeResult.Success(
-                if (context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) "granted" else "denied",
-            ))
-            "request-exact-permission" -> {
-                val activity = requireNotNull(activity)
-                activity.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                    Uri.parse("package:${activity.packageName}")))
-                complete(NativeResult.Success(""))
-            }
             "show" -> complete(NativeResult.Success(show(payload).toString()))
             "schedule" -> complete(NativeResult.Success(schedule(null, payload).toString()))
             "cancel" -> complete(NativeResult.Success(cancel(null, payload).toString()))
@@ -150,7 +142,25 @@ private class InkNotificationsAdapter(
             InkNotificationPresenter.cancel(context, id)
             intent.removeExtra(EXTRA_NOTIFICATION_ID)
         }
+        if (BuildConfig.INK_ALERTS_ENABLED && intent.component?.className == LIGHT_ACTIVITY) openAlert(intent)
+        opened = true
         lightPush?.handleIntent(intent)
+    }
+
+    /**
+     * LightOS names an alert when it arrives, and none when it brings the app back as the screen turns off. Then the
+     * app stays where it is, unless it was closed. Any app can send this intent, so only alerts that are shown count.
+     */
+    private fun openAlert(intent: Intent) {
+        val alerts = runCatching { InkNotificationStore(context).alerts() }.getOrNull() ?: return
+        val id = intent.getStringExtra(EXTRA_ALERT_ID)
+        intent.removeExtra(EXTRA_ALERT_ID)
+        InkAlertScreen.show(requireNotNull(activity))
+        val alert = if (id == null && !opened) alerts.maxByOrNull { it.triggerAtMs } else alerts.find { it.id == id }
+        if (alert != null) {
+            intent.putExtra(EXTRA_NOTIFICATION_HREF, alert.href)
+                .putExtra(EXTRA_NOTIFICATION_PARAMS, alert.params?.toString())
+        }
     }
 
     private fun show(payload: String): JSONObject = post(null, "show", payload, { it.put("delayMs", 0) }) { request ->
@@ -187,13 +197,10 @@ private class InkNotificationsAdapter(
                 OperationError("permission-$permission", "Notification permission is $permission", false),
             )
         }
-        if (operation == "schedule" && request.exact && !context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) {
-            return updateOperation(controller, "schedule", request.id,
-                OperationError("permission-exact", "Exact alarm access has not been granted", false))
-        }
         val error = runCatching {
             InkNotificationStore(context).upsert(request)
             deliver(request)
+            if (BuildConfig.INK_ALERTS_ENABLED) InkAlertScreen.refresh()
         }.exceptionOrNull()
         return updateOperation(
             controller,
@@ -221,6 +228,7 @@ private class InkNotificationsAdapter(
             InkNotificationStore(context).remove(id)
             cancelNotificationAlarm(context, id)
             InkNotificationPresenter.cancel(context, id)
+            if (BuildConfig.INK_ALERTS_ENABLED) InkAlertScreen.refresh()
         }.exceptionOrNull()
         return updateOperation(
             controller,
@@ -298,8 +306,12 @@ internal data class LocalNotification(
     val triggerAtMs: Long,
     val displayed: Boolean = false,
     val exact: Boolean = false,
+    private val alert: Boolean = false,
     val params: JSONObject? = null,
 ) {
+    // Asks the build first, so that R8 can leave alerts out of apps that have none.
+    val isAlert get() = BuildConfig.INK_ALERTS_ENABLED && alert
+
     fun json(): JSONObject = JSONObject()
         .put("id", id)
         .put("title", title)
@@ -309,6 +321,7 @@ internal data class LocalNotification(
         .put("triggerAtMs", triggerAtMs)
         .put("displayed", displayed)
         .put("exact", exact)
+        .apply { if (isAlert) put("alert", true) }
         .put("params", params)
 
     companion object {
@@ -330,6 +343,8 @@ internal data class LocalNotification(
             require(href.toByteArray().size <= 256 && (href.isEmpty() || validRoute(href))) {
                 "href must be an Ink route of at most 256 bytes"
             }
+            val alert = alertIn(json)
+            require(!alert || href.isNotEmpty()) { "An alert needs an href to open" }
             require(data.toByteArray().size <= 1_800) { "data must be at most 1800 bytes" }
             require(json.toString().toByteArray().size <= 12_288) { "Notification payload must be at most 12 KiB" }
             val hasDelay = json.has("delayMs")
@@ -345,7 +360,7 @@ internal data class LocalNotification(
             }
             require(trigger in 0..(now + MAX_FUTURE_MS)) { "triggerAtMs is outside the supported range" }
             return LocalNotification(id, title, body, href, data, trigger,
-                exact = json.optBoolean("exact"), params = params)
+                exact = alert || json.optBoolean("exact"), alert = alert, params = params)
         }
 
         fun fromJson(json: JSONObject): LocalNotification = LocalNotification(
@@ -357,8 +372,11 @@ internal data class LocalNotification(
             json.getLong("triggerAtMs"),
             json.optBoolean("displayed"),
             json.optBoolean("exact"),
+            alertIn(json),
             json.optJSONObject("params"),
         )
+
+        private fun alertIn(json: JSONObject) = BuildConfig.INK_ALERTS_ENABLED && json.optBoolean("alert")
 
         fun validateId(id: String) {
             require(idPattern.matches(id)) { "notification IDs must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}" }
@@ -436,7 +454,11 @@ internal class InkNotificationStore(context: Context) {
         }
     }
 
-    fun scheduled(): List<LocalNotification> = locked { read().notifications.filterNot { it.displayed } }
+    /** What a restart has to set or show again. */
+    fun scheduled(): List<LocalNotification> = locked { read().notifications.filter { !it.displayed || it.isAlert } }
+
+    /** The alerts which were shown and not cancelled. */
+    fun alerts(): List<LocalNotification> = locked { read().notifications.filter { it.displayed && it.isAlert } }
 
     private fun read(): StoreState {
         if (!file.baseFile.exists()) return StoreState(mutableListOf(), mutableListOf())
@@ -486,29 +508,56 @@ internal fun presentNow(context: Context, id: String) {
     InkNotificationPresenter.present(context, InkNotificationStore(context).markDisplayed(id) ?: return)
 }
 
+/** The activity that an alert opened. It stays above the lock screen until no alert is left, and never turns the screen on. */
+private object InkAlertScreen {
+    private var activity: WeakReference<Activity>? = null
+
+    @Synchronized
+    fun show(activity: Activity) {
+        this.activity = WeakReference(activity)
+        refresh()
+    }
+
+    @Synchronized
+    fun refresh() {
+        val activity = activity?.get() ?: return
+        val alerting = InkNotificationStore(activity).alerts().isNotEmpty()
+        activity.setShowWhenLocked(alerting)
+        if (!alerting) this.activity = null
+    }
+}
+
 internal object InkNotificationPresenter {
     private const val CHANNEL_ID = "ink-reminders"
+    private const val ALERT_CHANNEL_ID = "ink-alerts"
     private const val PUSH_CHANNEL_ID = "ink-messages"
 
     fun present(context: Context, notification: LocalNotification) {
-        ensureChannel(context)
+        val alert = notification.isAlert
+        if (alert) ensureChannel(context, ALERT_CHANNEL_ID, "Alerts", silent = true) else ensureChannel(context, CHANNEL_ID, "Reminders")
         val tapIntent = PendingIntent.getActivity(
             context,
             notification.id.hashCode(),
             Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .setData(Uri.parse("ink-notification://tap/${Uri.encode(notification.id)}"))
-                .putExtra(EXTRA_NOTIFICATION_ID, notification.id)
-                .putExtra(EXTRA_NOTIFICATION_HREF, notification.href)
-                .putExtra(EXTRA_NOTIFICATION_PARAMS, notification.params?.toString()),
+                .apply {
+                    if (alert) {
+                        setClassName(context, LIGHT_ACTIVITY).putExtra(EXTRA_ALERT_ID, notification.id)
+                    } else {
+                        putExtra(EXTRA_NOTIFICATION_ID, notification.id)
+                            .putExtra(EXTRA_NOTIFICATION_HREF, notification.href)
+                            .putExtra(EXTRA_NOTIFICATION_PARAMS, notification.params?.toString())
+                    }
+                },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val value = Notification.Builder(context, CHANNEL_ID)
+        val value = Notification.Builder(context, if (alert) ALERT_CHANNEL_ID else CHANNEL_ID)
             .setContentTitle(notification.title)
             .setContentText(notification.body)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setCategory(Notification.CATEGORY_REMINDER)
-            .setAutoCancel(true)
+            .setCategory(if (alert) Notification.CATEGORY_ALARM else Notification.CATEGORY_REMINDER)
+            .setAutoCancel(!alert)
             .setContentIntent(tapIntent)
             .setDeleteIntent(
                 PendingIntent.getBroadcast(
@@ -520,6 +569,13 @@ internal object InkNotificationPresenter {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 ),
             )
+            .apply {
+                if (alert) {
+                    setOngoing(true)
+                    setVisibility(Notification.VISIBILITY_PUBLIC)
+                    addExtras(Bundle().apply { putString(EXTRA_ALERT_ID, notification.id) })
+                }
+            }
             .build()
         context.getSystemService(NotificationManager::class.java).notify(notification.id, 0, value)
     }
@@ -554,14 +610,11 @@ internal object InkNotificationPresenter {
         context.getSystemService(NotificationManager::class.java).cancel(id, 0)
     }
 
-    private fun ensureChannel(context: Context) {
-        ensureChannel(context, CHANNEL_ID, "Reminders")
-    }
-
-    private fun ensureChannel(context: Context, id: String, name: String) {
+    private fun ensureChannel(context: Context, id: String, name: String, silent: Boolean = false) {
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH).apply {
-                enableVibration(true)
+                enableVibration(!silent)
+                if (silent) setSound(null, null)
                 setShowBadge(true)
             },
         )
@@ -571,8 +624,15 @@ internal object InkNotificationPresenter {
 class InkNotificationDismissReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra(EXTRA_NOTIFICATION_ID) ?: return
-        runCatching { InkNotificationStore(context).remove(id) }
+        runCatching {
+            InkNotificationStore(context).remove(id)
+            if (BuildConfig.INK_ALERTS_ENABLED) InkAlertScreen.refresh()
+        }
     }
 }
 
 internal const val EXTRA_NOTIFICATION_ID = "com.vandam.ink.notification.ID"
+
+// From the Light SDK. LightOS opens this name, which the manifest gives to MainActivity, when it sees the extra.
+private const val LIGHT_ACTIVITY = "com.thelightphone.sdk.LightActivity"
+private const val EXTRA_ALERT_ID = "com.thelightphone.sdk.extra.ALERT_ID"

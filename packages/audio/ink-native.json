@@ -9,6 +9,9 @@
     ],
     "src/recording.ts": [
       "audio-recording"
+    ],
+    "src/volume.ts": [
+      "device-volume"
     ]
   }
 }

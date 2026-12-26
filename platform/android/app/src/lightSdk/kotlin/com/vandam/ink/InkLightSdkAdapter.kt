@@ -185,7 +185,7 @@ private class InkLightSdkAdapter(
             return
         }
         val valid = when (operation) {
-            VERSION_OPERATION, "preferences", "keyboard-options", "default-location" -> payload.isEmpty()
+            VERSION_OPERATION, "preferences", "keyboard-options", "default-location", OPEN_BLUETOOTH_OPERATION -> payload.isEmpty()
             PERMISSION_STATUS_OPERATION, REQUEST_PERMISSION_OPERATION ->
                 payload == CAMERA ||
                     payload == MICROPHONE ||
@@ -319,6 +319,11 @@ private class InkLightSdkAdapter(
         PERMISSION_STATUS_OPERATION -> permissionStatus(request.payload)
         REQUEST_PERMISSION_OPERATION -> requestPermission(request.payload)
         OPEN_DIALLER_OPERATION -> openDialler(request.payload)
+        OPEN_BLUETOOTH_OPERATION -> when (val response = authenticatedRequest(OPEN_BLUETOOTH_SETTINGS, UNIT_JSON)) {
+            is Response.Success -> NativeResult.Success("")
+            // A server which does not know the request says nothing about it.
+            is Response.Error -> response.failure("This version of LightOS cannot open its Bluetooth settings")
+        }
         else -> NativeResult.Failure(
             NativeErrorKind.PROTOCOL,
             "Unknown Light SDK operation: ${request.operation}",
@@ -411,7 +416,7 @@ private class InkLightSdkAdapter(
         else -> error("Unsupported permission: $permission")
     }
 
-    private fun Response.Error.failure(): NativeResult.Failure {
+    private fun Response.Error.failure(unexplained: String = "Light SDK request failed"): NativeResult.Failure {
         val kind = when (code) {
             INVALID_PARAMETERS -> NativeErrorKind.PROTOCOL
             NO_PERMISSION -> NativeErrorKind.PERMISSION_DENIED
@@ -419,7 +424,7 @@ private class InkLightSdkAdapter(
         }
         return NativeResult.Failure(
             kind,
-            message ?: "Light SDK request failed",
+            message ?: unexplained,
             kind == NativeErrorKind.UNAVAILABLE,
         )
     }
@@ -559,6 +564,7 @@ private class InkLightSdkAdapter(
         const val GET_KEYBOARD_OPTIONS = "GetKeyboardOptions"
         const val DEVICE_KEY_EVENT = "DeviceKeyEvent"
         const val OPEN_DIALLER = "OpenDialer"
+        const val OPEN_BLUETOOTH_SETTINGS = "OpenBluetoothSettings"
         const val SET_RINGTONE = "SetRingtone"
         const val GET_PERMISSION = "GetPermission"
         const val REQUEST_PERMISSION_COMPONENT = "RequestPermissionComponent"
@@ -571,6 +577,7 @@ private class InkLightSdkAdapter(
         const val PERMISSION_STATUS_OPERATION = "permission-status"
         const val REQUEST_PERMISSION_OPERATION = "request-permission"
         const val OPEN_DIALLER_OPERATION = "open-dialler"
+        const val OPEN_BLUETOOTH_OPERATION = "open-bluetooth-settings"
         const val CAMERA = "camera"
         const val MICROPHONE = "microphone"
         const val AUDIO_FILES = "audio-files"

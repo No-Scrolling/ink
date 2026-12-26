@@ -9,6 +9,7 @@ import android.text.TextWatcher
 import android.text.StaticLayout
 import android.text.Layout
 import android.text.Spanned
+import android.text.method.PasswordTransformationMethod
 import android.text.style.SuggestionSpan
 import android.os.Bundle
 import android.view.KeyEvent
@@ -32,6 +33,12 @@ import kotlin.math.roundToInt
 
 private const val SPELLING_ANNOTATE = "ing.noscroll.ink.spelling.annotate.v1"
 private const val MAX_EDITOR_LINES = 3
+
+// The order of Ink's `TextInputMode`.
+private const val TEXT = 0
+private const val NUMERIC = 1
+private const val PLAIN = 2
+private const val PASSWORD = 3
 
 internal fun createTextInputAdapter(
     activity: Activity,
@@ -57,7 +64,7 @@ private class SystemKeyboardAdapter(
     private val inputMethod = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
     private var active = false
     private var action = -1
-    private var numeric = false
+    private var mode = TEXT
     private var inputId = -1
     private var nativeText = ""
     private var nativeCursor = 0
@@ -102,7 +109,7 @@ private class SystemKeyboardAdapter(
         override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
             val connection = super.onCreateInputConnection(info) ?: return null
             if (info.extras == null) info.extras = Bundle()
-            info.extras.putBoolean(SPELLING_ANNOTATE, true)
+            info.extras.putBoolean(SPELLING_ANNOTATE, mode == TEXT)
             return object : InputConnectionWrapper(connection, false) {
                 override fun performPrivateCommand(action: String?, data: Bundle?): Boolean {
                     if (action == SPELLING_ANNOTATE) {
@@ -159,7 +166,7 @@ private class SystemKeyboardAdapter(
         editor.filters = arrayOf(InputFilter { source, start, end, _, _, _ ->
             val value = source.subSequence(start, end).toString()
             val filtered = (if (action == 0) value else value.replace('\n', ' ')).filter { char ->
-                if (numeric) char in '0'..'9' else !char.isISOControl() || (char == '\n' && action == 0)
+                if (mode == NUMERIC) char in '0'..'9' else !char.isISOControl() || (char == '\n' && action == 0)
             }
             if (filtered == value) null else filtered
         })
@@ -240,10 +247,10 @@ private class SystemKeyboardAdapter(
         onEdit(TextEdit.Update(payload.toString()))
     }
 
-    override fun sync(active: Boolean, action: Int, numeric: Boolean) {
+    override fun sync(active: Boolean, action: Int, mode: Int) {
         if (!active && !this.active) return
         val opening = active && !this.active
-        val changed = action != this.action || numeric != this.numeric
+        val changed = action != this.action || mode != this.mode
         this.active = active
         if (!active) {
             container.removeCallbacks(publish)
@@ -255,11 +262,13 @@ private class SystemKeyboardAdapter(
             return
         }
         this.action = action
-        this.numeric = numeric
+        this.mode = mode
         if (changed) {
             syncing = true
             editor.inputType = inputType()
             editor.setSingleLine(action != 0)
+            // A single line shows its text, whatever the input type.
+            if (mode == PASSWORD) editor.transformationMethod = PasswordTransformationMethod.getInstance()
             editor.typeface = typeface
             editor.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or when (action) {
                 0 -> EditorInfo.IME_FLAG_NO_ENTER_ACTION
@@ -353,9 +362,13 @@ private class SystemKeyboardAdapter(
         }
     }
 
-    private fun inputType(): Int = if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or
-        (if (action == 0) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0) or
-        InputType.TYPE_TEXT_FLAG_AUTO_CORRECT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+    private fun inputType(): Int = when (mode) {
+        NUMERIC -> InputType.TYPE_CLASS_NUMBER
+        PASSWORD -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        else -> InputType.TYPE_CLASS_TEXT or (if (action == 0) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0) or
+            if (mode == PLAIN) InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            else InputType.TYPE_TEXT_FLAG_AUTO_CORRECT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+    }
 
     override fun dismiss(): Boolean {
         if (!active) return false
@@ -377,7 +390,7 @@ private class SystemKeyboardAdapter(
 
     override fun pause() {
         publishEdit()
-        sync(false, action, numeric)
+        sync(false, action, mode)
         container.removeCallbacks(publish)
         editor.removeCallbacks(editorDrawn)
         editor.removeCallbacks(hideEditor)

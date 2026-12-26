@@ -50,6 +50,24 @@ function connectivityModule(send) {
   };
 }
 
+/** The page's own level, which it also changes with `ink:volume`, as a phone's buttons do. */
+function deviceVolumeModule(send) {
+  let volume = 1;
+  addEventListener("ink:volume", event => {
+    volume = Math.min(1, Math.max(0, Number(event.detail) || 0));
+    send({ type: "device-volume-changed", data: volume });
+  });
+  const read = async () => JSON.stringify(volume);
+  return {
+    watch: read,
+    unwatch: read,
+    set({ value }) {
+      dispatchEvent(new CustomEvent("ink:volume", { detail: value }));
+      return read();
+    },
+  };
+}
+
 export function createModules({ namespace, emit, send, storeMediaPreview, playbackClock, captureState, audioAnalysis, app }) {
   const capture = audioCaptureModule({ namespace, emit, captureState, audioAnalysis });
   const player = audioModule({ emit, playbackClock, recordings: capture.recordings });
@@ -97,6 +115,7 @@ export function createModules({ namespace, emit, send, storeMediaPreview, playba
     permissions: permissionsModule(),
     location: locationModule(),
     connectivity: connectivityModule(send),
+    "device-volume": deviceVolumeModule(send),
     interaction: {
       async haptic() { return "null"; },
     },

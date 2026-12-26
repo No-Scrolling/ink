@@ -22,6 +22,7 @@ internal class AudioContracts(private val instrumentation: Instrumentation) {
 
     fun run(test: (String, () -> Unit) -> Unit) {
         test("audio state coalesces changes and sends the queue only when it changes", ::queueUpdates)
+        test("audio takes a new queue around the item which plays", ::updatedQueue)
         test("detached audio outlives its activity and keeps a long queue", ::detachedQueue)
         test("detached audio plays after Android stops its idle service", ::stoppedService)
         test("audio restores queues saved by earlier versions", ::savedQueues)
@@ -67,17 +68,20 @@ internal class AudioContracts(private val instrumentation: Instrumentation) {
             check(setDrained.none { it.second.has("queue") }) { "setQueue echoed its queue" }
             check(set.single().second.getInt("queueRevision") > revision) { "setQueue kept queue revision $revision" }
             revision = set.single().second.getInt("queueRevision")
-            revision = edit("add", JSONObject().put("item", item("four")), listOf("one", "two", "three", "four"), revision)
+            revision = edit("add", JSONObject().put("items", JSONArray(listOf(item("four")))), listOf("one", "two", "three", "four"), revision)
             revision = edit("move", JSONObject().put("id", "four").put("index", 0), listOf("four", "one", "two", "three"), revision)
             revision = edit("replace", JSONObject().put("id", "four").put("item", item("four").put("title", "Renamed")), listOf("four", "one", "two", "three"), revision)
             equal("Renamed", audio.state().getJSONArray("queue").getJSONObject(0).getString("title"))
             revision = edit("remove", JSONObject().put("id", "four"), listOf("one", "two", "three"), revision)
-            for ((operation, payload) in listOf("add" to JSONObject().put("item", item("one")), "remove" to JSONObject().put("id", "none"),
+            for ((operation, payload) in listOf("add" to JSONObject().put("items", JSONArray(listOf(item("one")))), "remove" to JSONObject().put("id", "none"),
                     "move" to JSONObject().put("id", "one").put("index", 3))) {
                 val result = audio.attempt(operation, payload)
                 check(result is NativeResult.Failure && result.kind == NativeErrorKind.PROTOCOL) { "$operation accepted $payload" }
             }
             equal(listOf("one", "two", "three"), ids(audio.state()))
+
+            val (quieter, _) = command("setVolume", JSONObject().put("value", 0.25))
+            equal(0.25, quieter.single().second.getDouble("volume"))
 
             val (shuffled, _) = command("setShuffle", JSONObject().put("value", true))
             equal(1, shuffled.size)
@@ -116,6 +120,40 @@ internal class AudioContracts(private val instrumentation: Instrumentation) {
                 equal(false, value.has("queue"))
             }
         }
+    }
+
+    private fun updatedQueue() = AudioHarness(instrumentation, "update-contract").use { audio ->
+        fun items(vararg ids: String) = JSONObject().put("items", JSONArray(ids.map { item(it) }))
+        fun playing(id: String) = audio.eventually("plays $id") { it.getString("id") == id && it.getString("status") == "playing" }
+        audio.setQueue(item("a"), item("b"), item("c"), item("d"), start = 1, position = 5000)
+        audio.execute("play")
+        playing("b")
+        // The item which plays goes on wherever it is now, and the sender is not sent its own queue.
+        val before = instrumentation.onMain { audio.sent.size }
+        audio.execute("updateQueue", items("d", "x", "b", "c"))
+        val states = audio.since(before).map { it.second }
+        check(states.none { it.has("queue") || it.getString("status") != "playing" }) { "The queue interrupted what plays: $states" }
+        audio.state().let {
+            equal(listOf("d", "x", "b", "c"), ids(it))
+            equal(2, it.getInt("index"))
+            check(it.getLong("positionMs") in 5000..9000) { "Moved to ${it.getLong("positionMs")}" }
+        }
+        // Without it, the first left of those that came next plays from its start.
+        audio.execute("updateQueue", items("c", "x", "d"))
+        equal(0, playing("c").getInt("index"))
+        check(audio.state().getLong("positionMs") < 4000)
+        // Several items go in together, after the one which plays.
+        audio.execute("add", items("e", "f").put("at", "next"))
+        equal(listOf("c", "e", "f", "x", "d"), ids(audio.state()))
+        // Nothing that came next is left, so playback stops.
+        audio.execute("updateQueue", items("n"))
+        audio.state().let {
+            equal("n", it.getString("id"))
+            equal(false, it.getBoolean("playWhenReady"))
+        }
+        // An unusable queue changes nothing.
+        for (payload in listOf(items(), items("a", "a"))) check(audio.attempt("updateQueue", payload) is NativeResult.Failure)
+        equal(listOf("n"), ids(audio.state()))
     }
 
     private fun detachedQueue() {

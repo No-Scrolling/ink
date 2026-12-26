@@ -5,7 +5,7 @@ import { NativeError } from "../../packages/ink/src/native";
 const item = { id: "episode-1", src: "https://example.com/episode.mp3", title: "Episode 1", artist: "", album: "", artwork: "" };
 const state = {
   ...item, ready: true, status: "paused", index: 0, queue: [item], queueRevision: 0,
-  positionMs: 0, durationMs: 120_000, speed: 1, shuffle: false, repeat: "off", silenceSavedMs: 0,
+  positionMs: 0, durationMs: 120_000, speed: 1, volume: 1, shuffle: false, repeat: "off", silenceSavedMs: 0,
 };
 
 test("audio state preserves content URIs in the current item and queue", () => {

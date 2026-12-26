@@ -64,9 +64,6 @@ export default function Notifications() {
       <Button onPress={() => command.run(() => notifications.cancel("example-reminder"))}>
         Cancel Reminder
       </Button>
-      <Button onPress={() => command.run(lightos.requestExactPermission)}>
-        Allow Exact Reminders
-      </Button>
       <Button
         onPress={() =>
           command.run(() =>
@@ -83,6 +80,22 @@ export default function Notifications() {
         }
       >
         Exact in 15 Seconds
+      </Button>
+      <Button
+        onPress={() =>
+          command.run(() =>
+            notifications.schedule({
+              id: "example-alert",
+              title: "Ink alert",
+              body: "Dismiss this alert in the app.",
+              at: Date.now() + 15_000,
+              href: "/modules/notifications/alert",
+              alert: true,
+            }),
+          )
+        }
+      >
+        Alert in 15 Seconds
       </Button>
       {params.source !== undefined && <Field label="Route source">{params.source}</Field>}
       {command.status === "error" && <Field label="Error">{command.error.message}</Field>}

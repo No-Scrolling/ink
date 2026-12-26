@@ -467,6 +467,25 @@ pub enum TextInputAction {
     Done,
 }
 
+#[cfg(feature = "text-input")]
+const PASSWORD_DOT: &str = "•";
+
+/// What a field draws in place of its value, one dot for each character of a password.
+#[cfg(feature = "text-input")]
+fn shown_input(value: &str, mode: TextInputMode) -> std::borrow::Cow<'_, str> {
+    if sets!("inputMode") && mode == TextInputMode::Password { PASSWORD_DOT.repeat(value.chars().count()).into() } else { value.into() }
+}
+
+/// What a text field takes. Hosts read it as this number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextInputMode {
+    #[default]
+    Text,
+    Numeric,
+    Plain,
+    Password,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     CanvasRange { id: usize },
@@ -856,7 +875,7 @@ enum NodeKind {
         state: StateId,
         action: TextInputAction,
         auto_focus: bool,
-        numeric: bool,
+        mode: TextInputMode,
         prefix: String,
         suffix: String,
         clear: Mask,
@@ -1054,7 +1073,7 @@ impl Node {
         state: StateId,
         action: TextInputAction,
         auto_focus: bool,
-        numeric: bool,
+        mode: TextInputMode,
         prefix: String,
         suffix: String,
         clear: Mask,
@@ -1066,7 +1085,7 @@ impl Node {
                 state,
                 action,
                 auto_focus,
-                numeric,
+                mode,
                 prefix,
                 suffix,
                 clear,
@@ -1473,6 +1492,7 @@ struct TextInputLayout {
     node: NodeIdentity,
     state: StateId,
     action: TextInputAction,
+    mode: TextInputMode,
     text_run: usize,
     hit_rect: Rect,
     rect: Rect,
@@ -2973,9 +2993,14 @@ impl Engine {
             let (start, end) = lines[line.min(lines.len() - 1)];
             start + self.text_cursor_for_offset(&value[start..end], font_size, (x - input.text_rect.x).max(0.0))
         } else {
+            let shown = shown_input(value, input.mode);
             let target = (x - input.text_rect.x + input.scroll_offset)
-                .clamp(0.0, self.text_width(value, font_size));
-            self.text_cursor_for_offset(value, font_size, target)
+                .clamp(0.0, self.text_width(&shown, font_size));
+            let cursor = self.text_cursor_for_offset(&shown, font_size, target);
+            if input.mode == TextInputMode::Password {
+                let characters = cursor / PASSWORD_DOT.len();
+                value.char_indices().nth(characters).map_or(value.len(), |(index, _)| index)
+            } else { cursor }
         };
         let changed = self.focused_input != Some(input.state)
             || self.focused_input_action != input.action
@@ -3202,7 +3227,7 @@ impl Engine {
     pub fn text_input_context(&self) -> String { String::new() }
 
     #[cfg(not(feature = "text-input"))]
-    pub fn text_input_numeric(&self) -> bool { false }
+    pub fn text_input_mode(&self) -> TextInputMode { TextInputMode::Text }
 
     #[cfg(not(feature = "text-input"))]
     fn apply_editor_update(&mut self, _payload: &str) -> bool { false }
@@ -3219,17 +3244,17 @@ impl Engine {
     }
 
     #[cfg(feature = "text-input")]
-    pub fn text_input_numeric(&self) -> bool {
+    pub fn text_input_mode(&self) -> TextInputMode {
         self.focused_input
-            .and_then(|state| self.text_input_numeric_for(state))
-            .unwrap_or(false)
+            .and_then(|state| self.text_input_mode_for(state))
+            .unwrap_or_default()
     }
 
     #[cfg(feature = "text-input")]
-    fn text_input_numeric_for(&self, state: StateId) -> Option<bool> {
+    fn text_input_mode_for(&self, state: StateId) -> Option<TextInputMode> {
         match &*self.text_input_node(state)?.kind {
             #[cfg(feature = "text-input")]
-            NodeKind::TextInput { numeric, .. } => Some(*numeric),
+            NodeKind::TextInput { mode, .. } => Some(*mode),
             _ => None,
         }
     }
@@ -4266,8 +4291,8 @@ impl Engine {
                     let size = self.measure(child, Rect { width, ..rect });
                     let child_rect = Rect { x, y: rect.y + (rect.height - size.height) / 2.0, width, height: size.height };
                     #[cfg(feature = "text-input")]
-                    if let NodeKind::TextInput { placeholder, state, action, prefix, suffix, clear, .. } = &*child.kind {
-                        self.layout_text_input(placeholder, *state, *action, prefix, suffix, clear,
+                    if let NodeKind::TextInput { placeholder, state, action, mode, prefix, suffix, clear, .. } = &*child.kind {
+                        self.layout_text_input(placeholder, *state, *action, *mode, prefix, suffix, clear,
                             Rect { width: width + side + gap, ..child_rect }, side + gap);
                         continue;
                     }
@@ -4659,11 +4684,12 @@ impl Engine {
                 placeholder,
                 state,
                 action,
+                mode,
                 prefix,
                 suffix,
                 clear,
                 ..
-            } => self.layout_text_input(placeholder, *state, *action, prefix, suffix, clear, rect, 0.0),
+            } => self.layout_text_input(placeholder, *state, *action, *mode, prefix, suffix, clear, rect, 0.0),
             NodeKind::Button {
                 label,
                 icon,
@@ -5742,7 +5768,7 @@ impl Engine {
         });
         self.text_inputs.push(TextInputLayout {
             node: self.layout_owner,
-            state, action: TextInputAction::Return, text_run, rect, text_rect: viewport,
+            state, action: TextInputAction::Return, mode: TextInputMode::Text, text_run, rect, text_rect: viewport,
             hit_rect: Rect { width: (rect.width - trailing_width).max(0.0), ..rect }.intersection(self.clip),
             scroll_offset, scroll_max, scrolling: self.scrolling,
         });
@@ -5755,6 +5781,7 @@ impl Engine {
         placeholder: &str,
         state: StateId,
         action: TextInputAction,
+        mode: TextInputMode,
         prefix: &str,
         suffix: &str,
         clear: &Mask,
@@ -5797,10 +5824,11 @@ impl Engine {
             _ => String::new(),
         };
         let showing_placeholder = value.is_empty();
+        let shown = shown_input(&value, mode);
         let text = if showing_placeholder {
             placeholder
         } else {
-            &value
+            &shown
         };
         let text_height = (rect.height - self.scaled(TEXT_INPUT_BOTTOM_PADDING)).max(0.0);
         let font_size = self.scaled_font(TEXT_INPUT_TEXT_SIZE);
@@ -5868,6 +5896,7 @@ impl Engine {
             node: self.layout_owner,
             state,
             action,
+            mode,
             text_run,
             hit_rect: Rect {
                 width: (rect.width - suffix_width - trailing_width - clear_button_width).max(0.0),

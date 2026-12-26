@@ -22,7 +22,7 @@ use super::CameraPreviewKind;
 #[cfg(any(feature = "ui-playing", feature = "video"))]
 use super::ProgressStyle;
 #[cfg(feature = "text-input")]
-use super::{StateId, StateValue, TextInputAction};
+use super::{StateId, StateValue, TextInputAction, TextInputMode};
 
 pub use ink_protocol::ReactCommit;
 use ink_protocol::{HostKind, Operation, Prop, Props, Value as Json};
@@ -1423,12 +1423,15 @@ impl ReactTree {
                     "done" => TextInputAction::Done,
                     value => bail!("unsupported input action {value}"),
                 };
-                let numeric = match string(props, prop!("inputMode")).unwrap_or("text") {
-                    "text" => false,
-                    "numeric" => true,
+                let mode = match string(props, prop!("inputMode")).unwrap_or("text") {
+                    "text" => TextInputMode::Text,
+                    "numeric" => TextInputMode::Numeric,
+                    "plain" => TextInputMode::Plain,
+                    "password" => TextInputMode::Password,
                     value => bail!("unsupported input mode {value}"),
                 };
-                ensure!(!numeric || action != TextInputAction::Return, "numeric inputs require a search or done action");
+                ensure!(action != TextInputAction::Return || !matches!(mode, TextInputMode::Numeric | TextInputMode::Password),
+                    "numeric and password inputs require a search or done action");
                 Node::text_input(
                     string(props, prop!("placeholder")).unwrap_or(""),
                     self.inputs
@@ -1437,7 +1440,7 @@ impl ReactTree {
                         .state,
                     action,
                     props.flag(prop!("autoFocus"), false),
-                    numeric,
+                    mode,
                     string(props, prop!("prefix")).unwrap_or("").to_owned(),
                     string(props, prop!("suffix")).unwrap_or("").to_owned(),
                     self.icon("close")?,

@@ -75,6 +75,8 @@ internal class InkActivityBindings(
     private val downloadsAdapter get() = downloads ?: createDownloadsAdapter(activity, { controller, value -> runtime.updateController(controller, value) }).also { downloads = it }
     private var connectivityInstance: ConnectivityAdapter? = null
     private val connectivityAdapter get() = connectivityInstance ?: ConnectivityAdapter(activity, { runtime.send(it) }).also { connectivityInstance = it }
+    private var deviceVolumeInstance: DeviceVolumeAdapter? = null
+    private val deviceVolumeAdapter get() = deviceVolumeInstance ?: DeviceVolumeAdapter(activity, { runtime.send(it) }).also { deviceVolumeInstance = it }
     private var connections: NativeAdapter? = null
     private val textInputAdapter: TextInputAdapter?
     private val notificationsAdapter: NotificationsAdapter?
@@ -143,6 +145,7 @@ internal class InkActivityBindings(
         "vibration" -> vibrationAdapter ?: disabledVibration()
         "contacts" -> contactsAdapter ?: disabledContacts()
         "connectivity" -> if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter else null
+        "device-volume" -> if (BuildConfig.INK_DEVICE_VOLUME_ENABLED) deviceVolumeAdapter else null
         "connections" -> connections ?: createConnectionsAdapter(activity, { runtime.send(it) }).also { connections = it } ?: disabledConnections()
         "tool-manager" -> toolManagerAdapter ?: disabledToolManager()
         "files" -> filesAdapter ?: disabledFiles()
@@ -189,6 +192,7 @@ internal class InkActivityBindings(
         connections = null
         networkAdapter?.reset()
         if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter.reset()
+        if (BuildConfig.INK_DEVICE_VOLUME_ENABLED) deviceVolumeInstance?.reset()
         overlaysAdapter?.stop()
     }
 
@@ -210,6 +214,7 @@ internal class InkActivityBindings(
         overlaysAdapter?.resume()
         if (BuildConfig.INK_EXTERNAL_ENABLED) externalAdapter.onResume()
         if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter.start()
+        if (BuildConfig.INK_DEVICE_VOLUME_ENABLED) deviceVolumeInstance?.start()
         filesAdapter?.resume()
         mapsAdapter?.resume()
         videoAdapter?.resume()
@@ -237,6 +242,7 @@ internal class InkActivityBindings(
         textInputAdapter?.pause()
         if (BuildConfig.INK_EXTERNAL_ENABLED) externalAdapter.onPause()
         if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter.stop()
+        if (BuildConfig.INK_DEVICE_VOLUME_ENABLED) deviceVolumeInstance?.stop()
         mapsAdapter?.pause()
         videoAdapter?.pause()
         audioAdapter?.pause()
@@ -273,7 +279,7 @@ internal class InkActivityBindings(
     private fun syncTextInput() {
         if (!BuildConfig.INK_TEXT_INPUT_ENABLED || engineHandle == 0L) return
         val state = InkNative.nativeTextInputState(engineHandle)
-        textInputAdapter?.sync(state and 1 != 0, state ushr 2, state and 2 != 0)
+        textInputAdapter?.sync(state and 1 != 0, state ushr 3, state ushr 1 and 3)
         textInputAdapter?.syncContext(InkNative.nativeTextInputContext(engineHandle))
     }
 
@@ -433,6 +439,7 @@ internal class InkActivityBindings(
         if (BuildConfig.INK_EXTERNAL_ENABLED) externalAdapter.close()
         if (BuildConfig.INK_AUTH_ENABLED) authAdapter.close()
         if (BuildConfig.INK_CONNECTIVITY_ENABLED) connectivityAdapter.close()
+        if (BuildConfig.INK_DEVICE_VOLUME_ENABLED) deviceVolumeInstance?.close()
         downloadsAdapter?.stop()
     }
 

@@ -10,7 +10,7 @@ const repository = resolve(import.meta.dir, "../..");
 interface App { imports?: string; code?: string; action?: string; element?: string }
 const network = ["ACCESS_NETWORK_STATE", "INTERNET"];
 const notify = { imports: 'import { notifications } from "@ink/notifications";' }, note = '{ id: "a", title: "a", body: "a" }';
-const reminder = ["POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED"], exactReminder = [...reminder, "SCHEDULE_EXACT_ALARM"];
+const reminder = ["POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED"], exactReminder = [...reminder, "USE_EXACT_ALARM"];
 const locate = { imports: 'import { location } from "@ink/location";' }, positions = ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"];
 const tracking = [...positions, "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_LOCATION", "POST_NOTIFICATIONS"];
 const pick = { imports: 'import { MediaPicker } from "@ink/files/media";' }, library = { imports: 'import { mediaLibrary } from "@ink/files/library";' };
@@ -60,9 +60,8 @@ const cases: Record<string, App & { permissions: string[] }> = {
   "a reminder with options from elsewhere": {
     ...notify, code: "function remind(options: object) { return notifications.schedule({ id: \"a\", title: \"a\", body: \"a\", at: 1, ...options }); }", action: "void remind({}); void remind({ exact: true });", permissions: exactReminder,
   },
-  "a reminder that asks for exact alarms": {
-    imports: `${notify.imports}\nimport { lightos } from "@ink/lightos";`, action: `void lightos.requestExactPermission(); void notifications.schedule({ ...${note}, at: 1 });`, permissions: exactReminder,
-  },
+  "an alert": { ...notify, action: `void notifications.schedule({ ...${note}, at: Date.now() + 1e5, href: "/", alert: true });`, permissions: exactReminder },
+  "a reminder that is not an alert": { ...notify, action: `void notifications.schedule({ ...${note}, at: Date.now() + 1e5, alert: false });`, permissions: reminder },
   "a reminder that is never set": { ...notify, code: "export function remind() { return notifications.schedule({ id: \"a\", title: \"a\", body: \"a\", at: 1, exact: true }); }", action: `void notifications.show(${note});`, permissions: ["POST_NOTIFICATIONS"] },
   "notifications passed on whole": { ...notify, action: "console.log(notifications);", permissions: exactReminder },
 
@@ -158,6 +157,12 @@ test.concurrent("loading a package on demand brings what importing it does", asy
   expect(onDemand.capabilities).toEqual(imported.capabilities);
   // Neither opens a browser nor shares anything.
   expect(onDemand.capabilities).not.toContain("external");
+}, 120_000);
+
+test.concurrent("only an app with alerts lets LightOS open it", async () => {
+  const names = ["an alert", "a reminder that comes from data", "an exact reminder", "a reminder", "a reminder that is not an alert"];
+  const built = await Promise.all(names.map(released));
+  expect(built.map(({ capabilities }) => capabilities.includes("notifications-alerts"))).toEqual([true, true, false, false, false]);
 }, 120_000);
 
 test.concurrent("each permission has the features that need it as its reason", async () => {

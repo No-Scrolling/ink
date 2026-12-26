@@ -38,8 +38,6 @@ Photo and video checks and requests use LightOS when the connected Light SDK ser
 
 Contact checks and requests use LightOS when the connected Light SDK server is 0.2.7 or later. Older servers and unreadable versions use Android.
 
-Exact reminders use `lightos.canScheduleExact()` and `lightos.requestExactPermission()`. See [Notifications](/notifications#exact-reminders).
-
 ## Read preferences
 
 Read haptic and keyboard settings:
@@ -71,6 +69,16 @@ await lightos.openDialler({ phoneNumber });
 ```
 
 A successful response means LightOS accepted the request. Services can report unavailable, denied or blocked-by-host outcomes. Android permission does not override LightOS restrictions.
+
+## Open Bluetooth settings
+
+```ts
+import { lightos } from "@ink/lightos";
+
+await lightos.openBluetoothSettings();
+```
+
+This opens the LightOS screen for pairing headphones and speakers. It needs a LightOS version with Light SDK server 0.4.7 or later, and rejects as unavailable on older versions.
 
 ## Check the LightOS version
 

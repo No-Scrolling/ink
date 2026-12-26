@@ -114,7 +114,7 @@ internal class InkAudioService : Service() {
             Icon.createWithResource("android", icon), title, pending(session, operation)).build()
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(session.tags.title)
+            .setContentTitle(session.title)
             .setContentText(session.tags.artist)
             .setLargeIcon(session.tags.artwork)
             .setCategory(Notification.CATEGORY_TRANSPORT)

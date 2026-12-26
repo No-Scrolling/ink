@@ -477,7 +477,7 @@ pub extern "C" fn ink_remove_playback_clock(controller: f64) {
     })
 }
 
-/// Text input state: bit 0 active, bit 1 numeric, bits 2+ the keyboard action.
+/// Text input state: bit 0 active, bits 1 and 2 the input mode, bits 3 and 4 the keyboard action.
 #[unsafe(no_mangle)]
 pub extern "C" fn ink_text_input_state() -> i32 {
     HOST.with_borrow(|host| {
@@ -488,12 +488,12 @@ pub extern "C" fn ink_text_input_state() -> i32 {
                 TextInputAction::Search => 1,
                 TextInputAction::Done => 2,
             };
-            // Bit 4: the field has onSubmit, so a hardware Enter submits even where Return adds lines.
+            // Bit 5: the field has onSubmit, so a hardware Enter submits even where Return adds lines.
             let submits = host.tree.submit_event(engine).is_some();
             i32::from(engine.text_input_active())
-                | i32::from(engine.text_input_numeric()) << 1
-                | action << 2
-                | i32::from(submits) << 4
+                | (engine.text_input_mode() as i32) << 1
+                | action << 3
+                | i32::from(submits) << 5
         })
     })
 }

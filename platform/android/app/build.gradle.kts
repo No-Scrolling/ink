@@ -108,7 +108,7 @@ val inkUsesBackground = inkUses("background")
 val inkUsesConnectionsForeground = inkUses("connections-foreground")
 val inkUsesNotifications = inkUses("notifications")
 val inkUsesScheduledNotifications = inkUses("notifications-schedule")
-val inkUsesExactNotifications = inkUses("notifications-exact")
+val inkUsesAlerts = inkUses("notifications-alerts")
 val inkUsesOverlays = inkUses("overlays")
 val inkUsesApplicationOverlays = inkUses("overlays-application")
 val inkUsesAccessibilityOverlays = inkUses("overlays-accessibility-service")
@@ -143,7 +143,7 @@ val inkAppAddsViews = rootProject.findProject(":app-native")?.projectDir?.walkTo
 // Apps that place views of their own over Ink keep a SurfaceView; others render into the window's own surface.
 val inkUsesWindowSurface = !inkAppAddsViews
 val inkAuthRedirectUri = providers.gradleProperty("inkAuthRedirectUri").orElse("")
-val inkLightSdkVersion = "0.2.7"
+val inkLightSdkVersion = "0.4.8"
 val inkCapabilityFingerprint = inkCapabilities.map { it.sorted().joinToString(",") }
 val inkPermissions = inkCapabilities.get().flatMap { name ->
     val declaration = inkCapabilityCatalogue[name] as Map<*, *>
@@ -178,7 +178,7 @@ val generateInkPermissionManifest by tasks.registering {
         listOf(
             inkUsesNotifications.get(),
             inkUsesScheduledNotifications.get(),
-            inkUsesExactNotifications.get(),
+            inkUsesAlerts.get(),
             inkUsesLocationTracking.get(),
             inkUsesLightSdkRingtone.get(),
             inkUsesLightSdkPush.get(),
@@ -284,11 +284,16 @@ val generateInkPermissionManifest by tasks.registering {
                 appendLine("        <receiver android:name=\"com.vandam.ink.InkNotificationBootReceiver\" android:exported=\"true\">")
                 appendLine("            <intent-filter>")
                 appendLine("                <action android:name=\"android.intent.action.BOOT_COMPLETED\" />")
-                if (inkUsesExactNotifications.get()) {
-                    appendLine("                <action android:name=\"android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED\" />")
+                if (inkUsesAlerts.get()) {
+                    appendLine("                <action android:name=\"android.intent.action.MY_PACKAGE_REPLACED\" />")
                 }
                 appendLine("            </intent-filter>")
                 appendLine("        </receiver>")
+            }
+            if (inkUsesAlerts.get()) {
+                // LightOS looks for the first, and opens the second when an alert arrives.
+                appendLine("        <meta-data android:name=\"com.thelightphone.sdk.CAPABILITY_ALERTS\" android:value=\"true\" />")
+                appendLine("        <activity-alias android:name=\"com.thelightphone.sdk.LightActivity\" android:exported=\"true\" android:targetActivity=\".MainActivity\" />")
             }
             if (inkUsesToolManager.get()) {
                 appendLine("        <provider android:name=\"com.vandam.ink.InkToolManagerProvider\" android:authorities=\"${inkApplicationId.get()}.lightfileprovider\" android:exported=\"true\">")
@@ -339,7 +344,7 @@ android {
             buildConfigField("boolean", "INK_DRAW_$constant", (name in inkFormats("drawnFormats").get()).toString())
             buildConfigField("boolean", "INK_SCAN_$constant", (name in inkFormats("scannedFormats").get()).toString())
         }
-        for (name in listOf("auth", "clipboard", "connectivity", "image", "secure-store")) {
+        for (name in listOf("auth", "clipboard", "connectivity", "device-volume", "image", "secure-store")) {
             buildConfigField("boolean", "INK_${name.uppercase().replace('-', '_')}_ENABLED", inkUses(name).get().toString())
         }
         // @ink/auth signs in through the external window.
@@ -355,6 +360,7 @@ android {
         buildConfigField("boolean", "INK_CONNECTIONS_FOREGROUND", inkUsesConnectionsForeground.get().toString())
         buildConfigField("boolean", "INK_FILE_IMAGES_ENABLED", inkUses("file-images").get().toString())
         buildConfigField("boolean", "INK_OVERLAY_APPLICATION", inkUsesApplicationOverlays.get().toString())
+        buildConfigField("boolean", "INK_ALERTS_ENABLED", inkUsesAlerts.get().toString())
         buildConfigField("boolean", "INK_ACCESSIBILITY_KEYS", inkAppAccessibility.toString())
         applicationId = inkApplicationId.get()
         minSdk = 34
@@ -718,7 +724,7 @@ tasks.configureEach {
 
 dependencies {
     if (inkUsesToolManager.get()) {
-        implementation("com.thelightphone.toolmanager:client-android:0.0.17")
+        implementation("com.github.lightphone.light-tool-manager:client-android:v0.0.25")
     }
     rootProject.findProject(":app-native")?.let { implementation(project(it.path)) }
     if (inkUsesMaps.get()) {

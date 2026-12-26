@@ -76,7 +76,7 @@ impl Engine {
         let horizontal = if input.action == TextInputAction::Return { 0.0 } else { input.scroll_offset };
         let vertical = if input.action == TextInputAction::Return { input.scroll_offset } else { 0.0 };
         let scrolled = if input.scrolling { self.scroll_origin - self.scroll_offset } else { 0.0 };
-        let x = input.text_rect.x + self.text_width(&text[start..cursor], font_size) - horizontal;
+        let x = input.text_rect.x + self.text_width(&shown_input(&text[start..cursor], input.mode), font_size) - horizontal;
         // Match Android's EditText cursor, measured on the Light Phone III: 2 dp wide, starting
         // 2/3 dp before the insertion point, centred on the line and 0.98 × the font height tall.
         let width = (self.scaled(2.0) * 3.0 / 2.55).round().max(1.0);
@@ -116,7 +116,7 @@ impl Engine {
             if value.chars().any(|ch| {
                 ch.is_control()
                     && !(ch == '\n' && self.focused_input_action == TextInputAction::Return)
-            }) || (self.text_input_numeric() && !value.bytes().all(|byte| byte.is_ascii_digit()))
+            }) || (self.text_input_mode() == TextInputMode::Numeric && !value.bytes().all(|byte| byte.is_ascii_digit()))
             {
                 return false;
             }
