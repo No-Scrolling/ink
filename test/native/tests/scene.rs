@@ -535,6 +535,31 @@ fn native_editor_rejects_a_cursor_inside_a_surrogate_pair_without_mutating_text(
     assert_eq!(context["cursor"], 2);
 }
 
+#[test]
+fn a_password_draws_dots_and_keeps_the_cursor_on_its_characters() {
+    let mut app = SceneApp::new("input");
+    app.pump_until(|app| !app.engine.text_input_context().is_empty());
+    let (_, x, y) = app.visible_label("Password");
+    app.engine.pointer_down(1, x, y);
+    app.engine.pointer_up(1, x, y);
+    assert_eq!(app.engine.text_input_mode(), ink_core::TextInputMode::Password);
+    assert!(edit(&mut app, "aé🙂b", 5));
+    assert!(app.labels().contains(&"••••".into()));
+    assert!(!app.labels().iter().any(|label| label.contains("é")));
+    let caret = app.engine.text_input_caret().unwrap();
+    // A tap past the text puts the cursor after the last character, and one on its left before the first.
+    app.engine.pointer_down(1, caret.x + 60.0, y);
+    app.engine.pointer_up(1, caret.x + 60.0, y);
+    let cursor = |app: &SceneApp| serde_json::from_str::<serde_json::Value>(&app.engine.text_input_context()).unwrap()["cursor"].clone();
+    assert_eq!(cursor(&app), 5);
+    let (run, end) = (app.engine.scene().text.iter().find(|run| &*run.text == "••••").unwrap().rect, caret.x);
+    let dot = (end - run.x) / 4.0;
+    app.engine.pointer_down(1, run.x + dot * 3.0, y);
+    app.engine.pointer_up(1, run.x + dot * 3.0, y);
+    // Three characters in, of which the last takes two UTF-16 units.
+    assert_eq!(cursor(&app), 4);
+}
+
 fn gestures() -> SceneApp {
     let mut app = SceneApp::new("gestures");
     app.engine.set_viewport_scale(1.0);

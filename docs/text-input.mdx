@@ -109,6 +109,42 @@ import { check } from "ink/icons";
 </div>
 </div>
 
+## Usernames and passwords
+
+<div className="pattern-example">
+<div>
+
+<p>By default, the keyboard starts sentences with a capital and corrects spelling.</p>
+
+<p>Use <code>inputMode="plain"</code> to keep text as typed, for usernames, email addresses and codes.</p>
+
+<p>Use <code>inputMode="password"</code> to also show dots in place of the text. It takes a single line, so it does not support <code>action="return"</code>.</p>
+
+```tsx
+<Screen title="Sign in">
+  <TextInput
+    value={email}
+    onChange={setEmail}
+    placeholder="Email"
+    inputMode="plain"
+    action="done"
+  />
+  <TextInput
+    value={password}
+    onChange={setPassword}
+    placeholder="Password"
+    inputMode="password"
+    action="done"
+  />
+</Screen>
+```
+
+</div>
+<div className="pattern-preview">
+<img src="/images/patterns/input-password.png" alt="Sign-in form with an email address and a password shown as dots." width="1080" height="1240" />
+</div>
+</div>
+
 ## Prefix and suffix
 
 <div className="pattern-example">

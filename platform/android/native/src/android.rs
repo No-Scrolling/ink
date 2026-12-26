@@ -1387,10 +1387,10 @@ pub extern "system" fn Java_com_vandam_ink_InkNative_nativeCall(
                 TextInputAction::Search => 1,
                 TextInputAction::Done => 2,
             };
-            // Match syncTextInput: active, numeric, then the keyboard action.
+            // Match syncTextInput: active, two bits of input mode, then the keyboard action.
             return jlong::from(engine.engine.text_input_active())
-                | (jlong::from(engine.engine.text_input_numeric()) << 1)
-                | (action << 2);
+                | ((engine.engine.text_input_mode() as jlong) << 1)
+                | (action << 3);
         }
         #[cfg(feature = "image")]
         18 => {

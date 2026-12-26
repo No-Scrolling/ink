@@ -273,7 +273,7 @@ internal class InkActivityBindings(
     private fun syncTextInput() {
         if (!BuildConfig.INK_TEXT_INPUT_ENABLED || engineHandle == 0L) return
         val state = InkNative.nativeTextInputState(engineHandle)
-        textInputAdapter?.sync(state and 1 != 0, state ushr 2, state and 2 != 0)
+        textInputAdapter?.sync(state and 1 != 0, state ushr 3, state ushr 1 and 3)
         textInputAdapter?.syncContext(InkNative.nativeTextInputContext(engineHandle))
     }
 
