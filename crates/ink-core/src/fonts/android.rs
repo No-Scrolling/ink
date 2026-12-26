@@ -89,29 +89,27 @@ pub(super) struct SystemFamily {
     regular: Face,
     data: &'static [u8],
     font: Font<'static>,
-    light: OnceLock<Option<Font<'static>>>,
+    /// Faces of the other weights, by slot. The regular slot stays empty.
+    lighter: [OnceLock<Option<Font<'static>>>; PRIMARY_FACES],
 }
 
 impl SystemFamily {
     pub(super) fn load() -> Self {
         [Face::of('a', FontWeight::Regular), Face { path: FALLBACK.to_owned(), index: 0, variable: false }].into_iter()
             .filter(|face| !face.variable)
-            .find_map(|regular| regular.open().map(|(data, font)| Self { regular, data, font, light: OnceLock::new() }))
+            .find_map(|regular| regular.open().map(|(data, font)| Self { regular, data, font, lighter: Default::default() }))
             .expect("no usable system font")
     }
 
     /// The face for `weight` and its font index. A weight without a face of its own that opens
     /// uses the regular face, which keeps the family's metrics.
     pub(super) fn face(&'static self, weight: FontWeight) -> (usize, &'static Font<'static>) {
-        let light = || self.light.get_or_init(|| {
-            let light = Face::of('a', weight);
-            if self.regular.path.as_c_str() == FALLBACK || light.variable || light == self.regular { return None; }
-            Some(light.open()?.1)
-        });
-        match weight {
-            FontWeight::Regular => None,
-            FontWeight::Light => light().as_ref(),
-        }.map_or((0, &self.font), |font| (weight.slot(), font))
+        if weight == FontWeight::Regular { return (0, &self.font); }
+        self.lighter[weight.slot()].get_or_init(|| {
+            let lighter = Face::of('a', weight);
+            if self.regular.path.as_c_str() == FALLBACK || lighter.variable || lighter == self.regular { return None; }
+            Some(lighter.open()?.1)
+        }).as_ref().map_or((0, &self.font), |font| (weight.slot(), font))
     }
 
     pub(super) fn regular(&self) -> &Font<'static> {
